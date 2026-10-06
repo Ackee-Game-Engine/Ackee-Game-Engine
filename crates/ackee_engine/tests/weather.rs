@@ -359,3 +359,90 @@ fn a_presets_look_blends_in_over_its_transition() {
         "the storm's exposure is in force: {arrived} against {target}"
     );
 }
+
+/// The weather's `fog_density` is added over the scene's fog, and it is the eased value that
+/// is added: a fog sent in over ten seconds is half-way there at five, not switched at five.
+#[test]
+fn the_weathers_fog_eases_in_over_the_scenes() {
+    use ackee_engine::render_volumes::blended_settings_at;
+
+    let dir = scratch("fog");
+    let scene = r#"(environment: (
+        fog: (density: 0.01, height: 2.0, falloff: 0.2, albedo: (0.9, 0.9, 1.0), anisotropy: 0.4),
+        weather: Some(()),
+    ), entities: [])"#;
+    let mut world = world_with(&dir, scene);
+    let fog = |world: &World| {
+        blended_settings_at(world, Some(Vec3::ZERO))
+            .expect("settings")
+            .settings
+            .fog
+    };
+    let before = fog(&world);
+    assert_eq!(
+        before.density, 0.01,
+        "no fog in the weather, the scene's own"
+    );
+
+    world
+        .resource_mut::<Weather>()
+        .expect("weather")
+        .set_target(WeatherField::FogDensity, 0.06, 10.0);
+    let mut schedule = schedule();
+    for _ in 0..(5 * 60) {
+        fixed_step(&mut schedule, &mut world);
+    }
+    let weather = world.resource::<Weather>().expect("weather").fog_density();
+    assert!(
+        weather > 0.0 && weather < 0.06,
+        "half-way through the walk: {weather}"
+    );
+    let arriving = fog(&world);
+    assert_eq!(
+        arriving.density,
+        0.01 + weather,
+        "the scene's plus the eased value"
+    );
+    assert_eq!(
+        (arriving.height, arriving.albedo),
+        (before.height, before.albedo),
+        "a density and nothing else"
+    );
+
+    for _ in 0..(5 * 60 + 1) {
+        fixed_step(&mut schedule, &mut world);
+    }
+    assert!(
+        (fog(&world).density - 0.07).abs() < 1e-6,
+        "and all of it once it has arrived"
+    );
+}
+
+/// A preset's look and its `fog_density` sum: the look's `fog` is the shape and the colour and
+/// a little haze of its own, the field is the fog that eases in. The engine's `fog` preset is
+/// split that way so its arrived total is the 0.085 it always drew.
+#[test]
+fn a_presets_fog_is_its_look_plus_its_field() {
+    use ackee_engine::render_volumes::blended_settings_at;
+    use ackee_scene::weather::load_preset;
+
+    let dir = scratch("preset_fog");
+    let mut world = world_with(&dir, r#"(environment: (weather: Some(())), entities: [])"#);
+    let preset = load_preset(&dir, "fog").expect("the fog preset");
+    let look = preset
+        .profile
+        .fog
+        .expect("the fog preset has a look")
+        .density;
+    let field = preset.fog_density.expect("and a fog of its own");
+    world
+        .resource_mut::<Weather>()
+        .expect("weather")
+        .apply_preset(&preset, 0.0);
+    let fog = blended_settings_at(&world, Some(Vec3::ZERO))
+        .expect("settings")
+        .settings
+        .fog;
+    assert_eq!(fog.density, look + field);
+    assert!((fog.density - 0.085).abs() < 1e-6, "{}", fog.density);
+}

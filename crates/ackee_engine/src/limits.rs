@@ -287,6 +287,32 @@ pub fn all() -> Vec<Limit> {
             None,
             "ackee_render::shadows::FULL_LOCAL_SHADOWS",
         ),
+        limit(
+            "fog-beams",
+            "Lights and shadows",
+            "Spot lights whose shafts are drawn in fog",
+            "frame",
+            count(fog::MAX_FOG_BEAMS),
+            Value::Absent,
+            "Every spot light the frame shades whose cone the camera can see with fog along it, \
+             each drawn per pixel only in the 32-pixel tiles its cone reaches. Downlevel draws \
+             none: its fog is analytic height fog.",
+            Some("ADR 0061"),
+            "ackee_render::fog::MAX_FOG_BEAMS",
+        ),
+        limit(
+            "fog-beams-per-tile",
+            "Lights and shadows",
+            "Shafts one 32-pixel tile of the screen lists",
+            "tile",
+            Value::Device("max_storage_buffer_binding_size over the tiles, up to 4,096"),
+            Value::Absent,
+            "All 4,096 under a 128 MiB binding up to 3840 x 2160 (8,191 tiles). Past it the \
+             brightest at the camera are kept, a light the viewer carries first; the rest draw \
+             no shaft in that tile.",
+            Some("ADR 0061"),
+            "ackee_render::fog::beams_per_tile",
+        ),
         // Scene.
         limit(
             "decals",

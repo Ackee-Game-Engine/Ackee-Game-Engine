@@ -55,6 +55,27 @@ using ackee::Weather;
 using ackee::WeatherEvent;
 using ackee::WeatherEventKind;
 
+// Reverb on a bus (ABI 1.19).
+using ackee::Bus;
+using ackee::Reverb;
+using ackee::reverb_presets;
+
+// Navigation (ABI 1.18).
+using ackee::NavAgent;
+using ackee::NavHit;
+using ackee::NavLink;
+using ackee::NavLinkKind;
+using ackee::NavPath;
+using ackee::NavPoint;
+
+// Gamepads (ABI 1.17).
+using ackee::InputDevice;
+using ackee::Pad;
+using ackee::PadAxis;
+using ackee::PadButton;
+using ackee::PadFamily;
+using ackee::PadStick;
+
 // Physics (ABI 1.5), ragdolls (ABI 1.6), networking (ABI 1.7) and terrain (ABI 1.8).
 using ackee::JointAxis;
 using ackee::net_server;

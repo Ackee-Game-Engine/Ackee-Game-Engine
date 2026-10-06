@@ -26,6 +26,11 @@ struct Running {
     last_frame: Instant,
     frame_index: u64,
     title: String,
+    /// The machine's gamepads, which reach the game while it is playing and has focus.
+    pads: ackee_engine::platform::GamepadBackend,
+    /// Whether the pads were reaching the game last frame, so that they let go of it when
+    /// they stop.
+    pads_live: bool,
 }
 
 struct Shell {
@@ -137,7 +142,7 @@ impl Shell {
         let painter = UiPainter::new(&renderer, format);
         let max_texture_side = renderer.device().limits().max_texture_dimension_2d as usize;
         let mut world = World::new();
-        world.insert_resource(renderer);
+        ackee_engine::render::insert_renderer(&mut world, renderer);
         let options = self.options.take().expect("started once");
         let editor = Editor::new(world, options)?;
 
@@ -176,6 +181,8 @@ impl Shell {
             last_frame: Instant::now(),
             frame_index: 0,
             title: String::new(),
+            pads: ackee_engine::platform::GamepadBackend::new(),
+            pads_live: false,
         })
     }
 }
@@ -270,9 +277,22 @@ impl Running {
         ackee_engine::core::profile::begin_frame(self.frame_index);
         let frame_scope = ackee_engine::core::profile::scope("editor frame");
 
+        // Pads reach the game as the keyboard does: while it plays and has focus.
+        let live = self.app.game_wants_input();
+        if let Some(input) = self.app.editor.game_input_mut() {
+            input.set_scale_factor(self.window.scale_factor() as f32);
+            self.pads.poll(input, live);
+            if self.pads_live && !live {
+                input.release_pads();
+            }
+        }
+        self.pads_live = live;
         {
             let _scope = ackee_engine::core::profile::scope("editor update");
             self.app.update(delta);
+        }
+        if let Some(input) = self.app.editor.game_input_mut() {
+            self.pads.play_rumble(input);
         }
         let texture = self.app.sync_viewport_texture(&mut self.painter);
         let input = self.egui.take_egui_input(&self.window);

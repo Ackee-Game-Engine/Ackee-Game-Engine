@@ -3,6 +3,8 @@
 // entry points per material template. Include after common/material.wgsl and
 // common/lighting.wgsl.
 
+#include "common/appearance.wgsl"
+
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec3<f32>,
@@ -17,6 +19,12 @@ struct VertexOut {
     // How much of this draw's dither survives (common/object.wgsl): 1 for everything but a
     // model crossing between two levels of detail.
     @location(6) @interpolate(flat) fade: f32,
+    // The draw's appearance override (common/appearance.wgsl): rgb one minus its tint, w how
+    // much of the base colour the tint replaces; and its coverage, x one minus its opacity,
+    // y the dither's offset. Zero for no override, which is what a vertex stage that never
+    // sets them leaves.
+    @location(7) @interpolate(flat) appearance: vec4<f32>,
+    @location(8) @interpolate(flat) coverage: vec2<f32>,
 };
 
 // What `VertexOut.meshlet` holds on a triangle that did not come from a meshlet.
@@ -404,8 +412,10 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
 
 #ifdef TIER_FULL
     // The decals whose box holds this fragment, painted onto it before anything is lit: a
-    // decal is a change to the surface, not a layer of paint over the light on it.
-    if frame.light_counts.z > 0u {
+    // decal is a change to the surface, not a layer of paint over the light on it. A view
+    // model takes none: it is wherever the eye is, which is often inside the wall the decal
+    // was painted on.
+    if frame.light_counts.z > 0u && !material_is_view_model() {
         let painted = apply_decals(
             in.clip_position,
             in.world_position,
@@ -442,6 +452,8 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         material_porosity(),
     );
     albedo = vec4<f32>(weather.albedo, albedo.a);
+    // The appearance override's tint, on the surface as the weather left it.
+    albedo = vec4<f32>(apply_appearance(albedo.rgb, in.appearance), albedo.a);
     roughness = weather.roughness;
     metallic = weather.metallic;
     n = weather.normal;
@@ -516,8 +528,38 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
 #endif
 
     let layered = material_layers() != 0u;
+    // Toon shading, where the scene has it: a standard surface that has not opted out takes
+    // the banded light instead of the lobes, every light at once (`toon_direct`). Skin, eyes
+    // and teeth stay what they are.
+    let toon = toon_on() && kind == SURFACE_STANDARD && material.character_extra.w < 0.5;
+    var toon_visibility = 1.0;
     var direct: vec3<f32>;
-    if layered {
+    if toon {
+        // Looked up a little further out along the normal than the physical shading does
+        // (`toon_main_light_shadow`), and believed as far as the triangle under the pixel is
+        // sure to face the light (`toon_shadow_trust`).
+        let lean = toon_facet_lean(in.world_position, geometry_normal);
+        let main_shadow = toon_main_light_shadow(
+            in.clip_position,
+            in.world_position,
+            geometry_normal,
+            n_dot_l,
+            view_depth,
+        );
+        toon_visibility = max(main_shadow.r, max(main_shadow.g, main_shadow.b));
+        direct = toon_direct(
+            in.clip_position,
+            in.world_position,
+            n,
+            v,
+            albedo.rgb,
+            metallic,
+            shading_roughness,
+            main_shadow,
+            geometry_normal,
+            lean,
+        );
+    } else if layered {
         direct = layered_light_contribution(surface, v, l, frame.light_color.rgb)
             * main_light_shadow(in.clip_position, in.world_position, geometry_normal, n_dot_l, view_depth);
         for (var i = 0u; i < frame.light_counts.x; i++) {
@@ -530,7 +572,7 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
             direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo.rgb, metallic, shading_roughness, f0);
         }
     }
-    if frame.light_counts.y > 0u {
+    if frame.light_counts.y > 0u && !toon {
         let range = cluster_range(cluster_of(in.clip_position, in.world_position));
         for (var i = 0u; i < range.y; i++) {
             let light = local_light(cluster_light(range.x + i));
@@ -586,6 +628,12 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     }
 
     var color = direct * PI + ambient + material_emissive_factor() * emissive_map;
+    if toon {
+        // The rim, only where the geometry curves away: how fast its normal turns across a
+        // pixel is what tells a silhouette from a floor seen edge on.
+        let curvature = length(dpdx(geometry_normal)) + length(dpdy(geometry_normal));
+        color += toon_rim(n, v, curvature, toon_visibility, albedo.rgb);
+    }
     // Snow on top: the light that went into the crystals and came back out around the
     // terminator, and the facets catching the sun. Both are light the surface adds rather than
     // reflects, so they go on the colour and not into the lobes.
@@ -664,18 +712,18 @@ fn dither_threshold(pixel: vec2<f32>) -> f32 {
 
 // Whether a fading draw keeps this pixel. A model crossing between two levels of detail draws
 // both, one keeping `fade` of the pixels and the other the rest, so between them they cover
-// the silhouette exactly once.
+// the silhouette exactly once; an appearance override's opacity keeps its share of the cells
+// first (common/appearance.wgsl), turned by the frame's dither phase (`frame.debug.y`).
 fn lod_keeps(in: VertexOut) -> bool {
-    if in.fade >= 1.0 {
+    if in.fade >= 1.0 && in.coverage.x <= 0.0 {
         return true;
     }
-    let threshold = dither_threshold(in.clip_position.xy);
-    // A positive fade keeps the cells below it; a negative one keeps the cells the matching
-    // positive fade left, so the two levels of a crossover interleave exactly.
-    if in.fade > 0.0 {
-        return threshold < in.fade;
-    }
-    return threshold >= 1.0 + in.fade;
+    return coverage_keeps(
+        dither_threshold(in.clip_position.xy),
+        in.fade,
+        in.coverage,
+        f32(frame.debug.y),
+    );
 }
 
 @fragment
@@ -727,7 +775,8 @@ fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
     if !lod_keeps(in) {
         discard;
     }
-    return vec4<f32>(albedo.rgb + material_emissive_factor() * emissive_map, albedo.a);
+    let tinted = apply_appearance(albedo.rgb, in.appearance);
+    return vec4<f32>(tinted + material_emissive_factor() * emissive_map, albedo.a);
 }
 
 // The overdraw debug view: every fragment of every surface adds the same small amount, with

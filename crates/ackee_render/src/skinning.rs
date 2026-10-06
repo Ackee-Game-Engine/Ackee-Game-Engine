@@ -113,7 +113,7 @@ struct SkinDispatch {
 /// is the whole table per vertex. So they are turned inside out once, at upload: sorted by
 /// vertex, with the target each record belongs to carried in the record. Fifty-two shapes over
 /// a face come to a few records for most vertices and none at all for the back of the head.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct MorphTable {
     records: wgpu::Buffer,
     /// Two words a vertex: the first record and how many.
@@ -600,7 +600,7 @@ impl SkinningPass {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         arena: &mut GeometryArena,
-        meshes: &ackee_core::Pool<GpuMesh>,
+        meshes: &crate::shared_pool::PoolSnapshot<GpuMesh>,
         palettes: &wgpu::Buffer,
         weights: &wgpu::Buffer,
     ) {
@@ -619,7 +619,7 @@ impl SkinningPass {
             let Some(mesh) = meshes.get(request.mesh) else {
                 continue;
             };
-            let Some(source) = mesh.arena() else {
+            let Some(source) = arena.placement(request.mesh).vertices else {
                 continue;
             };
             let morphs = mesh.morphs().filter(|_| request.weights.is_some());
@@ -731,7 +731,10 @@ impl SkinningPass {
             let Some(mesh) = meshes.get(*handle) else {
                 continue;
             };
-            let vertices = mesh.arena().map_or(0, |range| range.vertex_count);
+            let vertices = arena
+                .placement(*handle)
+                .vertices
+                .map_or(0, |range| range.vertex_count);
             if vertices == 0 {
                 continue;
             }

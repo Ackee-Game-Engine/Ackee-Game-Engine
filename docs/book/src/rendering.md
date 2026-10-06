@@ -57,6 +57,113 @@ Virtual geometry ([GPU-driven rendering](gpu-driven.md)) needs none of this — 
 through its cluster DAG *is* the level of detail — so a model that is both keeps the DAG and
 ignores the list.
 
+**A model of several materials.** A level replaces the model's *first* primitive and wears the
+model's material; a tree of bark and leaves would keep its leaves at full detail at every
+distance. Two settings make a level the whole model
+([ADR 0072](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0072-levels-of-detail-that-are-whole-models-and-shared-textures.md)):
+
+```ron
+// models/birch.glb.model.ron
+(
+    lods: [
+        (screen_size: 0.3),
+        (model: Some("models/birch_lod1.glb"), screen_size: 0.12),
+        (model: Some("models/birch_lod2.glb"), screen_size: 0.04),
+        // The far shell: one primitive, drawn opaque in a material of its own.
+        (model: Some("models/birch_lod3.glb"), screen_size: 0.0,
+         material: Some("materials/birch_shell.material.ron")),
+    ],
+    lod_primitives: true,
+)
+```
+
+With `lod_primitives: true` every level's glTF is the whole model — the bark and the leaves, each
+primitive wearing its own material — and each level draws its own; a level that merged them into
+one shell draws just that. A level's `material` dresses its mesh in a material file of its own,
+which is how a far level of alpha-tested leaves becomes an opaque shell drawn through the opaque
+pipeline. A character's file takes `lod_primitives: true` too, for the levels it lists: each
+level's further primitives are dressed by the character's `materials` as the model's are. Without
+the flag nothing changes: the further primitives draw at every level, as they always did.
+
+Levels exported from one source usually carry the same textures, and so do kit pieces exported
+with one atlas. A model's images are shared by what they hold: two files carrying the same
+picture get one GPU texture between them, so a level costs its triangles and not another copy of
+its textures.
+
+### Switching things off
+
+The GPU culls what the camera cannot see, but the CPU builds the frame's draw lists, each shadow
+view's casters and the object buffer from every mesh in the world first. Where a game knows that
+a whole part of a level cannot be seen from where the player is — the other floors of a mine, the
+inside of a building from the street — it switches that part off, and it costs nothing:
+
+```rust
+// Level 2's groups, while the player is on Level 1.
+ctx.set_field(level_two, "Visibility", "visible", Value::Bool(false));
+```
+
+`Visibility.visible` is on every entity (one without the component reads `true`, and writing it
+adds it) and takes the entity's descendants with it: meshes, skinned and virtual meshes, sprites,
+hair, cloth, particles, local lights, terrains and their foliage — what an editor's hidden
+entities leave out. Physics, navigation and sound are untouched. It is not occlusion culling: a
+part switched off in view vanishes. Fogbound's Shaft Nine switches off the levels whose height
+band the eye is not in (`samples/fogbound_rust/src/sight.rs` in [Fogbound's repository](https://github.com/OppositeMusical/Fogbound)); [ADR
+0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)
+has the measurements behind it.
+
+To fade a part out rather than switch it off -- or to draw it tinted, as a ghost or a copy in
+fog -- give it an `Appearance` instead: see [Tints, fades and ghosts](appearance.md).
+
+### Rooms and portals
+
+A building seen from inside it is mostly walls: whatever is in the other rooms is hidden, and the
+GPU's occlusion culling finds that out only after the CPU has put every chair of every room in
+the frame's lists. **Rooms and portals** let the renderer know it beforehand
+([ADR 0064](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0064-rooms-and-portals.md)).
+A `room` is a box -- the space inside an interior's walls -- and a `portal` is an opening
+between two rooms or between a room and the outside: a doorway, a window, a stairwell, open or
+shut.
+
+```ron
+(name: Some("Kitchen"), transform: (translation: (6.2, 1.5, 0.0)),
+ room: Some((half_extents: (3.0, 1.5, 3.0)))),
+(name: Some("Kitchen door"), transform: (translation: (3.1, 1.05, 0.0), rotation: (0.0, 90.0, 0.0)),
+ portal: Some((size: (1.0, 2.1), open: false))),
+```
+
+- A room's box is `half_extents` about `offset`, in the entity's frame (its rotation turns it,
+  its scale scales it). A room stops at the inner faces of its walls.
+- A portal's opening is `size` wide and high in the entity's X and Y, facing along its Z. It
+  joins the room its front looks into within a metre and the room behind it; a side with no
+  room is **the outside**. Neither names the other, so rooms and portals can come from prefabs.
+- Each frame the camera's room is found and the view is walked out through every open portal
+  it can see, the view narrowed to each opening as it goes. What lies wholly inside rooms the
+  walk did not reach is left out of the frame: meshes, skinned and virtual models, sprites,
+  hair, cloth, particles, lights (and with them their shadow maps, their place in the light
+  lists and their beams in the fog), decals, fog volumes and reflection probes.
+- **The outside is always drawn**: the street, the terrain, the buildings' shells, the floors
+  between storeys. So is anything that reaches out of the rooms into it, or into a room the walk
+  reached. A camera outside every room starts from the outside and sees into the rooms whose
+  windows and doors it can see.
+- **Not culled:** the sun's shadows (a culled room's furniture still casts into the cascades,
+  so sunlight through one window and out of another is right), the ray-traced scene and the
+  voxel clipmap, which light and reflect what the camera cannot see.
+- A light is culled by where it reaches, not by the room it hangs in: a lamp whose range goes
+  through a wall into a room the camera can see stays. Keep ranges inside rooms and spot lights
+  pointing into them, and a room out of sight costs nothing.
+
+Gameplay opens and shuts a door by name, from either language:
+
+```rust
+ctx.set_field(door, "Portal", "open", Value::Bool(true));   // the room beyond is back next frame
+```
+
+`room_culling` switches the culling off and on (`ctx.set_graphics("room_culling", 0.0)`), and
+`rooms_reached` reads how many rooms the last frame reached. A scene without rooms draws exactly
+what it drew before. The editor draws the rooms and what the view reached (**Show > Rooms**);
+`rooms.layout`, `rooms.visit` and `rooms.fit` do the same over MCP. What it saves is in
+[`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
+
 ## Volumes and profiles
 
 A scene's `environment` sets every scene-wide rendering setting: the exposure, the fog, the
@@ -293,6 +400,76 @@ A swaying material stays on the classic vertex path: skinned and morphing meshes
 (a cloak is already being moved by cloth and a skeleton), and a swaying mesh is not drawn by
 the [GPU-driven path](gpu-driven.md) or as [virtual geometry](virtual-geometry.md). A banner is
 a handful of triangles, so that costs nothing worth measuring. Both tiers sway alike.
+
+### First-person view models
+
+A first-person game parents the gun and the hands to the camera, half a metre in front of the
+eye. Walk up to a wall and the wall is nearer than the barrel: drawn like the rest of the world,
+the gun disappears into it. `view_model: true` draws the surface in front of everything the
+world draws:
+
+```ron
+// prefabs/viewmodels/coachgun.ron -- parented to Player/Camera/Viewmodel by gameplay
+(
+    name: Some("Coachgun"),
+    mesh: Some(Gltf("models/weapons/coachgun_view.glb")),
+    material: Some((view_model: true, metallic: 1.0, roughness: 1.0)),
+)
+```
+
+The vertex stage squeezes the surface's depth into the tenth of the depth range nearest the
+camera (`VIEW_MODEL_DEPTH`). The world is never nearer than the near plane, so every wall,
+crate and enemy loses the depth test to the gun; the gun's own parts still test against each
+other, so the magazine stays behind the hand that holds it. Keep the camera's `near` at or
+below the nearest point of the model — a view model is clipped by the near plane like
+anything else.
+
+The rest of the frame sees the gun where it really is:
+
+- **Lighting, toon shading and fog** use its true position, so it is lit and banded like
+  everything else and is not fogged by the distance of the wall behind it.
+- **The pre-pass depth** — what ambient occlusion, contact shadows, screen-space and ray-traced
+  reflections, the ink outline, the temporal filter and the rain read — holds the gun's true
+  depth, not the squeezed one. The outline is a clean line around the gun where the depth jumps
+  from it to the world, and its internal creases come from the normals as usual.
+- **Motion vectors** come from the gun's own last-frame transform, like any mesh with an entity.
+  A gun parented to the camera stays still on the screen when the camera turns, and the
+  temporal filter leaves it sharp.
+
+Because those passes see the true depth, a wall that is actually *nearer* than the gun — the
+case the flag exists for — is nearer in their eyes too: the ink line around the gun lands on the
+wall's side of the edge rather than the gun's, and while the camera turns the temporal filter
+takes the wall's motion for the gun's outermost pixel and softens it by about a pixel. Inside
+its silhouette the gun is unaffected.
+- **It is not part of the world.** A view model casts no shadow into any shadow view (whatever
+  `cast_shadows` says) and is not in the rain occlusion map, so the player does not carry a roof
+  through the rain. It is left out of the voxel clipmap and the ray-traced scene, so it lights
+  and reflects nothing but the camera's own view, and it takes no decals and no weather — the
+  wall it is poking through is not where the gun is. It still receives the world's shadows at
+  its true position.
+
+A view model stays on the classic vertex path, like a swaying material, and works on both
+tiers, skinned (arms) or not. [Virtual geometry](virtual-geometry.md) ignores the flag, so keep
+view models out of `virtual: true`.
+
+A scene material on a glTF mesh replaces the glTF material's factors (see
+[Materials](#materials)): a model whose metallic-roughness map carries the values wants
+`metallic: 1.0, roughness: 1.0` (the glTF defaults), and one with an emissive colour or
+`KHR_materials_emissive_strength` restates `emissive` (and `layers: (emissive_strength: …)`).
+Its maps still come from the file.
+
+### How a material is drawn
+
+Besides how it shades, a material says how it takes part in the frame:
+
+| Field | Default | What it does |
+|---|---|---|
+| `double_sided` | `false` | Draws back faces too, shaded as if they faced the camera |
+| `cast_shadows` | `None` (casts) | `Some(false)` leaves every shadow view: cascades, local-light shadows, the rain occlusion map and the coloured-shadow layer ([A surface that casts nothing](#a-surface-that-casts-nothing)) |
+| `sway` | `false` | Leans in the wind ([Swaying in the wind](#swaying-in-the-wind)) |
+| `view_model` | `false` | Draws in front of the world, casts nothing ([First-person view models](#first-person-view-models)) |
+| `toon` | `None` (follows the scene) | `Some(false)` keeps the surface physically shaded in a toon scene |
+| `weather` | `true` | Rain wets it, water pools on it, snow settles on it ([Surface state](#surface-state)) |
 
 ### Material files
 
@@ -536,7 +713,10 @@ the entity's -Z. `angle_fade` is what keeps a mark on a floor off the skirting b
 `edge_fade` is what keeps the box from having a visible edge. A puddle changes the roughness and
 leaves the colour where it was, which is `surface_blend: 1.0` with a low `color_blend`.
 
-Sixteen decals a frame, on Full-tier GPUs. WebGL2-class ones draw none.
+Up to 4,096 decals a frame, on Full-tier GPUs, sorted into the same clusters as the lights so a
+pixel only tests the decals near it; where more than 64 overlap one cluster, the first 64 in the
+scene's order paint. A scene can use sixteen different decal images, and a decal whose image did
+not fit paints its colour alone, with a warning. WebGL2-class GPUs draw none.
 
 ### Global material parameters
 
@@ -603,12 +783,25 @@ axis and fades to nothing at `outer_degrees`:
 spot_light: Some((intensity: 400.0, range: 15.0, inner_degrees: 20.0, outer_degrees: 30.0)),
 ```
 
+In fog a spot light draws a shaft ([below](#fog)). `volumetric` (the inspector's **Fog
+intensity**, 1 by default) scales that shaft and nothing else: a flashlight at 0.5 lights a
+tunnel at full strength while the air in front of it is a soft cone, and 0 draws no shaft at all.
+Gameplay can change it every frame with `set_field(entity, "SpotLight", "volumetric", ...)`.
+
 Point and spot lights fall off with the square of the distance, as real lights do, so a light
 1 m away is four times as bright as the same light 2 m away. Lights whose range doesn't reach
 into the view are skipped. Ackee sorts lights into a grid of cells across the view (clustered
 shading), so each pixel only considers the lights near it: Full-tier GPUs shade up to 4096 point
 and spot lights a frame, WebGL2-class GPUs up to 170 (the nearest to the camera when there are
 more).
+
+A light that is off costs nothing. A point, spot, rect or disc light whose intensity or colour is
+zero (or so near it that no exposure lifts it off black: under a ten-thousandth of a candela in
+its strongest channel) is left out before anything else sees it, so it takes no place in that
+budget, no cluster lists, none of the tier's shadow slots and no fog beam. A game can switch a
+whole circuit of lights off by setting their intensity to 0 (with `set_field`, as Fogbound's
+generators do) and switch them back on the next frame, and nothing is allocated either way: the
+buffers are sized for the budget, not for the lights.
 
 ### Area lights
 
@@ -688,7 +881,9 @@ where it meets the thing casting it and soft a few metres away, which is what a 
 
 `contact: true` adds a short screen-space march towards the light for the dark line where an
 object meets the floor. A cascade covering eighty metres has nothing like the resolution for
-that, and without it everything looks very slightly as though it is floating.
+that, and without it everything looks very slightly as though it is floating. The march sets off
+a little above the surface, more the more edge-on the camera sees it, so a floor seen at a
+grazing angle under a low sun does not find itself in the way.
 
 **Both default off**, so a scene that says nothing about shadows gets exactly the cascades it
 always had. Turn them on in a volume to pay for them only where the camera can see the
@@ -699,11 +894,17 @@ what light through glass does.
 
 #### A surface that casts nothing
 
-A material can leave the shadow views altogether — the cascades, the rain occlusion map and the
-coloured-shadow layer — with `cast_shadows: false` on its `MaterialDesc`. It is for a surface
-that is a *light source* rather than a thing light falls on: a lightning bolt, a neon tube, a
-muzzle flash. An emissive mesh in a cascade is a hole in the daylight the shape of the lamp,
-which is the opposite of what it is there for.
+A material can leave the shadow views altogether — the cascades, spot and point light shadows,
+the rain occlusion map and the coloured-shadow layer:
+
+```ron
+material: Some((template: Unlit, emissive: (6.0, 5.0, 3.0), cast_shadows: Some(false))),
+```
+
+(`cast_shadows: false` on the renderer's own `MaterialDesc`). It is for a surface that is a
+*light source* rather than a thing light falls on: a lightning bolt, a neon tube, a muzzle
+flash. An emissive mesh in a cascade is a hole in the daylight the shape of the lamp, which is
+the opposite of what it is there for. `None`, the default, casts.
 
 A material that turns it off takes the classic vertex path even where its mesh carries meshlets,
 for the same reason a swaying one does: the GPU-driven cull picks its casters from the arena and
@@ -768,6 +969,14 @@ the picture by construction rather than by someone matching them.
 Both GPU tiers build it. WebGL2-class ones leave out the aerial-perspective table, so distant
 objects take the haze without the sun's colour bleeding across them.
 
+The aerial-perspective table is the air between the camera and whatever the scene drew, and only
+that. A scene at `altitude_km: 0` stands the camera on the planet's surface, so a ray tipped
+below the horizon meets the planet's ground at once; the sky stops such a ray there and shows the
+ground, but the table goes on to the scene's own surface — a floor, a road, the bottom of a mine
+forty metres down — through air as thick as at sea level. (Until the fix it stopped too, a few
+metres either side of zero from one texel to the next, and lit half the texels of every floor
+seen from above with the planet's sunlit ground: square blotches wherever the floor was dark.)
+
 ### Night
 
 A sky with the sun under the horizon is not black, and since 21j it is not drawn as though it
@@ -785,6 +994,11 @@ records it. The field fades in over the last couple of degrees of the sun's elev
 — and a cloud deck hides it, because the stars are added to the sky before the deck is
 composited over it. Both tiers. There is no star *texture* and nothing to author: what a scene
 sets is how dark its night is.
+
+**A night with no sun.** A scene that is always night can leave the `sun` out and give its
+`moon` light shadows: the moon is then the key light, casting the cascades, and the sky still
+draws the night around it rather than a day lit from the moon's direction. See
+[Weather and time of day](weather.md#the-clock-the-sun-and-the-moon).
 
 ## Clouds
 
@@ -1507,8 +1721,41 @@ integrated along the view. That is where the shafts come from — a column betwe
 terrace shadows the *air*, not only the floor. It applies to opaque surfaces, transparent ones,
 particles and the sky alike.
 
+Spot lights are the exception. A froxel is ten pixels across at 1600 x 900, too coarse for the
+edge of a narrow cone -- a lighthouse's, a torch's -- which it would draw as a staircase of
+squares. So every spot light in the fog has its shaft worked out per pixel instead: where each
+view ray enters and leaves the cone, and the light scattered along that stretch through the same
+air, shadow map and fog. A shaft is a clean cone at any distance out to the light's range, with
+edges as soft as its `inner_angle` and `outer_angle` make them. It is added over everything the
+scene drew, so glass or smoke in front of a beam does not dim it.
+
+There is no count to watch. Every spot light the frame shades (up to the 4,096 of the light
+budget) whose cone the camera can see, with fog along it, is a shaft, and a compute pass lists
+for each 32-pixel tile of the screen the ones whose cones reach the scene there: a pixel pays
+only for the shafts in its tile, so a street of a hundred lamps costs a pixel the two or three it
+looks through, and one lamp more off to the side costs it nothing. A tile holds every shaft a
+frame can have on a desktop GPU; on one whose storage bindings are small enough that a tile's
+list fills, the brightest at the camera are kept, and a light the viewer carries — a flashlight
+— always. Where a pixel looks through more than eight shafts at once they share the sixteen
+samples each would take (never fewer than four each), so a dense grid of lamps costs what it
+must and not sixteen times over. `Renderer::fog_beams` says how many shafts the last frame drew.
+A shaft fades in over the first few of its lamp's radii, where a real lens is not the point the
+inverse square assumes, and over the first two metres of a light the camera carries: without
+that, a flashlight's first metres of fog were brighter than the tunnel it lit and filled the
+lower middle of the view.
+[ADR 0061](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0061-a-shaft-for-every-spot-light.md)
+has the numbers.
+
+The volume keeps nine tenths of each froxel from the frame before, which is what hides the
+jitter that hides the grid. That history is clamped to what the froxels around it hold this
+frame, so a lamp that moves, turns or goes out takes its glow with it rather than leaving a
+trail; where it arrives, the rim of its glow fades in over a few frames.
+
 WebGL2-class GPUs get analytic height fog with a single scattering term for the sun: the same
 fog with no shadows in it. No shafts, and a lamp lights no cone.
+
+A lamp over a wet street leaves the reflection of its bulb in it, not a disc of its own: see
+[toon shading](#toon-shading-and-outlines).
 
 ### Fog volumes
 
@@ -1536,6 +1783,138 @@ the surfaces in it, and **Fog froxels** to see what the fog has taken out of wha
 
 `density: 0.0` takes the fog passes out of the frame entirely, so a scene that does not ask for
 fog costs nothing for it.
+
+## Toon shading and outlines
+
+A cel-shaded game wants two things from the renderer that a physical one does not: light cut
+into a few flat bands rather than rolled across a surface, and ink along the silhouettes. Both
+are scene-wide switches in the `environment`, and both are off by default — a scene that says
+nothing renders exactly the frame it always did.
+
+```ron
+environment: (
+    toon: Some((
+        bands: 3,                       // steps from the unlit side to full light
+        softness: 0.05,                 // how wide an edge between two bands is
+        shadow_tint: (0.55, 0.6, 0.8),  // the colour the side a light misses keeps
+        shadow_floor: 0.3,              // how much of the light that side keeps
+        rim: 0.25,                      // a thin warm rim at the silhouette
+        rim_color: (1.0, 0.85, 0.7),
+        specular: 0.5,                  // one hard highlight, brighter the smoother
+        specular_size: 0.12,
+    )),
+    outline: Some((
+        thickness: 1.6,                 // pixels at 1080 lines; other heights scale it
+        color: (0.09, 0.07, 0.08),      // the ink, as the screen shows it (sRGB)
+        depth_threshold: 0.1,
+        normal_threshold: 0.3,
+        fade_start: 35.0,               // metres: the lines thin out here...
+        fade_end: 60.0,                 // ...and are gone here
+    )),
+),
+```
+
+Every field has the default shown, so `toon: Some(())` and `outline: Some(())` are the look
+with nothing tuned.
+
+### The bands
+
+Toon shading changes the direct light, one light at a time. How squarely a light meets the
+surface — n·l — is cut into `bands` steps, the first just past the terminator where a painter
+puts the core shadow and the rest spread evenly up to full light, each edge `softness` wide. The
+shadow is a step of its own on top: where the sun's shadow falls, the surface takes the darkest
+band whatever its n·l, and the shadow's edge is as soft as the bands' (`softness: 0` gives hard
+shadows too). That holds however low the sun is: a street at golden hour takes the long shadows
+of the buildings and cars on it. The one place a shadow is let go of is where a rounded,
+smooth-shaded surface turns away from the light, just short of its terminator: there the
+triangles it is made of shadow each other in steps, and the darkest band paints the core shadow
+instead. The darkest band is not black: the sun and the other directional lights leave
+`shadow_tint × shadow_floor` of themselves there, a cool painted shadow side, before the sky's
+light is added. Lamps do not — a lamp's unlit side is the ambient light alone, or it would
+glow through the wall it is behind — and a lamp's falloff with distance stays smooth, so a pool
+of lamplight is banded by how it meets a surface and not in rings.
+
+The **ambient light** — the sky, the probes, the dynamic GI and the reflections — is left as it
+is: it is already soft, and flattening it is what makes a toon scene look like flat colour
+rather than paint. The **rim** is a thin band of `rim_color` along the silhouette, strongest on
+the side the sun is on and in the light; it is only drawn where the geometry curves away, so a
+floor seen at a grazing angle does not light up. The **specular** of the sun and the other
+directional lights is one hard-edged highlight in place of the lobe, scaled by the square of the
+surface's smoothness: a painted plank at roughness 0.85 has next to none, and wet stone or brass
+has one. A lamp's is the physical lobe of its bulb instead: the painted highlight is sized for
+the sun, about fifteen degrees across in reflection whatever lights it, and under a street lamp a
+few metres up that is a bright disc a metre wide on a wet road, the same for every lamp. The
+bulb's own reflection is as big as the bulb and spreads as the surface roughens. Metals keep a
+little over half their colour in the bands, so a brass lamp is brass-coloured and not a black
+mirror.
+
+It applies to every lit material on every path — meshes, skinned characters, meshlets, virtual
+geometry, masked and transparent surfaces, foliage and terrain — on both tiers. Skin, eyes,
+teeth and hair keep their own shading. Rect and disc lights keep their physical shading too: a
+shape of light has no one direction to band. Weather, surface state, decals, fog and haze all go
+on working, because they change the surface or the air and not the light model.
+
+A material that should stay physical in a toon scene — a screen, a lamp's glass — says so:
+
+```ron
+material: Some((base_color: (0.2, 0.25, 0.3, 1.0), toon: Some(false))),
+```
+
+`None`, the default, follows the scene.
+
+### The ink
+
+Outlines are a pass of their own over the opaque scene: after the opaque surfaces and the sky,
+and before anything that blends over them — transparent surfaces, sprites, particles, the rain
+and the hair. Those are drawn over the ink, so glass, smoke, a flame or a spore cloud in front of
+a wall covers the wall's lines exactly as much as it covers the wall. It is still before the
+temporal filter, so TAA and the upscalers resolve the ink the way they resolve every other edge,
+and an upscaler takes it as part of the surface it is drawn on. It reads the depth and normal
+pre-pass (asking for the pre-pass turns it on, as ambient occlusion does) and inks two kinds of
+edge:
+
+- **Silhouettes**, where the depth jumps. They are found on the inverse depth, which a
+  perspective projection keeps linear across the screen: on any plane its second difference is
+  zero, so a floor running away at a grazing angle is never an edge, however fast its depth
+  changes. The jump is measured relative to the nearer surface, so a line is as likely at 50 m as
+  at 5, and the sky counts as infinitely far, so everything against it is outlined.
+  `depth_threshold` is how big a relative jump counts.
+- **Creases**, where the normal turns one way across a pixel and not the other — the edge of a
+  box, the line where a wall meets the ground. A sphere's limb turns as fast as any edge but
+  evenly, and is not a crease. `normal_threshold` is one minus the cosine of the fold that
+  counts (0.3 is about 45°).
+
+A line narrower than two pixels goes on the near side of a silhouette first — the object's own
+edge, where a painter's line sits — so a thin line is ink rather than a grey smear.
+
+The pre-pass holds opaque surfaces only, so only they are inked: a transparent surface, a
+particle or a strand of hair has no line of its own. And since whatever blends is drawn over the
+ink, the part of a line wider than a pixel that lies on the far side of a silhouette is covered
+by smoke between the object and what is behind it, as that background is — at the default
+thickness the line is mostly on the object's own side and keeps its weight.
+
+The ink's `color` is what the screen shows: the exposure (the metered one where the scene is
+metered), the white balance and the tonemapper are undone for it each frame, so it stays the
+same near-black in a bright noon and a dim interior. The grade after the curve is not undone —
+a grade is a look, and the ink takes it like everything else. The line then goes through the
+same fog and haze as the surface it is drawn on and fades out between `fade_start` and
+`fade_end`, so a street in the fog loses its lines with its colours.
+
+`outline: None` takes the pass out of the frame graph, and its pipeline is not built until the
+first frame that draws outlines. It is off in the debug views and under an orthographic camera.
+At 1080p it is a single full-screen pass of nine to seventeen depth reads and a few normal reads
+a pixel; the WebGL2-class tier draws it the same way.
+
+### Per volume, and from gameplay
+
+Both can be overridden in a [render volume](#volumes-and-profiles), with the three states every
+effect has — `toon: Some(Off)` draws a gallery physically inside a toon scene, and
+`toon: Some(On((bands: 2)))` changes the look there. Where both sides have it the numbers blend
+and the band count switches halfway.
+
+A player's options menu turns them off and on with `set_graphics("toon", 0.0 or 1.0)` and
+`set_graphics("outline", ...)` ([Gameplay API](gameplay-api.md)); back on is the scene's own
+settings.
 
 ## Hair
 
@@ -1897,8 +2276,14 @@ D3D12 has one catch worth knowing about: ray queries are Shader Model 6.5, and w
 HLSL with FXC — which stops at Shader Model 5.1 — unless DXC is there to be found. So on D3D12 a
 card that has the hardware reports the capability *missing* until you give it a compiler.
 
-The compiler is two files, `dxcompiler.dll` and `dxil.dll`, which live next to the executable;
-wgpu finds them there by itself. **`ackee package` copies them into the game for you** when the
+The compiler is two files, `dxcompiler.dll` and `dxil.dll`. The renderer looks for them itself
+and hands the pair it finds to wgpu by path, in this order: **beside the executable**, where a
+packaged game has them; the directory **`ACKEE_DXC_DIR`** names; and **the Windows SDK's**
+redistributables (`Windows Kits\10\Redist\D3D\x64`), which a developer's machine has and a
+player's does not. Nothing needs to be on `PATH`. (wgpu's own default would load whatever
+`dxcompiler.dll` the DLL search turned up, and take FXC without a word where there was none.)
+`WGPU_DX12_COMPILER` still overrides the choice, and `ACKEE_DXC=off` compiles with FXC as a
+machine without DXC would. **`ackee package` copies them into the game for you** when the
 Ackee you package with has them, so a shipped game traces on D3D12 the same way the editor
 does. `ackee package` says which way it went:
 
@@ -1927,15 +2312,30 @@ for x64 and x86 — not arm64, so Windows on ARM takes the screen-space path —
 writes a `DXC-LICENSE.txt` next to them that `ackee package` carries into the game.
 
 When ray tracing is off on a card that looks like it should trace, the log says what is
-missing:
+missing — once for the compiler, and once each for ray tracing and for mesh shaders, which are
+Shader Model 6.5 too and fall back to the compute cull without it:
 
 ```
+WARN ackee_render::backend: D3D12 has no DXC: ray tracing and mesh shaders are off (...)
+  reason="no DXC (dxcompiler.dll and dxil.dll) beside the executable, in ACKEE_DXC_DIR or ..."
 INFO ackee_render::renderer: ray tracing is off; reflections take the screen-space path
   reason="the D3D12 backend needs DXC for Shader Model 6.5: ..."
+INFO ackee_render::renderer: mesh shaders are off; meshlets take the compute cull
+```
+
+With it, the log says which one it took and where from:
+
+```
+INFO ackee_render::backend: D3D12 compiles with DXC dir=C:\...\my_game from="beside the executable"
 ```
 
 Vulkan needs none of this. The engine asks the adapter rather than checking a list of backends,
 so nothing here is a special case.
+
+A virtual model is traced as its proxy, a centimetre from what the raster draws, except on an
+NVIDIA GPU with RTX Mega Geometry on Vulkan, where the windowed player traces its full-detail
+clusters instead; [Virtual geometry](virtual-geometry.md#ray-tracing-the-full-detail-rtx-mega-geometry)
+has the details and the `mega_geometry` setting.
 
 ### DLSS
 
@@ -1944,6 +2344,52 @@ or Vulkan, and NVIDIA's libraries beside the executable. Without it, a scene tha
 draws with FSR. [Setting up DLSS](upscaling.md#setting-up-dlss) is the DXC story again with
 other files, and [Ray Reconstruction](upscaling.md#ray-reconstruction) is where it and ray
 tracing meet.
+
+### Direct3D 12 and Vulkan
+
+On Windows the renderer runs on either API, with the same features on both: ray-traced
+reflections and probes, mesh shaders, bindless materials, DLSS and FSR. A game chooses in
+`ackee.toml`:
+
+```toml
+[window]
+backend = "auto"   # or "vulkan" or "dx12"
+```
+
+`auto` is Vulkan on Windows. That is a measured choice, recorded in
+[ADR 0066](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md):
+D3D12 draws the same frames (every renderer test and parity sample passes on it, and its
+screenshots are within SSIM 0.997 of Vulkan's, with every run report identical) but starts far slower — about thirty seconds for the villa's first
+frame against one — because wgpu compiles every pipeline's HLSL with DXC at every start and has no
+pipeline cache on D3D12, and it is no faster once running (3% cheaper on the villa's GPU frame, a sixth dearer in the
+storm's forward pass, the same on Fogbound's Main Street). A player can still pick either from the
+game's options ([The GPU backend](gameplay-api.md#the-gpu-backend)), from the next start.
+
+If the backend asked for will not come up — no adapter, a driver that refuses the device — the
+window falls back to the other one and then to GL, and the log says why:
+
+```
+WARN ackee_render::backend: D3D12 did not come up; trying Vulkan reason=...
+INFO ackee_render::renderer: the window renders on asked="dx12" backend=Vulkan (D3D12 did not come up: ...)
+```
+
+`WGPU_BACKEND=dx12` (or `vulkan`, `gl`) overrides every choice for one process, and is how the
+editor, `--screenshot` runs and parity are pointed at a backend: they do not read `[window]
+backend`, so none of their output changes with it. The editor's status bar names the backend in
+use.
+
+**What D3D12 needs beside the game.** DXC, above, for ray tracing and mesh shaders, which
+`ackee package` copies in. And optionally the **Agility SDK**, Microsoft's newer D3D12 runtime
+shipped in a `D3D12\` folder beside the game, for Shader Model 6.9 and the DXR 1.2 features later
+phases use ([Cooking and packaging](packaging.md) says how it gets there). Without it the game runs
+on the runtime Windows has.
+
+**What the hardware has.** The log's `renderer initialized` line ends with what the driver
+reports underneath wgpu — on D3D12 the feature level, shader model, raytracing, variable-rate
+shading, mesh shader and sampler feedback tiers; on Vulkan the equivalent extensions — and the MCP
+server's `render.stats` returns the same as `native`. On an RTX 4070 both backends report the
+DirectX 12 Ultimate feature set. It is information only: no feature switches on it, and the
+DirectX 12 Ultimate logo is Microsoft's, used only under a licence from Microsoft.
 
 ## Editing engine shaders
 
@@ -1982,6 +2428,17 @@ Why the renderer is built the way it is, including what was tried and did not wo
   tiers, and the sampler wrap that quietly halved the midday light.
 - [ADR 0047](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0047-temporal-upscalers.md) — why the frame changes size at one pass,
   and what runs on each side of it.
+- [ADR 0053](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0053-toon-shading-and-outlines.md) — why the bands are cut
+  per light and the ink is found on the inverse depth, and why it goes in between the opaque
+  scene and what blends over it, before the temporal filter.
+- [ADR 0054](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0054-spot-light-beams-and-fog-history-clamp.md) — why a spot
+  light's shaft is drawn per pixel rather than through the froxels, and why the fog's history is
+  clamped.
+- [ADR 0061](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0061-a-shaft-for-every-spot-light.md) — why every spot light
+  in the fog is a shaft, how the screen's tiles list them, and why a lamp's toon highlight and the
+  aerial perspective under a floor changed with them.
+- [ADR 0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md) — why a game can
+  switch a part of its level off, what it hides, and why the tier is readable by name.
 - [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md) — what the samples measure.
 - [The samples](samples.md) — `villa_rust` and `villa_cpp` are the scene most of this chapter
   describes.

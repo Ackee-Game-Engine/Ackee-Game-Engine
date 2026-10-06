@@ -92,6 +92,9 @@ struct InstanceGpu {
 /// A material that is alpha tested or drawn from both sides has triangles facing the viewer
 /// whatever its normals say. Must match `MESHLET_NO_CONE_CULL` in `common/meshlet.wgsl`.
 const NO_CONE_CULL: u32 = 1;
+/// A draw only the sun's cascades take: the rooms culled it (ADR 0064), and the camera's view
+/// leaves it out. Must match `MESHLET_SUN_ONLY` in `common/meshlet.wgsl`.
+const SUN_ONLY: u32 = 2;
 
 /// What a culling pass is told about the view. Must match `MeshletCull` in `meshlet_cull.wgsl`.
 #[repr(C)]
@@ -106,14 +109,25 @@ struct CullUniform {
     pyramid: [f32; 4],
     /// x: the bucket offset appends go through, y: 1 to draw what the pyramid culled instead
     /// of what it kept (the Occlusion debug view), z: 1 when task and mesh shaders draw,
-    /// w: unused.
+    /// w: 1 in the camera's view, which leaves out the draws marked [`SUN_ONLY`].
     flags: [u32; 4],
     /// Where this view's own blocks start, since every view culls the same draws into one set
     /// of buffers. x: its surviving draws in the scratch buffer, y: its control words, z: the
     /// marks, a bit per slot of the visible list, which follow every view's control words.
     offsets: [u32; 4],
     pyramid_view_proj: [[f32; 4]; 4],
+    /// A cascade's receivers ([`crate::shadows::CascadeReceivers`]), where `offsets.w` is 1:
+    /// inward planes with their margin; and the sweep, xyz the light's direction of travel and w
+    /// the floor its shadows fall to.
+    receivers: [[f32; 4]; 6],
+    sweep: [f32; 4],
+    /// The compaction's: where its words start in the control buffer, the chunks of
+    /// [`COMPACT_BITS`] marks, the buckets, and the marks of this view and phase.
+    compact: [u32; 4],
 }
+
+/// The marks one workgroup of the compaction takes (`COMPACT_BITS` in `meshlet_cull.wgsl`).
+const COMPACT_BITS: u32 = 2048;
 
 /// One bucket's indirect draw arguments and the block of the visible list it fills. Must match
 /// `MeshletDraw` in `meshlet_cull.wgsl`.
@@ -166,6 +180,9 @@ pub(crate) struct MeshletDraw {
     /// Whether the normal cone may cull it: a masked or double-sided material shows triangles
     /// whose normals face away, so its clusters are never cone culled.
     pub cone_cullable: bool,
+    /// Whether only the sun's cascades draw it: a mesh in a room the frame's rooms and
+    /// portals culled (ADR 0064), which the camera's view leaves out.
+    pub sun_only: bool,
 }
 
 /// Which of the two paths a frame's meshlets are drawn by. They draw the same picture; the
@@ -202,6 +219,8 @@ pub(crate) struct MeshletFrame {
     /// Where the marks start in the control buffer and how many words they take, in words;
     /// cleared before the cull sets any.
     marks: (u32, u32),
+    /// The compaction's chunks of [`COMPACT_BITS`] marks, in each view and phase.
+    compact_chunks: u32,
 }
 
 /// What one frame needs each of the cull's buffers to hold. Every field is a count of the
@@ -247,7 +266,9 @@ pub(crate) struct MeshletRenderer {
     instance_cull: wgpu::ComputePipeline,
     meshlet_cull: wgpu::ComputePipeline,
     deferred_cull: wgpu::ComputePipeline,
-    compact: wgpu::ComputePipeline,
+    compact_count: wgpu::ComputePipeline,
+    compact_scan: wgpu::ComputePipeline,
+    compact_write: wgpu::ComputePipeline,
 
     /// This frame's draws.
     instances: wgpu::Buffer,
@@ -543,7 +564,9 @@ impl MeshletRenderer {
             instance_cull: pipeline("cs_instance_cull", "ackee instance cull"),
             meshlet_cull: pipeline("cs_meshlet_cull", "ackee meshlet cull"),
             deferred_cull: pipeline("cs_meshlet_deferred", "ackee deferred meshlet cull"),
-            compact: pipeline("cs_meshlet_compact", "ackee meshlet compact"),
+            compact_count: pipeline("cs_compact_count", "ackee meshlet compact count"),
+            compact_scan: pipeline("cs_compact_scan", "ackee meshlet compact scan"),
+            compact_write: pipeline("cs_compact_write", "ackee meshlet compact write"),
             instances: storage_buffer(device, "ackee meshlet instances", 64 * 64),
             instance_capacity: 64,
             visible: storage_buffer(device, "ackee visible meshlets", 1024 * 8),
@@ -694,7 +717,8 @@ impl MeshletRenderer {
                     ],
                     extra: [
                         draw.bucket,
-                        u32::from(!draw.cone_cullable) * NO_CONE_CULL,
+                        (u32::from(!draw.cone_cullable) * NO_CONE_CULL)
+                            | (u32::from(draw.sun_only) * SUN_ONLY),
                         slot,
                         0,
                     ],
@@ -711,8 +735,12 @@ impl MeshletRenderer {
         let views = view.len() as u32;
         let entries = views * buckets * 2;
         let instance_count = instances.len() as u32;
-        let visible = meshlets * (views + 1);
+        // Each view's and phase's run of marks starts on a word, for the compaction.
+        let visible = (meshlets.next_multiple_of(32) + 32) * (views + 1);
         let marks = (views * CONTROL_WORDS as u32, visible.div_ceil(32));
+        let compact_chunks = meshlets.div_ceil(COMPACT_BITS);
+        // A count per chunk and a base per bucket, for each view and phase.
+        let compact_words = views * 2 * (compact_chunks + buckets);
         self.grow(
             device,
             Capacities {
@@ -720,7 +748,7 @@ impl MeshletRenderer {
                 visible,
                 draws: entries,
                 scratch: views * instance_count + meshlets,
-                control: marks.0 + marks.1,
+                control: marks.0 + marks.1 + compact_words,
                 cull_uniforms: views * 2,
                 dispatches: views + 1,
             },
@@ -728,12 +756,15 @@ impl MeshletRenderer {
 
         let mut args = Vec::with_capacity(entries as usize);
         let mut info = vec![0u8; entries as usize * self.draw_info_stride as usize];
-        let mut first_visible = 0;
+        let mut first_visible = 0u32;
         for index in 0..view.len() {
             let survivors = index as u32 * instance_count;
             for phase in 0..2 {
                 // Only the camera view defers, so only its second block is ever filled.
                 let used = phase == 0 || index == 0;
+                if used {
+                    first_visible = first_visible.next_multiple_of(32);
+                }
                 for bucket in 0..buckets as usize {
                     let entry = (index * 2 + phase) * buckets as usize + bucket;
                     let at = entry * self.draw_info_stride as usize;
@@ -792,6 +823,7 @@ impl MeshletRenderer {
             })
             .flatten();
         let deferred_start = views * instance_count;
+        let compact_base = marks.0 + marks.1;
         let uniform = |one: &MeshletView,
                        index: u32,
                        bucket_offset: u32,
@@ -805,16 +837,34 @@ impl MeshletRenderer {
                 u32::from(against.is_some()),
             ],
             pyramid: against.map_or([0.0; 4], |p| [p.size[0], p.size[1], p.levels as f32, 0.0]),
-            flags: [bucket_offset, u32::from(one.show_occluded), 0, 0],
+            flags: [
+                bucket_offset,
+                u32::from(one.show_occluded),
+                0,
+                u32::from(index == 0),
+            ],
             offsets: [
                 index * instance_count,
                 index * CONTROL_WORDS as u32,
                 marks.0,
-                0,
+                u32::from(one.receivers.is_some()),
             ],
             pyramid_view_proj: against
                 .map_or(one.view_proj, |p| p.view_proj)
                 .to_cols_array_2d(),
+            receivers: one
+                .receivers
+                .map_or([[0.0; 4]; 6], |(r, _)| r.planes.map(|p| p.to_array())),
+            sweep: one.receivers.map_or([0.0; 4], |(_, s)| {
+                [s.direction.x, s.direction.y, s.direction.z, s.floor]
+            }),
+            compact: [
+                // A view's and phase's words: `bucket_offset / buckets` is `view * 2 + phase`.
+                compact_base + bucket_offset / buckets * (compact_chunks + buckets),
+                compact_chunks,
+                buckets,
+                meshlets,
+            ],
         };
         let mut uniforms = vec![0u8; view.len() * 2 * self.cull_stride as usize];
         for (index, one) in view.iter().enumerate() {
@@ -852,6 +902,7 @@ impl MeshletRenderer {
             path,
             instance_groups: instance_count.div_ceil(CULL_WORKGROUP),
             marks,
+            compact_chunks,
         }
     }
 
@@ -1122,10 +1173,19 @@ impl MeshletRenderer {
             label: Some("ackee meshlet compact"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&self.compact);
-        for view in views {
-            pass.set_bind_group(0, group, &[self.cull_offset(view, phase)]);
-            pass.dispatch_workgroups(frame.buckets, 1, 1);
+        // Each pass over every view before the next, so the GPU has every view's chunks to
+        // spread at once.
+        let stages: [(&wgpu::ComputePipeline, u32); 3] = [
+            (&self.compact_count, frame.compact_chunks),
+            (&self.compact_scan, 1),
+            (&self.compact_write, frame.compact_chunks),
+        ];
+        for (pipeline, groups) in stages {
+            pass.set_pipeline(pipeline);
+            for view in views.clone() {
+                pass.set_bind_group(0, group, &[self.cull_offset(view, phase)]);
+                pass.dispatch_workgroups(groups.max(1), 1, 1);
+            }
         }
     }
 
@@ -1363,6 +1423,12 @@ pub(crate) struct MeshletView {
     pub occlusion: bool,
     /// Draw what the pyramid culled instead of what it kept (the Occlusion debug view).
     pub show_occluded: bool,
+    /// A cascade's receivers and how far its shadows fall: a draw whose shadow cannot fall
+    /// into the slice the camera reads the cascade for is not drawn into it.
+    pub receivers: Option<(
+        crate::shadows::CascadeReceivers,
+        crate::shadows::ShadowSweep,
+    )>,
 }
 
 /// A depth pyramid a cull tests against.
@@ -1568,8 +1634,9 @@ mod tests {
         // wgpu reads the first sixteen bytes of these as its own draw arguments.
         assert_eq!(size_of::<DrawArgs>(), DRAW_ARGS_BYTES as usize);
         assert_eq!(size_of::<wgpu::util::DrawIndirectArgs>(), 16);
-        // The cull uniform is std140-shaped: six planes, five vec4s, then a matrix.
-        assert_eq!(size_of::<CullUniform>(), 96 + 80 + 64);
+        // The cull uniform is std140-shaped: six planes, five vec4s, a matrix, then six
+        // receiver planes, the sweep and the compaction's words.
+        assert_eq!(size_of::<CullUniform>(), 96 + 80 + 64 + 96 + 16 + 16);
         assert_eq!(
             MAX_TRIANGLES as usize,
             ackee_asset::meshlets::MESHLET_MAX_TRIANGLES,

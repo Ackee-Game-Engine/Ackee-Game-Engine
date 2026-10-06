@@ -7,6 +7,8 @@
 //!   Cargo.toml   depends on ackee_player, and on the module (Rust, with the SDK's
 //!                `static-link` feature) or links its static library (C++, see build.rs)
 //!   Cargo.lock   copied from the engine, so no dependency versions change
+//!                (and the engine's `[patch.crates-io]`, in the manifest, so neither does
+//!                any crate the engine vendors: `third_party/PATCHES.md`)
 //!   main.rs      ackee_player::main_with(&[StaticModule { name, init }])
 //!   build.rs     C++ only: links the static library whole, plus the C++ runtime
 //! ```
@@ -112,7 +114,9 @@ pub fn build(project: &Project) -> Result<PathBuf, String> {
          [dependencies]\n\
          {dependencies}\n\
          # A workspace of its own, even when the project sits inside another workspace.\n\
-         [workspace]\n",
+         [workspace]\n\
+         {patches}",
+        patches = engine_patches(&engine)?,
         build = if build_script.is_some() {
             "build = \"build.rs\"\n"
         } else {
@@ -155,10 +159,71 @@ pub fn build(project: &Project) -> Result<PathBuf, String> {
     }
 }
 
+/// The engine workspace's `[patch.crates-io]` section, with its paths made absolute: a player
+/// built in a workspace of its own does not see the engine's patches, and without them it would
+/// build the crates the engine vendors (`third_party/`) from crates.io instead, which the engine
+/// does not compile against. Empty where the engine patches nothing.
+fn engine_patches(engine: &Path) -> Result<String, String> {
+    let manifest = engine.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .map_err(|e| format!("cannot read `{}`: {e}", manifest.display()))?;
+    Ok(patches_from(&text, engine))
+}
+
+/// [`engine_patches`] over the manifest's text. Only the `name = { path = "..." }` form the
+/// engine writes is understood; anything else in the section is copied as it is.
+fn patches_from(manifest: &str, engine: &Path) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            inside = trimmed == "[patch.crates-io]";
+            if inside {
+                out.push_str("\n[patch.crates-io]\n");
+            }
+            continue;
+        }
+        if !inside || trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let absolute = trimmed.split_once("path = \"").and_then(|(before, rest)| {
+            let (path, after) = rest.split_once('"')?;
+            Some(format!(
+                "{before}path = \"{}\"{after}",
+                forward_slashes(&engine.join(path))
+            ))
+        });
+        out.push_str(&absolute.unwrap_or_else(|| trimmed.to_owned()));
+        out.push('\n');
+    }
+    out
+}
+
 fn write(path: &Path, text: &str) -> Result<(), String> {
     // Leave unchanged files alone so Cargo doesn't rebuild the player for nothing.
     if std::fs::read_to_string(path).is_ok_and(|existing| existing == text) {
         return Ok(());
     }
     std::fs::write(path, text).map_err(|e| format!("cannot write `{}`: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine's patches reach the player's own workspace, with their paths made absolute,
+    /// and nothing else from the engine's manifest does.
+    #[test]
+    fn the_player_carries_the_engines_patches() {
+        let manifest = "[workspace]\nmembers = [\"a\"]\n\n# vendored\n[patch.crates-io]\n\
+                        wgpu-hal = { path = \"third_party/wgpu-hal\" }\n\n[profile.dev]\n\
+                        opt-level = 1\n";
+        let patches = patches_from(manifest, Path::new("C:/engine"));
+        assert_eq!(
+            patches,
+            "\n[patch.crates-io]\nwgpu-hal = { path = \"C:/engine/third_party/wgpu-hal\" }\n"
+        );
+        assert_eq!(patches_from("[workspace]\n", Path::new("C:/engine")), "");
+    }
 }

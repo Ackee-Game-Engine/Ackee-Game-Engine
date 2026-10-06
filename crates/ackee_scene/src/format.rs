@@ -125,6 +125,16 @@ pub struct EnvironmentDesc {
     /// The fog the whole scene is under, before any volume adds to it. Density zero is none.
     #[serde(skip_serializing_if = "is_default")]
     pub fog: FogDesc,
+    /// Toon (cel) shading of every lit material in the scene: the direct light quantised into
+    /// soft-edged bands, the shadow side tinted, a rim of light at the silhouette and one hard
+    /// highlight. Off by default, which renders exactly the frame a scene without it always
+    /// did; a material opts out with `toon: Some(false)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toon: Option<ToonDesc>,
+    /// Ink outlines drawn over the frame from its depth and normals, fading out with distance
+    /// and into the fog. Off by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<OutlineDesc>,
     /// Which simulation moves the scene's strand hair.
     #[reflect(label = "Hair simulation")]
     #[serde(skip_serializing_if = "is_default")]
@@ -173,6 +183,11 @@ pub struct EnvironmentDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, [f32; 4]>,
+    /// Navigation meshes for the scene's agents (see [`crate::navigation`]). Left out, the
+    /// scene has no navigation, which is what every scene written before there was any is.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<crate::navigation::NavigationDesc>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
 }
@@ -510,6 +525,151 @@ impl Default for WindZoneDesc {
     }
 }
 
+/// The shape of a [`ReverbZoneDesc`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum ReverbZoneShapeDesc {
+    /// A box of [`ReverbZoneDesc::half_extents`], centred on the entity and turned and scaled
+    /// with it.
+    #[default]
+    Box,
+    /// A sphere of [`ReverbZoneDesc::radius`], centred on the entity.
+    Sphere,
+}
+
+/// What a [`ReverbZoneDesc`] sounds like: one of the engine's presets, or its own numbers.
+///
+/// The presets are `ackee_audio::ReverbPreset`'s, in its order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum ReverbPresetDesc {
+    /// A drift or a corridor: close walls, short and dull.
+    #[default]
+    Tunnel,
+    /// A timbered room: a lift station, a landing.
+    Station,
+    /// A big room of rock: a stope, a hall.
+    Stope,
+    /// A small stone room with a high roof.
+    Chapel,
+    /// Far walls and a long, bright tail.
+    Cavern,
+    /// The zone's own `mix`, `feedback`, `damping` and `pre_delay`.
+    Custom,
+}
+
+/// A `reverb_zone` entity section: what the world sounds like while the listener (the active
+/// camera) is inside it.
+///
+/// The zones the listener stands in are blended into the reverb of the `sfx` and `ambience`
+/// buses; the music is left dry. A zone is at full strength `blend` metres in from its face
+/// and fades to nothing at the face, so walking out of a room crossfades into the tunnel
+/// outside. Where zones overlap, the higher `priority` takes as much of the blend as its
+/// weight gives it and the lower ones share what is left: a station inside a mine-wide
+/// tunnel zone is the station in the middle and the tunnel at its doors. Outside every zone
+/// there is no reverb. Gameplay can override a bus's reverb outright (`sound_set_reverb`,
+/// ABI 1.19) and hand it back to the zones.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ReverbZoneDesc {
+    pub shape: ReverbZoneShapeDesc,
+    /// Half-extents in metres, in the entity's local frame (so its scale scales the box). A
+    /// sphere ignores it.
+    pub half_extents: [f32; 3],
+    /// Radius in metres. A box ignores it.
+    #[reflect(range(0.0, 500.0), step = 0.5)]
+    pub radius: f32,
+    pub preset: ReverbPresetDesc,
+    /// Dry to wet, 0 to 1 ([`ReverbPresetDesc::Custom`] only).
+    #[reflect(range(0.0, 1.0), step = 0.01)]
+    pub mix: f32,
+    /// The decay: 0.5 is a short corridor, 0.9 a cavern ([`ReverbPresetDesc::Custom`] only).
+    #[reflect(range(0.0, 0.98), step = 0.01)]
+    pub feedback: f32,
+    /// How much faster the highs die, 0 to 1 ([`ReverbPresetDesc::Custom`] only).
+    #[reflect(range(0.0, 1.0), step = 0.01)]
+    pub damping: f32,
+    /// Seconds before the reverb starts ([`ReverbPresetDesc::Custom`] only).
+    #[reflect(range(0.0, 0.25), step = 0.001)]
+    pub pre_delay: f32,
+    /// Metres in from the face over which the zone fades in, in the world whatever the
+    /// entity's scale. Zero is a hard edge.
+    #[reflect(range(0.0, 50.0), step = 0.25)]
+    pub blend: f32,
+    /// Where zones overlap, the higher priority wins the middle.
+    pub priority: i32,
+}
+
+impl Default for ReverbZoneDesc {
+    fn default() -> Self {
+        Self {
+            shape: ReverbZoneShapeDesc::Box,
+            half_extents: [5.0, 3.0, 5.0],
+            radius: 5.0,
+            preset: ReverbPresetDesc::Station,
+            mix: 0.3,
+            feedback: 0.7,
+            damping: 0.5,
+            pre_delay: 0.01,
+            blend: 1.0,
+            priority: 0,
+        }
+    }
+}
+
+/// A `room` entity section: one cell of an interior, for room and portal culling
+/// ([ADR 0064](../../../docs/adr/0064-rooms-and-portals.md)).
+///
+/// A room is a box in the entity's frame, so the entity's rotation turns it and its scale
+/// scales it. Rooms are joined by [`PortalDesc`]s; what lies in rooms the camera cannot see
+/// through an open portal is left out of the frame, and what lies outside every room -- the
+/// street, the buildings' shells -- is always drawn. A room is the space inside the walls:
+/// its box stops at their inner faces, so a wall between two rooms belongs to neither and is
+/// drawn whenever the outside is.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct RoomDesc {
+    /// Half-extents in metres, in the entity's frame.
+    #[reflect(label = "Half extents")]
+    pub half_extents: [f32; 3],
+    /// Where the box's centre is, in the entity's frame. A room fitted to a group's children
+    /// is rarely centred on the group's origin.
+    pub offset: [f32; 3],
+}
+
+impl Default for RoomDesc {
+    fn default() -> Self {
+        Self {
+            half_extents: [4.0, 1.5, 4.0],
+            offset: [0.0; 3],
+        }
+    }
+}
+
+/// A `portal` entity section: an opening between two rooms, or between a room and the
+/// outside -- a doorway, a window, a stair's well ([ADR 0064](../../../docs/adr/0064-rooms-and-portals.md)).
+///
+/// The opening is a rectangle of `size` in the entity's X and Y, centred on it and facing
+/// along its Z, so a portal is placed like a door: in the wall, turned with it. Which rooms
+/// it joins is found from where it stands: the room its front (+Z) looks into within a metre,
+/// and the room behind it; a side with no room is the outside. A closed portal is a door shut:
+/// nothing is seen through it. Gameplay opens and closes it as `Portal.open`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct PortalDesc {
+    /// Width and height of the opening in metres, in the entity's frame.
+    pub size: [f32; 2],
+    /// Whether the room beyond can be seen through it.
+    pub open: bool,
+}
+
+impl Default for PortalDesc {
+    fn default() -> Self {
+        Self {
+            size: [1.0, 2.1],
+            open: true,
+        }
+    }
+}
+
 /// The storm: for now, how often it strikes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
@@ -705,12 +865,15 @@ impl Default for EnvironmentDesc {
             motion_blur: None,
             shadows: ShadowsDesc::default(),
             fog: FogDesc::default(),
+            toon: None,
+            outline: None,
             hair: SimulationModeDesc::default(),
             cloth: SimulationModeDesc::default(),
             wind: None,
             weather: None,
             volumetric_clouds: None,
             parameters: BTreeMap::new(),
+            navigation: None,
             seed: 1,
         }
     }
@@ -873,6 +1036,24 @@ pub struct EntityDesc {
     /// [`WindZoneDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wind_zone: Option<WindZoneDesc>,
+    /// An off-mesh navigation link from the entity to a point in its frame: a jump, a drop,
+    /// a ladder, a lift (see [`crate::navigation::NavLinkDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nav_link: Option<crate::navigation::NavLinkDesc>,
+    /// A box that paints a navigation area onto the floor inside it (see
+    /// [`crate::navigation::NavAreaDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nav_area: Option<crate::navigation::NavAreaDesc>,
+    /// A box or a sphere whose reverb the listener hears while inside it (see
+    /// [`ReverbZoneDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reverb_zone: Option<ReverbZoneDesc>,
+    /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomDesc>,
+    /// An opening between rooms, or between a room and the outside (see [`PortalDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portal: Option<PortalDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -1026,6 +1207,12 @@ pub struct LodDesc {
     /// survives it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub imported: bool,
+    /// A material file (`*.material.ron`, relative to the asset root) this level's mesh wears
+    /// instead of the entity's: an opaque shell standing in for alpha-tested leaves far off,
+    /// which then draws through the opaque pipeline. Unset, the level wears what the entity
+    /// does, as every level did before levels had materials.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
 }
 
 /// `<model>.model.ron`: how a glTF file is cooked, beside the file it is about.
@@ -1054,6 +1241,13 @@ pub struct ModelSettings {
     /// rather than in one.
     #[serde(skip_serializing_if = "is_default_fade")]
     pub lod_fade: f32,
+    /// Every level is the whole model: each level's glTF carries all of the model's
+    /// primitives (a tree's bark and its leaves), and each level draws its own further
+    /// primitives, with their own materials, in place of the model's. Off, a model's further
+    /// primitives draw at full detail at every distance beside whichever level its first
+    /// primitive is at, which is what every model did before levels had parts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lod_primitives: bool,
     /// The screen error in pixels this model's clusters are picked at, overriding
     /// `[rendering] virtual_geometry_error`. Below a pixel is finer than the screen can show;
     /// above it trades detail for triangles, which is what a background model wants.
@@ -1492,6 +1686,29 @@ pub struct MaterialDesc {
     /// cloak is already being moved by cloth and a skeleton.
     #[serde(skip_serializing_if = "is_default")]
     pub sway: bool,
+    /// Whether this surface casts shadows: into the sun's cascades, spot and point light
+    /// shadows, the rain occlusion map and the coloured-shadow layer. `None` -- the default --
+    /// casts, as every material always has; `Some(false)` is for a surface that is a light
+    /// rather than a thing light falls on (a neon tube, a muzzle flash, a lamp's glass) or
+    /// that should not throw a shadow for any other reason. `Transparent` materials cast only
+    /// into the coloured-shadow layer, and only where it is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(label = "Cast shadows")]
+    pub cast_shadows: Option<bool>,
+    /// A first-person view model: a gun or the hands parented to the camera, drawn in front of
+    /// the world so that a wall the player walks into never cuts through them (see the
+    /// rendering chapter). It casts no shadow whatever `cast_shadows` says, and takes no
+    /// decals and no weather; it is still lit, toon-shaded and outlined where it really is.
+    #[serde(skip_serializing_if = "is_default")]
+    #[reflect(label = "View model")]
+    pub view_model: bool,
+    /// Whether the scene's toon shading (`environment.toon`) draws this surface. `None`
+    /// follows the scene, `Some(false)` keeps this material physically shaded in a toon scene
+    /// -- a screen, a lamp's glass, a character's eyes. Skin, eyes, teeth and hair are always
+    /// shaded as what they are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(label = "Toon shading")]
+    pub toon: Option<bool>,
     /// A global material parameter (`environment.parameters`, or set from gameplay) whose
     /// rgba multiplies `base_color`. One value can then tint or darken every material that
     /// names it, in the frame it changes.
@@ -2046,6 +2263,9 @@ impl Default for MaterialDesc {
             weather: true,
             porosity: 0.5,
             sway: false,
+            cast_shadows: None,
+            view_model: false,
+            toon: None,
             base_color_parameter: None,
             roughness_parameter: None,
             emissive_parameter: None,
@@ -2232,6 +2452,101 @@ impl Default for FogDesc {
             falloff: 0.1,
             albedo: [1.0; 3],
             anisotropy: 0.3,
+        }
+    }
+}
+
+/// Toon (cel) shading ([`EnvironmentDesc::toon`]).
+///
+/// Every light's direct term -- how squarely it meets the surface, times its shadow -- is cut
+/// into `bands` steps with edges `softness` wide, and the unlit side is taken towards
+/// `shadow_tint * shadow_floor` of the light rather than to black. The sky and the bounce
+/// light stay as they are, a rim of `rim_color` lights the silhouette on the lit side, and
+/// the specular is one hard highlight rather than a lobe.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ToonDesc {
+    /// How many steps the light is cut into, from the shadow side to full light. Two is the
+    /// classic lit-and-unlit; three adds a half tone.
+    #[reflect(range(2, 6))]
+    pub bands: u32,
+    /// How soft the edge between two bands is, as a fraction of the light: 0 is a hard line,
+    /// a twentieth is a painted edge. A shadow's edge follows it: 0 is a hard shadow too.
+    #[reflect(range(0.0, 0.3), step = 0.005)]
+    pub softness: f32,
+    /// The colour a light leaves on the side of a surface turned away from it or in its
+    /// shadow, as a multiplier of the light. Cool, for the painted look.
+    #[reflect(color)]
+    pub shadow_tint: [f32; 3],
+    /// How much of the light the darkest band keeps, before the sky's own light is added.
+    #[reflect(range(0.0, 1.0))]
+    pub shadow_floor: f32,
+    /// How bright the rim at the silhouette is, as a fraction of the main light. Zero is none.
+    #[reflect(range(0.0, 2.0))]
+    pub rim: f32,
+    #[reflect(color, label = "Rim colour")]
+    pub rim_color: [f32; 3],
+    /// How bright the one hard highlight is. It scales with how smooth a surface is, so a
+    /// rough one has next to none.
+    #[reflect(range(0.0, 2.0))]
+    pub specular: f32,
+    /// How large the highlight is.
+    #[reflect(range(0.0, 1.0), step = 0.005)]
+    pub specular_size: f32,
+}
+
+impl Default for ToonDesc {
+    fn default() -> Self {
+        Self {
+            bands: 3,
+            softness: 0.05,
+            shadow_tint: [0.55, 0.6, 0.8],
+            shadow_floor: 0.3,
+            rim: 0.25,
+            rim_color: [1.0, 0.85, 0.7],
+            specular: 0.5,
+            specular_size: 0.12,
+        }
+    }
+}
+
+/// Ink outlines ([`EnvironmentDesc::outline`]): lines where the depth jumps (silhouettes) or the
+/// surface folds (creases), drawn over the lit frame before anti-aliasing.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct OutlineDesc {
+    /// How thick the line is, in pixels of a 1080-line frame; other heights scale it.
+    #[reflect(range(0.5, 6.0), step = 0.1)]
+    pub thickness: f32,
+    /// The ink's colour as the screen shows it: sRGB, like a colour picker gives. The exposure
+    /// and the tonemapper are undone for it, so it is this colour however bright the scene is.
+    #[reflect(color, label = "Colour")]
+    pub color: [f32; 3],
+    /// How big a jump in depth, relative to the depth, counts as a silhouette. Measured on
+    /// the depth's second difference, so a flat floor seen at a grazing angle is not one.
+    #[reflect(range(0.01, 1.0), step = 0.005)]
+    pub depth_threshold: f32,
+    /// How far the surface has to turn, as one minus the cosine of the angle, to count as a
+    /// crease. 0.3 is about 45 degrees.
+    #[reflect(range(0.01, 1.0), step = 0.005)]
+    pub normal_threshold: f32,
+    /// Where lines start to fade, in metres from the camera.
+    #[reflect(range(0.0, 500.0))]
+    pub fade_start: f32,
+    /// Where they are gone.
+    #[reflect(range(0.0, 1000.0))]
+    pub fade_end: f32,
+}
+
+impl Default for OutlineDesc {
+    fn default() -> Self {
+        Self {
+            thickness: 1.6,
+            color: [0.09, 0.07, 0.08],
+            depth_threshold: 0.1,
+            normal_threshold: 0.3,
+            fade_start: 35.0,
+            fade_end: 60.0,
         }
     }
 }
@@ -2871,6 +3186,11 @@ pub struct SpotLightDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[reflect(asset, label = "Photometric profile")]
     pub profile: Option<String>,
+    /// How much of its light the fog scatters, as a multiplier on its shaft: 1 is the air's
+    /// own answer, less a subtler shaft. What it lights is lit the same.
+    #[serde(skip_serializing_if = "is_one_f32")]
+    #[reflect(label = "Fog intensity", step = 0.05, range(0.0, 4.0))]
+    pub volumetric: f32,
 }
 
 impl Default for SpotLightDesc {
@@ -2885,6 +3205,7 @@ impl Default for SpotLightDesc {
             temperature: 6500.0,
             radius: 0.0,
             profile: None,
+            volumetric: 1.0,
         }
     }
 }
@@ -3275,6 +3596,12 @@ pub struct AnimatorDesc {
     /// before animation graphs existed keeps its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<String>,
+    /// Take the pose of the nearest ancestor's animator instead of playing clips: each joint
+    /// the pose of the ancestor's joint with the same name (the pieces of one rig in separate
+    /// models: a first-person weapon and the arms and sleeves on it). Left out of a written scene
+    /// when false, as `graph` is when unset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow: bool,
 }
 
 impl Default for AnimatorDesc {
@@ -3285,6 +3612,7 @@ impl Default for AnimatorDesc {
             looping: true,
             playing: true,
             graph: None,
+            follow: false,
         }
     }
 }
@@ -4480,8 +4808,14 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         directional_light,
         point_light,
         spot_light,
+        rect_light,
+        disc_light,
         light_probes,
         reflection_probe,
+        render_volume,
+        sky_atmosphere,
+        fog_volume,
+        decal,
         terrain,
         streaming_source,
         rigid_body,
@@ -4497,7 +4831,13 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         hair,
         cloth,
         ragdoll,
-        replicated
+        replicated,
+        wind_zone,
+        nav_link,
+        nav_area,
+        reverb_zone,
+        room,
+        portal
     );
     for component in &instance.components {
         match merged
@@ -4516,6 +4856,27 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `follow` is read where it is written and left out where it is false, so scenes written
+    /// before it keep their bytes.
+    #[test]
+    fn an_animator_that_follows_is_written_only_when_it_does() {
+        let scene = SceneFile::parse(
+            "(entities: [(animator: Some((follow: true))), (animator: Some((clip: Some(\"Idle\"))))])",
+            std::path::Path::new("pieces.ron"),
+        )
+        .unwrap();
+        let animators: Vec<&AnimatorDesc> = scene
+            .entities
+            .iter()
+            .filter_map(|e| e.animator.as_ref())
+            .collect();
+        assert!(animators[0].follow);
+        assert!(!animators[1].follow);
+        assert_eq!(animators[0].speed, 1.0, "the rest at their defaults");
+        let written = scene.to_ron();
+        assert_eq!(written.matches("follow").count(), 1, "{written}");
+    }
 
     /// The editor's environment panel is drawn from this description rather than written out
     /// by hand, which is how `tonemapping` and `seed` came to be in the scene format for
@@ -4555,6 +4916,8 @@ mod tests {
                 "motion_blur",
                 "shadows",
                 "fog",
+                "toon",
+                "outline",
                 "hair",
                 "cloth",
                 "wind",
@@ -4793,6 +5156,54 @@ mod tests {
             ),
             (0.05, 8.0, 0.0),
             "the renderer's own defaults, and a detail normal off until it is asked for",
+        );
+    }
+
+    /// A view model and a surface that casts no shadow: both flags read back, survive a trip
+    /// to disk, and a material that says neither writes neither -- so every material written
+    /// before they existed still round-trips to its own text.
+    #[test]
+    fn a_material_can_be_a_view_model_and_turn_its_shadow_off() {
+        let path = Path::new("gun.material.ron");
+        let gun = MaterialDesc::parse(
+            "(view_model: true, cast_shadows: Some(false), metallic: 1.0, roughness: 1.0)",
+            path,
+        )
+        .unwrap();
+        assert!(gun.view_model);
+        assert_eq!(gun.cast_shadows, Some(false));
+        let text = gun.to_ron();
+        assert!(
+            text.contains("view_model: true") && text.contains("cast_shadows: Some(false)"),
+            "{text}"
+        );
+        assert_eq!(MaterialDesc::parse(&text, path).unwrap(), gun);
+
+        let lamp = MaterialDesc::parse("(cast_shadows: Some(true))", path).unwrap();
+        assert_eq!(lamp.cast_shadows, Some(true));
+        assert!(!lamp.view_model);
+        assert_eq!(MaterialDesc::parse(&lamp.to_ron(), path).unwrap(), lamp);
+
+        let plain = MaterialDesc::parse("(roughness: 0.9)", path).unwrap();
+        assert_eq!((plain.cast_shadows, plain.view_model), (None, false));
+        let text = plain.to_ron();
+        assert!(
+            !text.contains("view_model") && !text.contains("cast_shadows"),
+            "{text}"
+        );
+
+        // And inline, on an entity in a scene.
+        let scene = SceneFile::parse(
+            r#"(entities: [(name: Some("Gun"), material: Some((view_model: true)))])"#,
+            Path::new("level.ron"),
+        )
+        .unwrap();
+        let material = scene.entities[0].material.as_ref().expect("a material");
+        assert!(material.view_model);
+        assert_eq!(material.cast_shadows, None);
+        assert_eq!(
+            SceneFile::parse(&scene.to_ron(), Path::new("level.ron")).unwrap(),
+            scene
         );
     }
 
@@ -5109,6 +5520,49 @@ mod tests {
         );
         let plain = SceneFile::default().to_ron();
         assert!(!plain.contains("anti_aliasing") && !plain.contains("ambient_occlusion"));
+    }
+
+    /// Toon shading and outlines: a scene that names them reads its numbers back with the rest
+    /// defaulted, a material can opt out, and a scene that says nothing writes exactly what it
+    /// wrote before either existed.
+    #[test]
+    fn environments_describe_toon_shading_and_outlines() {
+        let scene = SceneFile::parse(
+            r#"(
+    environment: (
+        toon: Some((bands: 4, shadow_tint: (0.5, 0.55, 0.9))),
+        outline: Some((thickness: 2.0, fade_end: 80.0)),
+    ),
+    entities: [(material: Some((toon: Some(false))))],
+)"#,
+            Path::new("level.ron"),
+        )
+        .unwrap();
+        let toon = scene.environment.toon.expect("toon is on");
+        assert_eq!(toon.bands, 4);
+        assert_eq!(toon.shadow_tint, [0.5, 0.55, 0.9]);
+        assert_eq!(
+            toon.softness,
+            ToonDesc::default().softness,
+            "the rest defaulted"
+        );
+        let outline = scene.environment.outline.expect("outlines are on");
+        assert_eq!(outline.thickness, 2.0);
+        assert_eq!(outline.fade_end, 80.0);
+        assert_eq!(outline.color, OutlineDesc::default().color);
+        let material = scene.entities[0].material.as_ref().expect("a material");
+        assert_eq!(material.toon, Some(false), "the material opted out");
+        let text = scene.to_ron();
+        assert_eq!(
+            SceneFile::parse(&text, Path::new("level.ron")).unwrap(),
+            scene
+        );
+        let plain = SceneFile::default().to_ron();
+        assert!(!plain.contains("toon") && !plain.contains("outline"));
+        assert!(
+            !MaterialDesc::default().to_ron().contains("toon"),
+            "a material that follows the scene says nothing"
+        );
     }
 
     /// The upscalers and their two dials: a scene that names them reads them back, and one that
@@ -5765,6 +6219,42 @@ mod tests {
         assert_eq!(merged.character, instance.character, "the instance's wins");
         let inherited = merge_prefab(guard.without_children(), &EntityDesc::default());
         assert_eq!(inherited.character, guard.character);
+    }
+
+    /// Every optional section an instance sets wins over its prefab's, the sections added
+    /// after the first prefabs (area lights, render volumes, the sky, fog, decals, wind zones)
+    /// as much as a mesh: the editor stores an instance's change to one as an override, and
+    /// an override the merge ignored would be saved and then never seen again.
+    #[test]
+    fn every_section_of_an_instance_overrides_its_prefab() {
+        let template = EntityDesc {
+            name: Some("Lamp".into()),
+            mesh: Some(MeshDesc::Cube),
+            ..Default::default()
+        };
+        let instance = EntityDesc {
+            rect_light: Some(RectLightDesc::default()),
+            disc_light: Some(DiscLightDesc::default()),
+            render_volume: Some(crate::volume::RenderVolumeDesc::default()),
+            sky_atmosphere: Some(AtmosphereDesc::default()),
+            fog_volume: Some(FogVolumeDesc::default()),
+            decal: Some(DecalDesc::default()),
+            wind_zone: Some(WindZoneDesc::default()),
+            nav_link: Some(crate::navigation::NavLinkDesc::default()),
+            nav_area: Some(crate::navigation::NavAreaDesc::default()),
+            reverb_zone: Some(ReverbZoneDesc::default()),
+            room: Some(RoomDesc::default()),
+            portal: Some(PortalDesc::default()),
+            ..Default::default()
+        };
+        let merged = merge_prefab(template, &instance);
+        assert_eq!(merged.mesh, Some(MeshDesc::Cube), "inherited");
+        let expected = EntityDesc {
+            name: merged.name.clone(),
+            mesh: merged.mesh.clone(),
+            ..instance
+        };
+        assert_eq!(merged, expected);
     }
 
     #[test]

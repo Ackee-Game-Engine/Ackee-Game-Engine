@@ -81,6 +81,26 @@ fn rust_demo_plays_the_recorded_route() {
     assert_played_the_level(&report, "Rust");
 }
 
+/// The same route on a gamepad (`replays/collect_pad.ron`): the left stick walks, south jumps
+/// and the right stick orbits the camera, through the input map's pad bindings. It plays the
+/// level as the keyboard does, in both languages, and recording it again gives the same file.
+#[test]
+fn a_pad_plays_the_recorded_route() {
+    let recording = InputRecording::load(&assets().join("replays/collect_pad.ron")).unwrap();
+    assert!(!recording.pads.is_empty() && recording.events.is_empty());
+    let report = simulate(
+        &rust_module(),
+        recording.clone(),
+        FRAMES,
+        &scratch("rust_pad"),
+    );
+    assert_played_the_level(&report, "Rust, on a pad");
+    if let Some(cpp) = support::cpp_module("demo_cpp") {
+        let report = simulate(&cpp, recording, FRAMES, &scratch("cpp_pad"));
+        assert_played_the_level(&report, "C++, on a pad");
+    }
+}
+
 #[test]
 fn save_and_load_restore_the_level() {
     let key = |frame, key, down| KeyEvent { frame, key, down };

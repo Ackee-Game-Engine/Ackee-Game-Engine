@@ -422,6 +422,22 @@ fn converges_with_less_noise(backends: Backends, name: &str) {
         (0.1..10.0).contains(&hit(sx, sy)),
         "the mirror's ray hits the floor"
     );
+    // The specular motion NGX is handed: every pixel's, and with nothing in the scene moving
+    // and the camera held still for seventy frames, none of it moves.
+    assert_eq!(
+        guides.specular_motion.len(),
+        (width * height) as usize,
+        "{name}: a specular motion a pixel"
+    );
+    let still = guides
+        .specular_motion
+        .iter()
+        .map(|m| m[0].abs().max(m[1].abs()))
+        .fold(0.0f32, f32::max);
+    assert!(
+        still < 1e-4,
+        "{name}: a still camera's reflections moved by {still} NDC"
+    );
     assert!(
         rr_noise < sr_noise,
         "{name}: Ray Reconstruction leaves more temporal noise on the rough floor \
@@ -493,6 +509,38 @@ fn follows_a_moving_camera(backends: Backends, name: &str) {
     };
     let (sr_moved, _, sr_similarity) = run(false);
     let (rr_moved, rr_reference, rr_similarity) = run(true);
+    // The last frame of the move handed NGX the reflections' own motion. The camera moved
+    // that frame, so everything but the sky did; the sky's is zero, as NVIDIA's guide asks;
+    // and it is the pre-pass's NDC motion, a fraction of the screen a frame, not pixels.
+    let guides = renderer
+        .read_ray_reconstruction_guides()
+        .unwrap()
+        .expect("a frame drew with Ray Reconstruction");
+    let (width, height) = renderer.render_size();
+    let motion = |x: u32, y: u32| guides.specular_motion[(y * width + x) as usize];
+    assert_eq!(motion(width / 2, 0), [0.0, 0.0], "{name}: the sky's");
+    let mut surface = 0;
+    let mut moving = 0;
+    for y in height / 2..height {
+        for x in 0..width {
+            let [mx, my] = motion(x, y);
+            assert!(
+                mx.is_finite() && my.is_finite() && mx.abs() < 0.1 && my.abs() < 0.1,
+                "{name}: specular motion {:?} at ({x}, {y})",
+                [mx, my]
+            );
+            surface += 1;
+            if mx.abs().max(my.abs()) > 1e-4 {
+                moving += 1;
+            }
+        }
+    }
+    // The mirror and the floor across the bottom half.
+    eprintln!("{name}: {moving} of {surface} pixels' reflections moved on the last frame");
+    assert!(
+        moving * 10 > surface * 9,
+        "{name}: only {moving} of {surface} reflections moved under a moving camera"
+    );
     save(&sr_moved, &format!("rr_moving_sr_{name}.png"));
     save(&rr_moved, &format!("rr_moving_rr_{name}.png"));
     save(&rr_reference, &format!("rr_moving_reference_{name}.png"));
@@ -526,59 +574,65 @@ fn ray_reconstruction_follows_a_moving_camera_on_d3d12() {
 #[test]
 fn nothing_is_made_until_a_frame_uses_it() {
     let _gpu = gpu();
-    let Some((_instance, mut renderer)) = rr_renderer(Backends::VULKAN, "Vulkan") else {
-        return;
-    };
-    assert!(renderer.caps().ray_reconstruction && renderer.caps().dlss);
-    let (world, _) = mirror_and_rough_floor(&mut renderer);
-    let frames = |renderer: &mut Renderer, settings: PostSettings| {
-        renderer.set_post_settings(settings);
-        for _ in 0..3 {
-            render(renderer, &world);
-        }
-    };
-    frames(
-        &mut renderer,
-        PostSettings {
-            anti_aliasing: AntiAliasing::Taa,
-            ..settings(true)
-        },
-    );
-    frames(
-        &mut renderer,
-        PostSettings {
-            reflections: None,
-            ..settings(true)
-        },
-    );
-    frames(&mut renderer, settings(false));
-    assert!(!renderer.ray_reconstruction_active());
-    assert!(
-        !renderer.ray_reconstruction_resources(),
-        "a renderer that never drew with Ray Reconstruction made some of it"
-    );
-    assert!(renderer.read_ray_reconstruction_guides().unwrap().is_none());
+    // Both backends, as every renderer test that takes one (Phase 28a).
+    for (backends, name) in [(Backends::VULKAN, "Vulkan"), (Backends::DX12, "Dx12")] {
+        let Some((_instance, mut renderer)) = rr_renderer(backends, name) else {
+            continue;
+        };
+        assert!(
+            renderer.caps().ray_reconstruction && renderer.caps().dlss,
+            "{name}"
+        );
+        let (world, _) = mirror_and_rough_floor(&mut renderer);
+        let frames = |renderer: &mut Renderer, settings: PostSettings| {
+            renderer.set_post_settings(settings);
+            for _ in 0..3 {
+                render(renderer, &world);
+            }
+        };
+        frames(
+            &mut renderer,
+            PostSettings {
+                anti_aliasing: AntiAliasing::Taa,
+                ..settings(true)
+            },
+        );
+        frames(
+            &mut renderer,
+            PostSettings {
+                reflections: None,
+                ..settings(true)
+            },
+        );
+        frames(&mut renderer, settings(false));
+        assert!(!renderer.ray_reconstruction_active());
+        assert!(
+            !renderer.ray_reconstruction_resources(),
+            "a renderer that never drew with Ray Reconstruction made some of it"
+        );
+        assert!(renderer.read_ray_reconstruction_guides().unwrap().is_none());
 
-    frames(&mut renderer, settings(true));
-    assert!(renderer.ray_reconstruction_active());
-    assert!(renderer.ray_reconstruction_resources());
-    frames(&mut renderer, settings(false));
-    assert!(!renderer.ray_reconstruction_active());
-    assert_eq!(renderer.active_upscaler(), Some("dlss"));
+        frames(&mut renderer, settings(true));
+        assert!(renderer.ray_reconstruction_active());
+        assert!(renderer.ray_reconstruction_resources());
+        frames(&mut renderer, settings(false));
+        assert!(!renderer.ray_reconstruction_active());
+        assert_eq!(renderer.active_upscaler(), Some("dlss"));
 
-    // Ray tracing switched off takes it away, as the name reads.
-    renderer.set_ray_tracing(false).unwrap();
-    assert!(!renderer.ray_reconstruction_available());
-    frames(&mut renderer, settings(true));
-    assert!(!renderer.ray_reconstruction_active());
-    renderer.set_ray_tracing(true).unwrap();
-    // As does DLSS switched off.
-    renderer.set_dlss(false).unwrap();
-    assert!(!renderer.ray_reconstruction_available());
-    frames(&mut renderer, settings(true));
-    assert!(!renderer.ray_reconstruction_active());
-    renderer.set_dlss(true).unwrap();
-    assert!(renderer.ray_reconstruction_available());
+        // Ray tracing switched off takes it away, as the name reads.
+        renderer.set_ray_tracing(false).unwrap();
+        assert!(!renderer.ray_reconstruction_available());
+        frames(&mut renderer, settings(true));
+        assert!(!renderer.ray_reconstruction_active());
+        renderer.set_ray_tracing(true).unwrap();
+        // As does DLSS switched off.
+        renderer.set_dlss(false).unwrap();
+        assert!(!renderer.ray_reconstruction_available());
+        frames(&mut renderer, settings(true));
+        assert!(!renderer.ray_reconstruction_active());
+        renderer.set_dlss(true).unwrap();
+        assert!(renderer.ray_reconstruction_available());
+    }
 }
 
 // ----- Cost --------------------------------------------------------------------------------------
@@ -662,48 +716,51 @@ fn ray_reconstruction_cost_at_1080p() {
 #[test]
 fn the_guide_buffers_view_shows_the_guides_in_quadrants() {
     let _gpu = gpu();
-    let Some((_instance, mut renderer)) = rr_renderer(Backends::VULKAN, "Vulkan") else {
-        return;
-    };
-    let (world, _) = mirror_and_rough_floor(&mut renderer);
-    renderer.set_post_settings(settings(true));
-    renderer.set_debug_view(ackee_render::DebugView::GuideBuffers);
-    let image = (0..16)
-        .map(|_| render(&mut renderer, &world))
-        .last()
-        .unwrap();
-    assert!(renderer.ray_reconstruction_active());
-    save(&image, "rr_guide_buffers_view.png");
-    let (half_width, half_height) = (image.width / 2, image.height / 2);
-    // The mean and the brightest luma of a quadrant, a few pixels in from its edges.
-    let measure = |x0: u32, y0: u32| {
-        let (mut total, mut brightest) = (0.0, 0.0f64);
-        for y in y0 + 4..y0 + half_height - 4 {
-            for x in x0 + 4..x0 + half_width - 4 {
-                let value = luma(&image, x, y);
-                total += value;
-                brightest = brightest.max(value);
+    // Both backends, as every renderer test that takes one (Phase 28a).
+    for (backends, name) in [(Backends::VULKAN, "Vulkan"), (Backends::DX12, "Dx12")] {
+        let Some((_instance, mut renderer)) = rr_renderer(backends, name) else {
+            continue;
+        };
+        let (world, _) = mirror_and_rough_floor(&mut renderer);
+        renderer.set_post_settings(settings(true));
+        renderer.set_debug_view(ackee_render::DebugView::GuideBuffers);
+        let image = (0..16)
+            .map(|_| render(&mut renderer, &world))
+            .last()
+            .unwrap();
+        assert!(renderer.ray_reconstruction_active());
+        save(&image, &format!("rr_guide_buffers_view_{name}.png"));
+        let (half_width, half_height) = (image.width / 2, image.height / 2);
+        // The mean and the brightest luma of a quadrant, a few pixels in from its edges.
+        let measure = |x0: u32, y0: u32| {
+            let (mut total, mut brightest) = (0.0, 0.0f64);
+            for y in y0 + 4..y0 + half_height - 4 {
+                for x in x0 + 4..x0 + half_width - 4 {
+                    let value = luma(&image, x, y);
+                    total += value;
+                    brightest = brightest.max(value);
+                }
             }
-        }
-        (
-            total / f64::from((half_width - 8) * (half_height - 8)),
-            brightest,
-        )
-    };
-    let [diffuse, specular, hit, empty] = [
-        measure(0, 0),
-        measure(half_width, 0),
-        measure(0, half_height),
-        measure(half_width, half_height),
-    ];
-    eprintln!(
-        "quadrants (mean, brightest luma): diffuse {diffuse:.1?}, specular {specular:.1?}, \
+            (
+                total / f64::from((half_width - 8) * (half_height - 8)),
+                brightest,
+            )
+        };
+        let [diffuse, specular, hit, empty] = [
+            measure(0, 0),
+            measure(half_width, 0),
+            measure(0, half_height),
+            measure(half_width, half_height),
+        ];
+        eprintln!(
+            "quadrants (mean, brightest luma): diffuse {diffuse:.1?}, specular {specular:.1?}, \
          hit distance {hit:.1?}, empty {empty:.1?}"
-    );
-    assert!(diffuse.0 > 3.0, "no diffuse albedo: {diffuse:?}");
-    assert!(specular.0 > 3.0, "no specular albedo: {specular:?}");
-    // Most of the floor reflects the sky, which is a miss and black; the sphere and the
-    // blocks in it are hits.
-    assert!(hit.1 > 20.0, "no hit distances: {hit:?}");
-    assert!(empty.1 < 3.0, "the empty quadrant is not black: {empty:?}");
+        );
+        assert!(diffuse.0 > 3.0, "no diffuse albedo: {diffuse:?}");
+        assert!(specular.0 > 3.0, "no specular albedo: {specular:?}");
+        // Most of the floor reflects the sky, which is a miss and black; the sphere and the
+        // blocks in it are hits.
+        assert!(hit.1 > 20.0, "no hit distances: {hit:?}");
+        assert!(empty.1 < 3.0, "the empty quadrant is not black: {empty:?}");
+    }
 }

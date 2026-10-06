@@ -110,11 +110,47 @@ of its own in its `.model.ron`.
 - **Skinned meshes.** A cluster's bounds describe the rest pose, and the graph is built from
   static positions, so a skinned primitive is refused at cook time rather than culled wherever
   the animation had put it.
-- **Physics, picking, the light bake and ray tracing** all use a **proxy**: one welded mesh cut
-  from the graph at a centimetre of error, cooked beside the model as `<model>.proxy`. You do not
-  reference it; anything that loads the model gets it.
+- **Physics, picking and the light bake** use a **proxy**: one welded mesh cut from the graph
+  at a centimetre of error, cooked beside the model as `<model>.proxy`. You do not reference it;
+  anything that loads the model gets it. **Ray tracing** uses it too, except on a GPU with RTX
+  Mega Geometry, where rays hit the clusters themselves (below).
 - **Downlevel GPUs** draw the proxy too. A scene with virtual models still renders there, at the
   proxy's detail.
+
+## Ray tracing the full detail (RTX Mega Geometry)
+
+Traced reflections, the dynamic probes' rays and the shadow rays at their hits see a virtual model
+as its proxy on most GPUs: a centimetre away from what the raster draws, which shows as a
+reflection that is smoother than the statue and a probe that misses a crease. On an NVIDIA GPU
+whose Vulkan driver has `VK_NV_cluster_acceleration_structure` (driver 572.16 or later), the ray
+scene is built from the **clusters themselves** instead:
+
+- Every cluster of a resident page gets a small acceleration structure of its own (a **CLAS**),
+  read straight out of the page as it lands, and gives it back when the page is evicted, so what
+  rays can hit follows the page budget rather than the size of the source meshes.
+- Each virtual model within ray reach gets a **cluster BLAS** over a *ray cut*: a millimetre of
+  error per metre from the camera (about a pixel's angle at 1080p), never coarser than the proxy,
+  from pages that are resident. Rays look behind the camera and into reflections, which the
+  raster's screen-space cut does not, so the ray cut is its own; it is only worked out again when
+  the camera has moved a tenth of the way to the model or the model's pages have changed.
+- A model whose ray cut would need a page that is not there yet traces its proxy, exactly as
+  every other GPU does. The proxy is the floor.
+
+It is **on by default in the windowed player** wherever the driver has it, and off everywhere
+else: headless runs, screenshots, `ackee parity` and the editor make the device every machine
+makes, so their pictures do not depend on the GPU's vendor. A game can switch it with the graphics
+setting `mega_geometry` (0 or 1) and read `mega_geometry_available` and `mega_geometry_active`
+back; a run with a frame limit prints what it held at the end. From Rust,
+`Renderer::set_mega_geometry`, and `ackee_render::mega_geometry::allow_mega_geometry` (or
+`ACKEE_MEGA_GEOMETRY=on`) before a renderer is made to ask for the device extensions in a tool of
+your own. `Renderer::stats().mega_geometry` counts the models traced through clusters and through
+proxies, the CLAS and cluster BLAS built and held, and the GPU time of their builds.
+
+What it does not do yet: skinned characters still trace a refitted triangle BLAS, the top level is
+an ordinary TLAS rebuilt every frame rather than a partitioned one, and Direct3D 12 takes the
+proxies. [ADR 0063](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0063-rtx-mega-geometry.md)
+has why, and [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)
+what it costs.
 
 ## Seeing what it did
 

@@ -42,6 +42,48 @@ frame with the clip you want, as the demo's `PlayerController` does.
 `set_animation_speed(entity, speed)` scales playback (0 pauses), and `animation_time(entity)`
 returns the current clip's time in seconds.
 
+## A clip's time from gameplay
+
+`animation_time` has a writable twin: the animator's reflected field `time` (seconds into the
+base layer's clip), for a game that owns a clip's timing rather than letting the frame's delta
+run it. A reload that takes as long as the gameplay says (a perk shortens it, an upgrade
+shortens it again) plays its clip at the point the reload has reached:
+
+```rust
+ctx.play_animation(viewmodel, "reload", 0.08, false);
+let time = progress * RELOAD_CLIP_SECONDS;
+// The animator advances by this frame's delta after the scripts have run.
+ctx.set_field(viewmodel, "Animator", "time", Value::F32((time - dt).max(0.0)));
+```
+
+Nothing is simulated from it, so a replay is the same at any frame rate and a paused game
+(`set_animation_speed(entity, 0.0)`) holds the pose where it is.
+
+## Pieces that follow one animator
+
+A character or a first-person view model is often several models on one skeleton: a weapon
+and the arms that hold it, the arms in either body, the sleeves of any outfit over them. Each
+is its own skinned model with its own animator, and they have to move as one. An animator
+that **follows** takes its pose from its nearest ancestor whose animator does not follow one:
+each joint gets the pose of the leader's joint with the same name, and a joint the leader has
+not got keeps its own rest pose. The pieces carry no clips of their own; the game plays one
+animator.
+
+```ron
+(
+    name: Some("warden_sleeve_f_suit"),
+    mesh: Some(Gltf("models/arms/warden_sleeve_f_suit.glb")),
+    animator: Some((follow: true)),
+)
+```
+
+Spawn the piece as a child of the leader (or of another follower under it). It is posed the
+same frame the leader is, after every leader has been sampled, whenever it was spawned, so a
+piece swapped in the middle of a clip is never out of step. A follower with no animated
+ancestor plays its own clips. Only joint poses follow: morph weights stay each model's own.
+The field is also `follow` on the reflected `Animator`. See
+[ADR 0059](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0059-animators-that-follow.md).
+
 ## Layers, overrides and poses (engine code)
 
 Engine code (and the ragdoll system built on it) has more of the `Animator` than the gameplay

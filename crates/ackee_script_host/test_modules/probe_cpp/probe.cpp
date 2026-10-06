@@ -477,6 +477,118 @@ public:
 };
 ACKEE_REGISTER(CppSurveyor);
 
+// Every ABI 1.18 navigation call from gameplay code, like `Navigator` in the Rust probe. Must
+// give the same report as it does on the same mesh, in the same order.
+class CppNavigator : public ackee::Component {
+    ACKEE_COMPONENT(CppNavigator)
+public:
+    ACKEE_PROPERTY(std::int32_t, agent) = 0;
+    ACKEE_PROPERTY(bool, found) = false;
+    ACKEE_PROPERTY(bool, partial) = false;
+    ACKEE_PROPERTY(std::int32_t, points) = 0;
+    ACKEE_PROPERTY(float, length) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, link_kind) = 0;
+    ACKEE_PROPERTY(std::int32_t, link_index) = 0;
+    ACKEE_PROPERTY(float, height) = 0.0f;
+    ACKEE_PROPERTY(float, wall) = 0.0f;
+    ACKEE_PROPERTY(float, random_x) = 0.0f;
+    ACKEE_PROPERTY(float, random_z) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, water) = 0;
+    ACKEE_PROPERTY(bool, stale) = false;
+
+    void navigate(float fx, float fy, float fz, float tx, float ty, float tz) {
+        const ackee::Vec3 from{fx, fy, fz};
+        const ackee::Vec3 to{tx, ty, tz};
+        const auto human = nav_agent("human");
+        if (!human) {
+            agent = -1;
+            return;
+        }
+        agent = human->raw();
+        path_ = nav_path(*human, from, to);
+        found = path_.has_value();
+        const ackee::NavPath path = path_.value_or(ackee::NavPath{});
+        partial = path.partial;
+        points = static_cast<std::int32_t>(path.points.size());
+        length = path.length();
+        link_kind = -1;
+        link_index = -1;
+        for (const ackee::NavPoint& point : path.points) {
+            if (point.link) {
+                link_kind = static_cast<std::int32_t>(point.link->kind);
+                link_index = point.link->entity ? static_cast<std::int32_t>(point.link->entity->index()) : -1;
+                break;
+            }
+        }
+        height = nav_height(*human, to).value_or(-100.0f);
+        const auto hit = nav_raycast(*human, from, to);
+        wall = hit ? hit->fraction : -1.0f;
+        const ackee::Vec3 random = nav_random_point(*human, from, 4.0f, 7).value_or(ackee::Vec3{});
+        random_x = random.x;
+        random_z = random.z;
+        const auto id = nav_area("water");
+        water = id ? static_cast<std::int32_t>(*id) : -1;
+    }
+
+    void rebuild(float ax, float ay, float az, float bx, float by, float bz) {
+        nav_rebuild(ackee::Vec3{ax, ay, az}, ackee::Vec3{bx, by, bz});
+    }
+
+    void check_stale() {
+        const auto human = nav_agent("human");
+        stale = human && path_ && nav_path_stale(*human, *path_);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(navigate, ackee::params("fx", "fy", "fz", "tx", "ty", "tz")),
+                    ACKEE_FUNCTION(rebuild, ackee::params("ax", "ay", "az", "bx", "by", "bz")),
+                    ACKEE_FUNCTION(check_stale))
+
+private:
+    std::optional<ackee::NavPath> path_;
+};
+ACKEE_REGISTER(CppNavigator);
+
+// Every ABI 1.19 bus reverb call from gameplay code, like `Mixer` in the Rust probe.
+class CppMixer : public ackee::Component {
+    ACKEE_COMPONENT(CppMixer)
+public:
+    ACKEE_PROPERTY(bool, set_ok) = false;
+    ACKEE_PROPERTY(bool, clear_ok) = false;
+
+    void reverb(std::int32_t bus, float mix, float feedback, float damping, float pre_delay, float seconds) {
+        const auto which = bus_of(bus);
+        set_ok = which && set_bus_reverb(*which, ackee::Reverb{mix, feedback, damping, pre_delay}, seconds);
+    }
+
+    void preset(std::int32_t bus, std::int32_t preset, float seconds) {
+        const auto which = bus_of(bus);
+        const bool known = preset >= 0 && static_cast<std::size_t>(preset) < ackee::reverb_presets.size();
+        set_ok = which && known &&
+                 set_bus_reverb(*which, ackee::reverb_presets[static_cast<std::size_t>(preset)], seconds);
+    }
+
+    void clear(std::int32_t bus, float seconds) {
+        const auto which = bus_of(bus);
+        clear_ok = which && clear_bus_reverb(*which, seconds);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(reverb, ackee::params("bus", "mix", "feedback", "damping", "pre_delay", "seconds")),
+                    ACKEE_FUNCTION(preset, ackee::params("bus", "preset", "seconds")),
+                    ACKEE_FUNCTION(clear, ackee::params("bus", "seconds")))
+
+private:
+    static std::optional<ackee::Bus> bus_of(std::int32_t bus) {
+        switch (bus) {
+        case 0: return ackee::Bus::Master;
+        case 1: return ackee::Bus::Ambience;
+        case 2: return ackee::Bus::Sfx;
+        case 3: return ackee::Bus::Music;
+        default: return std::nullopt;
+        }
+    }
+};
+ACKEE_REGISTER(CppMixer);
+
 // A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
 // probe. Must give the same report as it does, and the same on any thread count.
 class CppParallel : public ackee::Component {
@@ -723,3 +835,70 @@ public:
                     ACKEE_FUNCTION(watch_sky), ACKEE_FUNCTION(listen))
 };
 ACKEE_REGISTER(CppWeather);
+
+// Every ABI 1.17 gamepad call from gameplay code. `Gamer` in the Rust probe does exactly the
+// same, in the same order, so the two report the same pad the same way.
+class CppGamer : public ackee::Component {
+    ACKEE_COMPONENT(CppGamer)
+public:
+    ACKEE_PROPERTY(std::int32_t, count) = 0;
+    ACKEE_PROPERTY(bool, connected) = false;
+    // Slot 2 by number, and slot 5, which is empty.
+    ACKEE_PROPERTY(bool, slot2) = false;
+    ACKEE_PROPERTY(bool, slot5) = false;
+    ACKEE_PROPERTY(bool, south_down) = false;
+    ACKEE_PROPERTY(bool, north_pressed) = false;
+    ACKEE_PROPERTY(bool, east_released) = false;
+    ACKEE_PROPERTY(bool, trigger_down) = false;
+    ACKEE_PROPERTY(float, trigger) = 0.0f;
+    ACKEE_PROPERTY(float, stick_x) = 0.0f;
+    ACKEE_PROPERTY(float, stick_y) = 0.0f;
+    ACKEE_PROPERTY(float, look_x) = 0.0f;
+    // ACKEE_PAD_FAMILY_*.
+    ACKEE_PROPERTY(std::int32_t, family) = 0;
+    ACKEE_PROPERTY(bool, on_pad) = false;
+    // The input map's names for "Jump" on each device, and how many "Move" has on the pad.
+    ACKEE_PROPERTY(bool, jump_pad) = false;
+    ACKEE_PROPERTY(bool, jump_keys) = false;
+    ACKEE_PROPERTY(std::int32_t, move_pad) = 0;
+    ACKEE_PROPERTY(bool, rumbled) = false;
+    ACKEE_PROPERTY(bool, rumbled_nothing) = false;
+    // The wheel this frame.
+    ACKEE_PROPERTY(float, wheel_y) = 0.0f;
+
+    // Reads the player's pad and one by its slot.
+    void read() {
+        count = static_cast<std::int32_t>(pad_count());
+        connected = pad_connected();
+        slot2 = pad_connected(ackee::Pad::slot(2));
+        slot5 = pad_connected(ackee::Pad::slot(5));
+        south_down = pad_down(ackee::PadButton::South);
+        north_pressed = pad_pressed(ackee::PadButton::North);
+        east_released = pad_released(ackee::PadButton::East, ackee::Pad::slot(2));
+        trigger_down = pad_down(ackee::PadButton::RightTrigger);
+        trigger = pad_axis(ackee::PadAxis::RightTrigger);
+        const ackee::Vec2 stick = pad_stick(ackee::PadStick::Left);
+        stick_x = stick.x;
+        stick_y = stick.y;
+        look_x = pad_axis(ackee::PadAxis::RightX);
+        const std::optional<ackee::PadFamily> kind = pad_family();
+        family = kind ? static_cast<std::int32_t>(*kind) : 0;
+        on_pad = last_input_device() == ackee::InputDevice::Gamepad;
+        jump_pad = binding_names("Jump", ackee::InputDevice::Gamepad) ==
+                   std::vector<std::string>{"PadSouth"};
+        jump_keys = binding_names("Jump", ackee::InputDevice::KeyboardMouse) ==
+                    std::vector<std::string>{"Space"};
+        move_pad = static_cast<std::int32_t>(binding_names("Move", ackee::InputDevice::Gamepad).size());
+        wheel_y = mouse_wheel().y;
+    }
+
+    // Rumbles the player's pad and one that is not there, and widens the deadzones.
+    void shake() {
+        rumbled = rumble(0.75f, 0.25f, 0.2f);
+        rumbled_nothing = rumble(1.0f, 1.0f, 1.0f, ackee::Pad::slot(5));
+        set_pad_deadzones(0.2f, 0.4f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(read), ACKEE_FUNCTION(shake))
+};
+ACKEE_REGISTER(CppGamer);

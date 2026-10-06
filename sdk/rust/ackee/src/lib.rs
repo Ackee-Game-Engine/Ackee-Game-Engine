@@ -35,13 +35,16 @@
 //! Panics inside callbacks are caught at the module boundary and reported to the
 //! engine log; they never unwind into the engine.
 
+mod audio;
 mod characters;
 mod context;
 mod functions;
 mod hierarchy;
 mod key;
 mod media;
+mod nav;
 mod net;
+mod pad;
 mod physics;
 mod ragdoll;
 mod reflect;
@@ -52,13 +55,16 @@ mod weather;
 use std::ffi::CStr;
 
 pub use ackee_macros::{Component, Enum, Struct, functions};
+pub use audio::{Bus, Reverb};
 pub use characters::{AnimationEvent, AnimationParameter, IntoAnimationParameter};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use functions::OwnedValue;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
+pub use nav::{NavAgent, NavHit, NavLinkKind, NavPath, NavPoint};
 pub use net::{NetMode, NetOwner};
+pub use pad::{InputDevice, Pad, PadAxis, PadButton, PadFamily, PadStick};
 pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
 pub use reflect::{
@@ -77,11 +83,12 @@ pub mod ffi {
 /// The types most modules need.
 pub mod prelude {
     pub use crate::{
-        AArray, AString, Align, AnimationParameter, AssetPath, Behaviour, CharacterMove, Color,
-        Component, Context, Entity, IntoAnimationParameter, JointAxis, Key, LayerMask, LogLevel,
-        Mat4, MouseButton, NetMode, NetOwner, Precipitation, Quat, RagdollMode, RayHit, Rect,
-        Shape, ShapeHit, Sound, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, Weather,
-        WeatherEvent,
+        AArray, AString, Align, AnimationParameter, AssetPath, Behaviour, Bus, CharacterMove,
+        Color, Component, Context, Entity, InputDevice, IntoAnimationParameter, JointAxis, Key,
+        LayerMask, LogLevel, Mat4, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
+        NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat,
+        RagdollMode, RayHit, Rect, Reverb, Shape, ShapeHit, Sound, TerrainLayer, Transform, Value,
+        Vec2, Vec3, Vec4, Weather, WeatherEvent,
     };
 }
 

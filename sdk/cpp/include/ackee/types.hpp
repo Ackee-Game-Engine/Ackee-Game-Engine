@@ -46,12 +46,69 @@ enum class Key : std::uint32_t {
     ShiftLeft = ACKEE_KEY_SHIFT_LEFT, ShiftRight = ACKEE_KEY_SHIFT_RIGHT,
     ControlLeft = ACKEE_KEY_CONTROL_LEFT, ControlRight = ACKEE_KEY_CONTROL_RIGHT,
     AltLeft = ACKEE_KEY_ALT_LEFT, AltRight = ACKEE_KEY_ALT_RIGHT,
+    Backquote = ACKEE_KEY_BACKQUOTE, Minus = ACKEE_KEY_MINUS, Equal = ACKEE_KEY_EQUAL,
+    Period = ACKEE_KEY_PERIOD, F1 = ACKEE_KEY_F1,
 };
 
 enum class MouseButton : std::uint32_t {
     Left = ACKEE_MOUSE_LEFT,
     Right = ACKEE_MOUSE_RIGHT,
     Middle = ACKEE_MOUSE_MIDDLE,
+};
+
+/// Which pad a call reads (ABI 1.17): `Pad::player()`, the one used last, or one by its slot.
+class Pad {
+public:
+    /// The player's pad: whichever was used last. What a single-player game reads.
+    [[nodiscard]] static constexpr Pad player() noexcept { return Pad{ACKEE_PAD_PLAYER}; }
+    /// A pad by its slot, 0 to 7, which it keeps while it stays connected.
+    [[nodiscard]] static constexpr Pad slot(std::uint32_t slot) noexcept { return Pad{slot + 1}; }
+    [[nodiscard]] constexpr std::uint32_t raw() const noexcept { return raw_; }
+    friend constexpr bool operator==(Pad a, Pad b) noexcept { return a.raw_ == b.raw_; }
+
+private:
+    explicit constexpr Pad(std::uint32_t raw) noexcept : raw_(raw) {}
+    std::uint32_t raw_;
+};
+
+/// A pad button, by position: `South` is A on Xbox, cross on PlayStation, B on Nintendo.
+enum class PadButton : std::uint32_t {
+    South = ACKEE_PAD_BUTTON_SOUTH, East = ACKEE_PAD_BUTTON_EAST,
+    West = ACKEE_PAD_BUTTON_WEST, North = ACKEE_PAD_BUTTON_NORTH,
+    LeftBumper = ACKEE_PAD_BUTTON_LEFT_BUMPER, RightBumper = ACKEE_PAD_BUTTON_RIGHT_BUMPER,
+    LeftTrigger = ACKEE_PAD_BUTTON_LEFT_TRIGGER, RightTrigger = ACKEE_PAD_BUTTON_RIGHT_TRIGGER,
+    Select = ACKEE_PAD_BUTTON_SELECT, Start = ACKEE_PAD_BUTTON_START,
+    LeftStick = ACKEE_PAD_BUTTON_LEFT_STICK, RightStick = ACKEE_PAD_BUTTON_RIGHT_STICK,
+    DPadUp = ACKEE_PAD_BUTTON_DPAD_UP, DPadDown = ACKEE_PAD_BUTTON_DPAD_DOWN,
+    DPadLeft = ACKEE_PAD_BUTTON_DPAD_LEFT, DPadRight = ACKEE_PAD_BUTTON_DPAD_RIGHT,
+};
+
+/// An analog axis: sticks from -1 to 1 with up and right positive, triggers from 0 to 1.
+enum class PadAxis : std::uint32_t {
+    LeftX = ACKEE_PAD_AXIS_LEFT_X, LeftY = ACKEE_PAD_AXIS_LEFT_Y,
+    RightX = ACKEE_PAD_AXIS_RIGHT_X, RightY = ACKEE_PAD_AXIS_RIGHT_Y,
+    LeftTrigger = ACKEE_PAD_AXIS_LEFT_TRIGGER, RightTrigger = ACKEE_PAD_AXIS_RIGHT_TRIGGER,
+};
+
+enum class PadStick : std::uint32_t {
+    Left = ACKEE_PAD_STICK_LEFT,
+    Right = ACKEE_PAD_STICK_RIGHT,
+};
+
+/// Whose labels a pad's buttons carry, for button prompts.
+enum class PadFamily : std::uint32_t {
+    /// Nobody recognised it; Xbox-style prompts suit most PC pads.
+    Generic = ACKEE_PAD_FAMILY_GENERIC,
+    /// An Xbox pad, anything XInput, and every pad Steam Input hands a game.
+    Xbox = ACKEE_PAD_FAMILY_XBOX,
+    PlayStation = ACKEE_PAD_FAMILY_PLAYSTATION,
+    Nintendo = ACKEE_PAD_FAMILY_NINTENDO,
+};
+
+/// What the player last touched.
+enum class InputDevice : std::uint32_t {
+    KeyboardMouse = ACKEE_INPUT_DEVICE_KEYBOARD_MOUSE,
+    Gamepad = ACKEE_INPUT_DEVICE_GAMEPAD,
 };
 
 /// Horizontal alignment of UI text relative to its position.

@@ -36,7 +36,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
         placed.w,
     );
     var out: VertexOut;
-    out.clip_position = frame.view_proj * world;
+    out.clip_position = view_model_clip(object, frame.view_proj * world);
     out.world_position = world.xyz;
     out.world_normal = (object.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
     out.uv = in.uv;
@@ -44,6 +44,8 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
+    out.appearance = object_appearance(object);
+    out.coverage = object_coverage(object);
     return out;
 }
 
@@ -57,7 +59,7 @@ fn vs_skinned(
     let local = deform * vec4<f32>(in.position, 1.0);
     let world = object.model * local;
     var out: VertexOut;
-    out.clip_position = frame.view_proj * world;
+    out.clip_position = view_model_clip(object, frame.view_proj * world);
     out.world_position = world.xyz;
     out.world_normal = (object.normal_matrix * (deform * vec4<f32>(in.normal, 0.0))).xyz;
     out.uv = in.uv;
@@ -66,6 +68,8 @@ fn vs_skinned(
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
+    out.appearance = object_appearance(object);
+    out.coverage = object_coverage(object);
     return out;
 }
 
@@ -79,7 +83,7 @@ fn vs_morphed(in: VertexIn, @location(9) morph_row: u32) -> VertexOut {
     let delta = morph_delta(morph_row);
     let world = object.model * vec4<f32>(in.position + delta.position, 1.0);
     var out: VertexOut;
-    out.clip_position = frame.view_proj * world;
+    out.clip_position = view_model_clip(object, frame.view_proj * world);
     out.world_position = world.xyz;
     out.world_normal = (object.normal_matrix * vec4<f32>(in.normal + delta.normal, 0.0)).xyz;
     out.uv = in.uv;
@@ -87,6 +91,8 @@ fn vs_morphed(in: VertexIn, @location(9) morph_row: u32) -> VertexOut {
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
+    out.appearance = object_appearance(object);
+    out.coverage = object_coverage(object);
     return out;
 }
 
@@ -105,7 +111,7 @@ fn vs_skinned_morphed(
     let local = deform * vec4<f32>(in.position + delta.position, 1.0);
     let world = object.model * local;
     var out: VertexOut;
-    out.clip_position = frame.view_proj * world;
+    out.clip_position = view_model_clip(object, frame.view_proj * world);
     out.world_position = world.xyz;
     out.world_normal =
         (object.normal_matrix * (deform * vec4<f32>(in.normal + delta.normal, 0.0))).xyz;
@@ -115,5 +121,7 @@ fn vs_skinned_morphed(
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
+    out.appearance = object_appearance(object);
+    out.coverage = object_coverage(object);
     return out;
 }

@@ -182,12 +182,14 @@ fields) this way while one of its callbacks is running; call the method directly
 | `Camera2d` | `height`, `clear_color`, `active` |
 | `DirectionalLight` | `color`, `intensity`, `ambient`, `shadows` |
 | `PointLight` | `color`, `intensity`, `range`, `shadows` |
-| `SpotLight` | `color`, `intensity`, `range`, `inner_degrees`, `outer_degrees`, `shadows` |
+| `SpotLight` | `color`, `intensity`, `range`, `inner_degrees`, `outer_degrees`, `shadows`, `volumetric` |
 | `Sprite` | `color`, `size`, `anchor`, `layer`, `flip_x`, `flip_y` |
 | `ParticleEmitter` | `emitting`, `rate`, `lifetime`, `speed`, `direction`, `spread_degrees`, `gravity`, `drag`, `size`, `color_start`, `color_end` |
 | `Animator` | `speed`, `playing` |
 | `Replicated` | `relevancy`, `distance`, `priority`, `interpolate`, `predict` |
 | `StreamingSource` | `collider_radius` |
+| `Visibility` | `visible`: the entity and everything under it drawn or not; every entity reads it, and writing it adds the component ([ADR 0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)) |
+| `Appearance` | `tint` (colour), `opacity` (`f32`), `dither` (`u32`): the entity and everything under it drawn with its own materials under a tint and at a dithered opacity; every entity reads it, and writing it adds the component ([Tints, fades and ghosts](appearance.md)) |
 | `RigidBody`, `Collider`, `CharacterController`, `Terrain` | Their scene settings; read-only |
 
 ```rust

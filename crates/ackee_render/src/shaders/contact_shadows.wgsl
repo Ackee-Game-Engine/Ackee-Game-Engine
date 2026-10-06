@@ -21,7 +21,7 @@ struct ContactParams {
     // xyz: the direction the light travels, in view space. The march goes the other way.
     light_direction: vec4<f32>,
     // x: how far the march reaches, in metres, y: how thick a surface is taken to be, in
-    // metres, z: steps, w: how far along the normal the march starts, in metres
+    // metres, z: steps, w: 1 when contact shadows are on
     settings: vec4<f32>,
     // xy: one over the target's size in pixels, zw: the depth texture's size in pixels
     texel: vec4<f32>,
@@ -58,6 +58,34 @@ fn view_position(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return view.xyz / view.w;
 }
 
+// The view-space position the depth buffer holds at a pixel.
+fn position_at(pixel: vec2<i32>) -> vec3<f32> {
+    return view_position((vec2<f32>(pixel) + 0.5) / params.texel.zw, depth_at(pixel));
+}
+
+// The surface's normal at a pixel, facing the camera, from the positions of its neighbours:
+// on each axis the neighbour nearer in depth, so that a pixel on an object's edge takes its
+// normal from the object and not from the jump to whatever is behind it. On the frame's edge
+// the one neighbour there is.
+fn surface_normal(pixel: vec2<i32>, size: vec2<i32>, centre: vec3<f32>) -> vec3<f32> {
+    let right = position_at(min(pixel + vec2<i32>(1, 0), size - 1)) - centre;
+    let left = centre - position_at(max(pixel - vec2<i32>(1, 0), vec2<i32>(0)));
+    let down = position_at(min(pixel + vec2<i32>(0, 1), size - 1)) - centre;
+    let up = centre - position_at(max(pixel - vec2<i32>(0, 1), vec2<i32>(0)));
+    let use_right = pixel.x == 0 || (pixel.x < size.x - 1 && abs(right.z) < abs(left.z));
+    let use_down = pixel.y == 0 || (pixel.y < size.y - 1 && abs(down.z) < abs(up.z));
+    let across = select(left, right, use_right);
+    let along = select(up, down, use_down);
+    let normal = cross(across, along);
+    let length_squared = dot(normal, normal);
+    if length_squared <= 1e-20 {
+        return vec3<f32>(0.0);
+    }
+    let unit = normal * inverseSqrt(length_squared);
+    // The camera is at the view-space origin, so a normal facing it points back along -centre.
+    return select(-unit, unit, dot(unit, centre) < 0.0);
+}
+
 @fragment
 fn fs_contact(in: VertexOut) -> @location(0) f32 {
     let size = vec2<i32>(i32(params.texel.z), i32(params.texel.w));
@@ -67,7 +95,26 @@ fn fs_contact(in: VertexOut) -> @location(0) f32 {
     if depth >= 1.0 {
         return 1.0;
     }
-    let origin = view_position(in.uv, depth);
+    // The march starts lifted off the surface along its own normal, by as much as the surface
+    // is seen edge on. The depth buffer holds a pixel's depth only at its centre, and on a
+    // floor seen at a grazing angle one pixel spans a long stretch of it, so the floor a
+    // sample is compared against can be half a pixel's depth span nearer than the floor under
+    // the sample. A ray that sets off from the floor itself under a low sun rises more slowly
+    // than that, finds the floor in front of it and shadows everything past a few metres. Half
+    // a pixel's width times the sine of the angle between the view and the normal clears the
+    // span; the lift is twice that, and half a pixel more for the curve of a rounded surface
+    // near its terminator, which the depth buffer steps across too. Seen face on that is half
+    // a pixel, and a contact the camera looks straight at stays as tight as the march can make
+    // it.
+    let at_pixel = view_position(in.uv, depth);
+    // A pixel's width at that distance: the clip w (the distance under a perspective, 1 under
+    // an orthographic projection) over the projection's vertical scale, per pixel.
+    let w = abs(params.projection[2][3] * at_pixel.z + params.projection[3][3]);
+    let footprint = 2.0 * w / (params.projection[1][1] * params.texel.w);
+    let normal = surface_normal(pixel, size, at_pixel);
+    let facing = abs(dot(normal, normalize(at_pixel)));
+    let edge_on = sqrt(max(1.0 - facing * facing, 0.0));
+    let origin = at_pixel + normal * (footprint * (0.5 + edge_on));
     // Towards the light, which is the way the light did not travel.
     let towards = normalize(-params.light_direction.xyz);
     let steps = max(params.settings.z, 1.0);

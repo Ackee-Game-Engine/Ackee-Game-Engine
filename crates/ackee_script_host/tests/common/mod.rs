@@ -4,12 +4,15 @@
 
 mod characters;
 mod inventory;
+mod pads;
 mod weather;
 
 #[allow(unused_imports)]
 pub use characters::check_character;
 #[allow(unused_imports)]
 pub use inventory::inventory_transcript;
+#[allow(unused_imports)]
+pub use pads::check_pads;
 #[allow(unused_imports)]
 pub use weather::check_weather;
 
@@ -915,4 +918,223 @@ pub fn check_terrain(
         assert_eq!((layer, name.as_str()), (-1, ""));
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ABI 1.18: every navigation call from a module (`Navigator` in the Rust probe, `CppNavigator`
+/// in the C++ one) against a real `NavWorld`, answer for answer with the engine's own.
+pub fn check_navigation(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_core::math::Vec3;
+    use ackee_nav::{AgentType, LinkDesc, LinkKind, NavInput, NavWorld, QueryFilter};
+    use ackee_reflect::PropertyValue;
+    use ackee_scene::Transform;
+
+    // A yard, a wall across it with a way round, and a deck reached by a ladder whose link is
+    // an entity's.
+    let ladder = world.spawn_bundle(Transform::default());
+    let mut input = NavInput::default();
+    input.add_box(Vec3::new(-15.0, -0.5, -15.0), Vec3::new(15.0, 0.0, 15.0));
+    input.add_box(Vec3::new(-0.25, 0.0, -15.0), Vec3::new(0.25, 3.0, 9.0));
+    input.add_box(Vec3::new(5.0, 2.7, 5.0), Vec3::new(11.0, 3.0, 11.0));
+    let mut link = LinkDesc::new(
+        Vec3::new(4.3, 0.0, 8.0),
+        Vec3::new(5.7, 3.0, 8.0),
+        LinkKind::Ladder,
+        true,
+    );
+    link.id = ladder.to_bits();
+    input.links.push(link);
+    let settings = ackee_nav::BakeSettings {
+        bounds_min: Vec3::new(-15.0, -1.0, -15.0),
+        bounds_max: Vec3::new(15.0, 8.0, 15.0),
+        tile_size: 32,
+        ..Default::default()
+    };
+    let data = ackee_nav::bake(&input, &settings, &[AgentType::human("human")]);
+    let mut names = vec![String::new(); ackee_nav::MAX_AREAS];
+    names[1] = "walkable".into();
+    names[2] = "water".into();
+    world.insert_resource(NavWorld::new(data, vec![QueryFilter::default()], names));
+
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(world, entity, type_name).unwrap();
+    let call = |host: &mut ackee_script_host::ScriptHost,
+                world: &mut ackee_ecs::World,
+                name: &str,
+                args: &[f32]| {
+        let args: Vec<PropertyValue> = args.iter().map(|&v| PropertyValue::F32(v)).collect();
+        host.call_function(world, entity, type_name, name, &args)
+            .unwrap_or_else(|error| panic!("{type_name}.{name}: {error}"));
+    };
+    let get = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| {
+        host.get_property(world, entity, type_name, name)
+            .unwrap_or_else(|| panic!("{type_name}.{name} missing"))
+    };
+    let float = |v: PropertyValue| match v {
+        PropertyValue::F32(v) => v,
+        other => panic!("expected f32, got {other:?}"),
+    };
+    let int = |v: PropertyValue| match v {
+        PropertyValue::I32(v) => v,
+        other => panic!("expected i32, got {other:?}"),
+    };
+    let flag = |v: PropertyValue| matches!(v, PropertyValue::Bool(true));
+
+    // Up the ladder onto the deck, from the far side of the wall.
+    let (from, to) = (Vec3::new(-5.0, 0.0, -6.0), Vec3::new(8.0, 3.0, 8.0));
+    call(
+        host,
+        world,
+        "navigate",
+        &[from.x, from.y, from.z, to.x, to.y, to.z],
+    );
+    let nav = world.resource::<NavWorld>().unwrap();
+    let expected = nav.find_path(0, from, to).unwrap();
+    assert_eq!(int(get(host, world, "agent")), 0);
+    assert!(flag(get(host, world, "found")) && !flag(get(host, world, "partial")));
+    assert_eq!(
+        int(get(host, world, "points")),
+        expected.points.len() as i32
+    );
+    let length: f32 = expected
+        .points
+        .windows(2)
+        .map(|w| (w[1].pos - w[0].pos).length())
+        .sum();
+    assert!((float(get(host, world, "length")) - length).abs() < 1e-3);
+    assert_eq!(int(get(host, world, "link_kind")), LinkKind::Ladder as i32);
+    assert_eq!(int(get(host, world, "link_index")), ladder.index() as i32);
+    assert_eq!(
+        float(get(host, world, "height")),
+        nav.height(0, to).unwrap()
+    );
+    let wall = nav.raycast(0, from, to).unwrap();
+    assert!(wall.hit, "the straight line meets the wall");
+    assert_eq!(float(get(host, world, "wall")), wall.t);
+    let random = nav.random_point(0, from, 4.0, 7).unwrap();
+    assert_eq!(
+        (
+            float(get(host, world, "random_x")),
+            float(get(host, world, "random_z"))
+        ),
+        (random.x, random.z)
+    );
+    assert_eq!(int(get(host, world, "water")), 2);
+
+    // Somewhere off the mesh entirely is partial.
+    call(
+        host,
+        world,
+        "navigate",
+        &[from.x, from.y, from.z, 8.0, 7.5, 8.0],
+    );
+    assert!(flag(get(host, world, "found")));
+
+    // A rebuild asked for from the module is served by the engine, and the path goes stale.
+    call(
+        host,
+        world,
+        "navigate",
+        &[from.x, from.y, from.z, to.x, to.y, to.z],
+    );
+    call(host, world, "check_stale", &[]);
+    assert!(!flag(get(host, world, "stale")));
+    call(host, world, "rebuild", &[-1.0, 0.0, -15.0, 1.0, 3.0, 9.0]);
+    let served = world
+        .resource_mut::<NavWorld>()
+        .unwrap()
+        .serve_requests(&input);
+    assert!(served > 0, "the request reached the navigation");
+    call(host, world, "check_stale", &[]);
+    assert!(flag(get(host, world, "stale")));
+    world.remove_resource::<NavWorld>();
+}
+
+/// ABI 1.19: the bus reverb calls from a module (`Mixer` in the Rust probe, `CppMixer` in the
+/// C++ one): each posts the request the engine applies, the SDKs' presets are the engine's
+/// number for number, and a bus the SDK cannot name is refused before it reaches the host.
+pub fn check_reverb(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_engine::audio::ReverbPreset;
+    use ackee_reflect::PropertyValue;
+    use ackee_scene::{AudioRequest, EngineRequests, Transform};
+
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(world, entity, type_name).unwrap();
+    let mut call = |world: &mut ackee_ecs::World, name: &str, args: Vec<PropertyValue>| {
+        host.call_function(world, entity, type_name, name, &args)
+            .unwrap_or_else(|error| panic!("{type_name}.{name}: {error}"));
+        let flag = |name: &str| {
+            matches!(
+                host.get_property(world, entity, type_name, name),
+                Some(PropertyValue::Bool(true))
+            )
+        };
+        let answer = (flag("set_ok"), flag("clear_ok"));
+        let requests = world
+            .resource_mut::<EngineRequests>()
+            .map(|requests| std::mem::take(&mut requests.audio))
+            .unwrap_or_default();
+        (answer, requests)
+    };
+    use PropertyValue::{F32, I32};
+
+    let (answer, requests) = call(
+        world,
+        "reverb",
+        vec![I32(2), F32(0.3), F32(0.7), F32(0.4), F32(0.02), F32(0.5)],
+    );
+    assert!(answer.0, "{type_name}: set");
+    assert_eq!(
+        requests,
+        [AudioRequest::BusReverb {
+            bus: 2,
+            mix: 0.3,
+            feedback: 0.7,
+            damping: 0.4,
+            pre_delay: 0.02,
+            seconds: 0.5,
+        }]
+    );
+
+    for (index, preset) in ReverbPreset::ALL.into_iter().enumerate() {
+        let (answer, requests) = call(world, "preset", vec![I32(1), I32(index as i32), F32(0.25)]);
+        assert!(answer.0);
+        let engine = preset.settings();
+        assert_eq!(
+            requests,
+            [AudioRequest::BusReverb {
+                bus: 1,
+                mix: engine.mix,
+                feedback: engine.feedback,
+                damping: engine.damping,
+                pre_delay: engine.pre_delay,
+                seconds: 0.25,
+            }],
+            "{type_name}: the SDK's {preset} is the engine's"
+        );
+    }
+
+    let (answer, requests) = call(world, "clear", vec![I32(2), F32(1.0)]);
+    assert!(answer.1, "{type_name}: clear");
+    assert_eq!(
+        requests,
+        [AudioRequest::ClearBusReverb {
+            bus: 2,
+            seconds: 1.0
+        }]
+    );
+
+    let (answer, requests) = call(
+        world,
+        "reverb",
+        vec![I32(9), F32(0.3), F32(0.7), F32(0.4), F32(0.0), F32(0.0)],
+    );
+    assert!(!answer.0 && requests.is_empty(), "{type_name}: no bus 9");
 }

@@ -1062,7 +1062,7 @@ impl Editor {
             return;
         };
         let world = &mut self.world;
-        if world.resource::<ackee_engine::render::Renderer>().is_none() {
+        if ackee_engine::render::is_headless(world) {
             return;
         }
         let handles: Vec<_> = world

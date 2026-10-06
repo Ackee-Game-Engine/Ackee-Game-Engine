@@ -192,6 +192,19 @@ Bakes the light probe volumes of the startup scene (or `--scene`, relative to th
 directory) and writes each volume's `file` ([Baked lighting](../rendering.md#baked-lighting)).
 Bakes are deterministic: the same scene gives the same files.
 
+## `ackee nav`
+
+```text
+ackee nav bake [project-dir] [--scene level.ron]
+ackee nav info [project-dir] [--scene level.ron]
+```
+
+`bake` bakes the navigation of the startup scene (or `--scene`) for every agent type its
+`environment.navigation` names and writes `<scene>.nav` beside it: the file the player loads while
+the scene still matches it, byte for byte what `ackee cook` would write. `info` says what a baked
+file holds — each agent type's polygons, tiles and links, or a flyer's grid — and whether it is
+still current for the scene as it is now ([Navigation](../navigation.md)).
+
 ## `ackee render`
 
 ```text
@@ -260,6 +273,7 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
              [--frame-generation | --no-frame-generation]   (the window only)
+             [--frame-rate-limit FPS]                       (the window only)
              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
              [--capture dir [--capture-samples N]]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
@@ -288,6 +302,19 @@ pack.
 for windows only, so a packaged game's configured size doesn't change what a screenshot run
 renders. `--frame-times WARMUP` also times each of those frames, waiting for the GPU before it
 does, and prints a summary — how `docs/perf.md` measures whole samples.
+
+`--no-vsync` starts the window with V-Sync off: no waiting for the display, and no tearing
+where the GPU offers Mailbox (Immediate, which tears, where it does not). `--frame-rate-limit FPS`
+starts it held to that many rendered frames a second (1 to 1000; 0, the default, is none). Both
+are only where the window starts: a game changes them while it runs with `vsync`, `vsync_mode` and
+`frame_rate_limit` by name ([V-Sync and the frame rate limit](../gameplay-api.md#v-sync-and-the-frame-rate-limit)),
+and neither changes a `--screenshot`, `--simulate` or `--capture` run.
+
+`--backend auto|vulkan|dx12` overrides `[window] backend` for one run: the GPU backend the window
+renders with, falling back to the other and then to GL where its device will not come up. A
+player's choice saved from the game's options (`backend` by name) wins over both, and
+`WGPU_BACKEND` over everything; `--screenshot` and `--simulate` runs keep what `WGPU_BACKEND` gives
+them. `ackee run` passes the project's.
 
 `--frame-generation` and `--no-frame-generation` override `[window] frame_generation` for one
 run. Only a window generates frames; a `--screenshot` or `--simulate` run keeps the setting and

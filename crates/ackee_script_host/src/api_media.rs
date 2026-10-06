@@ -372,6 +372,8 @@ mod tests {
         input.set_window_size(ackee_core::math::Vec2::new(640.0, 360.0));
         input.set_cursor_position(Some(ackee_core::math::Vec2::new(320.0, 180.0)));
         input.set_mouse_button(MouseButton::Left, true);
+        // The wheel's click reaches modules too (Fogbound binds it as "Mouse 3").
+        input.set_mouse_button(MouseButton::Middle, true);
         world.insert_resource(input);
         world.insert_resource(GameRandom(Rng::new(5)));
         let entity = world.spawn();
@@ -383,6 +385,9 @@ mod tests {
                 assert!((api.mouse_position)(host, &mut mouse));
                 assert_eq!((mouse.x, mouse.y), (640.0, 360.0), "UI units: 720 tall");
                 assert!((api.mouse_down)(host, ACKEE_MOUSE_LEFT));
+                assert!((api.mouse_down)(host, ACKEE_MOUSE_MIDDLE));
+                assert!((api.mouse_pressed)(host, ACKEE_MOUSE_MIDDLE));
+                assert!(!(api.mouse_down)(host, ACKEE_MOUSE_RIGHT));
                 assert!(!(api.mouse_down)(host, 42));
                 assert_eq!((api.random)(host), expected.next_f64());
                 let rect = AckeeRect {

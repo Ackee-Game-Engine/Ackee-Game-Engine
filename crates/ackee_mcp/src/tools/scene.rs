@@ -8,7 +8,7 @@ use ackee_editor_core::{ComponentView, DropTarget, Editor, HierarchyRow, Preset,
 use ackee_engine::core::math::Vec3;
 use ackee_engine::ecs::Entity;
 use ackee_engine::scene::Transform;
-use ackee_engine::scene::format::{EnvironmentDesc, TransformDesc};
+use ackee_engine::scene::format::{EntityDesc, EnvironmentDesc, TransformDesc};
 use serde_json::{Map, Value, json};
 
 use crate::desc::{Args, Param, ParamType, Permission, ResourceDesc, ToolDesc};
@@ -32,11 +32,58 @@ const PRESETS: &[&str] = &[
     "Sprite",
     "2D Camera",
     "Particle Emitter",
+    "Room",
+    "Portal",
 ];
 
 const VEC3: ParamType = ParamType::Array(&ParamType::Number);
 
 const WHERE: &[&str] = &["into", "before", "after"];
+
+/// The sections of an entity's description `scene.set_section` writes: every field of
+/// `EntityDesc` but the four with tools of their own (`id`, `transform`, `components`,
+/// `children`) and `prefab`, which `scene.make_prefab` and `scene.instantiate` own. The
+/// scene tests hold this to the struct, so a section added to the format fails them until it
+/// is listed here.
+pub const SECTIONS: &[&str] = &[
+    "name",
+    "mesh",
+    "material",
+    "camera",
+    "directional_light",
+    "point_light",
+    "spot_light",
+    "rect_light",
+    "disc_light",
+    "light_probes",
+    "reflection_probe",
+    "render_volume",
+    "sky_atmosphere",
+    "fog_volume",
+    "decal",
+    "terrain",
+    "streaming_source",
+    "rigid_body",
+    "collider",
+    "joint",
+    "character_controller",
+    "sprite",
+    "camera_2d",
+    "particles",
+    "animator",
+    "character",
+    "socket",
+    "hair",
+    "cloth",
+    "ragdoll",
+    "replicated",
+    "wind_zone",
+    "nav_link",
+    "nav_area",
+    "reverb_zone",
+    "room",
+    "portal",
+];
 
 pub const TOOLS: &[ToolDesc] = &[
     // ----- Reading ------------------------------------------------------------------------
@@ -72,6 +119,22 @@ pub const TOOLS: &[ToolDesc] = &[
         )],
         result: "the entity's id, name, kind, prefab, local and world transforms, its \
                  description as the scene stores it, its children's ids and its components.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.find",
+        title: "Find entities by name",
+        summary: "Lists the entities whose name contains some text, ignoring case.",
+        details: "The rows are `scene.hierarchy`'s, in its order, so a level builder can find \
+                  what it made without paging through the whole scene.",
+        permission: Permission::Read,
+        params: &[Param::required(
+            "name_contains",
+            ParamType::Text,
+            "Text the name must contain; case is ignored",
+        )],
+        result: "how many entities matched and one hierarchy row for each.",
         read_only: true,
         long_running: false,
     },
@@ -308,6 +371,85 @@ pub const TOOLS: &[ToolDesc] = &[
         read_only: false,
         long_running: false,
     },
+    ToolDesc {
+        name: "scene.set_section",
+        title: "Set an engine section",
+        summary: "Writes one engine section of an entity -- a mesh, a light, a collider, a \
+                  body, fog, a decal -- as the inspector does.",
+        details: "`value` has the shape `scene.entity` reports the section in under \
+                  `description`, so a section read there can be changed and sent back. \
+                  Enums are written the way serde writes them to JSON: a variant without \
+                  data is its name (`\"Cube\"`, `\"Fixed\"`), one with data an object of one \
+                  key (`{\"Gltf\": \"models/rock.glb\"}`, `{\"Capsule\": {\"radius\": 0.4, \
+                  \"half_height\": 0.5}}`). Fields a section leaves out take their defaults. \
+                  `null` removes the section; `value` must be passed, so leaving it out is \
+                  an error rather than a removal. With `merge`, `value` is an object merged \
+                  into the section as it stands (or into an empty one), object by object, so \
+                  `{\"intensity\": 4000}` changes one field of a light; an enum given another \
+                  variant is replaced rather than merged. On a prefab instance the change is \
+                  stored as the instance's override, and a section the prefab defines cannot \
+                  be removed from the instance. One undo step.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The entity's scene id"),
+            Param::required(
+                "section",
+                ParamType::Enum(SECTIONS),
+                "Which section of the description",
+            ),
+            Param::optional(
+                "value",
+                ParamType::Any,
+                "The section's new value, as `scene.entity` shows it; `null` removes it",
+            ),
+            Param::optional(
+                "merge",
+                ParamType::Bool,
+                "Merge an object into the section rather than replace it",
+            ),
+        ],
+        result: "the entity's id, the section's name and its value afterwards (absent when \
+                 the entity has none), and, on a prefab instance, whether the prefab \
+                 defines the section.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.make_prefab",
+        title: "Make a prefab",
+        summary: "Writes an entity and its children to a prefab file and, by default, turns \
+                  the entity into an instance of it.",
+        details: "The prefab is the scene format's: one entity, at the origin, with its \
+                  children and no ids; the instance keeps the entity's place, transform and \
+                  id. Writing the file and replacing the entity are one undo step, and \
+                  undoing takes the file away again (or back to what it held). An existing \
+                  file is written over only with `overwrite`, and then every instance of it \
+                  in the scene shows the new contents. Entities the prefab defines are \
+                  given ids when spawned, so a property that pointed at one of the entity's \
+                  children stops resolving once it is replaced.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The entity's scene id"),
+            Param::required(
+                "path",
+                ParamType::Path,
+                "The prefab to write under the asset root, such as `prefabs/lamp.ron`",
+            ),
+            Param::optional(
+                "replace",
+                ParamType::Bool,
+                "Turn the entity into an instance of the prefab (the default)",
+            ),
+            Param::optional(
+                "overwrite",
+                ParamType::Bool,
+                "Write over a file that is already there",
+            ),
+        ],
+        result: "the prefab's path, the entity's id and name, and whether it was replaced.",
+        read_only: false,
+        long_running: false,
+    },
     // ----- Components and properties ---------------------------------------------------------
     ToolDesc {
         name: "scene.add_component",
@@ -536,6 +678,7 @@ impl ToolSet for SceneTools {
         match desc.name {
             "scene.hierarchy" => hierarchy(session, args),
             "scene.entity" => entity_info(session, args),
+            "scene.find" => find(session, args),
             "scene.history" => Ok(ToolOutput::json(history(session.editor()))),
             "scene.open" => open(session, args),
             "scene.save" => save(session),
@@ -554,6 +697,8 @@ impl ToolSet for SceneTools {
             "scene.reorder" => reorder(session, args),
             "scene.reparent" => reparent(session, args),
             "scene.set_transform" => set_transform(session, args),
+            "scene.set_section" => set_section(session, args),
+            "scene.make_prefab" => make_prefab(session, args),
             "scene.add_component" => add_component(session, args),
             "scene.remove_component" => remove_component(session, args),
             "scene.set_property" => set_property(session, args),
@@ -671,6 +816,21 @@ fn scene_json(session: &Session) -> Value {
             serde_json::to_value(&document.globals).unwrap_or(Value::Null),
         ),
     ])
+}
+
+fn find(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let wanted = args.text("name_contains")?.to_lowercase();
+    let editor = session.editor();
+    let rows: Vec<Value> = editor
+        .hierarchy()
+        .iter()
+        .filter(|row| row.label.to_lowercase().contains(&wanted))
+        .map(|row| row_json(editor, row))
+        .collect();
+    Ok(ToolOutput::json(json!({
+        "count": rows.len(),
+        "rows": rows,
+    })))
 }
 
 fn entity_info(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
@@ -1056,6 +1216,175 @@ fn set_transform(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolE
     ])))
 }
 
+// ----- Engine sections and prefabs --------------------------------------------------------------
+
+fn set_section(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let id = args.int("entity")?;
+    let entity = entity_of(session.editor(), id)?;
+    let section = args.text("section")?.to_owned();
+    if !SECTIONS.contains(&section.as_str()) {
+        return Err(ToolError::new(format!(
+            "`{section}` is not a section this tool writes; it writes {}",
+            SECTIONS.join(", ")
+        )));
+    }
+    if !args.given("value")? {
+        return Err(ToolError::new(
+            "`value` is required: the section's new value, or `null` to remove it",
+        ));
+    }
+    let value = args.value("value")?.cloned().unwrap_or(Value::Null);
+    let merge = args.bool("merge", false)?;
+    let current = session
+        .editor()
+        .description(entity)
+        .ok_or_else(|| ToolError::new("the entity has no description"))?;
+    let patched = patch_section(&current, &section, value, merge)?;
+    failed(
+        session
+            .editor_mut()
+            .modify(entity, &format!("Set {section}"), None, |desc| {
+                *desc = patched;
+            }),
+    )?;
+    session.editor_mut().end_interaction();
+
+    let editor = session.editor();
+    let entity = entity_of(editor, id)?;
+    let value = editor
+        .description(entity)
+        .and_then(|desc| serde_json::to_value(desc).ok())
+        .and_then(|desc| desc.get(&section).cloned())
+        .unwrap_or(Value::Null);
+    let from_prefab = editor.prefab_template(entity).map(|template| {
+        serde_json::to_value(template)
+            .ok()
+            .and_then(|template| template.get(&section).cloned())
+            .is_some_and(|value| !value.is_null())
+    });
+    Ok(ToolOutput::json(compact([
+        ("id", json!(id)),
+        ("section", json!(section)),
+        ("value", value),
+        ("fromPrefab", maybe(from_prefab)),
+    ])))
+}
+
+/// `current` with one section replaced by `value` (or removed, for `null`), or with `value`
+/// merged into it.
+///
+/// The description goes through JSON whole, so any section serde can write is one this can
+/// change without an arm of its own, and a section added to the format needs nothing here.
+/// What the round trip must not do is change anything else, and that is checked rather than
+/// assumed: a section whose JSON did not come back as it went would otherwise be rewritten
+/// by an edit to its neighbour.
+fn patch_section(
+    current: &EntityDesc,
+    section: &str,
+    value: Value,
+    merge: bool,
+) -> Result<EntityDesc, ToolError> {
+    let to_json = |desc: &EntityDesc| {
+        serde_json::to_value(desc).map_err(|error| ToolError::new(error.to_string()))
+    };
+    let before = to_json(current)?;
+    let mut whole = before.clone();
+    let object = whole
+        .as_object_mut()
+        .ok_or_else(|| ToolError::new("the description is not an object"))?;
+    let value = if merge {
+        if !value.is_object() {
+            return Err(ToolError::new(format!(
+                "`merge` needs `value` to be an object of the `{section}` fields to change"
+            )));
+        }
+        let mut merged = match object.get(section) {
+            Some(existing) if !existing.is_null() => existing.clone(),
+            _ => Value::Object(Map::new()),
+        };
+        merge_json(&mut merged, value);
+        merged
+    } else {
+        value
+    };
+    match value {
+        Value::Null => object.remove(section),
+        value => object.insert(section.to_owned(), value),
+    };
+    let patched: EntityDesc = serde_json::from_value(whole)
+        .map_err(|error| ToolError::new(format!("invalid `{section}`: {error}")))?;
+
+    let after = to_json(&patched)?;
+    let others = |value: &Value| {
+        let mut object = value.as_object().cloned().unwrap_or_default();
+        object.remove(section);
+        object
+    };
+    let (before, after) = (others(&before), others(&after));
+    if before != after {
+        let changed: Vec<&str> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|key| before.get(*key) != after.get(*key))
+            .map(String::as_str)
+            .collect();
+        return Err(ToolError::new(format!(
+            "the entity's description does not survive a trip through JSON (`{}` would \
+             change), so `{section}` cannot be set this way; use the editor",
+            changed.join("`, `")
+        )));
+    }
+    Ok(patched)
+}
+
+/// Merges `patch` into `base` object by object. Anything that is not an object on both sides
+/// replaces what was there, and so does an enum variant: serde writes a variant with data as
+/// an object of one capitalised key, and merging `{"Capsule": ..}` into `{"Ball": ..}` would
+/// make an object that is neither.
+fn merge_json(base: &mut Value, patch: Value) {
+    fn variant(object: &Map<String, Value>) -> Option<&str> {
+        let mut keys = object.keys();
+        match (keys.next(), keys.next()) {
+            (Some(key), None) if key.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                Some(key.as_str())
+            }
+            _ => None,
+        }
+    }
+    match (base, patch) {
+        (Value::Object(base), Value::Object(patch))
+            if variant(&patch).is_none() || variant(base) == variant(&patch) =>
+        {
+            for (key, value) in patch {
+                match base.get_mut(&key) {
+                    Some(existing) => merge_json(existing, value),
+                    None => {
+                        base.insert(key, value);
+                    }
+                }
+            }
+        }
+        (base, patch) => *base = patch,
+    }
+}
+
+fn make_prefab(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let id = args.int("entity")?;
+    let entity = entity_of(session.editor(), id)?;
+    let path = session.asset_path(args.text("path")?)?;
+    let replace = args.bool("replace", true)?;
+    let overwrite = args.bool("overwrite", false)?;
+    failed(
+        session
+            .editor_mut()
+            .make_prefab(entity, &path, replace, overwrite),
+    )?;
+    let mut result = created(session, id as u64);
+    result["path"] = json!(session.asset_name(&path));
+    result["replaced"] = json!(replace);
+    Ok(ToolOutput::json(result))
+}
+
 // ----- Components and properties -------------------------------------------------------------------
 
 /// One component of an entity, by the name the client used.
@@ -1269,12 +1598,15 @@ fn environment_fields() -> Vec<String> {
             density: 0.01,
             ..Default::default()
         },
+        toon: Some(ackee_engine::scene::format::ToonDesc::default()),
+        outline: Some(ackee_engine::scene::format::OutlineDesc::default()),
         hair: ackee_engine::scene::format::SimulationModeDesc::Cpu,
         cloth: ackee_engine::scene::format::SimulationModeDesc::Cpu,
         wind: Some([1.0, 0.0, 0.0]),
         weather: Some(ackee_engine::scene::format::WeatherDesc::default()),
         volumetric_clouds: Some(ackee_engine::scene::format::VolumetricCloudsDesc::default()),
         parameters: std::collections::BTreeMap::from([("probe".to_owned(), [1.0; 4])]),
+        navigation: Some(ackee_engine::scene::navigation::NavigationDesc::default()),
         seed: 1,
     };
     serde_json::to_value(&probe)

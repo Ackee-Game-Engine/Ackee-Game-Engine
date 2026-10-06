@@ -12,7 +12,10 @@
 //! development.
 
 pub mod animation;
+pub mod appearance;
+mod asset_changes;
 pub mod atmosphere;
+pub mod backend;
 mod camera_effects;
 mod caps;
 pub mod cloth;
@@ -32,6 +35,7 @@ pub mod faces;
 pub mod fog;
 pub mod foliage;
 mod frame_generation;
+mod frame_meshes;
 mod geometry;
 mod gpu_scene;
 mod gpu_timing;
@@ -39,28 +43,37 @@ pub mod grading;
 pub mod graph;
 pub mod hair;
 mod hair_pass;
+pub mod mega_geometry;
 pub mod meshlets;
 mod morphs;
+pub mod native_caps;
 mod overlay;
 mod parameters;
 pub mod particles;
 mod pipeline_cache;
 mod post;
 pub mod precipitation;
+mod presence;
+mod present_timing;
+pub mod presentation;
 mod probes;
 mod ray_reconstruction;
 mod ray_reflections;
 mod ray_scene;
 pub mod reflection_probes;
 mod renderer;
+pub mod rooms;
+pub mod scalability;
 mod screen_space;
 pub mod shader;
 pub mod shadows;
+mod shared_pool;
 mod skinning;
 mod subsurface;
 pub mod surface_state;
 pub mod terrain;
 pub mod testing;
+pub mod toon;
 pub mod ui;
 mod upscaling;
 mod virtual_cull;
@@ -68,11 +81,15 @@ pub mod virtual_geometry;
 mod virtual_geometry_cpu;
 mod virtual_raster;
 mod virtual_software;
+pub mod visibility;
 pub mod voxel;
 
 /// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
 pub use ackee_upscale::Quality as UpscalerQuality;
+/// The network DLSS Super Resolution runs ([`Renderer::set_dlss_model`]).
+pub use ackee_upscale::dlss::DlssModel;
 pub use ackee_upscale::dlss::set_project_id as set_dlss_project_id;
+pub use appearance::Appearance;
 pub use camera_effects::{DepthOfField, MotionBlur, circle_of_confusion};
 pub use caps::{RenderCaps, Tier};
 pub use cloth::{
@@ -116,6 +133,7 @@ pub use hair::{
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
 pub use morphs::VERTEX_MORPH_SLOTS;
+pub use native_caps::NativeCaps;
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
 pub use particles::{Particle, ParticleEmitter};
 pub use pipeline_cache::set_pipeline_cache_directory;
@@ -129,16 +147,22 @@ pub use precipitation::{
     PrecipitationHit, PrecipitationKind, RAIN_DROPS, RAIN_EXTENT, RAIN_FALL_SPEED, SNOW_EXTENT,
     SNOW_FALL_SPEED, SNOW_FLAKES, SPLASH_SLOTS,
 };
+pub use presence::{Drawn, is_headless};
+#[cfg(not(target_arch = "wasm32"))]
+pub use presence::{insert_renderer, remove_renderer};
+pub use presentation::VsyncMode;
 pub use ray_reconstruction::RayReconstructionGuideImages;
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
 pub use renderer::{
-    DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, WIND_MAX_SCALE, WIND_REFERENCE_SPEED,
-    WindFrame,
+    DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
+    WIND_REFERENCE_SPEED, WindFrame,
 };
 pub use renderer::{
     GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
     TextureOptions, read_texture, read_texture_async,
 };
+pub use rooms::{Portal, Room, RoomReport};
+pub use scalability::Scalability;
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
 pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};
 pub use surface_state::{
@@ -149,9 +173,11 @@ pub use terrain::{
     GpuTerrain, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
     TerrainTextureMisfit,
 };
+pub use toon::{OutlineSettings, ToonSettings};
 pub use virtual_geometry::{
     PAGE_BYTES, PAGE_WORDS, StreamingSettings, VirtualMesh, VirtualSettings,
 };
+pub use visibility::Visibility;
 
 pub use ddgi::{
     PROBE_CASCADES, PROBE_COUNTS, PROBE_IRRADIANCE_SIZE, PROBE_MAX_OFFSET, PROBE_RAYS,

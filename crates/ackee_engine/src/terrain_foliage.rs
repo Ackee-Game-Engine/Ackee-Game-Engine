@@ -99,7 +99,7 @@ pub(crate) fn create_foliage_renderer(
     foliage: &mut TerrainFoliage,
     mut load_lod: impl FnMut(&mut World, &str) -> Option<(ackee_core::Handle<GpuMesh>, Handle)>,
 ) {
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return;
     }
     let all: Vec<Option<FoliageLayer>> = foliage
@@ -432,7 +432,7 @@ pub fn update_terrain_foliage(world: &mut World) {
 
 /// [`update_terrain_foliage`] with extra views (the editor's scene camera).
 pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return;
     }
     let seconds = world

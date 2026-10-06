@@ -45,6 +45,16 @@
 //! character variants, and the wind their hair and clothes feel. 1.15 adds the weather and the
 //! clock: reading and setting the whole state, presets by name, the time of day, where the sun
 //! is, the weather events of the tick, and looping sounds with their volume and their stop.
+//! 1.16 adds loading another scene file in the running one's place: a game with more than
+//! one level. 1.17 adds gamepads: buttons, analog axes and sticks with their deadzones,
+//! rumble, which device the player last touched and which family of pad it is, the names
+//! of an input map's bindings for button prompts, and the mouse wheel.
+//! 1.18 adds navigation (Phase 27): paths for a scene's agent types with the off-mesh links
+//! they take, nearest and random points, a raycast along the floor, floor heights, area
+//! costs, links switched on and off, rebuilds of a region, and whether a path went stale.
+//! 1.19 adds reverb on a mixer bus: setting a bus's reverb (mix, feedback, damping and
+//! pre-delay, eased over a time) over whatever the scene's reverb zones give it, and handing
+//! the bus back to the zones.
 
 #![allow(non_camel_case_types)]
 
@@ -53,7 +63,29 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 15;
+pub const ACKEE_API_VERSION_MINOR: u32 = 19;
+/// The first minor version with [`AckeeApi::scene_load`].
+pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
+/// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
+/// [`AckeeApi::input_binding_name`]) and [`AckeeApi::mouse_wheel`].
+pub const ACKEE_GAMEPAD_MINOR: u32 = 17;
+/// The first minor version with the navigation calls ([`AckeeApi::nav_agent`] to
+/// [`AckeeApi::nav_path_stale`]). Modules check [`AckeeApi::abi_minor`] against it; the SDKs
+/// do it for you.
+pub const ACKEE_NAVIGATION_MINOR: u32 = 18;
+/// The first minor version with the bus reverb calls ([`AckeeApi::sound_set_reverb`] and
+/// [`AckeeApi::sound_clear_reverb`]). Modules check [`AckeeApi::abi_minor`] against it; the
+/// SDKs do it for you.
+pub const ACKEE_REVERB_MINOR: u32 = 19;
+
+/// A mixer bus, for [`AckeeApi::sound_set_reverb`]: the master, which carries the other three.
+pub const ACKEE_BUS_MASTER: u32 = 0;
+/// A mixer bus: the ambience beds.
+pub const ACKEE_BUS_AMBIENCE: u32 = 1;
+/// A mixer bus: one-shots and loops, unless another bus is named.
+pub const ACKEE_BUS_SFX: u32 = 2;
+/// A mixer bus: the music.
+pub const ACKEE_BUS_MUSIC: u32 = 3;
 
 /// First minor version with the character calls (animation graphs, rigs, sockets, blendshapes,
 /// faces and variants). A module that may be loaded by an older host checks
@@ -215,10 +247,78 @@ pub const ACKEE_KEY_CONTROL_LEFT: u32 = 48;
 pub const ACKEE_KEY_CONTROL_RIGHT: u32 = 49;
 pub const ACKEE_KEY_ALT_LEFT: u32 = 50;
 pub const ACKEE_KEY_ALT_RIGHT: u32 = 51;
+/// The key left of 1 (` and ~ on a US layout): where games put a developer console.
+pub const ACKEE_KEY_BACKQUOTE: u32 = 52;
+pub const ACKEE_KEY_MINUS: u32 = 53;
+pub const ACKEE_KEY_EQUAL: u32 = 54;
+pub const ACKEE_KEY_PERIOD: u32 = 55;
+pub const ACKEE_KEY_F1: u32 = 56;
 
 pub const ACKEE_MOUSE_LEFT: u32 = 1;
 pub const ACKEE_MOUSE_RIGHT: u32 = 2;
 pub const ACKEE_MOUSE_MIDDLE: u32 = 3;
+
+// ----- Gamepads (ABI 1.17) -----------------------------------------------------------------
+//
+// Every pad is read through one layout, named by where a button is rather than what it says:
+// south is A on an Xbox pad, cross on a PlayStation one and B on a Nintendo one. Pads are
+// numbered for the calls that take one: 0 is the player's pad (the one used last), 1 to 8
+// the pads by the slot they connected in, each keeping its number while it stays.
+
+/// The player's pad: whichever was used last.
+pub const ACKEE_PAD_PLAYER: u32 = 0;
+/// The most pads there are numbers for (1 to 8).
+pub const ACKEE_PAD_MAX: u32 = 8;
+
+/// The bottom face button: A on Xbox, cross on PlayStation, B on Nintendo.
+pub const ACKEE_PAD_BUTTON_SOUTH: u32 = 0;
+/// The right face button: B on Xbox, circle on PlayStation, A on Nintendo.
+pub const ACKEE_PAD_BUTTON_EAST: u32 = 1;
+/// The left face button: X on Xbox, square on PlayStation, Y on Nintendo.
+pub const ACKEE_PAD_BUTTON_WEST: u32 = 2;
+/// The top face button: Y on Xbox, triangle on PlayStation, X on Nintendo.
+pub const ACKEE_PAD_BUTTON_NORTH: u32 = 3;
+pub const ACKEE_PAD_BUTTON_LEFT_BUMPER: u32 = 4;
+pub const ACKEE_PAD_BUTTON_RIGHT_BUMPER: u32 = 5;
+/// The left trigger pulled past the trigger threshold (see [`AckeeApi::pad_set_deadzones`]).
+pub const ACKEE_PAD_BUTTON_LEFT_TRIGGER: u32 = 6;
+pub const ACKEE_PAD_BUTTON_RIGHT_TRIGGER: u32 = 7;
+/// View or Back, Share or Create, minus.
+pub const ACKEE_PAD_BUTTON_SELECT: u32 = 8;
+/// Menu or Start, Options, plus.
+pub const ACKEE_PAD_BUTTON_START: u32 = 9;
+/// Clicking the left stick.
+pub const ACKEE_PAD_BUTTON_LEFT_STICK: u32 = 10;
+pub const ACKEE_PAD_BUTTON_RIGHT_STICK: u32 = 11;
+pub const ACKEE_PAD_BUTTON_DPAD_UP: u32 = 12;
+pub const ACKEE_PAD_BUTTON_DPAD_DOWN: u32 = 13;
+pub const ACKEE_PAD_BUTTON_DPAD_LEFT: u32 = 14;
+pub const ACKEE_PAD_BUTTON_DPAD_RIGHT: u32 = 15;
+
+/// Stick axes run from -1 to 1 with up and right positive; triggers from 0 to 1.
+pub const ACKEE_PAD_AXIS_LEFT_X: u32 = 0;
+pub const ACKEE_PAD_AXIS_LEFT_Y: u32 = 1;
+pub const ACKEE_PAD_AXIS_RIGHT_X: u32 = 2;
+pub const ACKEE_PAD_AXIS_RIGHT_Y: u32 = 3;
+pub const ACKEE_PAD_AXIS_LEFT_TRIGGER: u32 = 4;
+pub const ACKEE_PAD_AXIS_RIGHT_TRIGGER: u32 = 5;
+
+pub const ACKEE_PAD_STICK_LEFT: u32 = 0;
+pub const ACKEE_PAD_STICK_RIGHT: u32 = 1;
+
+/// [`AckeeApi::pad_family`]: no pad.
+pub const ACKEE_PAD_FAMILY_NONE: u32 = 0;
+/// A pad nobody recognised; Xbox-style prompts suit most.
+pub const ACKEE_PAD_FAMILY_GENERIC: u32 = 1;
+/// An Xbox pad, anything XInput, and every pad Steam Input hands a game.
+pub const ACKEE_PAD_FAMILY_XBOX: u32 = 2;
+pub const ACKEE_PAD_FAMILY_PLAYSTATION: u32 = 3;
+pub const ACKEE_PAD_FAMILY_NINTENDO: u32 = 4;
+
+/// [`AckeeApi::last_input_device`]: the keyboard or the mouse.
+pub const ACKEE_INPUT_DEVICE_KEYBOARD_MOUSE: u32 = 0;
+/// [`AckeeApi::last_input_device`]: a gamepad.
+pub const ACKEE_INPUT_DEVICE_GAMEPAD: u32 = 1;
 
 pub const ACKEE_ALIGN_LEFT: u32 = 0;
 pub const ACKEE_ALIGN_CENTER: u32 = 1;
@@ -1304,7 +1404,8 @@ pub struct AckeeApi {
     /// name costs no ABI. The names are `dynamic_gi`, `reflections`, `ray_traced_reflections`,
     /// `reflection_resolution` (0 half, 1 full), `ambient_occlusion`, `bloom`, `tonemapping`,
     /// `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `exposure`,
-    /// `virtual_geometry_error`, `render_scale`, `frame_generation`, `dynamic_resolution`,
+    /// `toon`, `outline`, `virtual_geometry_error`, `render_scale`, `frame_generation`,
+    /// `dlss_model`, `dynamic_resolution`,
     /// `dynamic_resolution_budget`, `dynamic_resolution_min` and `dynamic_resolution_max`; a switch
     /// reads back 0 or 1.
     ///
@@ -1327,6 +1428,17 @@ pub struct AckeeApi {
     /// Reconstruction where it can: DLSS drawing, ray-traced reflections on, and NVIDIA's library
     /// there. Everywhere else the engine's own denoiser runs and the switch changes nothing.
     ///
+    /// `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's default
+    /// for each quality mode, the default, which a new DLSS library may change), 1 Transformer
+    /// (sharper and more stable), 2 CNN (NVIDIA's older, deprecated model: lighter, most of all on
+    /// RTX 20 and 30 series cards). It is kept on every machine and acted on while DLSS draws,
+    /// from the next frame, recreating NVIDIA's feature (one frame, its history reset). The
+    /// read-only `dlss_model_active` says what runs: 1 Transformer, 2 CNN, 0 while DLSS does not
+    /// draw; a CNN request that reads 1 was not taken (a DLSS library without the CNN model, or
+    /// the NVIDIA app's model override). Ray Reconstruction has no CNN model:
+    /// `ray_reconstruction_model_active` reads 1 (Transformer) while it draws, 0 otherwise, and
+    /// while it draws `dlss_model` waits for Super Resolution.
+    ///
     /// `frame_generation` (0 or 1, off by default) presents a generated frame between every two
     /// rendered ones: DLSS Frame Generation where DLSS draws and NGX offers it, FSR 3's otherwise.
     /// It is stored and read back on every host, but only the windowed player generates; headless
@@ -1344,10 +1456,12 @@ pub struct AckeeApi {
     ///
     /// `upscaler_available_fsr` (always 1), `upscaler_available_dlss` and
     /// `upscaler_available_ray_reconstruction` are read-only: 1 where that feature runs as itself
-    /// on this machine, 0 where asking for it falls back. So are `frame_generation_available`, 1
-    /// where this host would generate frames (a window, on the Full tier), and
+    /// on this machine, 0 where asking for it falls back. So are `dlss_model_active` and
+    /// `ray_reconstruction_model_active` (above), `frame_generation_available`, 1
+    /// where this host would generate frames (a window, on the Full tier),
     /// `dynamic_resolution_scale`, the render scale in use: the controller's while it runs, and
-    /// the fixed scale everywhere else. An unknown name reads 0 and writes false, so a game built
+    /// the fixed scale everywhere else, and `tier`, the rendering tier: 2 Full, 1 Downlevel.
+    /// An unknown name reads 0 and writes false, so a game built
     /// against a later engine degrades rather than breaking.
     pub graphics_get:
         unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> f32,
@@ -1762,6 +1876,266 @@ pub struct AckeeApi {
     /// Stops a loop, fading out over `fade_seconds` first (zero stops at once). A handle that
     /// names no loop is ignored, so stopping twice is safe.
     pub sound_stop: unsafe extern "C" fn(host: *mut c_void, handle: u32, fade_seconds: f32),
+
+    // ----- ABI 1.16 -------------------------------------------------------------------------
+    /// Replaces the scene with another scene file, at the end of the frame (ABI 1.16): a game
+    /// with more than one level going from one to the next. `path` is UTF-8 (pointer and
+    /// length, not NUL-terminated) and relative to the asset directory, as every path in a
+    /// scene is.
+    ///
+    /// It is [`AckeeApi::scene_reload`] with a different file: every entity goes, the file's
+    /// come, the globals the file names take its values and the ones it does not name are
+    /// carried over - which is how the level that is leaving tells the one that is arriving
+    /// what the player is carrying. The file that was loaded becomes the scene `scene_reload`
+    /// puts back, so "restart" restarts the level being played and not the one the game
+    /// started on. A load of a save asked for in the same frame comes after it and wins.
+    ///
+    /// Fails, and asks for nothing, for a null or empty path and for one that is not UTF-8.
+    /// A file that is missing or does not parse is found out at the end of the frame, when it
+    /// is read: the error is logged and the scene is left as it was.
+    pub scene_load:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> AckeeStatus,
+
+    // ----- ABI 1.17: gamepads -------------------------------------------------------------
+    // `pad` is `ACKEE_PAD_PLAYER` (0) for the player's pad, the one used last, or 1 to 8 for
+    // a pad by its slot. A pad that is not there reads as nothing held and every axis at
+    // rest. Everything a pad does is recorded and replayed with the keyboard and mouse.
+    /// How many pads are connected.
+    pub pad_count: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// Is the pad connected? For `ACKEE_PAD_PLAYER`: is there any pad at all.
+    pub pad_connected: unsafe extern "C" fn(host: *mut c_void, pad: u32) -> bool,
+    /// Is the button (an `ACKEE_PAD_BUTTON_*` constant) held?
+    pub pad_button_down: unsafe extern "C" fn(host: *mut c_void, pad: u32, button: u32) -> bool,
+    /// Was the button pressed this frame? A press and a release between two frames still
+    /// counts.
+    pub pad_button_pressed: unsafe extern "C" fn(host: *mut c_void, pad: u32, button: u32) -> bool,
+    /// Was the button released this frame?
+    pub pad_button_released: unsafe extern "C" fn(host: *mut c_void, pad: u32, button: u32) -> bool,
+    /// An axis (an `ACKEE_PAD_AXIS_*` constant) with the deadzones applied: a stick axis in
+    /// [-1, 1], up and right positive, a trigger in [0, 1]. Zero for no pad.
+    pub pad_axis: unsafe extern "C" fn(host: *mut c_void, pad: u32, axis: u32) -> f32,
+    /// A stick (`ACKEE_PAD_STICK_LEFT` or `_RIGHT`) as a vector: the radial deadzone applied
+    /// and rescaled so that its length runs from 0 just past the deadzone to 1 at full
+    /// deflection, up and right positive, **no response curve**. A game shapes it itself
+    /// (look sensitivity, acceleration, aim assist): the engine imposes none.
+    pub pad_stick:
+        unsafe extern "C" fn(host: *mut c_void, pad: u32, stick: u32, out: *mut AckeeVec2),
+    /// Whose labels the pad's buttons carry (`ACKEE_PAD_FAMILY_*`), for button prompts;
+    /// `ACKEE_PAD_FAMILY_NONE` without one.
+    pub pad_family: unsafe extern "C" fn(host: *mut c_void, pad: u32) -> u32,
+    /// Rumbles the pad: the heavy, low-frequency motor and the light, high-frequency one from
+    /// 0 to 1, for `seconds` (at most 10). It replaces what the pad was doing, so zeroes stop
+    /// it. False when there is no such pad; true otherwise, whether or not the pad can rumble
+    /// (a replay, a headless run and a pad without motors all accept it and feel nothing).
+    pub pad_rumble: unsafe extern "C" fn(
+        host: *mut c_void,
+        pad: u32,
+        strong: f32,
+        weak: f32,
+        seconds: f32,
+    ) -> bool,
+    /// Sets the deadzones every pad is read with: the stick's radial deadzone (default 0.15)
+    /// and how far a trigger is pulled to count as a button (default 0.3). They are clamped
+    /// to [0, 0.9] and [0.05, 1]; an options menu can offer them.
+    pub pad_set_deadzones:
+        unsafe extern "C" fn(host: *mut c_void, stick_deadzone: f32, trigger_threshold: f32),
+    /// What the player last touched (`ACKEE_INPUT_DEVICE_*`): a key, a mouse button, the wheel
+    /// or a real mouse movement make it the keyboard and mouse; a pad button, a stick pushed
+    /// well over or a trigger pulled make it a pad. A game switches its prompts on it.
+    pub last_input_device: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// The name of the `index`-th binding the project's input map gives an action or axis on a
+    /// device (`ACKEE_INPUT_DEVICE_*`), for a button prompt: a key code (`Space`, `KeyE`), a
+    /// mouse button (`MouseLeft`), a pad button (`PadSouth`, `PadRightBumper`, `PadDPadUp`),
+    /// a pad axis direction (`PadRightTrigger`, `PadLeftStickUp`) or, for an axis's analog
+    /// input, a stick (`PadLeftStick`). Writes up to `capacity` bytes of UTF-8 to `out` (not
+    /// NUL-terminated) and returns the full length; 0 when there is no such binding.
+    pub input_binding_name: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        device: u32,
+        index: u32,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// How far the mouse wheel turned this frame, in lines (notches): `y` positive for the
+    /// wheel turned away from the player, `x` positive for right on a tilting wheel or a
+    /// touchpad. A touchpad's pixel scrolling comes as fractions of a line. Recorded and
+    /// replayed like every other input.
+    pub mouse_wheel: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeVec2),
+
+    // ----- ABI 1.18: navigation -----------------------------------------------------------
+    // A scene with `environment.navigation` has a mesh (or, for a flyer, a grid) per agent
+    // type; a scene without one answers every call below as "nothing found". `agent` is what
+    // `nav_agent` returned. Reads are safe in a parallel tick; the calls that change
+    // navigation are refused there like other writes.
+    /// The index of the scene's agent type called `name` (UTF-8, pointer and length), or -1
+    /// when the scene has no navigation or no such type.
+    pub nav_agent:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> i32,
+    /// Finds a path for `agent` from `from` to `to`, each snapped to the mesh nearby. Writes up
+    /// to `capacity` points to `out` and the full number of points to `count` (which may be
+    /// more than `capacity`: call again with room for them). Returns `ACKEE_NAV_PATH_NONE` when
+    /// there is no path at all (no navigation, or `from` is nowhere near the mesh),
+    /// `ACKEE_NAV_PATH_COMPLETE` when it reaches `to`, and `ACKEE_NAV_PATH_PARTIAL` when `to`
+    /// cannot be reached and the path ends at the nearest point that can.
+    pub nav_find_path: unsafe extern "C" fn(
+        host: *mut c_void,
+        agent: i32,
+        from: *const AckeeVec3,
+        to: *const AckeeVec3,
+        out: *mut AckeeNavPoint,
+        capacity: u32,
+        count: *mut u32,
+    ) -> u32,
+    /// The point on `agent`'s mesh nearest `point` within the box of half-size `extents`.
+    pub nav_nearest_point: unsafe extern "C" fn(
+        host: *mut c_void,
+        agent: i32,
+        point: *const AckeeVec3,
+        extents: *const AckeeVec3,
+        out: *mut AckeeVec3,
+    ) -> bool,
+    /// A random point reachable from `center` whose polygon is within `radius` of it, chosen
+    /// by area from `seed`: the same seed gives the same point, so a replay repeats it.
+    pub nav_random_point: unsafe extern "C" fn(
+        host: *mut c_void,
+        agent: i32,
+        center: *const AckeeVec3,
+        radius: f32,
+        seed: u64,
+        out: *mut AckeeVec3,
+    ) -> bool,
+    /// Walks the floor (a flyer: flies) from `from` towards `to`. Returns true when it meets a
+    /// wall first, writing where and the wall's normal (facing back along the walk) to `out`;
+    /// false when it reaches `to` or there is no navigation.
+    pub nav_raycast: unsafe extern "C" fn(
+        host: *mut c_void,
+        agent: i32,
+        from: *const AckeeVec3,
+        to: *const AckeeVec3,
+        out: *mut AckeeNavHit,
+    ) -> bool,
+    /// The height of the floor under `point` nearest its own height (a flyer: the top of the
+    /// solid under it).
+    pub nav_height: unsafe extern "C" fn(
+        host: *mut c_void,
+        agent: i32,
+        point: *const AckeeVec3,
+        out: *mut f32,
+    ) -> bool,
+    /// The id of the area called `name` (`walkable`, `water`, ...), or -1.
+    pub nav_area:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> i32,
+    /// Sets what walking a metre through `area` costs `agent`. A negative cost keeps it out of
+    /// the area altogether; a cost of zero or more lets it back in, at that cost (at least a
+    /// thousandth). Fails for an agent or area that is not there.
+    pub nav_set_area_cost:
+        unsafe extern "C" fn(host: *mut c_void, agent: i32, area: i32, cost: f32) -> AckeeStatus,
+    /// Switches the off-mesh link on `link`'s `nav_link` section on or off: a lift whose car is
+    /// on another floor. A disabled link is not searched. Fails for an entity with no link.
+    pub nav_set_link_enabled:
+        unsafe extern "C" fn(host: *mut c_void, link: AckeeEntity, enabled: bool) -> AckeeStatus,
+    /// Asks for the navigation inside the box to be rebuilt from the scene as it is: a gate
+    /// despawned, a wall raised. Served once this frame's despawns are done, before the next
+    /// frame; every agent type's tiles in the box are rebaked and the version goes up.
+    pub nav_rebuild: unsafe extern "C" fn(
+        host: *mut c_void,
+        min: *const AckeeVec3,
+        max: *const AckeeVec3,
+    ) -> AckeeStatus,
+    /// The navigation's version: it goes up every time a rebuild is served. A path found at
+    /// one version can be checked with `nav_path_stale`.
+    pub nav_version: unsafe extern "C" fn(host: *mut c_void) -> u64,
+    /// Whether any of `agent`'s navigation under the path's points was rebuilt after
+    /// `version`: re-path when it was.
+    pub nav_path_stale: unsafe extern "C" fn(
+        host: *mut c_void,
+        agent: i32,
+        points: *const AckeeNavPoint,
+        count: u32,
+        version: u64,
+    ) -> bool,
+
+    // ----- ABI 1.19: reverb on a bus -------------------------------------------------------
+    // Every bus carries a reverb, off until something turns it up. The scene's `reverb_zone`s
+    // drive the ambience and effects buses from where the active camera stands; these two
+    // calls take a bus from the zones and give it back. Both apply at the end of the frame,
+    // with every other audio change, and are recorded in the game report
+    // (`bus sfx reverb 0.25 0.55 0.6 0.008 0.5`). Refused in a parallel tick.
+    /// Sends `bus` (an `ACKEE_BUS_*` constant)'s reverb towards new settings, linearly over
+    /// `seconds` (zero for at once), and keeps the zones off the bus until
+    /// `sound_clear_reverb`. `mix` is dry to wet, 0 to 1, at equal power (0 turns the reverb
+    /// off); `feedback` the decay, 0 to 0.98 (0.55 is a short tunnel, about 0.35 s; 0.88 a
+    /// cavern, about 1.7 s); `damping` how much faster the highs die, 0 to 1; `pre_delay`
+    /// the seconds before the reverb starts, 0 to 0.25. Out-of-range numbers are clamped.
+    /// [`ACKEE_ERROR`] for a bus that is not one.
+    pub sound_set_reverb: unsafe extern "C" fn(
+        host: *mut c_void,
+        bus: u32,
+        mix: f32,
+        feedback: f32,
+        damping: f32,
+        pre_delay: f32,
+        seconds: f32,
+    ) -> AckeeStatus,
+    /// Hands `bus`'s reverb back to the scene's reverb zones, easing over `seconds` to what
+    /// they give it (no reverb for the master and music buses, which the zones never drive).
+    /// [`ACKEE_ERROR`] for a bus that is not one.
+    pub sound_clear_reverb:
+        unsafe extern "C" fn(host: *mut c_void, bus: u32, seconds: f32) -> AckeeStatus,
+}
+
+/// [`AckeeApi::nav_find_path`]: no path.
+pub const ACKEE_NAV_PATH_NONE: u32 = 0;
+/// [`AckeeApi::nav_find_path`]: the path reaches the goal.
+pub const ACKEE_NAV_PATH_COMPLETE: u32 = 1;
+/// [`AckeeApi::nav_find_path`]: the goal cannot be reached; the path ends as near as it gets.
+pub const ACKEE_NAV_PATH_PARTIAL: u32 = 2;
+
+/// [`AckeeNavPoint::flags`]: the path's first point.
+pub const ACKEE_NAV_POINT_START: u32 = 1;
+/// [`AckeeNavPoint::flags`]: the path's last point.
+pub const ACKEE_NAV_POINT_END: u32 = 2;
+/// [`AckeeNavPoint::flags`]: an off-mesh link starts here; the next point is where it lands.
+/// Its kind is in the bits from [`ACKEE_NAV_LINK_KIND_SHIFT`] and its entity in `link`.
+pub const ACKEE_NAV_POINT_LINK: u32 = 4;
+/// Where a link point's kind sits in its flags: `(flags >> ACKEE_NAV_LINK_KIND_SHIFT) & 0xff`.
+pub const ACKEE_NAV_LINK_KIND_SHIFT: u32 = 8;
+/// A link kind: a jump.
+pub const ACKEE_NAV_LINK_JUMP: u32 = 0;
+/// A link kind: a drop off a ledge.
+pub const ACKEE_NAV_LINK_DROP: u32 = 1;
+/// A link kind: a ladder.
+pub const ACKEE_NAV_LINK_LADDER: u32 = 2;
+/// A link kind: a lift or an elevator.
+pub const ACKEE_NAV_LINK_LIFT: u32 = 3;
+/// A link kind: climbing a wall or crossing a ceiling.
+pub const ACKEE_NAV_LINK_CLIMB: u32 = 4;
+/// A link kind: anything else.
+pub const ACKEE_NAV_LINK_CUSTOM: u32 = 5;
+
+/// One corner of a path, for [`AckeeApi::nav_find_path`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeNavPoint {
+    pub position: AckeeVec3,
+    /// `ACKEE_NAV_POINT_*`, and a link's kind above [`ACKEE_NAV_LINK_KIND_SHIFT`].
+    pub flags: u32,
+    /// The entity whose `nav_link` starts here, for a link point; the null entity otherwise
+    /// (and for links the bake generated from ledges, which have no entity).
+    pub link: AckeeEntity,
+}
+
+/// Where [`AckeeApi::nav_raycast`] met a wall.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeNavHit {
+    pub point: AckeeVec3,
+    /// In the floor's plane, facing back along the walk.
+    pub normal: AckeeVec3,
+    /// How far along the walk, from 0 to 1.
+    pub fraction: f32,
 }
 
 /// Result of [`AckeeApi::move_character`].
@@ -1921,6 +2295,11 @@ const _: () = {
     assert!(size_of::<AckeeRect>() == 16);
     assert!(std::mem::offset_of!(AckeeTransform, rotation) == 12);
     assert!(std::mem::offset_of!(AckeeTransform, scale) == 28);
+    assert!(size_of::<AckeeNavPoint>() == 24);
+    assert!(std::mem::offset_of!(AckeeNavPoint, flags) == 12);
+    assert!(std::mem::offset_of!(AckeeNavPoint, link) == 16);
+    assert!(size_of::<AckeeNavHit>() == 28);
+    assert!(std::mem::offset_of!(AckeeNavHit, fraction) == 24);
 };
 
 /// Size of an [`AckeeModuleDesc`] built against ABI 1.0–1.2 (everything before `ext`).

@@ -52,6 +52,9 @@ struct MotionOut {
     @location(3) uv1: vec2<f32>,
     @location(4) normal: vec3<f32>,
     @location(5) tangent: vec4<f32>,
+    // How much of this draw's dither survives (common/object.wgsl): read only by the faded
+    // fragment stages below.
+    @location(6) @interpolate(flat) fade: f32,
 };
 
 // A triangle the meshlet has not got: three corners at one point, so it covers no pixels.
@@ -64,6 +67,7 @@ fn degenerate() -> MotionOut {
     out.uv1 = vec2<f32>(0.0);
     out.normal = vec3<f32>(0.0, 1.0, 0.0);
     out.tangent = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    out.fade = 1.0;
     return out;
 }
 
@@ -116,6 +120,7 @@ fn motion_vertex(object_index: u32, index: u32) -> MotionOut {
     out.uv1 = vec2<f32>(meshlet_vertices[index + 12u], meshlet_vertices[index + 13u]);
     out.normal = (object.normal_matrix * vec4<f32>(normal, 0.0)).xyz;
     out.tangent = vec4<f32>((object.model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w);
+    out.fade = object_fade(object);
     return out;
 }
 
@@ -244,6 +249,41 @@ fn fs_meshlet_motion_masked(
 ) -> MotionTargets {
     material_screen_gradients(in.uv, in.uv1);
     if material_albedo(in.uv, in.uv1).a < material.alpha.x {
+        discard;
+    }
+    return motion_targets(in, front_facing);
+}
+
+// The forward pass's level-of-detail test (`lod_keeps` in common/forward_shading.wgsl, on the
+// same 4x4 ordered dither): a meshlet draw carries no appearance override, so the crossfade's
+// `fade` is all of it.
+fn meshlet_lod_keeps(in: MotionOut) -> bool {
+    if in.fade >= 1.0 {
+        return true;
+    }
+    return coverage_keeps(ordered_dither(in.clip_position.xy), in.fade, vec2<f32>(0.0), 0.0);
+}
+
+// The pre-pass of a frame whose forward pass tests against its depth rather than drawing its
+// own (`Renderer::set_depth_reuse`): each level of a model crossing between two keeps exactly
+// the pixels the forward pass shades it at, so the depth there is the level drawn there.
+// Without that the two levels both write their whole silhouette, which is what the other
+// entries above still do.
+@fragment
+fn fs_meshlet_motion_faded(in: MotionOut, @builtin(front_facing) front_facing: bool) -> MotionTargets {
+    if !meshlet_lod_keeps(in) {
+        discard;
+    }
+    return motion_targets(in, front_facing);
+}
+
+@fragment
+fn fs_meshlet_motion_masked_faded(
+    in: MotionOut,
+    @builtin(front_facing) front_facing: bool,
+) -> MotionTargets {
+    material_screen_gradients(in.uv, in.uv1);
+    if material_albedo(in.uv, in.uv1).a < material.alpha.x || !meshlet_lod_keeps(in) {
         discard;
     }
     return motion_targets(in, front_facing);

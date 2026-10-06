@@ -34,7 +34,8 @@ impl Plugin for ScriptPlugin {
                     .map_or(0.0, FixedTime::step_secs);
                 world.resource_scope::<ScriptHost, _>(|world, host| host.fixed_update(world, step));
             })
-            .label(crate::game::labels::SCRIPTS_FIXED),
+            .label(crate::game::labels::SCRIPTS_FIXED)
+            .resource_mut::<crate::render::Renderer>(),
         );
         app.add_system_to(
             Stage::Update,
@@ -47,7 +48,8 @@ impl Plugin for ScriptPlugin {
                     host.update(world, dt);
                 });
             })
-            .label(crate::game::labels::SCRIPTS),
+            .label(crate::game::labels::SCRIPTS)
+            .resource_mut::<crate::render::Renderer>(),
         );
     }
 }

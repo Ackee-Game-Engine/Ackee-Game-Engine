@@ -23,6 +23,19 @@ pollster.workspace = true
 tracing.workspace = true
 wgpu.workspace = true
 
+# RTX Mega Geometry (ADR 0063) reaches NVIDIA's cluster acceleration structures through raw
+# Vulkan under wgpu-hal. The same `ash` wgpu-hal 30 builds (MIT or Apache-2.0), so it adds
+# nothing to the build; Windows only, as the DLSS path is.
+[target.'cfg(windows)'.dependencies]
+ash.workspace = true
+# Keeps DXC's `dxil.dll` loaded by its full path, so the compiler the renderer names finds it
+# wherever the pair lives (Phase 28b, `backend.rs`). Already in the build for ackee_upscale.
+libloading.workspace = true
+# The D3D12 feature queries behind wgpu-hal's device, for `RenderCaps::native` (Phase 28d).
+# wgpu-hal 30's own `windows` (MIT or Apache-2.0), with the D3D12 bindings it already enables,
+# so it adds nothing to the build.
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi"] }
+
 [dev-dependencies]
 # The hair tests compare the compute simulation against the CPU one. The renderer itself does
 # not depend on `ackee_anim`: the deterministic path is the engine's, and the engine is what

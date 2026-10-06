@@ -55,4 +55,11 @@ pub enum Key {
     ControlRight = ACKEE_KEY_CONTROL_RIGHT,
     AltLeft = ACKEE_KEY_ALT_LEFT,
     AltRight = ACKEE_KEY_ALT_RIGHT,
+    /// The key left of 1 (` and ~ on a US layout). Keys are physical: this is that key
+    /// whatever the layout prints on it.
+    Backquote = ACKEE_KEY_BACKQUOTE,
+    Minus = ACKEE_KEY_MINUS,
+    Equal = ACKEE_KEY_EQUAL,
+    Period = ACKEE_KEY_PERIOD,
+    F1 = ACKEE_KEY_F1,
 }

@@ -11,8 +11,8 @@ use ackee_physics::{CharacterController, Collider, RigidBody};
 use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
 use ackee_render::{
-    Camera, Camera2d, DirectionalLight, MaterialParameter, ParticleEmitter, PointLight, SpotLight,
-    Sprite,
+    Appearance, Camera, Camera2d, DirectionalLight, MaterialParameter, ParticleEmitter, PointLight,
+    Portal, SpotLight, Sprite, Visibility,
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
@@ -46,7 +46,146 @@ pub fn engine_components() -> EngineComponents {
     registry.register(mirrored::<StreamingSource, StreamingSourceFields>(
         "StreamingSource",
     ));
+    registry.register(visibility());
+    registry.register(appearance());
+    registry.register(mirrored::<Portal, PortalFields>("Portal"));
     registry
+}
+
+/// A portal between rooms (ADR 0064): gameplay opens and shuts a door or a window with `open`,
+/// and the room beyond is drawn, or culled, from the next frame read.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct PortalFields {
+    open: bool,
+    size: [f32; 2],
+}
+
+impl Mirror<Portal> for PortalFields {
+    fn read(p: &Portal) -> Self {
+        Self {
+            open: p.open,
+            size: p.size,
+        }
+    }
+}
+
+impl WritableMirror<Portal> for PortalFields {
+    fn write(self, p: &mut Portal) {
+        p.open = self.open;
+        p.size = [self.size[0].abs(), self.size[1].abs()];
+    }
+}
+
+/// The visibility switch (ADR 0062). Every entity has it, whether or not the component is
+/// there: one without reads `visible` true, and writing it adds the component, so a game can
+/// switch off a group the scene wrote as a plain entity.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct VisibilityFields {
+    visible: bool,
+}
+
+fn visibility() -> EngineComponent {
+    fn get(world: &World, entity: Entity) -> Option<PropertyValue> {
+        world.is_alive(entity).then(|| {
+            VisibilityFields {
+                visible: world.get::<Visibility>(entity).is_none_or(|v| v.visible),
+            }
+            .to_value()
+        })
+    }
+    fn set(world: &mut World, entity: Entity, value: &PropertyValue) -> Result<(), String> {
+        if !world.is_alive(entity) {
+            return Err("no such entity".into());
+        }
+        let mut fields = VisibilityFields {
+            visible: world.get::<Visibility>(entity).is_none_or(|v| v.visible),
+        };
+        fields.apply(value).map_err(|e| e.to_string())?;
+        match world.get_mut::<Visibility>(entity) {
+            Some(visibility) => visibility.visible = fields.visible,
+            None => {
+                let _ = world.insert(
+                    entity,
+                    Visibility {
+                        visible: fields.visible,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+    EngineComponent {
+        name: "Visibility",
+        ty: VisibilityFields::type_desc(),
+        get,
+        set: Some(set),
+    }
+}
+
+/// The appearance override (ADR 0070): a tint and a dithered opacity on an entity and its
+/// subtree. Every entity has it, as `Visibility` does: one without reads the plain appearance
+/// (a white tint at no share, opacity 1, dither 0), and writing any field adds the component.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct AppearanceFields {
+    /// rgb multiplies the base colour; the fourth component is how much of it the tint
+    /// colour then replaces.
+    #[reflect(color)]
+    tint: [f32; 4],
+    /// The share of the surface drawn, by an ordered dither: 1 whole, 0 nothing.
+    opacity: f32,
+    /// Which cells of the dither a fraction keeps first, 0 to 15.
+    dither: u32,
+}
+
+impl AppearanceFields {
+    fn of(appearance: &Appearance) -> Self {
+        Self {
+            tint: appearance.tint,
+            opacity: appearance.opacity,
+            dither: appearance.dither,
+        }
+    }
+}
+
+fn appearance() -> EngineComponent {
+    fn get(world: &World, entity: Entity) -> Option<PropertyValue> {
+        world.is_alive(entity).then(|| {
+            let appearance = world.get::<Appearance>(entity).copied().unwrap_or_default();
+            AppearanceFields::of(&appearance).to_value()
+        })
+    }
+    fn set(world: &mut World, entity: Entity, value: &PropertyValue) -> Result<(), String> {
+        if !world.is_alive(entity) {
+            return Err("no such entity".into());
+        }
+        let current = world.get::<Appearance>(entity).copied().unwrap_or_default();
+        let mut fields = AppearanceFields::of(&current);
+        fields.apply(value).map_err(|e| e.to_string())?;
+        let written = Appearance {
+            tint: fields.tint,
+            opacity: fields.opacity,
+            dither: fields.dither % 16,
+        };
+        // Written only when it differs (reading first: `get_mut` marks the value changed), so a
+        // game that sets the same value every frame does not have the renderer resolve the
+        // overrides again every frame.
+        if world.get::<Appearance>(entity) == Some(&written) {
+            return Ok(());
+        }
+        match world.get_mut::<Appearance>(entity) {
+            Some(appearance) => *appearance = written,
+            None => {
+                let _ = world.insert(entity, written);
+            }
+        }
+        Ok(())
+    }
+    EngineComponent {
+        name: "Appearance",
+        ty: AppearanceFields::type_desc(),
+        get,
+        set: Some(set),
+    }
 }
 
 impl Mirror<Replicated> for ReplicatedDesc {
@@ -345,6 +484,8 @@ struct SpotLightFields {
     inner_degrees: f32,
     outer_degrees: f32,
     shadows: bool,
+    /// The multiplier on its shaft through the fog.
+    volumetric: f32,
 }
 
 impl Mirror<SpotLight> for SpotLightFields {
@@ -356,6 +497,7 @@ impl Mirror<SpotLight> for SpotLightFields {
             inner_degrees: l.inner_angle.to_degrees(),
             outer_degrees: l.outer_angle.to_degrees(),
             shadows: l.shadows,
+            volumetric: l.volumetric,
         }
     }
 }
@@ -368,6 +510,7 @@ impl WritableMirror<SpotLight> for SpotLightFields {
         l.inner_angle = self.inner_degrees.to_radians();
         l.outer_angle = self.outer_degrees.to_radians();
         l.shadows = self.shadows;
+        l.volumetric = self.volumetric.max(0.0);
     }
 }
 
@@ -461,10 +604,15 @@ impl WritableMirror<ParticleEmitter> for EmitterFields {
     }
 }
 
+/// The animator's playback. `time` is seconds into the base layer's clip: a game that owns a
+/// clip's timing (a reload that lasts as long as the gameplay says) writes it every frame.
+/// `follow` is [`Animator::follow`].
 #[derive(Debug, Clone, Default, PartialEq, Reflect)]
 struct AnimatorFields {
     speed: f32,
     playing: bool,
+    time: f32,
+    follow: bool,
 }
 
 impl Mirror<Animator> for AnimatorFields {
@@ -472,6 +620,8 @@ impl Mirror<Animator> for AnimatorFields {
         Self {
             speed: a.speed,
             playing: a.playing,
+            time: a.time(),
+            follow: a.follow,
         }
     }
 }
@@ -480,6 +630,11 @@ impl WritableMirror<Animator> for AnimatorFields {
     fn write(self, a: &mut Animator) {
         a.speed = self.speed;
         a.playing = self.playing;
+        a.follow = self.follow;
+        // Writing another field writes back the time that was read, which changes nothing.
+        if self.time != a.time() {
+            a.set_time(self.time);
+        }
     }
 }
 
@@ -584,6 +739,69 @@ mod tests {
         }
     }
 
+    /// A game that owns a clip's timing writes the animator's `time`; writing another field
+    /// leaves the time where it was.
+    #[test]
+    fn an_animator_s_time_and_follow_are_fields() {
+        use ackee_asset::animation::{AnimationClip, Joint, JointPose, Skeleton};
+        use std::sync::Arc;
+        let skeleton = Skeleton {
+            joints: vec![Joint {
+                name: "root".into(),
+                parent: None,
+                rest: JointPose::default(),
+            }],
+            inverse_bind: vec![ackee_core::math::Mat4::IDENTITY],
+            root: ackee_core::math::Mat4::IDENTITY,
+        };
+        let clip = AnimationClip {
+            name: "Reload".into(),
+            duration: 2.0,
+            channels: Vec::new(),
+            morph_channels: Vec::new(),
+        };
+        let mut animator = Animator::new(Arc::new(skeleton), Arc::new(vec![clip]));
+        animator.play("Reload", 0.0, false);
+        let registry = engine_components();
+        let mut world = World::new();
+        let entity = world.spawn_bundle((animator,));
+        registry
+            .set_field(
+                &mut world,
+                entity,
+                "Animator",
+                "time",
+                PropertyValue::F32(1.25),
+            )
+            .unwrap();
+        assert_eq!(world.get::<Animator>(entity).unwrap().time(), 1.25);
+        registry
+            .set_field(
+                &mut world,
+                entity,
+                "Animator",
+                "speed",
+                PropertyValue::F32(0.5),
+            )
+            .unwrap();
+        let animator = world.get::<Animator>(entity).unwrap();
+        assert_eq!((animator.time(), animator.speed), (1.25, 0.5));
+        assert_eq!(
+            registry.get_field(&world, entity, "Animator", "time"),
+            Some(PropertyValue::F32(1.25))
+        );
+        registry
+            .set_field(
+                &mut world,
+                entity,
+                "Animator",
+                "follow",
+                PropertyValue::Bool(true),
+            )
+            .unwrap();
+        assert!(world.get::<Animator>(entity).unwrap().follow);
+    }
+
     #[test]
     fn scene_lights_spawn_and_are_reflected() {
         use ackee_scene::format::SceneFile;
@@ -635,5 +853,137 @@ mod tests {
             panic!("{inner:?}");
         };
         assert!((inner - 5.0).abs() < 1e-4);
+    }
+
+    /// Any live entity reads the plain appearance, and writing a field adds the component with
+    /// the others as they were; the override reaches the entity's subtree.
+    #[test]
+    fn appearance_is_a_field_of_every_entity() {
+        let registry = engine_components();
+        let mut world = World::new();
+        let group = world.spawn_bundle((Transform::default(),));
+        let piece = world.spawn_bundle((Transform::default(),));
+        ackee_scene::hierarchy::set_parent(&mut world, piece, Some(group), false).unwrap();
+        let field =
+            |world: &World, entity, name| registry.get_field(world, entity, "Appearance", name);
+        assert_eq!(
+            field(&world, group, "opacity"),
+            Some(PropertyValue::F32(1.0))
+        );
+        assert_eq!(
+            field(&world, group, "tint"),
+            Some(PropertyValue::Color([1.0, 1.0, 1.0, 0.0]))
+        );
+        assert_eq!(field(&world, group, "dither"), Some(PropertyValue::U32(0)));
+        assert!(ackee_render::appearance::resolved(&world).is_empty());
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Appearance",
+                "opacity",
+                PropertyValue::F32(0.65),
+            )
+            .unwrap();
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Appearance",
+                "tint",
+                PropertyValue::Color([0.8, 0.9, 1.0, 0.35]),
+            )
+            .unwrap();
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Appearance",
+                "dither",
+                PropertyValue::U32(19),
+            )
+            .unwrap();
+        let written = world.get::<Appearance>(group).copied().unwrap();
+        assert_eq!(written.opacity, 0.65);
+        assert_eq!(written.tint, [0.8, 0.9, 1.0, 0.35]);
+        assert_eq!(
+            written.dither, 3,
+            "the offset wraps at the pattern's sixteen cells"
+        );
+        let resolved = ackee_render::appearance::resolved(&world);
+        assert_eq!(resolved.get(&piece), Some(&written));
+        // Writing the value it already has leaves the component unchanged.
+        world.increment_change_tick();
+        let tick = world.change_tick();
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Appearance",
+                "opacity",
+                PropertyValue::F32(0.65),
+            )
+            .unwrap();
+        assert!(
+            world
+                .query_ref_filtered_since::<Entity, ackee_ecs::Changed<Appearance>>(tick)
+                .next()
+                .is_none(),
+            "an unchanged write marks nothing changed"
+        );
+        world.despawn(piece);
+        assert_eq!(field(&world, piece, "opacity"), None);
+    }
+
+    /// Any live entity reads `visible`, and writing it switches the entity (and so everything
+    /// under it) off and on again, adding the component the first time.
+    #[test]
+    fn visibility_is_a_field_of_every_entity() {
+        let registry = engine_components();
+        let mut world = World::new();
+        let group = world.spawn_bundle((Transform::default(),));
+        let piece = world.spawn_bundle((Transform::default(),));
+        ackee_scene::hierarchy::set_parent(&mut world, piece, Some(group), false).unwrap();
+        let visible =
+            |world: &World, entity| registry.get_field(world, entity, "Visibility", "visible");
+        assert_eq!(visible(&world, group), Some(PropertyValue::Bool(true)));
+        assert!(ackee_render::visibility::switched_off(&world).is_empty());
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Visibility",
+                "visible",
+                PropertyValue::Bool(false),
+            )
+            .unwrap();
+        assert_eq!(visible(&world, group), Some(PropertyValue::Bool(false)));
+        // The piece keeps its own switch (it has none) and is hidden with its group.
+        assert_eq!(visible(&world, piece), Some(PropertyValue::Bool(true)));
+        let off = ackee_render::visibility::switched_off(&world);
+        assert!(off.contains(&group) && off.contains(&piece) && off.len() == 2);
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Visibility",
+                "visible",
+                PropertyValue::Bool(true),
+            )
+            .unwrap();
+        assert!(ackee_render::visibility::switched_off(&world).is_empty());
+        world.despawn(piece);
+        assert_eq!(visible(&world, piece), None);
+        assert!(
+            registry
+                .set_field(
+                    &mut world,
+                    piece,
+                    "Visibility",
+                    "visible",
+                    PropertyValue::Bool(false)
+                )
+                .is_err()
+        );
     }
 }

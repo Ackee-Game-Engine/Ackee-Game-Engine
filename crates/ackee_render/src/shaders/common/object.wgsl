@@ -6,6 +6,8 @@
 // `#define SKIN_PREVIOUS` for last frame's palette beside it. The GPU-driven meshlet path asks
 // for neither: it never draws a skinned mesh, and bind group 3 is its own tables.
 
+#include "common/appearance.wgsl"
+
 struct Object {
     model: mat4x4<f32>,
     // Inverse-transpose of the model matrix (upper 3x3 used). Its fourth column is
@@ -24,6 +26,49 @@ fn object_fade(object: Object) -> f32 {
 // (ObjectUniform::faded in gpu_scene.rs).
 fn object_sway(object: Object) -> f32 {
     return object.normal_matrix[3].y;
+}
+
+// The share of the depth range a first-person view model is squeezed into, nearest the
+// camera (VIEW_MODEL_DEPTH in renderer.rs).
+const VIEW_MODEL_DEPTH: f32 = 0.1;
+
+// Whether this object is a first-person view model: the column's third component is -1 or
+// below for one, 0 or above for everything else (ObjectUniform::drawn in gpu_scene.rs).
+fn object_is_view_model(object: Object) -> bool {
+    return object.normal_matrix[3].z < -0.5;
+}
+
+// The appearance override (common/appearance.wgsl) as the object carries it, zero for none:
+// rgb one minus the tint, w how much of the base colour the tint colour replaces.
+fn object_appearance(object: Object) -> vec4<f32> {
+    return vec4<f32>(
+        object.normal_matrix[0].w,
+        object.normal_matrix[1].w,
+        object.normal_matrix[2].w,
+        object.normal_matrix[3].w,
+    );
+}
+
+// The same override's coverage, zero for none: x one minus the opacity, y the dither's
+// offset (0 to 15). The column's third component holds `(1 - opacity) + 2 * offset`, negated
+// and less one for a view model.
+fn object_coverage(object: Object) -> vec2<f32> {
+    let z = object.normal_matrix[3].z;
+    let v = select(z, -z - 1.0, z < -0.5);
+    let dither = floor(v * 0.5);
+    return vec2<f32>(v - 2.0 * dither, dither);
+}
+
+// Where a vertex lands in clip space, with a view model's depth squeezed into the first
+// VIEW_MODEL_DEPTH of the range. Scaling z and not w leaves the position on the screen alone
+// and keeps the depth monotonic, so the gun still depth-tests against itself; and since the
+// world is never nearer than the near plane (depth 0), everything it draws is behind the gun.
+// Every other object comes back exactly as it went in.
+fn view_model_clip(object: Object, clip: vec4<f32>) -> vec4<f32> {
+    if object_is_view_model(object) {
+        return vec4<f32>(clip.xy, clip.z * VIEW_MODEL_DEPTH, clip.w);
+    }
+    return clip;
 }
 
 // The wind speed a sway amplitude is quoted at, and how far past it the wind can push

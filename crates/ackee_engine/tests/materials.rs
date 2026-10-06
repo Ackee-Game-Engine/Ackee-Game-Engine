@@ -47,7 +47,7 @@ fn render_scene(dir: &Path, maps: &str) -> Option<[u8; 4]> {
     let renderer = headless_renderer()?;
     let file = SceneFile::parse(&scene(maps), &dir.join("floor.ron")).unwrap();
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_scene(&mut world, &file, dir).unwrap();
     assert_eq!(world.query_ref::<&MeshRenderer>().count(), 1);
     let mut renderer = world.remove_resource::<Renderer>().unwrap();
@@ -140,7 +140,7 @@ fn entities_share_materials_and_material_files_hot_reload() {
     );
     let file = SceneFile::parse(&scene, &dir.join("level.ron")).unwrap();
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_scene(&mut world, &file, &dir).unwrap();
 
     let entity = |world: &World, name: &str| {
@@ -212,5 +212,49 @@ fn entities_share_materials_and_material_files_hot_reload() {
     assert_eq!(reloaded.template, MaterialTemplate::Masked);
     assert_eq!(reloaded.base_color, [1.0, 1.0, 0.0, 1.0]);
 
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `view_model` and `cast_shadows` on a scene material reach the renderer's material, and a
+/// material that says neither keeps the renderer's defaults (casts, is part of the world).
+#[test]
+fn view_model_and_cast_shadows_reach_the_renderer() {
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("ackee-view-model-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let scene = r#"(entities: [
+    (name: Some("Gun"), mesh: Some(Cube), material: Some((view_model: true))),
+    (name: Some("Lamp"), mesh: Some(Cube), material: Some((template: Unlit, cast_shadows: Some(false)))),
+    (name: Some("Crate"), mesh: Some(Cube), material: Some((roughness: 0.9))),
+])"#;
+    let file = SceneFile::parse(scene, &dir.join("level.ron")).unwrap();
+    let mut world = World::new();
+    ackee_engine::render::insert_renderer(&mut world, renderer);
+    spawn_scene(&mut world, &file, &dir).unwrap();
+    let desc = |name: &str| {
+        let entity = world
+            .query_ref::<(Entity, &ackee_engine::scene::Name)>()
+            .find(|(_, n)| n.0 == name)
+            .map(|(e, _)| e)
+            .unwrap();
+        let material = world.get::<MeshRenderer>(entity).unwrap().material;
+        *world
+            .resource::<Renderer>()
+            .unwrap()
+            .material_desc(material)
+            .unwrap()
+    };
+    let gun = desc("Gun");
+    assert!(gun.view_model);
+    assert!(
+        gun.cast_shadows,
+        "the renderer drops a view model's shadow itself"
+    );
+    let lamp = desc("Lamp");
+    assert!(!lamp.cast_shadows && !lamp.view_model);
+    let crate_ = desc("Crate");
+    assert!(crate_.cast_shadows && !crate_.view_model);
     std::fs::remove_dir_all(&dir).unwrap();
 }

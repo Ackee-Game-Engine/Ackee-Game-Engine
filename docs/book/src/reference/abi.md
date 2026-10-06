@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.15**). A module records the version it was built
+The API version is `major.minor` (currently **1.19**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -28,6 +28,12 @@ against:
 Minor versions only ever *append* functions to the end of the table and never change existing
 ones, so modules built against earlier minors keep working with a newer engine. A test module
 written against the frozen 1.1 layouts (`test_modules/probe_abi_1_1`) checks this.
+
+Key codes (`ACKEE_KEY_*`) are appended the same way, without a minor of their own: an engine
+that does not know a code reports that key as never down or pressed. Codes 52 to 56 (`Backquote`,
+the key left of 1, then `Minus`, `Equal`, `Period` and `F1`) came during 1.16, for a text line
+typed a key at a time such as a game's developer console. Keys are physical: `Backquote` is the
+key in that place whatever the layout prints on it.
 
 The data a module hands back (its description, components and fields) can't grow the same way,
 because the module owns those arrays. Their 1.2 layout is frozen. Since 1.3 the module
@@ -62,6 +68,11 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.13 | Games with a front end: player settings, kept between runs apart from any save, and reloading the startup scene |
 | 1.14 | Characters: animation-graph parameters (as `AckeeValue`) and machine states, the clip events an entity's graph fired (polled by count and index, standing until that graph is evaluated again), rigs (inverse kinematics, targets on another entity's socket, look-at, foot placement), socket transforms in world space, blendshape weights by target name, ARKit face weights and performances, character variants, and the world's wind (`wind_set`, `wind_get`), which is one vector for every groom and every garment |
 | 1.15 | The weather and the clock: the whole state read and set as one `AckeeWeather` (`weather_get`, `weather_set`), `*.weather.ron` presets by name, the time of day, the sun's direction, this step's weather events (polled by count and index, as the clip events are), and looping sounds with their volume and their stop. The three setters are **authority only**: on a client they answer `false` and warn, because the server owns the weather. See [Weather and time of day](../weather.md#from-gameplay) |
+
+| 1.16 | Games with more than one level: `scene_load` replaces the scene with another scene file at the end of the frame, carrying over the globals the new file does not name, and makes that file the one `scene_reload` puts back |
+| 1.17 | Gamepads and the mouse wheel: pad buttons (down, pressed, released), axes and sticks with their deadzones (`pad_set_deadzones`), rumble, the pad count and each pad's family, the device the player last touched, the names of an input map's bindings for prompts (`input_binding_name`), and this frame's wheel (`mouse_wheel`). Pad 0 is the player's (the one used last); 1 to 8 are slots. See [Input](../input.md#gamepads) and [ADR 0056](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0056-gamepads-and-the-mouse-wheel.md) |
+| 1.18 | Navigation: an agent type by name (`nav_agent`), paths written into `AckeeNavPoint`s with the off-mesh links they take (kind and entity), the nearest point on the mesh, a seeded random point, a raycast along the floor (`AckeeNavHit`), the floor's height, area ids and per-agent costs, links switched on and off, rebuilds of a box after the frame's despawns, the navigation's version and whether a path went stale. Reads are safe in a parallel tick. See [Navigation](../navigation.md) and [ADR 0055](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0055-navigation-meshes.md) |
+| 1.19 | Reverb on a mixer bus: `sound_set_reverb(bus, mix, feedback, damping, pre_delay, seconds)` takes an `ACKEE_BUS_*` bus from the scene's reverb zones and eases it to new settings, `sound_clear_reverb(bus, seconds)` hands it back; both queue at the end of the frame, are recorded in the game report and are refused in a parallel tick. The SDKs add `Bus`, `Reverb` and the engine's presets. See [Audio](../audio.md#reverb) and [ADR 0060](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0060-bus-reverb-and-dark-lights.md) |
 
 ### Engine events are polled, not delivered
 

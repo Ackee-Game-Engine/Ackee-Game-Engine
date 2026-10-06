@@ -176,6 +176,57 @@ struct SkyUniform {
     fog: [f32; 4],
 }
 
+/// An environment as uploaded: its cube maps and what the frame uniform takes from it.
+///
+/// The assets half uploads it when the environment is set, and the frame takes it by message
+/// (Phase 23, step 3) and rebuilds what binds it. Both cube maps are new textures, so an
+/// upload never writes into what a frame in flight is reading.
+pub(crate) struct EnvironmentTextures {
+    specular: wgpu::TextureView,
+    skybox: wgpu::TextureView,
+    sh: [[f32; 4]; 9],
+    max_mip: f32,
+    present: bool,
+}
+
+impl EnvironmentTextures {
+    /// Uploads an environment, or black placeholders for none.
+    pub fn upload(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        environment: Option<&Environment>,
+    ) -> Self {
+        let black = CubeMap {
+            size: 1,
+            texels: vec![[0.0; 3]; 6],
+        };
+        match environment {
+            Some(environment) => {
+                let mips: Vec<&CubeMap> = environment.specular.iter().collect();
+                Self {
+                    specular: upload_cube(device, queue, "ackee environment specular", &mips),
+                    skybox: upload_cube(device, queue, "ackee skybox", &[&environment.skybox]),
+                    sh: environment.irradiance.map(|[r, g, b]| [r, g, b, 0.0]),
+                    max_mip: (mips.len() - 1) as f32,
+                    present: true,
+                }
+            }
+            None => Self {
+                specular: upload_cube(device, queue, "ackee environment specular", &[&black]),
+                skybox: upload_cube(device, queue, "ackee skybox", &[&black]),
+                sh: [[0.0; 4]; 9],
+                max_mip: 0.0,
+                present: false,
+            },
+        }
+    }
+
+    /// Whether an environment was uploaded, rather than the placeholders.
+    pub fn present(&self) -> bool {
+        self.present
+    }
+}
+
 /// Image-based lighting resources: an environment's (or black placeholders').
 pub(crate) struct EnvironmentGpu {
     pub specular: wgpu::TextureView,
@@ -295,34 +346,20 @@ impl EnvironmentGpu {
         }
     }
 
-    /// Uploads an environment, or goes back to none.
-    pub fn set(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        environment: Option<&Environment>,
-    ) {
-        let black = CubeMap {
-            size: 1,
-            texels: vec![[0.0; 3]; 6],
-        };
-        match environment {
-            Some(environment) => {
-                let mips: Vec<&CubeMap> = environment.specular.iter().collect();
-                self.specular = upload_cube(device, queue, "ackee environment specular", &mips);
-                self.skybox = upload_cube(device, queue, "ackee skybox", &[&environment.skybox]);
-                self.sh = environment.irradiance.map(|[r, g, b]| [r, g, b, 0.0]);
-                self.max_mip = (mips.len() - 1) as f32;
-                self.present = true;
-            }
-            None => {
-                self.specular = upload_cube(device, queue, "ackee environment specular", &[&black]);
-                self.skybox = upload_cube(device, queue, "ackee skybox", &[&black]);
-                self.sh = [[0.0; 4]; 9];
-                self.max_mip = 0.0;
-                self.present = false;
-            }
-        }
+    /// Draws with an uploaded environment from now on (or the placeholders for none).
+    pub fn replace(&mut self, device: &wgpu::Device, textures: EnvironmentTextures) {
+        let EnvironmentTextures {
+            specular,
+            skybox,
+            sh,
+            max_mip,
+            present,
+        } = textures;
+        self.specular = specular;
+        self.skybox = skybox;
+        self.sh = sh;
+        self.max_mip = max_mip;
+        self.present = present;
         self.sky_bind_group = sky_bind_group(
             device,
             &self.sky_layout,

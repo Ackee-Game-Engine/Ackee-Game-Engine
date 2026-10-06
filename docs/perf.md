@@ -1400,7 +1400,8 @@ renderer adds nothing to it); DLSS's is NVIDIA's evaluation with the extra submi
 **DLSS at Performance costs more than at Balanced**: NGX's pass is 3.43 ms at 1920×1080 against
 2.39 ms at 2227×1253, in each of the three passes and in the storm as well (3.46 against 2.43
 ms), so DLSS Performance is no faster than Balanced here. It is NVIDIA's own evaluation that
-costs more -- which model the library picks for each mode is its choice and was not looked into.
+costs more -- because NGX's default for Performance is preset M, the second-generation
+Transformer model, and for Balanced K ([below](#the-dlss-model-transformer-and-cnn)).
 FSR does not do this: its pass falls steadily with the render size.
 
 **Ray Reconstruction at 4K is 9.6 ms**, against 2.4 ms for Super Resolution with the engine's
@@ -1519,6 +1520,61 @@ a second rather than `2 / p`, and the generator's own GPU time only comes free w
 the limit. **With vsync** the display caps the presented rate at 121: a frame that already makes
 the refresh presents no more with frame generation and renders half as many (2561×1440, and FSR
 and DLSS Quality at 4K), and a frame that does not (DLAA at 4K, 63.7) comes up to 102.6.
+
+### The DLSS model: Transformer and CNN
+
+`dlss_model` chooses the network DLSS Super Resolution runs (the book's upscaling chapter):
+Transformer asks NGX for presets K (DLAA, Quality, Balanced), M (Performance) and L (Ultra
+Performance), which are NGX's own defaults in DLSS 310.9; CNN asks for E, and F at DLAA and Ultra
+Performance. The DLSS pass, from the renderer's `GPU upscale` scope, 120 frames after 20:
+
+```bash
+cargo test --release -p ackee_render --test upscaling dlss_model_cost -- --ignored --nocapture
+```
+
+Measured 2026-09-29 on the **RTX 4070 on Vulkan**, driver 617.14, DLSS 310.9.1, release build.
+Each figure is the median of three passes, each the median of 120 frames, taken when
+`nvidia-smi` had read 0 % for fifteen seconds (other sessions were using the GPU on and off):
+
+| Output, mode | Render size | Transformer asked | CNN asked | What ran |
+|---|---|---|---|---|
+| 1600×900, Quality | 1067×600 | 0.63 ms | 0.63 ms | Transformer (K) both times |
+| 3840×2160, Performance | 1920×1080 | 3.51 ms | 3.51 ms | Transformer (M) both times |
+
+The passes agreed within 0.07 ms at 1600×900 and ranged from 3.24 to 3.53 ms at 4K.
+
+**The CNN model did not run on this machine**, so its column is the Transformer's again. The NVIDIA
+app's *DLSS Override — Model Presets* is on globally here: NGX loads the app's own DLSS library
+(`models\dlss_override`, 310.9.0) and its log (`ACKEE_NGX_LOG=1`) says `Using global override for
+DLSS-SR preset` and `Using DRS Overridden Preset K` for DLAA, Quality and Balanced, M for
+Performance and L for Ultra Performance, whatever the game asks for. The engine sees it the way
+it was built to: NGX allocates exactly as much for the CNN request as for its default (89.9 MB at
+1920×1080 output from DLAA to Balanced, 129.3 MB at Performance, 116.9 MB at Ultra Performance),
+so `dlss_model_active` reads the Transformer model and Fogbound says CNN isn't available. With the
+override off, the CNN rows are the ones to take again.
+
+Until then, NVIDIA's own figures for the pass on its own (the DLSS programming guide, 310.6,
+4K output from 1080p, 16-bit):
+
+| GPU | CNN (E, F) | Transformer (J, K) | Transformer (M) | Transformer (L) |
+|---|---|---|---|---|
+| RTX 2080 Ti | 1.30 ms | 3.50 ms | 7.51 ms | 10.60 ms |
+| RTX 3060 | 2.08 ms | 5.05 ms | 11.10 ms | 13.81 ms |
+| RTX 4070 Ti | 1.02 ms | 1.97 ms | 2.74 ms | 3.18 ms |
+| RTX 4080 | 0.75 ms | 1.49 ms | 2.08 ms | 2.51 ms |
+
+The Transformer model looks better and the CNN model is cheaper, and the gap is widest where the
+GPU budget is smallest: on an RTX 20 or 30 series card the Transformer's K costs about two and a
+half times the CNN at 4K, and M, NGX's Performance default, five to six times -- 6 to 9 ms more
+of a 16.6 ms frame. On the RTX 40 series it is about twice (K) and under three times (M). The renderer's 3.51
+ms for M at 4K on the 4070 sits beside NVIDIA's 2.74 ms on the 4070 Ti, the extra submission
+around NVIDIA's evaluation included, and beside the villa's 3.43 ms for DLSS Performance above;
+M is why that mode cost more than Balanced there.
+
+A model change recreates the feature, as a quality mode change does: the frame that switches is
+31 to 45 ms at 640×360 on Vulkan against 1 to 3 ms either side (the renderer's
+`the_dlss_model_switches_while_drawing_on_vulkan`), and the first CNN request at a size and mode
+67 ms, for the memory check.
 
 ### Against the target
 
@@ -1666,3 +1722,996 @@ metres of tube more, not only a longer palette:
   CPU, which is where its frame went. That is the cost the roadmap's risks named: the sections
   multiply draws for exactly the characters that were already expensive.
 - **Not measured:** a crowd of hundreds at this size, and anything on an integrated GPU.
+
+## Navigation on the Fogbound maps (Phase 27)
+
+Target, as the roadmap writes it: a Fogbound map bakes in under 2 s for all its agent types on
+the reference machine, a tile rebakes in under 25 ms, 60 agents re-path in under 0.5 ms of a
+frame, and nothing moves Fogbound's frame. Measured 2026-09-29 on Windows 11 with a Ryzen 5 7600
+(the pool at 11 threads, and at one), an RTX 4070 and a release build, on a quiet machine:
+
+```bash
+cargo run --release -p ackee_engine --example nav_bench -- samples/fogbound_assets/main_street.ron \
+    samples/fogbound_assets/mill_yard.ron samples/fogbound_assets/lighthouse_point.ron
+ACKEE_THREADS=1 cargo run --release -p ackee_engine --example nav_bench -- <the same scenes>
+```
+
+Each map has four agent types: the Hollow (radius 0.3 m), the Stumpback (0.95 m), the Old
+Growth (1.1 m) and the flying Wisp, on a 0.3 m grid in tiles of 48 cells (14.4 m).
+
+| | Main Street | Mill Yard | Lighthouse Point |
+|---|---:|---:|---:|
+| Triangles collected (time) | 18,290 (5 ms) | 111,976 (16 ms) | 350,336 (33 ms) |
+| Tiles per walking type | 110 | 70 | 210 |
+| Polygons: Hollow, Stumpback, Old Growth | 920, 671, 678 | 665, 608, 584 | 1,230, 800, 785 |
+| Wisp grid (1 m cells) | 150 × 30 × 133 | 130 × 32 × 92 | 198 × 56 × 204 |
+| **Bake, all four types** | **43 ms** | **83 ms** | **268 ms** |
+| Bake on one thread | 265 ms | 498 ms | 1,399 ms |
+| **One tile rebaked, all four types** | **4.9 ms** | **6.0 ms** | **9.6 ms** |
+| One tile on one thread | 8.6 ms | 9.4 ms | 13.3 ms |
+| **60 paths to reachable goals** | **0.33 ms** | **0.11 ms** | **0.33 ms** |
+| 60 paths between points anywhere | 1.42 ms (33 % complete) | 1.90 ms (10 %) | 1.67 ms (7 %) |
+| The `.nav` file | 368 KiB | 281 KiB | 689 KiB |
+
+- **The bake** is well inside 2 s even on one thread; the pool takes Lighthouse Point from
+  1.4 s to 0.27 s. The time is the walking types' tiles; the Wisp's grid is about a tenth.
+- **A tile.** The middle tile of each map, rebaked for the three walking types (with any
+  neighbour whose border reaches the region) and the Wisp's columns round it. Before the
+  flyer's grid was rebuilt only round the region, this was 15, 32 and 94 ms, nearly all of it
+  the whole grid built again from every triangle; what is left is the tile bakes (about 6 ms
+  on Lighthouse Point), binning the triangles (4 ms) and reconnecting the meshes (1.5 ms).
+- **Paths.** Sixty paths from random points to points reachable from them — an enemy's to the
+  player — cost 0.11 to 0.33 ms. Fogbound finds each enemy's path again twice a second, not
+  every frame, so sixty enemies ask for about two paths a frame. The expensive case is a goal
+  that cannot be reached: the search then covers everything reachable before it gives the
+  partial path, which is what the second row measures (random points anywhere on a map are
+  mostly on roofs and yards cut off from each other).
+- **The file** is what a map ships; the meshes in memory are the same order.
+
+### Fogbound's frame
+
+The playtest bot on Main Street (seed 0), drawn headless at 1600×900 with the GPU waited for,
+frames 1,200 to 3,600 (the first waves), alternating the module with the flow field and the one
+on the engine's navigation, two runs each:
+
+| | Mean | Median | 99th percentile |
+|---|---:|---:|---:|
+| The flow field (the module before) | 12.6, 11.2 ms | 11.2, 10.2 ms | 22.3, 17.4 ms |
+| The engine's navigation | 11.3, 11.5 ms | 10.4, 10.7 ms | 17.8, 17.2 ms |
+
+The difference is inside the run-to-run spread. The main thread on its own was not measured.
+
+### What this does not measure
+
+A rebake while the game runs: the cost above is paid inside the frame that serves it, in
+`PostUpdate`, so a gate opening on Lighthouse Point costs one frame about 10 ms. The Veilwood's
+city, seven times a current map, has not been built.
+
+## Bus reverb and lights that are off (Fogbound's Shaft Nine)
+
+Two engine features Shaft Nine asked for ([ADR 0060](adr/0060-bus-reverb-and-dark-lights.md)),
+measured 2026-09-29 on Windows 11 with a Ryzen 5 7600, an RTX 4070 and a release build. The
+machine was **not** quiet (other builds were running), so each number is the best of several
+runs, and the renderer's rows the best of ten batches.
+
+### The reverb's cost
+
+```bash
+cargo test -p ackee_audio --release -- --ignored --nocapture reverb_cost
+```
+
+A minute of stereo 48 kHz noise through the `cavern` preset, in buffers of 512 frames:
+
+| | Per second of audio | Share of one core |
+|---|---:|---:|
+| A bus with its reverb on | 2.2 ms | 0.22 % |
+| A bus with its reverb off | 0.5 µs | – |
+
+About 46 ns a stereo frame: sixteen combs and eight all-passes, a pre-delay and the per-sample
+easing. All four buses reverberating would be under 1 % of a core; Shaft Nine turns on two (the
+effects and the ambience), and everywhere above ground the reverb is off and costs nothing,
+because an idle reverb returns before it touches a sample.
+
+### A hundred lights that are off
+
+```bash
+cargo test -p ackee_render --release --test dark_lights -- --ignored --nocapture
+```
+
+A floor and a cube at 1280×720 lit by four lights (two shadowed spots, two points), the frame read
+back so the GPU's time is in it, with a hundred more lights of every kind — points and spots with
+shadows, rect and disc lights — nearer the camera than the lit four:
+
+| | Frame | Lights listed | Shadow slots | Shadow draws |
+|---|---:|---:|---:|---:|
+| The four lit lights alone | 0.28 ms | 4 | 2 | 4 |
+| **With a hundred at intensity 0** | **0.31 ms** | **4** | **2** | **4** |
+| With the hundred on, too dim to see (what they cost before) | 2.4 ms | 104 | 8 | 32 |
+
+The dark hundred cost the walk over their components and nothing else: the budget, the cluster
+lists, the shadow slots and the draws are the four lit lights', and the frame is the same frame
+byte for byte (`a_hundred_dark_lights_draw_the_same_frame_at_the_same_cost_as_none`). Before they
+were skipped a light at intensity 0 was the third row: it was listed and clustered, and the nearest
+eight shadowed ones took all eight shadow slots from the lights that were on. Switching a light on
+and off every frame allocates nothing (the buffers are sized for the budget) and draws exactly what
+it draws left on or left off.
+
+## A shaft for every spot light in the fog (Fogbound's Lighthouse Point)
+
+The fog's spot-light shafts without the cap of eight
+([ADR 0061](adr/0061-a-shaft-for-every-spot-light.md)), measured 2026-09-29 on Windows 11 with a
+Ryzen 5 7600, an RTX 4070 (Vulkan) and release builds of the player: *before* is `6e434b5` (Fogbound: `OppositeMusical/Fogbound@db2d34e`), which
+drew the nearest eight shafts per pixel and the rest through the froxels, *after* is this change.
+The machine was not quiet (another agent's player was running), so each row is the median of three
+runs, before and after interleaved.
+
+Each run is a still from the player at 1600×900 under the `fogbank` weather preset, 360 frames
+(900 for the Main Street grids, whose GPU timings come back less often) with `--profile`; a pass's
+time is the median of its GPU scope over the frames after the 120th, and the frame is the sum of
+the passes' medians. Lighthouse Point is the map as it is now, all ten lamp posts spot lights, with
+a 40,000 cd flashlight at the camera and the lighthouse's beam turned to pass 30° from it. The Main
+Street grids are 64 and 256 street lamps (70,000 cd, 28°/46°, 12 m, 4.6 m up) spread over what the
+camera sees of the street, with the flashlight.
+
+| | Froxels before | after | Beams before | after | GPU frame before | after |
+|---|---:|---:|---:|---:|---:|---:|
+| Lighthouse Point, over the headland to the lighthouse | 0.17 ms | 0.17 ms | 0.48 ms | 0.46 ms | 3.12 ms | 3.11 ms |
+| Lighthouse Point, beside a headland lamp | 0.15 ms | 0.15 ms | 0.99 ms | 0.95 ms | 3.92 ms | 3.93 ms |
+| Main Street, 64 spot lamps | 0.41 ms | 0.37 ms | 3.14 ms | 3.46 ms | 9.10 ms | 9.49 ms |
+| Main Street, 256 spot lamps | 0.72 ms | 0.53 ms | 4.07 ms | 5.72 ms | 11.25 ms | 12.89 ms |
+
+Lighthouse Point costs what it did: the beams pass is the shafts the pixels look through, the
+flashlight's and the lighthouse's across most of the screen, and the binning pass, which is
+timed inside it, does not show. The grids cost more because every lamp is now a shaft, and the froxels cost less
+because they no longer walk the spot lights. In the 256-lamp view a pixel looks through forty and
+more cones; before the shared sample budget (sixteen a beam up to eight beams, then 128 shared,
+four at least) that view's beams took 7.6 ms, and binning by cone as well as by sphere saved
+almost nothing there (7.69 to 7.62 ms), because the cones really do overlap.
+
+```bash
+# The scratch scenes are written by the stills script beside the assets; the numbers come from
+# the player's own profile:
+ackee_player --scene <scene> --frames 360 --headless-size 1600x900 --profile <json> ...
+cargo test -p ackee_render --release --test fog      # what is drawn, and that it repeats
+```
+
+## Shaft Nine's frame (Fogbound)
+
+Fogbound's fourth map against its budget (`samples/fogbound_assets/DESIGN.md` §5, *Performance
+budget*: a 12 ms median at 1600×900 on the reference machine, the main thread within 6.5 ms),
+measured 2026-09-29 on Windows 11 with a Ryzen 5 7600, an RTX 4070 (Vulkan) and release builds.
+*Before* is `9b562fd` (Fogbound: `OppositeMusical/Fogbound@bc47c1b`), *after* is `a9c3c0b` (Fogbound: `OppositeMusical/Fogbound@65dd328`) with the transform propagation below on top. The
+machine was **not** quiet: other agents' players, balance sweeps and builds ran the whole time
+(the GPU at 35–99 % before a run started), so a run's median moves by several milliseconds from
+one run to the next. Before and after ran one after the other for each view, twice where two
+numbers are given; the main thread's and the GPU's own times, from the profile, move much less.
+
+Each run is the game itself, in dev mode, on Shaft Nine at Survivor: wave 8 in progress (Shades
+and Lampmoths in it), the lamp on, the level's generator running, the player stood at the view
+(`fb_dev_at`), 600 frames with the first 240 left out:
+
+```bash
+ackee_player --module fogbound_rust.dll --scene <shaft_nine with dev globals> --frames 600 \
+    --headless-size 1600x900 --screenshot out.png --frame-times 240 --profile trace.json
+# globals: dev_mode 1, fb_boot 1, fb_map 3, fb_dev_wave 8, fb_dev_countdown 1,
+# fb_dev_flashlight 1, fb_dev_circuit <level>, fb_dev_at 2, fb_dev_x/_y/_z/_yaw <view>
+```
+
+`--frame-times` waits for the GPU at the end of every frame, so its median is the main thread
+*plus* the GPU's tail: the frame as the budget counts it. A window overlaps the two, so a game's
+frame is nearer the larger of them (the last column).
+
+| View | 1600×900 before | after | 1080p before | after | after: main thread / GPU (900) |
+|---|---:|---:|---:|---:|---:|
+| hf_start | 28.0/39.7 | 36.8/28.0 | 34.3 | 23.2 | 21.0 / 10.7 (before 17.1 / 10.9) |
+| hf_porch | 30.0/40.0 | 20.8/28.0 | 30.8 | 21.3 | 10.5 / 9.8 (before 18.6 / 11.1) |
+| hf_yard | 30.4 | 20.6 | 25.9 | 20.5 | 10.7 / 9.4 (before 19.5 / 10.8) |
+| hf_ridge | 29.3 | 19.4 | 23.7 | 18.1 | 10.4 / 8.6 (before 19.4 / 9.9) |
+| l1_station | 27.8 | 16.8 | 24.0 | 16.6 | 8.6 / 7.8 (before 17.7 / 10.0) |
+| l1_drive | 25.5/35.0 | 16.4/22.4 | 21.6 | 15.4 | 9.4 / 6.6 (before 17.1 / 8.3) |
+| l1_gs | 31.7 | 19.4 | 22.6 | 14.3 | 11.8 / 7.0 (before 23.5 / 8.0) |
+| l1_chapel | 28.8 | 16.9 | 19.9 | 12.3 | 11.6 / 4.7 (before 22.5 / 6.1) |
+| l2_station | 31.2 | 20.3 | 21.6 | 18.7 | 12.2 / 7.4 (before 23.1 / 8.0) |
+| l2_ws | 28.2/31.6 | 24.5/20.2 | 25.6 | 16.2 | 12.5 / 5.8 (before 21.9 / 6.2) |
+| l3_terrace | 27.1 | 18.0 | 27.3 | 17.4 | 11.2 / 6.4 (before 20.3 / 6.7) |
+| l3_cavern | 27.3 | 17.6 | 26.9 | 14.9 | 11.3 / 5.8 (before 21.1 / 6.2) |
+| main_street | 17.1 | 15.4 | 13.9 | 13.4 | 8.5 / 6.4 (before 9.7 / 6.9) |
+| mill_yard | 15.1 | 14.5 | 12.6 | 12.7 | 7.8 / 6.1 (before 8.3 / 6.2) |
+| lighthouse_point | 12.0 | 11.2 | 12.8 | 12.8 | 7.4 / 3.5 (before 8.2 / 3.5) |
+
+The views: the Headframe at the player's start, from the office porch, in the yard and from the
+ridge over the woods; Level 1's station, main drive, Great Stope and chapel; Level 2's station and
+West Stope; Level 3's terrace and Root Cavern. The other three maps are at their player start.
+The last column is from each view's first 1600×900 run; the Headframe start's *after* lost about
+9 ms of it to the machine (its profiled spans add up to 12 ms, and its 1080p run's main thread was
+10.3).
+
+### Where the time went
+
+Before, on Level 1's drive, the main thread's 17 ms were:
+
+| | Before | After |
+|---|---:|---:|
+| Physics: the fixed step's sync, and `move_character`'s | 2.5 + 2.4 ms | about 0.3 + 0.2 ms |
+| Physics: the write-back ordering every body | 0.8 ms | under 0.1 ms |
+| The renderer's lists: extract, draw lists, shadow casters, objects | 4.5 ms | 1.5 ms |
+| Transforms (`GlobalTransform` for every entity in a hierarchy) | 1.2 ms | 0.15 ms |
+| wgpu recording and submitting the frame (`render submit`) | 4–5.6 ms | 3.7–4.5 ms |
+| The game (`fogbound_rust.Fogbound`, less its physics syncs) | about 0.9 ms | about 0.9 ms |
+
+and the GPU's 8.3 ms were the forward pass (4.2), the cascades (1.1), the fog (0.55) and the
+lamp's shaft (0.5). Four changes:
+
+- **Physics syncs only what moved** (`ackee_physics`). A level is 5,917 fixed colliders nothing
+  moves; every sync walked each up its hierarchy for a teleport and sorted all of them by depth
+  to write back the few that move. A sync now checks only bodies under a `Transform` or `Parent`
+  written since the last one (the world's change tick), and write-back orders only the bodies that
+  are not fixed.
+- **The levels out of sight are switched off** (ADR 0062). The GPU's occlusion culling was already
+  hiding the other levels (89,000 of Level 1's 92,000 meshlets culled), but the CPU builds its
+  lists from every mesh first. `Visibility` takes an entity and its subtree out of every view;
+  Fogbound switches off the level groups whose band the eye is not in: Level 1's drive draws 1,566
+  meshes a frame rather than 4,327, the Headframe 2,081. On the GPU this saved 0.6–2 ms too
+  (fewer meshlets to cull and fewer casters in the cascades: 1.1 ms of cascades to 0.5 on Level 1).
+- **Transforms propagate only under what changed** (`ackee_scene`): the schedule's system walks
+  the subtrees under an entity whose `Transform`, `Parent` or `Children` changed since it last
+  ran, instead of every hierarchy every frame; the result is the full walk's (a test compares
+  them after moves, reparentings, a detach and a despawned parent).
+- **Levels of detail on the trees, bushes and rocks** (three levels, half the triangles each). The
+  picture over the woods is the same and so is the time: the forward pass there is the leaves'
+  alpha-tested pixels (a still from over the woods: 4.4 ms before, 4.3 after), not their 2,000
+  triangles.
+
+### Against the budget
+
+- **Measured as the budget counts it, no view is within 12 ms on this machine today** — but
+  neither is Main Street, whose 10.4 ms reference (the bot's run, *Fogbound's frame* above)
+  measured 15.4 ms the same afternoon. Shaft Nine's views went from 25–32 ms to 15–24 ms, and
+  its main thread and GPU are now each within a millisecond or two of Main Street's (Level 1's
+  drive 9.4 and 6.6 ms, Main Street 8.5 and 6.4). The quiet-machine median, the bot's run to wave
+  15 as §5 asks, is still to be taken.
+- **The main thread's 6.5 ms is not met** on any map: `render submit`, wgpu encoding the frame's
+  passes, is 3.7–4.5 ms on every map (Main Street's too), and is the largest single cost left.
+  It depends on the frame graph's passes more than on the scene.
+- **The Headframe is the heaviest**, on the GPU: the forward pass over the woods (4–5 ms) and the
+  headframe floods' and the lamp's shafts in the yard's fog (2.7–3.9 ms at the porch and the start).
+- **The other maps are not worse**: each is a little faster, from the physics sync and the
+  transforms.
+- **Downlevel**: underground the far plane is 80 m (`ctx.graphics("tier")`); on the same GPU with `ACKEE_RENDER_TIER=downlevel`, Level 1's drive went from 33.5 to 21.9 ms
+  (the main thread 27.9 to 17.2) and the office porch from 37.1 to 26.4. Downlevel draws on the
+  CPU's vertex path with no GPU culling, so the switched-off levels and the shorter far plane
+  save more there; its main thread is the budget's problem on that tier.
+- **Hitches**: a wave's first spawns still take one 70–110 ms frame each at the Headframe (the
+  enemies' prefabs instantiated in `engine requests`, and the renderer's first sight of them).
+  They are in the 99th percentiles above.
+
+```bash
+cargo test -p ackee_physics --release --test simulation fixed_colliders_follow_their_group
+cargo test -p ackee_scene --release propagating_only_what_changed_matches_the_full_walk
+cargo test -p ackee_render --release --test visibility     # the switch draws the frame without it
+cargo test -p fogbound_rust --release sight                 # the level bands and groups
+```
+
+### The bosses' first coming (D2, after SB-C)
+
+Shaft Nine had no countdown prewarm, so the first Foreman and the first Lodeworm (about 40 MB of
+prefab each) were instantiated in the frame they came. The Lodeworm's first coming also worked
+out its ground in that frame: about 1,000 nearest-point queries of the navigation (a 2.5 m grid
+over Level 2's flood areas and Level 3's cavern). Measured 2026-10-01 on the RTX 4070 on a quiet
+machine: the game windowed at 4K Ultra with DLSS Quality, dev mode, the countdown held, the
+player at SB-C's test stands, the boss brought by the console at frame ~360, two runs each. The
+frame is the time between frame starts; the median frame around it was 9-10 ms.
+
+| The first coming | Before: that frame | of which `engine requests` / scripts | After: that frame | of which `engine requests` / scripts |
+|---|---:|---:|---:|---:|
+| The Foreman, Level 1's station | **678, 626 ms** | 674, 622 / 3.4, 2.8 ms | **12.0, 12.5 ms** | 8.7, 8.9 / 2.3, 2.7 ms |
+| The Lodeworm, the West Stope (flood at step 2) | **767, 665 ms** | 760, 660 / 6.3, 5.6 ms | **10.7, 10.7 ms** | 5.6, 5.6 / 2.8, 2.8 ms |
+
+- **The prewarm** (`run_mine_prewarm` in `boss_mine.rs`, like the Veilwood's `run_prewarm`): in
+  the countdown, once a run, one of each of 28 prefabs is spawned 1,500 m under the mine and
+  despawned two frames later. These are the rotation's bosses (the Old Growth, the Foreman and the
+  Lodeworm), the Lodeworm's humps, both bosses' effects, the gas and the rock fall's boulder. The
+  cost moves to the first frame of the countdown, the scene's load frame: it went from 1.83-1.93 s
+  to 3.20-3.26 s, so the load is 1.35 s longer.
+- **The Lodeworm's ground** is worked out 64 of the grid's points a frame from the map's start
+  (`work_worm_cells`, `WORM_CELL_QUERIES`): about 16 frames of the countdown at under 0.2 ms
+  each. If the navigation is rebuilt before the worm first comes, the job starts again. The
+  worm's first coming takes the finished ground (or asks what is left), so its cells are the same:
+  517 on Level 2 and 518 on Level 3, before and after.
+- Left as it was: a regular kind's first spawn in wave 1 (the hitch noted above) is not
+  prewarmed on Shaft Nine.
+- The prewarm's entities shift a run's simulation slightly (entity and body order). In the bot's
+  Foreman boss wave, that shift showed a bot bug at ladder 0, which is fixed in `bot_ladder`
+  (DESIGN, *As built (D2: the bosses' first coming)*).
+
+```bash
+cargo test -p ackee_engine --release --test fogbound -- --test-threads 1 \
+    shaft_nine_prewarms_its_bosses_and_has_the_lodeworms_ground_ready_before_it_comes
+```
+
+## The owned packet (Phase 23, step 1)
+
+What owning the `FramePacket` costs before there is a thread to send it to: the extraction copies
+what it used to borrow (a skinned model's pose above all) and takes the frame's settings. Measured
+2026-09-29 on the Ryzen 5 7600 and the RTX 4070 (Vulkan), release builds of `7b99e62` (Fogbound: `OppositeMusical/Fogbound@87a067b`) (before) and
+of the step 1 commits (after), on a machine shared with other agents' builds, so a frame's median
+moves by a millisecond from run to run and the extraction's own scope (`render extract`, which is
+now also where the settings are taken) is the number to read.
+
+| Scene | before: extract | after: extract | frame median before / after |
+|---|---:|---:|---:|
+| `crowd` example, 50 characters (103 joints) | 0.010 ms | 0.029 ms | 3.21 / 3.19 ms |
+| `crowd`, 500 characters | 0.053–0.058 ms | 0.632–0.635 ms | 25.9–26.2 / 26.5–27.3 ms |
+| `crowd`, 1,000 characters | 0.100–0.115 ms | 1.28–1.31 ms | 53.3–53.7 / 54.4–55.7 ms |
+| The villa at 1920×1080 (one skinned robot) | 0.014–0.017 ms | 0.015–0.022 ms | 6.00–6.42 / 6.10–7.15 ms |
+
+About 1.2 µs a skinned character on the main thread, which is the copy of its pose (6.6 KB for
+103 joints) and its morph weights; a scene without crowds pays nothing measurable. The draw no
+longer copies the pose into its motion history (it keeps the packet's), so on a frame with the
+pre-pass the pose is copied once, as before, but on the main thread rather than in the draw. Putting
+every pose into one buffer a frame instead of an `Arc` each was tried and was slower (2.8 ms at
+1,000 characters: a fresh multi-megabyte allocation a frame faults its pages in). The villa's
+screenshot is byte-identical before and after.
+
+```bash
+cargo run --release -p ackee_render --example crowd -- --characters 1000 --frames 200
+# with a local patch printing the median of each CPU scope named render*, not committed
+ackee cook samples/villa_rust
+ackee_player --module villa_rust.dll --pack samples/villa_rust/dist/villa_rust.ackpak \
+    --scene level.ron --input input.ron --headless-size 1920x1080 --frames 400 \
+    --frame-times 200 --profile villa.json   # render extract's median from the trace
+```
+
+### Pool snapshots
+
+The packet carries the asset pools as snapshots (`crates/ackee_render/src/shared_pool.rs`): a pool
+keeps its values as `Arc`s in a pool that is itself behind an `Arc`, so taking a snapshot is a
+reference count, and a change made while a snapshot is still held copies the pool's slots (one
+`Arc` each, never a value) once. On one thread nothing is ever held: the draw lets go of its
+snapshots before the schedule runs again, so a frame in which a level streams in copies no pool
+(`tests/headless.rs`, `uploads_between_frames_copy_no_pool_on_one_thread`, counts the copies). What a
+render thread will pay is the copy, for each pool the schedule changes while the thread still draws
+the frame before. Measured 2026-09-29 on the Ryzen 5 7600, release, with the snapshot held across
+the change as a render thread would hold it:
+
+| Values in the pool | Snapshot | First change while a snapshot is held | A change with none held |
+|---:|---:|---:|---:|
+| 1,000 | 3 ns | 2.8 µs | 33 ns |
+| 10,000 | 3 ns | 30 µs | 31 ns |
+| 100,000 | 3 ns | 462 µs | 43 ns |
+
+About 3 ns a value, once per changed pool per frame: a streaming frame that uploads into the mesh,
+texture and material pools of a level of 10,000 meshes pays under 0.1 ms, and a steady frame pays
+nothing. One setter changes a pool every frame on purpose: `set_foliage_wind` writes a set's sway
+time, which with a render thread would copy the foliage pool (a few sets) and the set itself (its
+description and patches) every frame; the sway time wants to move into the frame's settings when
+the thread arrives.
+
+```bash
+cargo test --release -p ackee_render --lib shared_pool -- --ignored --nocapture
+```
+
+## Direct3D 12 beside Vulkan (Phase 28a)
+
+The reference scenes on both of Windows' backends, for the Windows default ADR 0066 records.
+Measured 2026-09-29 on Windows 11 25H2 with a Ryzen 5 7600, an RTX 4070 (driver 617.14), release
+builds, D3D12 compiling with the Windows SDK's DXC 1.8.2502 on the system runtime (SDK version 616,
+no Agility SDK). **The machine was not quiet**: other agents' players ran the whole time, and so did
+this phase's own D3D12 test suite, which keeps several cores busy compiling HLSL. Each scene ran
+four times on each backend, Vulkan and D3D12 alternating; the whole-frame numbers (`--frame-times`,
+which waits for the GPU every frame, so CPU plus GPU) swing by several milliseconds between runs
+and one run in four was lost to the machine outright, while the GPU's own time, the sum of the
+frame's GPU scopes from `--profile`, moves by a few hundredths. Read the GPU columns.
+
+| Scene | Vulkan GPU (median of a run's frames) | D3D12 GPU | Vulkan frame median | D3D12 frame median | Cold start to the first frame |
+|---|---|---|---|---|---|
+| The villa, 1920×1080, frames 201–400 | 4.07, 4.17, 4.57 ms (one run lost) | 3.98, 4.01, 4.03, 4.03 ms | 6.40, 7.69 ms (two runs lost) | 6.67, 6.74, 6.75, 7.46 ms | **1.1–1.5 s** Vulkan, **30–45 s** D3D12 |
+| The settled storm (seasons), 1920×1080, frames 511–660 | 4.09, 4.09, 4.17, 4.36 ms | 4.26, 4.42, 4.53, 4.76 ms | 9.59, 9.80, 10.73, 11.27 ms | 11.15, 11.64, 11.67, 12.06 ms | |
+| Fogbound's Main Street at its title camera, 1600×900, frames 301–600 | 4.60, 4.60, 4.60, 5.15 ms | 4.59, 4.65, 4.68, 4.71 ms | 8.47, 8.52, 10.31 ms (one run lost) | 8.44, 9.34, 9.48, 12.63 ms | |
+
+- **The villa's GPU frame is about 3% cheaper on D3D12** (4.0 against 4.1 ms): the forward pass
+  1.92 against 1.98 ms and the atmosphere 0.22 against 0.30.
+- **The storm's is 5–10% dearer**, and it is the forward pass: 1.52–1.63 ms against 1.30–1.33 on
+  Vulkan, with the clouds, the fog and the atmosphere within a few hundredths of each other. The
+  whole frame follows it, 1–2 ms slower on every pair of runs.
+- **Fogbound's Main Street is the same on both**, 4.6–4.7 ms, the forward pass 2.45 on each.
+- **The cold start is D3D12's real difference.** `--frames 1` on the villa, the process's wall
+  clock: 1.1 s on Vulkan, 29.8–44.9 s on D3D12, every time, not only the first. wgpu 30 compiles
+  each pipeline's HLSL with DXC when the pipeline is made and keeps nothing between runs
+  (`PIPELINE_CACHE` is Vulkan-only), so every start pays for every shader the renderer builds;
+  Vulkan's SPIR-V is cheap to make and the driver caches what it compiles from it. With FXC instead
+  of DXC a D3D12 renderer takes 149 s to build (`tests/d3d12_without_dxc.rs`). The same cost is why
+  `cargo test -p ackee_render` took 3 h 0 min with `WGPU_BACKEND=dx12` (every renderer a test makes pays it), and
+  `ackee parity` 49 and 44 min on D3D12 against 9 on Vulkan.
+- **D3D12's frames are deterministic run to run**: the storm's screenshot was byte-identical over
+  four D3D12 runs, as it was over four Vulkan ones (the two backends' frames differ from each other,
+  as two compilers and two drivers may).
+
+The warehouse and the virtual geometry gallery were not measured here; they stay Vulkan-only rows
+above. On a quiet machine the same comparison is:
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player -p villa_rust -p seasons_rust -p fogbound_rust
+target/release/ackee cook samples/villa_rust
+for backend in vulkan dx12; do
+  WGPU_BACKEND=$backend target/release/ackee_player --module target/release/villa_rust.dll \
+      --pack samples/villa_rust/dist/villa_rust.ackpak --scene level.ron --input input.ron \
+      --headless-size 1920x1080 --frames 400 --frame-times 200 --profile villa_$backend.json \
+      --screenshot villa_$backend.png --mute
+  WGPU_BACKEND=$backend target/release/ackee_player --module target/release/seasons_rust.dll \
+      --scene samples/seasons_assets/level.ron --input samples/seasons_assets/input.ron \
+      --replay samples/seasons_assets/replays/day.ron --mute --no-hot-reload \
+      --headless-size 1920x1080 --frames 660 --frame-times 510 --profile storm_$backend.json \
+      --screenshot storm_$backend.png
+  WGPU_BACKEND=$backend target/release/ackee_player --module target/release/fogbound_rust.dll \
+      --scene samples/fogbound_assets/main_street.ron --input samples/fogbound_assets/input.ron \
+      --save-dir <scratch> --mute --headless-size 1600x900 --frames 600 --frame-times 240 \
+      --profile main_street_$backend.json --screenshot main_street_$backend.png
+done
+# The GPU column is the median over the timed frames of the sum of each frame's GPU scopes in the
+# trace (thread "gpu"); the cold start is `--frames 1` under `time`.
+```
+
+## The render thread (Phase 23, step 5)
+
+What drawing on a render thread (`[window] pipelined_rendering`, on by default in the windowed
+player) does to a window's frame. Measured 2026-09-30 on Windows 11 with a Ryzen 5 7600 (the
+engine's pool at 11 threads), an RTX 4070 on Vulkan and release builds, windowed with V-Sync off
+(Mailbox) and no frame rate limit, each run 1,500 frames with frames 400 to 1,400 timed from the
+profile (the frame interval is the time between the starts of two main-thread frames). The GPU was
+idle before the runs started; no other agent's players or builds ran during them. Thread off and
+on alternated, three runs each unless the table says one:
+
+```bash
+cargo build --release -p ackee_player -p fogbound_rust -p villa_rust
+# The villa:
+target/release/ackee_player --module target/release/villa_rust.dll --scene samples/villa_assets/level.ron \
+    --input samples/villa_assets/input.ron --window-size 1600x900 --frames 1500 --no-vsync --mute \
+    --no-hot-reload --profile villa.json [--no-pipelined-rendering]
+# Fogbound: the map's scene with the globals the map select leaves, dev mode and the playtest bot
+# (`dev_mode`, `fb_boot` 1, `fb_map`, `fb_loaded_map`, `fb_difficulty` 1, `fb_dev_bot` 1, seed 0;
+# Shaft Nine also `fb_dev_wave` 8, `fb_dev_countdown` 1, `fb_dev_flashlight` 1) in a copy of it:
+target/release/ackee_player --module target/release/fogbound_rust.dll --scene <map with those globals> \
+    --input samples/fogbound_assets/input.ron --project samples/fogbound_rust/ackee.toml \
+    --save-dir <scratch> --window-size 1600x900 --frames 1500 --no-vsync --mute --no-hot-reload \
+    --profile map.json [--no-pipelined-rendering]
+```
+
+| Scene, window | Frame, median (mean, 99th pct.) off | on | fps off → on | Main thread's own work, on | Render thread, on |
+|---|---:|---:|---:|---:|---:|
+| **Shaft Nine**, wave 8 with the bot, **640×360** | **6.05, 6.11, 6.08 ms** (6.81–6.93, 11.5–12.2) | **4.94, 4.90, 4.94 ms** (5.19–5.26, 7.5–7.8) | 145–147 → 189–192 | 2.6 ms | 4.7 ms |
+| Shaft Nine, the same, 1600×900 (one run each) | 15.59 ms (15.62, 22.4) | 14.72 ms (14.79, 21.8) | 65 → 67 | 3.9 ms | 14.1 ms, 9.4 of it `acquire` |
+| Main Street, wave 1 with the bot, 1600×900 | 9.94, 9.89, 9.93 ms | 9.96, 9.89, 9.95 ms | 99 → 99 | 1.0 ms | 9.8 ms, 6.2–6.6 of it `acquire` |
+| The villa, 1600×900 | 5.85, 5.84, 5.85 ms | 5.86, 5.84, 5.85 ms | 171 → 171 | 0.15 ms | 5.8 ms, 4.0 of it `acquire` |
+
+- **Where the main thread was the bottleneck, the frame fell by 1.2 ms (20 %), and the render
+  thread is the bottleneck now.** Shaft Nine at 640×360 spends 6.0 ms of main thread a frame
+  without the thread: the game and physics (about 1.9 ms), and the renderer's 4.1 ms (the lists
+  1.1, extraction 0.4, `render submit` 1.9, the present). With it, the main thread's own work is
+  2.6 ms — the game, physics and extraction — and it waits 2.3 ms a frame for the render thread,
+  whose 4.7 ms (`render submit` 2.1 ms, the lists 1.1, `acquire` 0.6) is now the frame. So the frame
+  drops by the smaller of the two halves, not by the whole submission cost: a frame is
+  max(simulation, draw) rather than their sum. The 99th percentile falls further, 11.5–12.2 to
+  7.5–7.8 ms, since a slow simulation frame no longer adds a slow draw to itself.
+- **In a 1600×900 window every scene measured is GPU-bound on the RTX 4070**, and the thread
+  changes nothing a player sees. The GPU's frame is 5.7 ms on the villa and 9.8 ms on Main Street
+  with the bot's wave in it (the frame's GPU scopes), and the render thread spends the difference
+  in `acquire`, waiting for the swapchain to give an image back. What the thread frees is the
+  main thread: 1.0 ms of it a frame on Main Street where there were 9.9, which is Fogbound's
+  "main thread within 6.5 ms" budget met with room; Shaft Nine's heavier Headframe gained 0.9 ms.
+- **Latency.** A frame is on screen **one frame later** with the thread: the main thread reads
+  input and simulates frame N + 1 while the render thread draws and presents N. **With frame
+  generation it is two frames**: one from generation, which shows each real frame after the
+  generated frame before it, and one from the pipeline. The simulation never runs more than one
+  frame ahead of the draw, since the renderer's drawing half travels with the packet and the main
+  thread waits for it before handing over the next.
+- **Frame pacing still works on the thread** (ADR 0058): the windowed player's frame rate limit
+  test holds 60.0 fps rendered (120.2 presented with frame generation), `window_pacing` keeps
+  every limited frame within 0.24 ms of the grid at the 99th percentile across Off, On, Adaptive
+  and Tearing, and Fogbound's own menu limit held its title and creator at 16.667 ms. What reads the
+  present mode back (`present_mode` by name) sees a V-Sync change a frame after it is made.
+
+The villa and Main Street's rows are the same with and without the thread to within 0.05 ms, which
+is the run-to-run noise here; Shaft Nine's three runs each way agree to within 0.06 ms of median.
+The machine was not running anything else, but it is a desktop with the usual background
+processes, and the one-run rows are a single sample.
+
+### Frame generation's pacing
+
+With frame generation on, the render thread acquires the window's texture after the frame is
+submitted and a thread of its own shows the real frame half-way between generated frames (ADR 0048,
+*Phase 23*). The player prints, at the end of a windowed run, where the real frames were shown as a
+share of the interval from their generated frame to the next (half is even). *These first numbers
+are by when each image was presented, which is not when it reached the display: see* On the GPU's
+times *below, which replaced this design.* The same builds and
+machine, 1600×900, V-Sync off, 1,200 frames (2,000 for the demo), the first tenth left out; FSR 3's
+generator (DLSS's needs the NGX shim, not built here):
+
+| Scene, limit | Synchronous: real frame's share (median), within a tenth of half, fps rendered | On the render thread |
+|---|---:|---:|
+| The demo, 60 fps | 52.0 %, 99.8 %, 60.0 | 51.5 %, 99.7 %, 60.0 |
+| The villa, 60 fps | 51.2 %, 99.3 %, 60.0 | 51.8 %, 99.0 %, 60.0 |
+| The demo, 100 fps | 52.5 %, 96.5 %, 100.0 | 52.4 %, 97.5 %, 100.0 |
+| The villa, 100 fps | **34.6 %, 0.0 %, 96.5** | **51.7 %, 95.5 %, 100.0** |
+| The demo, none | 35.5 %, 0.1 %, 212 | 55.1–55.2 %, 43–48 %, 273–278 |
+| The villa, none | 34.5 %, 0.1 %, 95 | 61.9–62.7 %, 0.3–0.9 %, 115–116 |
+
+- **Under a limit the real frame is where it belongs** either way, and on the render thread also
+  where the synchronous window could not keep the limit (the villa at 100 fps: the hold was the main
+  thread's, and the limit and the hold together did not fit).
+- **Without a limit the thread renders more frames** (the demo 212 to 273–278 a second, the villa 95 to
+  115–116) and spaces them better where the CPU sets the pace: the demo's 3.6 ms interval leaves a
+  tenth of half at 0.18 ms, which the machine's thread wake-ups do not always meet. Where the GPU
+  sets the pace (the villa) the real frame is shown at 62 % of the interval: the presenting thread
+  waits for the window to give back a texture, which it does when the GPU has finished with one.
+  Only the GPU's own pacing could place it better; with V-Sync the display does.
+
+#### On the GPU's times
+
+An image reaches the display no sooner than the GPU finishes drawing it, and a generated frame is
+presented the moment its frame-generation pass is *submitted*: the pass then runs 2.6 ms (FSR 3 in
+a 1600×900 window, 2400×1350 pixels at the display's 150 %, on the RTX 4070; DLSS's 2.2 ms) behind
+whatever the GPU still had queued. So the player
+now also says where the real frames came by when the GPU *finished* each image, from a timestamp
+written after the last commands that draw it (`ackee_render::present_timing`, the line `frame
+generation pacing on the GPU`). Timed that way, the design above, FSR 3 (the tip `1cb238b2` with
+only the timestamps added):
+
+| Scene, limit | By the present calls: real frame's share (median), within a tenth of half | On the GPU |
+|---|---:|---:|
+| The demo, none | 54.6 %, 60.2 % | 25.6 %, 0.0 % |
+| The villa, none | 63.0 %, 1.0 % | 68.4 %, 0.4 % |
+| The demo, 60 fps | 51.6 %, 99.9 % | 30.4 %, 0.0 % |
+| The villa, 60 fps | 52.0 %, 99.6 % | 2.2 %, 0.0 % |
+| The demo, 100 fps | 52.5 %, 98.3 % | 17.5 %, 0.0 % |
+| The villa, 100 fps | 51.7 %, 97.8 % | 0.4 %, 0.0 % |
+
+On the display the real frame came right behind its generated frame, under a limit too: in the
+villa at 60 fps the generated frame was finished 7 ms after it was presented (behind the frame's own
+5.7 ms of GPU work and the 2.6 ms pass), and the real frame, held half an interval from the
+*present call*, 0.4 ms after that. The rework (ADR 0048, *On the GPU's times*): the generator
+draws both images into textures held for the presenting thread, which presents both; by time where
+the GPU has room (the generated frame when its pass is done, the real frame half the interval
+between generated frames later, on the GPU's timestamps put on the CPU's clock), and by place where
+the frame's own work leaves none (the render thread lets each copy go between two of the next
+frame's command buffers, chosen from their timestamps so the two land half an interval apart); the
+render thread's own submits wait for a copy they would hold up on the queue.
+
+Before and after, the same machine and hour, run in turn (the tip `1cb238b2` built beside this work),
+a 1600×900 window (2400×1350 pixels: `--window-size` is in logical pixels, and the display is at
+150 %), V-Sync off (Mailbox), 1,200 frames with the first tenth left out, release builds, Vulkan.
+DLSS's runs with `ACKEE_DLSS=on ACKEE_GRAPHICS=anti_aliasing=4,upscaler_quality=1` (DLSS Quality)
+and NVIDIA's libraries from `target/release` (`ACKEE_DLSS_DIR`):
+
+| Generator, scene, limit | Before: fps rendered, by the present calls | After: fps rendered | After, on the GPU | After, by the present calls |
+|---|---:|---:|---:|---:|
+| FSR 3, the demo, none | 249.8, 55.3 %, 47.0 % | **140.7** | **50.1 %, 99.5 %** | 53.8 %, 73.2 % |
+| FSR 3, the demo, 60 fps | 60.0, 51.9 %, 99.2 % | 60.0 | 50.2 %, 100.0 % | 49.1 %, 100.0 % |
+| FSR 3, the demo, 100 fps | 100.0, 53.0 %, 93.1 % | 100.1 | 50.0 %, 99.7 % | 48.7 %, 99.4 % |
+| FSR 3, the villa, none | 110.1, 63.3 %, 0.9 % | **108.9** | **48.5 %, 95.7 %** | 46.6 %, 76.5 % |
+| FSR 3, the villa, 60 fps | 60.0, 52.5 %, 96.6 % | 60.0 | 49.6 %, 99.3 % | 48.6 %, 99.7 % |
+| FSR 3, the villa, 100 fps | 100.0, 51.9 %, 95.8 % | 100.0 | 51.5 %, 92.3 % | 3.4 %, 0.0 % (by place) |
+| DLSS, the demo, none | 232.7, 55.5 %, 43.7 % | **168.4** | **50.2 %, 97.8 %** | 54.3 %, 61.4 % |
+| DLSS, the demo, 60 fps | 60.0, 51.7 %, 99.2 % | 60.0 | 50.2 %, 100.0 % | 49.4 %, 100.0 % |
+| DLSS, the demo, 100 fps | 100.0, 52.8 %, 89.9 % | 99.9 | 50.1 %, 99.1 % | 49.2 %, 99.3 % |
+| DLSS, the villa, none | 141.6, 64.8 %, 0.0 % | **139.8** | **48.8 %, 87.4 %** | 48.6 %, 86.6 % |
+| DLSS, the villa, 60 fps | 60.0, 52.5 %, 96.5 % | 60.0 | 50.2 %, 100.0 % | 48.7 %, 99.9 % |
+| DLSS, the villa, 100 fps | 100.0, 53.8 %, 74.8 % | 100.1 | 50.0 %, 99.9 % | 50.4 %, 99.6 % |
+
+- **On the GPU's times the real frame is half-way** for 99–100 % of frames under a limit and for
+  95.7–99.5 % uncapped, except DLSS in the villa uncapped (87.4 %) and FSR 3 in the villa at
+  100 fps (92.3 %), both by place: there the real frame can only land where one of the next frame's
+  command buffers ends, the villa's forward pass is 3.1 ms of a 9.2 ms interval (1.5 of 7.1 with
+  DLSS's smaller render size, but DLSS's own submits land between them), and the ends' times move
+  a little from frame to frame. Other runs of the same build gave 88–96 % for DLSS's villa
+  uncapped; the place choice is the noisiest part.
+- **The cost is where the frame-generation pass is most of the frame.** One queue runs everything
+  in order, and the real frame has to reach the display half an interval before the next generated
+  frame, whose pass runs right up to it: so the real frame goes to the GPU before the next pass,
+  and the interval is at least twice the pass. The demo, whose own frame is 0.9 ms of GPU work,
+  renders 141 frames a second rather than 250 with FSR 3 (a 2.6 ms pass) and 168 rather than 233
+  with DLSS (2.2 ms). The 250 shown before were in pairs, though: on the GPU the real frame was
+  finished about a quarter of the interval (0.9 ms) after its generated frame, so the display
+  showed the two nearly together. Where the GPU's own work is most of the frame (the villa) the cost is about 1 %
+  (110.1 to 108.9, 141.6 to 139.8). Splitting the pass so the real frame could go between its
+  halves would lift the limit for FSR 3; DLSS's pass is one NGX call.
+- **By the present calls** the real frames now look worse uncapped (73 % rather than 47 % for the
+  demo's FSR 3, but 76 % rather than 0.9 % for the villa) and, by place, nowhere at all (3.4 %):
+  where the copies go by place the presenting thread presents each as soon as the render thread
+  lets it go, which on the CPU is long before the GPU gets to it. The present calls were never when
+  the images were shown, and the GPU's line is the one the windowed test now holds to.
+- **A larger window** moves the demo to where the pass is most of the frame: in a 2560×1440 window
+  (3840×2160 pixels) the windowed test's demo renders 68 frames a second with FSR 3 and 131 with DLSS, 100 % and 94 % on
+  the GPU (`runtime/ackee_player/tests/frame_generation.rs`).
+
+The windowed frame-generation test now holds the real frame within a tenth of half the interval on
+the GPU's times for 90 % of frames or more, at a 60 fps limit, uncapped, and uncapped at
+a 2560×1440 window (4K here), with FSR 3 and, where `ACKEE_DLSS_DIR` is set, DLSS (measured:
+94–100 %).
+
+## Rooms and portals (Phase 23, ADR 0064)
+
+What room and portal culling saves on a building of many rooms, the stand-in for Fogbound's
+Downtown Ashford: `crates/ackee_render/examples/room_block.rs` builds nine storeys of four by three
+rooms (108 rooms, 3,139 entities), each room with ten pieces of furniture, two spot lights under its
+ceiling (one shadowed, one drawing a beam in the fog) and a lamp; 153 interior doors, two in three
+open; a window a room and a street door; a hatch from each storey to the next; fog; TAA; the sun
+with shadows unless it says otherwise. It renders headless at 1920×1080, waiting for the GPU after
+each frame, 300 frames a case after 60 to warm up, and prints medians. Measured 2026-09-30 on the
+Ryzen 5 7600 and the RTX 4070 (Vulkan), release, on a quiet machine. *Inside* is a room on the
+fifth storey looking through its open door into the next one; *the street* is before the facade,
+looking up at it. *Extract + lists* is the renderer's CPU work before it records a pass: the
+extraction and the draw lists, the shadow views' caster lists and the object buffer (`render
+extract`, `render draw lists`, `render shadow lists`, `render objects`); *render_world* adds
+recording and submitting; *GPU* is the span of the frame's GPU timestamps.
+
+With the sun casting shadows:
+
+| Case | extract | extract + lists | render_world | frame | GPU | reached, and what the frame drew |
+|---|---:|---:|---:|---:|---:|---|
+| Inside, culling off | 0.34 ms | 1.48 ms | 2.14 ms | 4.81 ms | 2.59 ms | 135 lights, 8 shadow views |
+| Inside, culling on | 0.51 ms | 1.50 ms | 2.28 ms | 4.78 ms | 2.40 ms | 3 of 108 rooms; 9 lights, 3 shadow views |
+| The street, culling off | 0.35 ms | 1.44 ms | 2.28 ms | 5.05 ms | 2.63 ms | 324 lights, 8 shadow views |
+| The street, culling on | 0.55 ms | 1.61 ms | 2.45 ms | 4.82 ms | 2.30 ms | 33 of 108 rooms; 99 lights, 8 shadow views |
+| Inside, only the 3 reached rooms built | 0.18 ms | 0.73 ms | 1.30 ms | 3.61 ms | 2.21 ms | 9 lights, 3 shadow views |
+
+Without the sun's shadows (a night map, or the sun behind cloud):
+
+| Case | extract | extract + lists | render_world | frame | GPU | reached, and what the frame drew |
+|---|---:|---:|---:|---:|---:|---|
+| Inside, culling off | 0.36 ms | 1.26 ms | 1.81 ms | 3.86 ms | 1.98 ms | 135 lights, 8 shadow views |
+| Inside, culling on | 0.35 ms | 0.64 ms | 1.19 ms | 3.06 ms | 1.78 ms | 3 of 108 rooms; 9 lights, 3 shadow views |
+| The street, culling off | 0.36 ms | 1.22 ms | 1.92 ms | 4.20 ms | 2.18 ms | 324 lights, 8 shadow views |
+| The street, culling on | 0.44 ms | 0.93 ms | 1.59 ms | 3.61 ms | 1.92 ms | 33 of 108 rooms; 99 lights, 8 shadow views |
+| Inside, only the 3 reached rooms built | 0.15 ms | 0.54 ms | 0.98 ms | 2.79 ms | 1.69 ms | 9 lights, 3 shadow views |
+
+- **Against the roadmap's bar** (inside, the CPU work before submission within 25 % of the same
+  frame with only the reached rooms in the scene): **met without the sun's shadows** -- 0.64 ms
+  against 0.54, 17 % over -- and **not met with them**, 1.50 ms against 0.73. The difference is
+  the decision ADR 0064 takes: the sun's shadows are not portal-culled, so a culled room's 1,576
+  meshes stay in the packet for the cascades (and, where rays are traced, for the acceleration
+  structure). On the GPU-driven path they cost a draw record and an object each rather than a
+  place in every cascade's caster list -- the camera's cull drops them first -- but every one of
+  them still goes through the draw's walk. With the sun's shadows the frame costs the same CPU
+  culling on as off, and the GPU and the light lists save.
+- **The lights are what it saves most**: from inside, 135 lights shade the frame and 8 spot
+  lights render shadow maps with culling off, 9 and 3 with it on; from the street 324 and 99. The
+  GPU saves 0.2--0.35 ms, and 0.8 ms of frame from inside without the sun.
+- **The walk and the tests cost** 0.1--0.2 ms of extraction a frame here. The graph is kept
+  while no room or portal moves (only whether each portal is open is read again), and where each
+  mesh stands among the rooms is worked out once and kept while it stands still, so a frame
+  pays a lookup a mesh; without the second, culling on cost 0.65 ms more extraction than off
+  (1.01 ms against 0.36 from inside, with the sun).
+- The extraction still walks every entity (0.35 ms against 0.15 ms for three rooms' worth): the
+  queries themselves, not the culling.
+
+```bash
+cargo run --release -p ackee_render --example room_block -- --frames 300
+cargo run --release -p ackee_render --example room_block -- --frames 300 --no-sun-shadows
+cargo test -p ackee_render --test rooms      # the pictures culling on and off, and threaded
+```
+
+## RTX Mega Geometry in the ray scene (Phase 23, ADR 0063)
+
+What building the ray scene from virtual geometry's clusters costs and holds, against the proxies
+every other GPU traces. `crates/ackee_render/examples/mega_geometry_scene.rs` cooks the gallery's
+five statues (`samples/gallery_assets/models/statue*.gltf`, 61,008 triangles each, about 2,070
+clusters in 10 or 11 levels and 45 pages) as `ackee cook` does, stands sixteen of them in two rows
+down a hall over a mirror floor with ray-traced reflections on, and walks the camera down the hall
+and back at up to 4.5 m/s (or holds it still, `--still`). Headless at 1920×1080, waiting for the
+GPU after every frame: *while streaming* is the first 120 frames, from the first page landing;
+*steady* the 300 after. `--off` is the same device with `set_mega_geometry(false)`. Measured
+2026-09-30 on the Ryzen 5 7600 and the RTX 4070 (driver 617.14, Vulkan), release, quiet machine.
+The build times are the raw encoder's own timestamps (sizing and CLAS, cluster BLAS, TLAS); the
+pass times are the profiler's (`build acceleration structures` holds the ordinary BLAS builds
+and, with the clusters, the raw encoder).
+
+| Case | frame (mean) | `build acceleration structures` | `ray-traced reflections` | models through clusters |
+|---|---:|---:|---:|---|
+| Walking, proxies (`--off`) | 3.66 ms | 0.046 ms | 0.268 ms | 0 of 16 |
+| Walking, clusters | 3.85 ms | 0.131 ms | 0.274 ms | 16 of 16 (930k triangles, 14,990 clusters) |
+| Still, proxies | 3.85 ms | 0.046 ms | 0.336 ms | 0 of 16 |
+| Still, clusters | 3.88 ms | 0.051 ms | 0.338 ms | 10 of 16 (573k triangles); 6 on proxies |
+
+The builds, per frame:
+
+| | CLAS (sizing + builds) | cluster BLAS | TLAS (17 instances) |
+|---|---|---|---|
+| While streaming (225 pages, 10,353 CLAS in the first frames) | max 0.149 ms, mean 0.033 ms | max 0.435 ms, mean 0.059 ms | 0.042 ms |
+| Steady, walking (222 BLAS rebuilt in 300 frames) | none | median 0.133 ms on a frame that rebuilds, mean 0.077 ms | 0.043 ms |
+| Steady, still | none | none | 0.043 ms |
+
+- **Trace cost is the proxy's.** The reflections trace in the same time through clusters as
+  through proxies (0.274 against 0.268 ms walking, 0.338 against 0.336 ms still), as the
+  prototype found for coherent rays. The statues are not the case that shows the detail: their
+  proxies keep 55,000 of their 61,000 triangles. The bumpy sphere of ADR 0063's table is (a
+  4 mm bump the proxy loses; `tests/mega_geometry.rs` traces it through the renderer).
+- **What it costs is the builds.** Streaming in the whole hall (225 pages) is sized and built
+  in a handful of frames at 64 pages a frame, 0.15 ms at worst. Walking, a statue's BLAS is
+  rebuilt when the camera has come a tenth of the way closer and it is that statue's turn (one
+  frame in four): 0.09 ms of GPU a frame and 0.09 ms of the render thread's CPU (the ray cuts;
+  0.8 ms before they were cut a model at a time). Standing still costs the TLAS's raw build,
+  the same 0.04 ms the wgpu build takes.
+- **Still, six statues trace their proxies**: rays never ask for pages, so a statue the camera
+  has not looked at has only the pages the raster wanted, and a ray cut coarser than the proxy
+  falls back to it. Walking past them brings their pages in.
+- **Memory.** The CLAS take 13.6 MiB for 225 resident pages (28 MiB of pages), in a 32 MiB
+  chunk; the sixteen cluster BLAS 2.6 MiB (the space kept for each is sized for the next power of
+  two of clusters), in another; the builds share 1 MiB of scratch. The proxies' triangle BLAS,
+  which the ray scene keeps either way, are 3.7–3.8 MiB a statue asset (18.7 MiB for the five);
+  a triangle BLAS of each whole statue would be 4.07 MiB. The CLAS are shared by every model
+  of an asset and follow the page budget, not the source meshes.
+
+```bash
+cargo run --release -p ackee_render --example mega_geometry_scene            # walking, clusters
+cargo run --release -p ackee_render --example mega_geometry_scene -- --off   # the proxies
+cargo run --release -p ackee_render --example mega_geometry_scene -- --still [--off]
+cargo test -p ackee_render --test mega_geometry -- --nocapture
+```
+
+## Parallel command recording (Phase 23)
+
+What recording the frame in groups on the worker pool (the render graph's recording groups,
+`graph.rs`) and the draw's and extraction's walks on the pool (`tasks::par_chunks_here`) do to
+the render thread. Measured 2026-09-30 on Windows 11 with a Ryzen 5 7600 (12 threads, the engine's
+pool at 11), an RTX 4070 on Vulkan, release builds, windowed with V-Sync off and the render thread
+on (the default), each run 1,500 frames with frames 400 to 1,400 timed from the profile. *Before*
+is `13176d5` (RTX Mega Geometry and room culling in, one encoder a frame), *after* is `2aa2065`;
+before and after alternated, three runs each, and the table gives the median of the three
+medians. Nothing else ran on the machine and the GPU was idle before each set. The scenes are the
+ones in *The render thread* above (the villa; Fogbound's Shaft Nine at wave 8 and Main Street at
+wave 1 with the playtest bot, from copies of the maps with the globals written in), plus Shaft
+Nine in a 320×180 window, where the GPU has less to do.
+
+```bash
+cargo build --release -p ackee_player -p fogbound_rust -p villa_rust   # CARGO_TARGET_DIR=target/nav
+target/nav/release/ackee_player --module target/nav/release/fogbound_rust.dll \
+    --scene <shaft_nine with the globals> --input samples/fogbound_assets/input.ron \
+    --project samples/fogbound_rust/ackee.toml --save-dir <scratch> --window-size 640x360 \
+    --frames 1500 --no-vsync --mute --no-hot-reload --profile shaft.json
+```
+
+"Render thread" is its `render thread` scope a frame; "less acquire" takes out the time it
+spent in `acquire` waiting for the window to give back an image, which is the GPU's time and
+not the render thread's, leaving what the render thread itself took (its work, and its wait
+for the pool's groups). "GPU" is the sum of the frame's GPU pass timings.
+
+| Scene, window | Frame, median: before → after | Render thread | Render thread less acquire | GPU | Main thread's own work |
+|---|---:|---:|---:|---:|---:|
+| **Shaft Nine**, wave 8, **640×360** | 4.90 → 4.92 ms | 4.73 → 4.78 ms | **3.49 → 2.84 ms (−19 %)** | 4.80 → 4.79 ms | 2.22 → 1.99 ms |
+| Shaft Nine, wave 8, 320×180 | **3.50 → 2.99 ms** (286 → 334 fps) | 3.28 → 2.92 ms | **3.25 → 2.42 ms (−26 %)** | 3.05 → 3.15 ms | 1.73 → 1.52 ms |
+| Main Street, wave 1, 1600×900 | 9.95 → 9.92 ms | 9.92 → 9.89 ms | **3.52 → 2.45 ms (−30 %)** | 9.69 → 9.71 ms | 0.97 → 0.94 ms |
+| The villa, 1600×900 | 5.85 → 5.84 ms | 5.83 → 5.82 ms | **1.78 → 1.33 ms (−25 %)** | 5.71 → 5.70 ms | 0.12 → 0.10 ms |
+
+- **`render submit` falls from 1.75 to 0.25 ms** on Shaft Nine at 640×360 (2.18 to 0.24 on Main
+  Street, 1.28 to 0.16 in the villa). wgpu 30 records a pass as a list of commands and does its
+  validation and writes the GPU's commands when the encoder is *finished*, which the one-encoder
+  frame did inside `render submit`; each group now finishes its own encoder on the pool. What
+  stays is the submit itself.
+- **The render thread's own time falls by a fifth to three tenths, not by the third the roadmap
+  asked for.** The groups are recorded at once on up to twelve threads (the pool and the render
+  thread), and the frame waits for the slowest: on Shaft Nine the shadow views (0.78 ms), the
+  pre-pass (0.73), GI and fog (0.67, most of it the atmosphere's 40-odd render passes of aerial
+  perspective) and the forward pass (0.66). Recorded one after another with `ACKEE_THREADS=1`
+  the same groups take 0.42, 0.36, 0.39 and 0.30 ms: in parallel each takes about twice as long
+  with eleven helpers, and still one and a half times as long with one (measured with 1, 2, 3, 5
+  and 11), which points at the memory wgpu's encoders share (reference counts on the same bind
+  groups, pipelines and buffers) and at the frame's data being cold in another core's cache more
+  than at the number of threads. So the 1.5 ms `render submit` was worth about 0.8 ms of wall
+  time, not 1.5.
+- **The lists hardly moved.** Shaft Nine's lists are 1.1–1.2 ms before and after: its draws are
+  GPU-driven (4 to 7 forward batches and about 90 shadow draws a frame against 50,000 meshlets),
+  so what the render thread walks is 2,000 scene entries, and a walk of that size costs about
+  what handing it to the pool does. The shadow views' caster lists, a view a task, went from
+  0.16 to 0.06 ms; the draw lists' loop, the object uniforms and a precomputed bounds-and-frustum
+  pass for the loop were tried on the pool and **left out**, since none came out faster. The
+  pool's plain `par_chunks`, which blocks the calling thread until workers take the chunks, made
+  the lists *slower* while the main thread's systems held the workers; `par_chunks_here`, where
+  the caller takes chunks itself, is what the render thread and extraction use.
+- **RenderBundles were not built.** They pay where a group's draw count is large and the CPU
+  records each draw; on these scenes the heavy groups are a handful of draws or GPU-driven
+  buckets, and their cost is per render pass and per bind group, which a bundle does not save.
+- **wgpu's device upkeep, about 0.25 ms a frame, stays on the render thread.** The first
+  `device.poll` of a frame frees what the GPU has finished with (the previous frames' command
+  buffers and what they hold); moving one poll off the render thread only moved the cost to the
+  next module's poll (RTX Mega Geometry's idle frame, then the meshlets' counts). Tried and left out.
+- **Extraction's walk** (the static meshes' transforms, levels of detail and room culling) on the
+  pool takes the main thread's `render extract` from 0.47 to 0.38 ms on Shaft Nine and 0.14 to
+  0.12 on Main Street.
+- **Frame time follows where the CPU leads.** At 320×180 the render thread was Shaft Nine's
+  bottleneck (3.28 ms against the GPU's 3.05), and the frame falls by 0.51 ms, 15 %, to where the
+  GPU now sets it. At 640×360 and above every scene here is GPU-bound on the RTX 4070 (Shaft
+  Nine's GPU frame is 4.8 ms at 640×360 today, where step 5 measured the render thread's 4.7 ms
+  as the bottleneck), so the frame does not move and the render thread spends what it saved in
+  `acquire`.
+- **Against step 5's 4.7 ms.** The render thread's time on Shaft Nine at 640×360 is 4.78 ms now
+  because it waits 2 ms in `acquire` for a GPU that takes 4.8; less that wait it is 2.84 ms,
+  0.65 ms (19 %) under the same build before this item and 40 % under step 5's figure (which
+  included 0.6 ms of `acquire` of its own: 30 % under its 4.1 ms of work). The done-when's third
+  is met against step 5 and not against the build just before.
+
+Each run's frame median agreed with the other two of its set within 0.1 ms, except one of Shaft
+Nine's 640×360 runs before (5.11 against 4.90 and 4.90); "less acquire" is noisier, within
+0.35 ms of the set, since `acquire` swings with when the GPU hands an image back. The profile itself adds its scopes and
+the GPU timestamps to every run, before and after alike.
+
+## Veilwood's frame (Fogbound)
+
+Fogbound's fifth map, the Veilwood, against its budget (`samples/fogbound_assets/DESIGN.md` §5,
+*Performance and memory budget*): **Ultra at 60 fps at 4K in raster** on the reference RTX 4070 (12 GB)
+with a Ryzen 5 7600 -- upscaled to 4K by DLSS or FSR at their Quality mode accepted, native 4K
+reported beside it, and never by cutting Ultra's assets -- and High at 1440p, Medium and Low at 1080p
+for the 8 GB and the 4-6 GB cards. Measured 2026-10-01 on Windows 11, Vulkan, release builds, on a quiet
+machine (nothing else running, the GPU idle between runs).
+
+**How.** The game itself, windowed, as the user runs it: the player with the Fogbound module, V-Sync
+off, no frame limit, frame generation and ray tracing off (reflections at screen space; the traced
+cost is given beside it). The desktop runs at 150 %, so `--window-size 2560x1440` is a 3840×2160
+window (checked in the log), `1706x960` 2560×1440 and `1280x720` 1920×1080. Each run is the real
+`veilwood.ron` in dev mode at Survivor, the player stood at a view (`fb_dev_at`), the countdown held
+(or, for the fog and the boss wave, run out so the wave is on), 720 frames of which the first 360
+are left out (1,500 and 900 for the waves); the preset, its anti-aliasing and its scalability
+settings are written into the run's `player_settings.ron` first, so the texture and mesh quality
+hold from the first frame. The frame is the median time between frames, the 1 % low the mean of
+the slowest 1 % turned into frames a second, the GPU the sum of the GPU's timed passes, the main
+thread its frame less its wait for the render thread, and VRAM the driver's dedicated memory for
+the process (Windows' *GPU Process Memory* counter, the largest over the run) with the renderer's
+own allocations beside it (wgpu's allocator report, printed by a measured run).
+
+```bash
+# scratchpad tools (veil/d2): d2_run.py writes the scene copy with the dev globals and the
+# settings, runs the player and reads its profile; final_matrix.py runs every view and preset.
+ackee_player --module fogbound_rust.dll --project samples/fogbound_rust/ackee.toml \
+    --scene <veilwood.ron with dev globals> --frames 720 --no-vsync --mute \
+    --save-dir <settings> --profile trace.json --window-size 2560x1440
+# globals: dev_mode 1, fb_boot 1, fb_map 4, fb_difficulty 1, fb_dev_wave 3, fb_dev_countdown 999,
+# fb_dev_at 2, fb_dev_x/_y/_z/_yaw <view>; fb_dev_<setting> (value + 1) stands over a preset's
+```
+
+### Ultra at 4K: native, DLSS Quality and FSR Quality
+
+| View | Native 4K: frame (fps / 1 % low) | DLSS Quality to 4K | FSR Quality to 4K | GPU native / DLSS / FSR | Main thread |
+|---|---:|---:|---:|---:|---:|
+| The Threshold at the gate | 57.8 ms (17 / 17) | 43.4 ms (23 / 22) | 44.1 ms (23 / 22) | 57.3 / 42.8 / 43.7 ms | 4.7 ms |
+| The Heartwood's arena from the balcony | 70.3 ms (14 / 13) | 57.1 ms (18 / 17) | 57.1 ms (18 / 17) | 69.8 / 56.5 / 56.5 ms | 5.0 ms |
+| The Mere from the south shore | 51.5 ms (19 / 19) | 39.1 ms (26 / 25) | 38.5 ms (26 / 25) | 51.2 / 38.8 / 38.1 ms | 4.2 ms |
+| The ring under the giants | 75.7 ms (13 / 13) | 58.9 ms (17 / 17) | 58.4 ms (17 / 16) | 75.3 / 58.5 / 57.9 ms | 5.5 ms |
+| The Long Root over the Underdrift | 32.4 ms (31 / 29) | 26.2 ms (38 / 36) | 26.4 ms (38 / 36) | 32.0 / 25.8 / 26.1 ms | 3.4 ms |
+| A fog wave (wave 3, the gate) | 69.7 ms (14 / 14) | 49.3 ms (20 / 19) | 49.9 ms (20 / 19) | 69.2 / 48.7 / 49.3 ms | 5.9 ms |
+| A boss wave (wave 10, the Pale Hart, the south shore) | 57.0 ms (18 / 17) | 42.6 ms (24 / 23) | 41.8 ms (24 / 23) | 56.5 / 42.2 / 41.5 ms | 8.2 ms |
+
+The traced reflections Ultra turns on where the GPU has them, as information: with DLSS Quality the
+gate 49.7 ms (43.4 without) and the ring 70.0 ms (58.9). The traced pass itself is 1.7-2.0 ms;
+the rest is the cascades, which take every caster while anything reads them from outside the
+view (the receiver culling below stands aside for the traced reflections).
+
+The table above was measured with Ultra's shadows at 4096 over 160 m. Those are now **Max**'s (the
+Shadows option): Ultra's are the scene's own 2048 over 120 m, next.
+
+### Ultra's shadows and Max
+
+The user asked for the scene's own shadow maps (2048 over 120 m, 4 cascades, the soft filter) to be
+Ultra's and for a new **Max** shadows level to keep Ultra's old 4096 over 160 m (Options → Graphics →
+Shadows, Auto to Max; Auto follows the preset). Measured 2026-10-01 the way the section above is
+(4K window, DLSS Quality, Ultra, V-Sync off; 720 frames, the first 360 left out, 1,500 and 900 for the
+wave), the machine quiet, **before** with the module as it was (Ultra at 4096 over 160 m), **after**
+with Ultra at 2048 over 120 m, and **Max** with the new module and `opt_shadows` 5. Each frame is the
+median time between frames (fps in brackets, then the 1 % low in fps); the GPU is the sum of its timed passes.
+
+| View | Ultra before (4096, 160 m) | Ultra after (2048, 120 m) | What it gave back | Max (4096, 160 m) |
+|---|---:|---:|---:|---:|
+| The ring under the giants | 60.5 ms (16.5 fps, 1 % low 10.1) | 46.1 ms (21.7 fps, 1 % low 19.5) | 14.4 ms, 24 % | 59.8 ms (16.7 fps, 1 % low 15.9) |
+| The Heartwood's arena from the balcony | 61.4 ms (16.3 fps, 1 % low 15.8) | 43.6 ms (22.9 fps, 1 % low 21.8) | 17.7 ms, 29 % | 59.3 ms (16.9 fps, 1 % low 15.9) |
+| A fog wave (wave 3, the gate) | 51.9 ms (19.3 fps, 1 % low 18.3) | 42.8 ms (23.4 fps, 1 % low 15.5) | 9.1 ms, 17 % | 52.2 ms (19.1 fps, 1 % low 18.3) |
+
+| View | GPU before | GPU after | GPU Max | Main thread before / after / Max | VRAM, the driver: before / after / Max |
+|---|---:|---:|---:|---:|---:|
+| The ring | 59.8 ms | 45.7 ms | 59.4 ms | 5.3 / 4.7 / 5.5 ms | 8.47 / 8.09 / 8.34 GB |
+| The balcony | 60.8 ms | 43.1 ms | 58.7 ms | 5.5 / 4.6 / 4.9 ms | 8.34 / 8.22 / 8.47 GB |
+| The fog wave | 51.3 ms | 42.2 ms | 51.7 ms | 5.1 / 5.3 / 5.1 ms | 8.47 / 8.22 / 8.47 GB |
+
+- **Max is the old Ultra** to within 1 ms (ring 59.8 against 60.5, balcony 59.3 against 61.4, fog wave
+  52.2 against 51.9), as it should be: the same four 4096² maps over 160 m. Ultra's cascades now
+  cost what the "scene's shadows" column of *Where Ultra's time goes* measured (44.4 and 41.2 ms
+  at the ring and the balcony with DLSS), within 2.5 ms.
+- **Video memory**: Max holds 0.25 GB more than Ultra at 4K by the driver's counter, in all three views (four 4096²
+  depth maps against four 2048² are 256 MiB against 64 MiB); the Shadows row says "about 0.25 GB"
+  under Max.
+- This session's numbers run 1-4 ms above the table above for the same Ultra (the ring 60.5 against
+  58.9, the balcony 61.4 against 57.1, the fog wave 51.9 against 49.3): a different run on the same
+  machine; before and after were taken minutes apart. The ring's 1 % low before (10.1 fps) is one
+  long frame in the 360 timed, which the run after and the Max run do not show; the fog wave's after
+  (15.5) is the same kind of single frame. One run each: the medians are what to read.
+- Ultra at 4K with DLSS Quality is still not 60 fps (43-46 ms at the three views): the other levers
+  of *Where Ultra's time goes* (the LOD bias, the hard filter) are the user's to decide.
+
+### High, Medium and Low
+
+| View | High, 1440p TAA: frame (fps / 1 % low), GPU | Medium, 1080p TAA | Low, 1080p FSR Quality |
+|---|---:|---:|---:|
+| The Threshold at the gate | 28.8 ms (35 / 33), GPU 28.4 | 14.6 ms (69 / 61), GPU 14.2 | 6.5 ms (154 / 125), GPU 6.1 |
+| The Heartwood's arena from the balcony | 33.9 ms (30 / 28), GPU 33.4 | 17.3 ms (58 / 53), GPU 17.0 | 8.0 ms (125 / 106), GPU 7.7 |
+| The Mere from the south shore | 25.6 ms (39 / 38), GPU 25.3 | 12.4 ms (81 / 73), GPU 12.1 | 5.8 ms (173 / 133), GPU 5.5 |
+| The ring under the giants | 34.5 ms (29 / 28), GPU 34.2 | 16.7 ms (60 / 37), GPU 16.3 | 7.3 ms (137 / 112), GPU 6.9 |
+| The Long Root over the Underdrift | 18.4 ms (54 / 51), GPU 18.1 | 9.9 ms (101 / 37), GPU 9.6 | 5.5 ms (180 / 132), GPU 5.3 |
+| A fog wave (wave 3, the gate) | 34.3 ms (29 / 28), GPU 33.9 | 15.8 ms (63 / 53), GPU 15.3 | 6.6 ms (151 / 126), GPU 6.3 |
+| A boss wave (wave 10, the Pale Hart, the south shore) | 28.4 ms (35 / 31), GPU 28.0 | 13.5 ms (74 / 63), GPU 13.2 | 6.2 ms (161 / 116), GPU 5.9 |
+
+The targets on the 4070 are 10 ms at High, 7.5 at Medium and 5 at Low (DESIGN 5, the preset
+table: a card of 0.6 of a 4070 at High).
+
+### Memory
+
+| Preset | VRAM in use, the driver (largest over the views) | The renderer's own allocations |
+|---|---:|---|
+| Ultra, 4K native | 8.1 GB | 6.60 GiB in 26 blocks (7.15 GiB reserved) |
+| Ultra, DLSS Quality | 8.1 GB | 6.44 GiB in 25 blocks (6.90 GiB reserved) |
+| Ultra, FSR Quality | 8.1 GB | 6.88 GiB in 27 blocks (7.40 GiB reserved) |
+| High, 1440p | 6.8 GB | 5.53 GiB in 22 blocks (6.15 GiB reserved) |
+| Medium, 1080p | 6.6 GB | 5.30 GiB in 20 blocks (5.65 GiB reserved) |
+| Low, 1080p FSR | 3.8 GB | 3.02 GiB in 13 blocks (3.40 GiB reserved) |
+
+Ultra stays inside its 10.4 GB of 12, and Low (3.8 GB at 1024 on this card, 512 on a card under
+5 GB) inside 4 GB. High at 6.8 GB and Medium at 6.6 GB fit an 8 GB card but not the budget's 6.2
+and 4.2 GB: both keep 2048 textures, which is the table's, and Medium keeps every level under
+100,000 triangles resident.
+
+### What changed
+
+When D2 started, the gate at 4K Ultra native took **137 ms** a frame (the forward pass 97 ms, the
+cascades 21 ms), the Heartwood's roots' navigation rebuilds 57-90 ms each, and a 70-90 ms hitch
+came every half second. What made the difference, each with every other map unchanged (parity
+307/307 byte-identical to the baseline for every engine change):
+
+| Change | Where | What it bought |
+|---|---|---|
+| **The forward pass over the pre-pass's depth** (`depth_reuse`, the game turns it on) | `ackee_render` | The forward pass drew the opaque scene's depth again, `Less` with depth write, and every fragment shader lit its pixel before it discarded: a forest's masked leaves and grass were lit at every layer. Now it tests against the pre-pass's depth (`LessEqual`, no write) and shades each pixel's surface once. The meshlet pre-pass keeps exactly the pixels a level-of-detail crossfade keeps. The gate at 4K: forward 97 -> 23 ms; at 1080p 34.5 -> 9.3 ms. |
+| **Cascades draw only the casters whose shadow can fall where they are read** | `ackee_render` (shadows, meshlet cull) | Each cascade knows the slice of the view it shades and the floor of what the camera sees; a caster whose sphere, swept down the light to that floor, misses the slice is left out (on the GPU and the vertex path). The canopy over the camera no longer draws into the far cascades. 1080p cascades 21.6 -> 18.0 ms at the gate, the picture unchanged to the pixel. |
+| **The meshlet compaction in chunks** | `ackee_render` (`meshlet_cull.wgsl`) | Writing the kept meshlets was one workgroup per bucket walking its draws: 3.2 ms for the Veilwood's 500,000 meshlets over five views. Three passes over chunks of 2,048 marks: 0.8 ms, the same meshlets in the same order. |
+| **Navigation rebuilds from their own ground** | `ackee_engine`, `ackee_nav` | A rebuild collected every collider and the whole terrain again (37 ms) before rebaking a few tiles. Chunks are now kept by what made them and a rebuild reads only the triangles that reach its tiles, in the same order (a test compares the bytes): the heart-roots' rebuilds 57 -> 17 ms each (the budget 25 ms). |
+| **The hot reload's look at the files on a thread** | `ackee_engine` | `stat` on every watched file took 70-90 ms every half second on the main thread; a sweep of more than 64 files now runs on a thread of its own. |
+| **The presets hand the engine every scalability setting** (E2 on), and `shadow_filter` | `settings.rs`, `ackee_render` | Ultra is the assets as authored; Medium and Low take the cascades' hard filter (a soft shadow is forty taps a pixel: 2.4 ms of Medium's 16.7 at the ring). |
+
+The Veil's turn is now an ordinary frame (39 ms against a 38 ms median at 1080p Ultra), well inside
+its 50 ms.
+
+### Where Ultra's time goes, and what 60 would cost
+
+With DLSS Quality (the GPU's passes, ms; native 4K in brackets):
+
+| View | Cascades | Forward | Pre-pass | Over the ink | The rest |
+|---|---:|---:|---:|---:|---:|
+| The gate | 17.4 (17.8) | 13.4 (23.7) | 4.5 (6.8) | - | 7.5 (9.0) |
+| The balcony | 29.6 (29.6) | 12.9 (21.7) | 6.2 (9.4) | - | 7.8 (9.1) |
+| The Mere | 15.1 (15.0) | 12.4 (22.1) | 4.0 (5.9) | - | 7.3 (8.2) |
+| The ring | 26.0 (25.1) | 18.3 (31.6) | 5.1 (7.4) | - | 9.1 (11.2) |
+| The Long Root | 8.9 (9.0) | 6.3 (9.9) | 3.0 (4.0) | 0.5 (0.9) | 7.1 (8.2) |
+| The fog wave | 17.4 (17.6) | 13.3 (23.5) | 4.6 (6.9) | 4.6 (11.3) | 8.8 (9.9) |
+| The boss wave | 15.0 (15.0) | 13.8 (24.3) | 4.6 (6.7) | - (1.3) | 8.8 (9.2) |
+
+"The rest" is the upscaler (2.5 ms), the reflections, the meshlet cull, the ambient occlusion, the
+outlines, the fog, post and the temporal filter.
+
+Native 4K and the upscaled frame are far from 60. Nothing above cuts an asset; what is left is the
+content's own cost at Ultra's settings. Measured at Ultra with DLSS Quality, each alone (frame,
+ms):
+
+| View | Ultra, DLSS Quality | `lod_bias` 1.0 (the authored switches) | Cascades at 2048 | The hard filter | The scene's shadows (2048, 120 m) | All of them |
+|---|---:|---:|---:|---:|---:|---:|
+| The gate | 43.4 | 38.9 | 35.4 | 39.2 | 34.7 | 27.8 |
+| The ring | 58.9 | 51.5 | 45.1 | 51.8 | 44.4 | 33.0 |
+| The balcony | 57.1 | 53.1 | 41.4 | 54.3 | 41.2 | 33.0 |
+
+- **The cascades** are the largest cost upscaled (9-30 ms): four 4096² maps, of which the three
+  near ones are filled by the giant birches' masked canopy (the birches are about 60 % of the
+  cascades' time; a cascade at 1024 still costs 11 ms of geometry at the ring, and 4096 adds
+  13 ms of fill). Ultra's table was 4096 and 160 m when this was measured; the scene was
+  authored at 2048 and 120 m, which is now Ultra's, and 4096 over 160 m is **Max** (*Ultra's
+  shadows and Max*, above).
+- **The soft shadow** (PCSS) is about 11 ms of the forward pass at 4K native, 5 ms upscaled.
+- **The fog wave's ghosts** are transparent and lit: 17 Hollows close to the camera added 9 ms
+  ("forward pass over the ink") at native 4K. A4's own prefabs could take E1's dithered opacity
+  (`template: Lit`, `opacity` 0.65) instead, which would put them through the pre-pass and the
+  depth reuse like everything else (art).
+- **The main thread** stays within its 10 ms at every preset and view: 3-6 ms, 7-8 ms in the boss
+  wave (the Pale Hart, its lanterns and 30 enemies), whose 99th percentile reaches 12-15 ms.

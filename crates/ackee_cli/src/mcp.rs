@@ -45,6 +45,7 @@ pub fn server(
     allow: Option<&str>,
     outbox: Outbox,
     logs: Option<ackee_engine::core::log::LogBuffer>,
+    modules: Vec<std::path::PathBuf>,
 ) -> Result<Server, String> {
     let project = Project::load(dir)?;
     // `--allow` replaces `[mcp] allow`, which replaces the default.
@@ -52,7 +53,7 @@ pub fn server(
     let session = Session::open(SessionOptions {
         project: project.dir.clone(),
         scene: scene.map(str::to_string),
-        modules: Vec::new(),
+        modules,
     })?;
     let open_scene = session.editor().scene_path().map(Path::to_path_buf);
     let session = session.shared();
@@ -80,11 +81,16 @@ pub fn attach(dir: &Path) -> Result<(), String> {
 }
 
 /// Serves the protocol on stdin and stdout until the client closes its end.
-pub fn run(dir: &Path, scene: Option<&str>, allow: Option<&str>) -> Result<(), String> {
+pub fn run(
+    dir: &Path,
+    scene: Option<&str>,
+    allow: Option<&str>,
+    modules: Vec<std::path::PathBuf>,
+) -> Result<(), String> {
     // Anything printed to stdout from here on would be read as a protocol message.
     let logs = log::init_with_capture_to_stderr(LOG_LINES);
     let outbox = Outbox::new(Box::new(std::io::stdout()));
-    let mut server = server(dir, scene, allow, outbox, logs)?;
+    let mut server = server(dir, scene, allow, outbox, logs, modules)?;
     serve(&mut server, Box::new(BufReader::new(std::io::stdin())));
     Ok(())
 }

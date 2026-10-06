@@ -4,8 +4,10 @@
 use std::borrow::Cow;
 
 use ackee_asset::{ColorSpace, CookedTexture, ImageData, MeshData, TextureData, TextureEncoding};
+use ackee_core::Handle;
 use ackee_core::math::{Mat4, Vec2, Vec3};
-use ackee_core::{Handle, Pool};
+
+use crate::shared_pool::{PoolSnapshot, SharedPool};
 use ackee_ecs::{Entity, World};
 use ackee_scene::hierarchy::render_transform;
 use ackee_scene::{GlobalTransform, Interpolated, Transform};
@@ -22,11 +24,11 @@ use crate::components::{
 };
 use crate::ddgi::{ProbeSettings, ProbeShaders, ProbeSnapshot, ProbeVolumes};
 use crate::error::RenderError;
-use crate::geometry::{ArenaRange, GeometryArena, MeshletRange};
+use crate::geometry::GeometryArena;
 use crate::gpu_scene::{
     Aabb, Batch, DrawItem, Frustum, OBJECT_CHUNK, ObjectBuffers, ObjectUniform, RenderStats, batch,
 };
-use crate::graph::{RenderGraph, TextureDesc, TexturePool};
+use crate::graph::{RecordingGroup, RenderGraph, TextureDesc, TexturePool};
 use crate::hair::{GpuGroom, GroomData, HairRenderer, HairRoot, HairSettings};
 use crate::hair_pass::{HairEntry, HairFrameInputs};
 use crate::meshlets::{MeshletDraw, MeshletFrame, MeshletMesh, MeshletRenderer, MeshletView};
@@ -62,7 +64,7 @@ const SHADOW_ERROR: f32 = 4.0;
 const SHADOW_FOCUS_DISTANCE: f32 = 10.0;
 
 /// Mesh uploaded to the GPU.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GpuMesh {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -71,12 +73,6 @@ pub struct GpuMesh {
     skin_buffer: Option<wgpu::Buffer>,
     /// Local-space bounds, for frustum culling.
     bounds: Aabb,
-    /// Where the mesh's second copy sits in the geometry arena, on a device that traces or
-    /// drives itself.
-    arena: Option<ArenaRange>,
-    /// Where its meshlets sit in the same arena. `None` for a skinned mesh, which stays on the
-    /// vertex path, and on a device without [`RenderCaps::gpu_driven`].
-    meshlets: Option<MeshletRange>,
     /// The mesh's blendshapes, turned inside out for a shader that has a vertex and wants its
     /// deltas. `None` for a mesh with no targets, and on a tier with no compute pass to read
     /// them with.
@@ -105,7 +101,7 @@ pub struct GpuMesh {
 }
 
 /// One Downlevel draw of a mesh the tier cannot draw whole (see [`GpuMesh::downlevel`]).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct DownlevelSection {
     /// The section as a mesh of its own in the pool: its vertices, with joint indices local to
     /// the section and influences folded to eight.
@@ -117,18 +113,6 @@ struct DownlevelSection {
 }
 
 impl GpuMesh {
-    /// Where the mesh sits in the geometry arena: what its BLAS is built from, what a hit
-    /// reads its normals, tangents and UVs through, and what a meshlet draw fetches vertices
-    /// from. `None` on a device that neither traces nor drives itself.
-    pub(crate) fn arena(&self) -> Option<ArenaRange> {
-        self.arena
-    }
-
-    /// Where the mesh's meshlets sit in the arena, for the GPU-driven path.
-    pub(crate) fn meshlets(&self) -> Option<MeshletRange> {
-        self.meshlets
-    }
-
     /// The joint indices and weights, for skinned meshes. The ray scene reads them as a
     /// storage buffer to pose its own copy of the mesh.
     pub(crate) fn skin_buffer(&self) -> Option<&wgpu::Buffer> {
@@ -177,7 +161,7 @@ impl GpuMesh {
 }
 
 /// Texture uploaded to the GPU.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GpuTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -238,7 +222,7 @@ impl From<Handle<GpuTexture>> for MaterialTexture {
 }
 
 /// A material instance ready to bind.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Material {
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
@@ -246,10 +230,11 @@ pub struct Material {
     /// Skin only: which morph slot drives each wrinkle map, resolved from the names the
     /// material gave when the model's own were known.
     wrinkles: [crate::faces::ResolvedWrinkle; crate::faces::WRINKLE_MAPS],
-    /// The last values written into the uniform's per-frame words, so a frame in which nothing
-    /// moved writes nothing. A face holds still for most of a conversation.
-    written_wrinkles: [f32; 4],
-    written_pupil: [f32; 4],
+    /// The uniform's per-frame words as it was built with them: the wrinkle weights and the
+    /// pupil before any frame has driven them. What a frame writes over them afterwards is the
+    /// frame's ([`CharacterUniforms`]), not the material's.
+    built_wrinkles: [f32; 4],
+    built_pupil: [f32; 4],
 }
 
 impl Material {
@@ -260,12 +245,72 @@ impl Material {
     pub(crate) fn desc(&self) -> &MaterialDesc {
         &self.desc
     }
+}
 
+/// The per-frame words of the character materials' uniforms -- the wrinkle weights a face
+/// drives and the pupil the light opens or closes -- as the frame last wrote them (Phase 23,
+/// step 2).
+///
+/// They are frame data: the draw works them out and writes them, and the material, which is an
+/// asset, keeps only what it was built with. Keeping the last values here is what lets a frame
+/// in which nothing moved write nothing (a face holds still for most of a conversation) without
+/// the draw reaching into the material pool to change it. An entry belongs to one uniform
+/// buffer: a material rebuilt by [`Renderer::update_material`] has a new one, and its entry
+/// starts again from what that was built with, exactly as a rebuilt material used to.
+#[derive(Debug, Default)]
+struct CharacterUniforms {
+    written: std::collections::HashMap<Handle<Material>, CharacterWords>,
+}
+
+#[derive(Debug)]
+struct CharacterWords {
+    /// The buffer these words were written into.
+    uniform: wgpu::Buffer,
+    wrinkles: [f32; 4],
+    pupil: [f32; 4],
+}
+
+impl CharacterUniforms {
+    /// The words last written into `material`'s uniform.
+    fn words(&mut self, handle: Handle<Material>, material: &Material) -> &mut CharacterWords {
+        let entry = self
+            .written
+            .entry(handle)
+            .or_insert_with(|| CharacterWords {
+                uniform: material.uniform.clone(),
+                wrinkles: material.built_wrinkles,
+                pupil: material.built_pupil,
+            });
+        if entry.uniform != material.uniform {
+            *entry = CharacterWords {
+                uniform: material.uniform.clone(),
+                wrinkles: material.built_wrinkles,
+                pupil: material.built_pupil,
+            };
+        }
+        entry
+    }
+
+    /// Forgets the words of materials that are gone or were rebuilt.
+    fn retain_live(&mut self, materials: &PoolSnapshot<Material>) {
+        self.written.retain(|handle, words| {
+            materials
+                .get(*handle)
+                .is_some_and(|material| material.uniform == words.uniform)
+        });
+    }
+}
+
+impl CharacterWords {
     /// This frame's wrinkle weights, from the entity's morph weights. Returns whether anything
     /// moved, so an unchanged face costs no write.
-    fn set_wrinkle_weights(&mut self, weights: &[f32]) -> bool {
-        let mut next = self.written_wrinkles;
-        for (slot, drive) in next.iter_mut().zip(self.wrinkles) {
+    fn set_wrinkle_weights(
+        &mut self,
+        drives: &[crate::faces::ResolvedWrinkle; crate::faces::WRINKLE_MAPS],
+        weights: &[f32],
+    ) -> bool {
+        let mut next = self.wrinkles;
+        for (slot, drive) in next.iter_mut().zip(drives) {
             *slot = drive
                 .slot
                 .and_then(|s| weights.get(s as usize).copied())
@@ -273,15 +318,15 @@ impl Material {
                 .clamp(0.0, 1.0)
                 * drive.gain;
         }
-        let changed = next[..3] != self.written_wrinkles[..3];
-        self.written_wrinkles = next;
+        let changed = next[..3] != self.wrinkles[..3];
+        self.wrinkles = next;
         changed
     }
 
     /// This frame's pupil radius, as a fraction of the iris radius.
     fn set_pupil(&mut self, radius: f32) -> bool {
-        let changed = (self.written_pupil[2] - radius).abs() > 1e-6;
-        self.written_pupil[2] = radius;
+        let changed = (self.pupil[2] - radius).abs() > 1e-6;
+        self.pupil[2] = radius;
         changed
     }
 }
@@ -326,6 +371,24 @@ pub struct MaterialDesc {
     /// fight both. The GPU-driven meshlet and virtual-geometry paths do not sway either, so a
     /// swaying mesh is drawn the classic way (`MeshRenderer`).
     pub sway: bool,
+    /// A first-person view model: the gun and the hands a camera carries, drawn in front of
+    /// the world whatever the world has between them and the eye.
+    ///
+    /// The vertex stage squeezes the surface's depth into the first [`VIEW_MODEL_DEPTH`] of
+    /// the depth range, so it wins the depth test against everything the world draws (which
+    /// is only ever further than the near plane) and still tests against itself, so a
+    /// magazine stays behind the hand that holds it. The pre-pass writes the surface's *true*
+    /// depth into the depth texture the screen-space passes read: ambient occlusion, contact
+    /// shadows, reflections, the ink outline, the temporal filter and the rain all see the
+    /// gun where it is, half a metre from the eye, and not squashed against the near plane.
+    ///
+    /// A view model is also kept out of everything that would treat it as part of the world:
+    /// it casts no shadow into any shadow view (whatever [`MaterialDesc::cast_shadows`]
+    /// says), is not in the rain occlusion map, the voxel clipmap or the ray-traced scene,
+    /// takes no decals and no weather. It is lit, toon-shaded, outlined and fogged by where
+    /// it really is. Like a swaying material it takes the classic vertex path (the GPU-driven
+    /// cull has no material to ask); virtual geometry ignores the flag.
+    pub view_model: bool,
     /// Linear RGBA multiplier for the base color texture.
     pub base_color: [f32; 4],
     /// sRGB color.
@@ -373,6 +436,10 @@ pub struct MaterialDesc {
     /// darkening, because there is nowhere for the water to go. Ignored where `weather` is
     /// false.
     pub porosity: f32,
+    /// Whether the scene's toon shading ([`Renderer::set_toon`]) draws this surface. True by
+    /// default, which follows the scene; false keeps it physically shaded in a toon scene.
+    /// Skin, eyes and teeth are shaded as what they are either way.
+    pub toon: bool,
     /// 0 ignores the occlusion map, 1 applies it fully.
     pub occlusion_strength: f32,
     /// Linear RGB light emitted by the surface.
@@ -435,6 +502,7 @@ impl Default for MaterialDesc {
             double_sided: false,
             cast_shadows: true,
             sway: false,
+            view_model: false,
             base_color: [1.0; 4],
             base_color_texture: None,
             metallic: 0.0,
@@ -451,6 +519,7 @@ impl Default for MaterialDesc {
             detail_strength: 0.0,
             weather: true,
             porosity: 0.5,
+            toon: true,
             emissive: [0.0; 3],
             emissive_texture: None,
             base_color_parameter: None,
@@ -578,6 +647,16 @@ pub const WIND_MAX_SCALE: f32 = 2.0;
 /// not this. It reaches the shaders in the object's own data, not as a shader constant, so a
 /// later milestone that wants a slider has somewhere to put one.
 pub const SWAY_AMPLITUDE: f32 = 0.1;
+
+/// The share of the depth range a [`MaterialDesc::view_model`] surface is squeezed into,
+/// nearest the camera.
+///
+/// With the depth running 0 at the near plane to 1 at the far one, the world at a distance `d`
+/// sits at about `1 - near / d`, so anything more than a ninth of the near distance past the
+/// near plane is already deeper than a tenth -- behind every view model. A tenth of a 24-bit
+/// depth buffer is still over a million steps for the gun to order its own parts in. Must
+/// match `common/object.wgsl`.
+pub const VIEW_MODEL_DEPTH: f32 = 0.1;
 
 /// The wind a frame is drawn in: what foliage, swaying materials and particles all follow.
 ///
@@ -712,6 +791,13 @@ struct FrameUniform {
     /// The cloud shadow map's window: x and y the (-X, -Z) corner in world space, z how wide
     /// it is in metres, w 1 while the deck throws a shadow at all.
     cloud_shadow: [f32; 4],
+    /// Toon shading ([`crate::toon`]): x the bands (0 when it is off), y the softness of an
+    /// edge, z the shadow floor, w the rim's strength...
+    toon: [f32; 4],
+    /// ...rgb the shadow tint, w the highlight's strength...
+    toon_shadow: [f32; 4],
+    /// ...and rgb the rim's colour, w the highlight's size.
+    toon_rim: [f32; 4],
 }
 
 /// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
@@ -723,7 +809,8 @@ struct ShadowViewUniform {
     view_proj: [[f32; 4]; 4],
     /// As the frame uniform's.
     wind: [f32; 4],
-    /// x: this frame's wind time in seconds (the cascade never needs last frame's).
+    /// x: this frame's wind time in seconds (the cascade never needs last frame's), y: the
+    /// appearance override's dither phase.
     wind_time: [f32; 4],
 }
 
@@ -738,6 +825,16 @@ const STAR_INTENSITY: f32 = 0.06;
 fn night(to_sun: Vec3) -> f32 {
     let t = ((to_sun.y + 0.14) / 0.16).clamp(0.0, 1.0);
     1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// Whether the frame's main light is the moon standing in for a sun the scene does not have.
+///
+/// The main light is the `sun` where a scene has one; without one it is the first light with
+/// shadows, and a scene that lights its night by a `moon` with shadows makes that the moon.
+/// It then takes the cascades and shades as the key light does, and only the sky is told it
+/// is the moon.
+fn moon_is_key(light: &DirectionalLight) -> bool {
+    light.moon && !light.sun
 }
 
 /// What the scene view shows instead of the lit scene, to inspect how a frame is built.
@@ -1012,10 +1109,12 @@ impl PhotometricAtlas {
         }
     }
 
-    /// The layer a profile has, uploading it if the scene has not used it yet.
+    /// The layer a profile has, uploading it if the scene has not used it yet. The frame binds
+    /// the array, so the layer's texels wait for it
+    /// ([`GpuWrites`](crate::asset_changes::GpuWrites)).
     fn layer(
         &mut self,
-        queue: &wgpu::Queue,
+        writes: &mut crate::asset_changes::GpuWrites,
         profile: &ackee_asset::ies::IesProfile,
     ) -> Option<u32> {
         if let Some(index) = self.profiles.iter().position(|p| p == profile) {
@@ -1034,16 +1133,31 @@ impl PhotometricAtlas {
             .map(|value| crate::environment::half(*value))
             .collect();
         let layer = self.profiles.len();
-        write_profile_layer(queue, &self.texture, layer, &texels);
+        let (destination, layout, size) = profile_layer(&self.texture, layer);
+        writes.write_texture(destination, bytemuck::cast_slice(&texels), layout, size);
         self.profiles.push(profile.clone());
         Some(layer as u32)
     }
 }
 
+/// Fills a layer of the atlas, when it is made and before any frame binds it.
 fn write_profile_layer(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: usize, texels: &[u16]) {
+    let (destination, layout, size) = profile_layer(texture, layer);
+    queue.write_texture(destination, bytemuck::cast_slice(texels), layout, size);
+}
+
+/// Where a layer of the atlas is, how its texels are laid out, and how many there are.
+fn profile_layer(
+    texture: &wgpu::Texture,
+    layer: usize,
+) -> (
+    wgpu::TexelCopyTextureInfo<'_>,
+    wgpu::TexelCopyBufferLayout,
+    wgpu::Extent3d,
+) {
     let width = ackee_asset::ies::IES_WIDTH as u32;
     let height = ackee_asset::ies::IES_HEIGHT as u32;
-    queue.write_texture(
+    (
         wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
@@ -1054,7 +1168,6 @@ fn write_profile_layer(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: usiz
             },
             aspect: wgpu::TextureAspect::All,
         },
-        bytemuck::cast_slice(texels),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(width * 2),
@@ -1065,7 +1178,7 @@ fn write_profile_layer(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: usiz
             height,
             depth_or_array_layers: 1,
         },
-    );
+    )
 }
 
 /// A light's colour times the colour of its temperature.
@@ -1138,6 +1251,8 @@ struct LocalLight {
     two_sided: bool,
     /// Spot lights: the photometric profile's layer.
     profile: Option<u32>,
+    /// Spot lights: the multiplier on the shaft the fog draws for it.
+    volumetric: f32,
 }
 
 impl Default for LocalLight {
@@ -1158,11 +1273,28 @@ impl Default for LocalLight {
             half_size: [0.0; 2],
             two_sided: false,
             profile: None,
+            volumetric: 1.0,
         }
     }
 }
 
+/// The brightest a light's strongest channel can be and still be a light that is off: a
+/// ten-thousandth of a candela (or, for an area light, of a candela a square metre), which no
+/// exposure the engine offers lifts off black. See [`LocalLight::is_dark`].
+const DARK_LIGHT: f32 = 1.0e-4;
+
 impl LocalLight {
+    /// Whether the light is off: its intensity or its colour is zero, or so near it that it
+    /// could not light anything a camera would show. A dark light is left out of the frame
+    /// before anything else sees it -- the light budget, the clusters, the shadow slots, the fog's
+    /// beams, the characters' lighting -- so a game can switch lights off by intensity (a
+    /// generator's circuit, a fungus that has not glowed yet) and pay nothing for them. A
+    /// number that is not one is dark too, rather than a NaN in every cluster it touches.
+    fn is_dark(&self) -> bool {
+        let peak = self.color[0].max(self.color[1]).max(self.color[2]) * self.intensity;
+        !(peak > DARK_LIGHT && peak.is_finite())
+    }
+
     fn uniform(&self) -> LocalLightUniform {
         let scale = self.intensity / LUX_PER_LIGHT_UNIT;
         let (angle_scale, angle_offset) = match self.cone {
@@ -1222,7 +1354,7 @@ struct MaterialUniform {
     /// x: 1 with a normal map; y: a bit per map (in [`MaterialDesc::maps`] order) that uses
     /// the second UV set
     maps: [u32; 4],
-    /// x: alpha cutoff
+    /// x: alpha cutoff, y: 1 for a first-person view model ([`MaterialDesc::view_model`])
     alpha: [f32; 4],
     /// The global material parameters this material multiplies by, as slot + 1 (0: none):
     /// x base colour, y roughness, z emissive.
@@ -1338,6 +1470,24 @@ impl PipelineKey {
         })
     }
 
+    /// The key whose depth-reuse pipeline draws this one ([`Renderer::set_depth_reuse`]), or
+    /// `None` where there is none: a transparent or morphing draw. Those pipelines draw both
+    /// faces, so a single- and a double-sided key come to the double-sided one.
+    fn reuse_key(self) -> Option<Self> {
+        if self.morphing || self.template == MaterialTemplate::Transparent {
+            return None;
+        }
+        Some(Self {
+            template: match self.template {
+                MaterialTemplate::Unlit | MaterialTemplate::Masked => self.template,
+                _ => MaterialTemplate::Lit,
+            },
+            skinned: self.skinned,
+            double_sided: true,
+            morphing: false,
+        })
+    }
+
     /// Opaque draws are sorted by this.
     fn order(self) -> (u8, bool, bool, bool) {
         (
@@ -1388,6 +1538,50 @@ struct Draw {
     sway: bool,
     /// Whether this draw goes into the shadow views at all ([`MaterialDesc::cast_shadows`]).
     cast_shadows: bool,
+    /// Whether this is a first-person view model ([`MaterialDesc::view_model`]).
+    view_model: bool,
+    /// Whether rooms culled it ([`crate::rooms`]): it is drawn into the sun's views only.
+    behind: bool,
+    /// Whether the GPU-driven path culls and draws it (its mesh's meshlets), decided once where
+    /// the draw is made rather than again by every list that asks.
+    driven: bool,
+    /// The entity's appearance override ([`crate::Appearance`]) as the object buffer carries
+    /// it: zero for none.
+    appearance: crate::appearance::ObjectAppearance,
+}
+
+/// A static mesh's draw as extraction leaves it: entity, model, renderer, fade, and whether
+/// the rooms culled it.
+type MeshEntry = (Option<Entity>, Mat4, MeshRenderer, f32, bool);
+
+/// Static meshes a task of extraction's walk takes on the worker pool.
+const EXTRACT_CHUNK: usize = 256;
+
+impl Draw {
+    /// Whether the material asks for something only the classic vertex path does: a sway, a
+    /// mesh left out of the shadow views, or a view model's squeezed depth -- or the entity
+    /// has an appearance override, whose dither the shadow views need a fragment stage for.
+    /// The GPU-driven path emits its vertices and picks its casters without a material to ask.
+    fn needs_vertex_path(&self) -> bool {
+        self.sway
+            || !self.cast_shadows
+            || self.view_model
+            || self.appearance != crate::appearance::ObjectAppearance::default()
+    }
+
+    /// Which shadow pipeline the draw casts with: 0 opaque (depth only), 1 masked (the
+    /// material's cutoff, and an override's dither), 2 an opaque material under an override's
+    /// opacity (the dither alone).
+    fn shadow_mode(&self) -> u8 {
+        match (
+            self.key.template == MaterialTemplate::Masked,
+            self.appearance.dithered(),
+        ) {
+            (true, _) => 1,
+            (false, true) => 2,
+            (false, false) => 0,
+        }
+    }
 }
 
 /// What forward draws must share to be one instanced draw.
@@ -1417,12 +1611,15 @@ type SceneEntry = (
     Option<(usize, u32, crate::skinning::SkinningMode)>,
     f32,
     u32,
+    // Whether rooms culled it: then it goes only into the sun's views, the ray scene and the
+    // clipmap (ADR 0064).
+    bool,
 );
 
 /// What shadow draws must share: masked, skinned, morphing, the material (masked only), mesh,
 /// palette, posed copy and morph pairs.
 type ShadowBatchKey = (
-    bool,
+    u8,
     bool,
     bool,
     Option<Handle<Material>>,
@@ -1453,43 +1650,223 @@ pub(crate) struct FrameCamera {
 /// Splitting the frame in two at this line is what lets the draw run somewhere other than
 /// where the world was read: `extract` touches the world and no GPU state, `draw` touches GPU
 /// state and never the world.
-pub(crate) struct FramePacket<'w> {
+///
+/// The packet owns everything in it (Phase 23): it borrows nothing from the world, so it can
+/// be sent to another thread and outlive the frame it was read in. What it took from
+/// components it copied, except a skinned model's pose, which it shares (see [`SkinnedPose`]).
+pub(crate) struct FramePacket {
     pub(crate) camera: FrameCamera,
     /// The light that casts the shadows and gives the ambient light.
     pub(crate) light_transform: Transform,
     pub(crate) light: DirectionalLight,
-    pub(crate) content: FrameContent<'w>,
+    pub(crate) content: FrameContent,
+    pub(crate) settings: FrameSettings,
+    /// The asset pools as they stood when the world was read.
+    pub(crate) pools: FramePools,
+    /// What the assets half changed since the last packet: the meshes for the arena, and the
+    /// changes the frame's own state is built from ([`crate::asset_changes`]).
+    pub(crate) changes: crate::asset_changes::AssetChanges,
+}
+
+/// The asset pools a frame draws from: snapshots of the renderer's own
+/// ([`crate::shared_pool`]), taken when its world was read (Phase 23, step 1).
+///
+/// The draw reads whole pools -- the ray scene's material table walks every material and
+/// texture, and skinning, cloth, virtual geometry, the clipmap, terrain, foliage and hair look
+/// their assets up as they go -- so the packet carries all of them. Taking them copies nothing;
+/// a pool is copied (its slots, never its values) only when the assets half changes it while a
+/// frame still holds a snapshot of it, which on one thread never happens, since the draw lets
+/// go of its snapshots before the next frame's schedule runs.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FramePools {
+    meshes: PoolSnapshot<GpuMesh>,
+    virtual_meshes: PoolSnapshot<VirtualMesh>,
+    textures: PoolSnapshot<GpuTexture>,
+    materials: PoolSnapshot<Material>,
+    terrains: PoolSnapshot<crate::terrain::GpuTerrain>,
+    foliage_sets: PoolSnapshot<crate::foliage::GpuFoliage>,
+    grooms: PoolSnapshot<GpuGroom>,
+}
+
+/// What the schedule set for a frame, rather than what the world holds.
+///
+/// The renderer keeps one as the main thread's own copy of every setting ([`Renderer`]'s
+/// `settings`, Phase 23, step 3): the setters write it and the getters read it back, so what a
+/// script or a menu reads is what it wrote whatever the frame half has got to. Each frame is
+/// read with a copy of it, and the draw brings the frame half up to that copy
+/// ([`Renderer::apply_frame_settings`]), doing on a change what a change needs -- a resize, a
+/// new shadow atlas, a rebuilt bind group, a reconfigured surface, an upload -- and nothing
+/// where nothing changed. A synchronous renderer also applies each setting to its frame half
+/// the moment it is set, so what only the frame half knows (the render size above all) reads
+/// back at once, as it always has, and the draw finds nothing left to do; a render thread would
+/// apply them with the packet instead. The colour grading and the surface-state image travel as
+/// `Arc`s held until they are set again, so a frame carries them without copying a lookup table
+/// or an image, and they upload with the frame that first draws them.
+#[derive(Debug, Clone)]
+pub(crate) struct FrameSettings {
+    post: crate::post::PostSettings,
+    fog: crate::fog::FogSettings,
+    shadows: crate::shadows::ShadowSettings,
+    toon: Option<crate::toon::ToonSettings>,
+    outline: Option<crate::toon::OutlineSettings>,
+    atmosphere: Option<crate::atmosphere::AtmosphereSettings>,
+    environment_intensity: f32,
+    wind: WindFrame,
+    previous_wind_seconds: f32,
+    /// How each foliage set sways ([`Renderer::set_foliage_wind`]).
+    foliage_sway: crate::foliage::FoliageSways,
+    /// The material parameters' values; their slots stay with their names.
+    parameters: crate::parameters::MaterialParameterValues,
+    precipitation: Option<PrecipitationFrame>,
+    clouds: Option<crate::clouds::CloudsFrame>,
+    /// The grade, shared with the renderer's own until the schedule sets another.
+    grading: std::sync::Arc<crate::grading::ColorGrading>,
+    /// The surface-state image, likewise shared.
+    surface: Option<std::sync::Arc<crate::surface_state::SurfaceStateImage>>,
+    /// Whether a material or texture changed since the last frame took the flag, so the ray
+    /// scene's material table is rebuilt from this frame's pools.
+    material_table_stale: bool,
+    capture_jitter: Option<Vec2>,
+    hair: HairSettings,
+    virtual_geometry: VirtualSettings,
+    /// The lines drawn this frame, taken from the renderer's queue.
+    debug_lines: Vec<crate::DebugLine>,
+    /// What fixed ticks asked hair and cloth to advance by, taken from the accumulators.
+    hair_step: Option<f32>,
+    cloth_step: Option<f32>,
+    /// The world's step, which is what everything that adapts over time adapts by.
+    frame_delta: f32,
+    physical_camera: Option<crate::exposure::PhysicalCamera>,
+    /// The profiler's frame when the world was read, which is the frame the GPU's timings
+    /// are filed under.
+    profiler_frame: Option<u64>,
+    /// The render scales asked for ([`Renderer::set_render_scale`], and the quality mode's).
+    render_scale: RenderScale,
+    /// DLSS switched on over the device's capability, and the model it runs.
+    dlss: bool,
+    dlss_model: ackee_upscale::dlss::DlssModel,
+    /// Frame generation, V-Sync and dynamic resolution as asked for.
+    frame_generation: bool,
+    vsync: crate::VsyncMode,
+    dynamic: DynamicRequest,
+    debug_view: DebugView,
+    /// The pupil's override, and whether it was handed back to the light since the last frame
+    /// (which starts the adaptation over).
+    pupil: Option<f32>,
+    pupil_reset: bool,
+    voxels: VoxelSettings,
+    probes: ProbeSettings,
+    gpu_driven: bool,
+    ray_tracing: bool,
+    deterministic_streaming: bool,
+    display_brightness: crate::grading::DisplayBrightness,
+    scene_lists_clustered: bool,
+    /// Whether virtual models trace through their clusters where the device can
+    /// ([`Renderer::set_mega_geometry`]).
+    mega_geometry: bool,
+    /// Whether the forward pass tests against the pre-pass's depth ([`Renderer::set_depth_reuse`]).
+    depth_reuse: bool,
+    /// The scalability settings ([`Renderer::set_scalability`]): read by extraction (the level
+    /// of detail bias) and by the draw (foliage, the light list, the fog shafts).
+    scalability: crate::scalability::Scalability,
+}
+
+/// The render scales a renderer is asked to draw at: `scale` without an upscaler, `upscale`
+/// while one draws, and whether `upscale` was set by name since the quality mode chose it
+/// (see [`Renderer::set_render_scale`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RenderScale {
+    scale: f32,
+    upscale: f32,
+    upscale_by_name: bool,
+}
+
+/// Dynamic resolution as asked for: whether it runs, its budget and bounds, and whether it is
+/// held (see [`Renderer::set_dynamic_resolution`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DynamicRequest {
+    enabled: bool,
+    settings: crate::DynamicResolution,
+    held: bool,
+}
+
+/// The packet can go to another thread, which is what it is owned for. Not on the web, where
+/// wgpu's handles are not `Send` and there is no render thread to send it to.
+#[cfg(not(target_arch = "wasm32"))]
+const _: () = {
+    const fn owned_and_sendable<T: Send + 'static>() {}
+    owned_and_sendable::<FramePacket>();
+};
+
+/// A skinned model's renderer as a frame saw it: its first mesh and material, and its pose.
+///
+/// The pose is copied out of the component once, into an `Arc`, and that one copy is what the
+/// draw packs into the palette and then keeps as the next frame's previous pose for motion
+/// vectors, where it used to clone the component's joints. So owning the packet costs the
+/// frames that keep a history nothing more than borrowing it did.
+#[derive(Debug, Clone)]
+pub(crate) struct SkinnedPose {
+    mesh: Handle<GpuMesh>,
+    material: Handle<Material>,
+    joints: std::sync::Arc<[Mat4]>,
+}
+
+impl SkinnedPose {
+    fn new(renderer: &SkinnedMeshRenderer) -> Self {
+        Self {
+            mesh: renderer.mesh,
+            material: renderer.material,
+            joints: std::sync::Arc::from(renderer.joints.as_slice()),
+        }
+    }
 }
 
 /// One skinned entity as a frame sees it: where it is, the renderer that holds its palette and
 /// its first mesh, and the rest of the model's primitives, which draw at the same transform
 /// with the same joints.
-type SkinnedEntry<'w> = (
+type SkinnedEntry = (
     Option<Entity>,
     Mat4,
-    &'w SkinnedMeshRenderer,
-    &'w [MeshPart],
+    SkinnedPose,
+    Vec<MeshPart>,
     // How its vertices are carried by its joints.
     crate::skinning::SkinningMode,
     // The levels of detail to draw the model's own mesh at, and how much of each one's dither
     // survives: one entry at a level, two while it crosses between two. Its other primitives
-    // draw at every level, as a static model's do.
-    Vec<(usize, Handle<GpuMesh>, Handle<Material>, f32)>,
+    // draw at every level, as a static model's do -- unless its levels carry their own
+    // ([`crate::components::MeshLods::level_parts`]), which are then each level's last field
+    // and the entry's parts are empty.
+    Vec<SkinnedLevel>,
 );
+
+/// One level of detail a skinned model draws at: which, its mesh and material, its fade, and
+/// the further primitives that level carries of its own.
+type SkinnedLevel = (usize, Handle<GpuMesh>, Handle<Material>, f32, Vec<MeshPart>);
+
+/// A groom as a frame sees it: whose it is, where, the groom, and the pose of what it is
+/// rooted to (see [`FrameContent::hair`]).
+type WornHair = (Entity, Mat4, HairRenderer, Option<std::sync::Arc<[Mat4]>>);
 
 /// Everything drawn in a frame, gathered from the world.
 #[derive(Default)]
-pub(crate) struct FrameContent<'w> {
+pub(crate) struct FrameContent {
     /// Each mesh, where it is, and how much of its dither survives: 1 for a model at one
-    /// level of detail, and a pair of fractions for one crossing between two.
-    meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)>,
+    /// level of detail, and a pair of fractions for one crossing between two. Last, whether
+    /// rooms culled it ([`crate::rooms`]): such a mesh is in no view of the camera's or of a
+    /// local light's, and stays only for the sun's views, the ray scene and the clipmap.
+    meshes: Vec<(Option<Entity>, Mat4, MeshRenderer, f32, bool)>,
     /// Virtual geometry instances: the DAG each one names, and where it is.
     virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
-    skinned: Vec<SkinnedEntry<'w>>,
+    /// Virtual models rooms culled, kept only for the ray scene, which traces their proxies.
+    virtual_room_culled: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
+    skinned: Vec<SkinnedEntry>,
     sprites: Vec<(Mat4, Sprite)>,
-    particles: Vec<&'w ParticleEmitter>,
-    ui: Option<&'w ackee_scene::ui::UiCanvas>,
-    ui_textures: Option<&'w crate::ui::UiTextures>,
+    /// The emitters with anything alive, copied: an empty one draws nothing and counts nothing.
+    particles: Vec<ParticleEmitter>,
+    /// The UI's commands, copied before the canvas is cleared for the next frame.
+    ui: Option<ackee_scene::ui::UiCanvas>,
+    /// The images the UI names, resolved to their views while the texture pool was at hand.
+    ui_images: std::collections::HashMap<String, wgpu::TextureView>,
     /// Directional lights besides the main one.
     extra_directional: Vec<(Transform, DirectionalLight)>,
     local_lights: Vec<LocalLight>,
@@ -1504,7 +1881,7 @@ pub(crate) struct FrameContent<'w> {
     decals: Vec<crate::decals::PlacedDecal>,
     /// Blendshape weights by entity, in the world's order, for every entity that drives any.
     /// One set drives every primitive of the model, skinned or not.
-    morphs: Vec<(Entity, &'w crate::components::MorphWeights)>,
+    morphs: Vec<(Entity, crate::components::MorphWeights)>,
     /// Hair, where it is, and the palette of whatever it is rooted to.
     ///
     /// The palette rather than a matrix, because [`HairRoot::Joint`](crate::HairRoot) is the
@@ -1513,14 +1890,19 @@ pub(crate) struct FrameContent<'w> {
     /// from the character's space to where the joint has taken it, with nothing pushed in per
     /// frame. This entry's own palette; [`HairRoot::JointOf`](crate::HairRoot) reaches another
     /// entity's, out of `skinned`.
-    hair: Vec<(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)>,
+    hair: Vec<WornHair>,
     /// Cloth, and where the entity wearing it is.
-    cloth: Vec<(Entity, Mat4, &'w crate::cloth::ClothRenderer)>,
+    cloth: Vec<(Entity, Mat4, crate::cloth::ClothRenderer)>,
+    /// The appearance overrides, resolved down the hierarchy ([`crate::appearance::resolved`]):
+    /// every entity drawn with one. Shared with the assets half, which makes it again only
+    /// when an override or the hierarchy changes.
+    appearances: std::sync::Arc<std::collections::HashMap<Entity, crate::Appearance>>,
 }
 
 enum Target {
     Surface {
-        surface: wgpu::Surface<'static>,
+        /// Shared with the thread that presents frame generation's real frames (Phase 23).
+        surface: std::sync::Arc<wgpu::Surface<'static>>,
         config: wgpu::SurfaceConfiguration,
     },
     Offscreen {
@@ -1632,7 +2014,1918 @@ impl ActiveUpscaler {
 }
 
 /// Owns the GPU device and all GPU resources, and draws the scene.
+///
+/// It is two halves (Phase 23, step 3). `RenderAssets` stays with the world: the uploads,
+/// the handle pools, the main thread's copy of every setting, and what extraction reads.
+/// `RenderFrame` draws: the target, the pipelines and passes, the per-frame targets, the GPU
+/// timer, and the caches it builds from assets (the ray scene's structures, the bindless
+/// table, the morph groups, the posed and cloth copies, hair and cloth state, the virtual
+/// geometry streamer, the geometry arena), which hear about asset changes by message
+/// ([`crate::asset_changes`]). Both hold the device and the queue, which are shared handles.
+/// This type owns both and is synchronous: a frame is read and drawn in one call, and a
+/// setting reaches the frame half as it is set.
 pub struct Renderer {
+    /// The half that stays with the world.
+    assets: RenderAssets,
+    /// The half that draws, reached through what each reach becomes with a render thread.
+    frame: FrameHalf,
+}
+
+/// The frame half as the [`Renderer`]'s own methods reach it (Phase 23, steps 4 and 5).
+///
+/// On a synchronous renderer the frame half is always here, and a frame is read and drawn in
+/// one call. With a render thread ([`Renderer::set_pipelined`]) the frame half goes to the
+/// thread with each packet and comes back when the next frame is read, so while the schedule
+/// runs it is usually away, drawing the frame before. Every reach into it from a `Renderer`
+/// method goes through one of these, and says by which one what it does while it is away:
+///
+/// - [`eager`](Self::eager): a setting applied to the frame half as it is set, so that what only
+///   the frame half knows reads back at once. The main thread has already put the setting in its
+///   own copy (`RenderAssets::settings`), which every packet carries and
+///   `RenderFrame::apply_frame_settings` brings the frame half up to; while it is away the
+///   eager apply is skipped (`None`) and the packet does it.
+/// - [`command`](Self::command): what is not a setting -- a shader reload, a tier switch, a
+///   resize -- as a [`FrameCommand`]. Run at once while the frame half is here; while it is
+///   away, carried with the next packet and run on the render thread before it draws.
+/// - [`published`](Self::published): what only the frame half knows (the render size, the
+///   upscaler, frame generation's log, dynamic resolution), as [`FramePublished`]. While it is
+///   here, read from it as it is now; while it is away, the copy made when it was handed the
+///   packet it is drawing -- what the frame before that one left, a frame staler.
+/// - [`sync`](Self::sync) and [`sync_mut`](Self::sync_mut): the frame half itself, here and now:
+///   the renderer being built, GPU read-backs, and the switches tests and tools turn.
+///   `sync_mut` takes it back from the render thread first, waiting for the draw it is doing;
+///   `sync` needs it here, which the tests, the tools and the editor, all synchronous, always
+///   have it (a pipelined renderer is taken back with [`Renderer::finish_drawing`]).
+///
+/// Nothing else reaches it, which the compiler holds to: the field is this type, not a
+/// `RenderFrame`.
+struct FrameHalf {
+    /// The frame half, while it is here: always on a synchronous renderer; with a render thread,
+    /// from the moment a frame is read (or a `sync_mut` takes it back) until the packet is
+    /// handed over.
+    here: Option<Box<RenderFrame>>,
+    /// What [`published`](Self::published) reads: made from the frame half on the first read
+    /// after it last changed while it is here, and the copy it left with while it is away.
+    published: std::sync::OnceLock<FramePublished>,
+    /// Commands asked for while the frame half is away, which go with the next packet.
+    commands: Vec<FrameCommand>,
+    /// The render thread, while the renderer is pipelined.
+    #[cfg(not(target_arch = "wasm32"))]
+    thread: Option<RenderThread>,
+    /// Whether the packet the render thread has will have its virtual geometry pages finished
+    /// after it is drawn (`deterministic_streaming`), so that finishing them here is done.
+    streaming_finished_there: bool,
+    /// A draw on the render thread that failed, until the next frame reports it.
+    failed: Option<RenderError>,
+}
+
+impl FrameHalf {
+    fn new(frame: RenderFrame) -> Self {
+        Self {
+            here: Some(Box::new(frame)),
+            published: std::sync::OnceLock::new(),
+            commands: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            thread: None,
+            streaming_finished_there: false,
+            failed: None,
+        }
+    }
+
+    /// Whether the frame half is here rather than on the render thread.
+    fn is_here(&self) -> bool {
+        self.here.is_some()
+    }
+
+    /// The frame half, to apply a setting the packet also carries; `None` while the render
+    /// thread has it, and the packet applies the setting there.
+    fn eager(&mut self) -> Option<&mut RenderFrame> {
+        let frame = self.here.as_deref_mut()?;
+        self.published.take();
+        Some(frame)
+    }
+
+    /// Runs a command on the frame half, or queues it for the next packet while it is away (a
+    /// queued command's error is logged on the render thread, not returned).
+    fn command(&mut self, command: FrameCommand) -> Result<(), String> {
+        match self.here.as_deref_mut() {
+            Some(frame) => {
+                self.published.take();
+                frame.run(command)
+            }
+            None => {
+                self.commands.push(command);
+                Ok(())
+            }
+        }
+    }
+
+    /// What the frame half alone knows: as it is, while it is here; the copy it left with,
+    /// while it is away.
+    fn published(&self) -> &FramePublished {
+        self.published.get_or_init(|| {
+            FramePublished::of(
+                self.here
+                    .as_deref()
+                    .expect("a frame half that is away left a copy of what it publishes"),
+            )
+        })
+    }
+
+    /// The frame half, here and now, to read. It must be here: the render thread's is taken
+    /// back with [`Renderer::finish_drawing`].
+    fn sync(&self) -> &RenderFrame {
+        self.here.as_deref().expect(
+            "this reads the frame half, which the render thread has: \
+             call Renderer::finish_drawing first",
+        )
+    }
+
+    /// The frame half, here and now, to draw or change: taken back from the render thread
+    /// first, once it has drawn what it has.
+    fn sync_mut(&mut self) -> &mut RenderFrame {
+        self.take_back();
+        self.published.take();
+        self.here
+            .as_deref_mut()
+            .expect("the frame half is here once it is taken back")
+    }
+
+    /// Waits for the render thread to draw the packet it has and takes the frame half back;
+    /// nothing where the frame half is here.
+    fn take_back(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.here.is_none()
+            && let Some(thread) = self.thread.as_mut()
+        {
+            let (frame, drawn) = thread.take_back();
+            if let Err(error) = drawn {
+                self.failed.get_or_insert(error);
+            }
+            self.here = Some(frame);
+            self.published.take();
+            self.streaming_finished_there = false;
+        }
+    }
+
+    /// Draws a packet: here, at once, on a synchronous renderer; with a render thread, takes
+    /// the frame half back from the draw before (the packet was read while that one was being
+    /// drawn), hands it over with the packet and the commands asked for since, and returns what
+    /// the draw before came to.
+    fn draw(&mut self, packet: FramePacket) -> Result<(), RenderError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.thread.is_some() {
+            self.take_back();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(thread) = self.thread.as_mut() {
+            let frame = self
+                .here
+                .take()
+                .expect("the frame half is here once it is taken back");
+            // What the main thread reads while the frame half is away.
+            self.published.take();
+            let _ = self.published.set(FramePublished::of(&frame));
+            self.streaming_finished_there = packet.settings.deterministic_streaming;
+            thread.hand_over(RenderJob {
+                frame,
+                packet,
+                commands: std::mem::take(&mut self.commands),
+            });
+            return self.failed.take().map_or(Ok(()), Err);
+        }
+        self.published.take();
+        let drawn = self
+            .here
+            .as_deref_mut()
+            .expect("a synchronous renderer always has its frame half")
+            .draw(packet);
+        match self.failed.take() {
+            Some(error) => Err(error),
+            None => drawn,
+        }
+    }
+
+    /// Whether virtual geometry's pages are finished on the render thread after the packet it
+    /// has, which makes finishing them here unnecessary.
+    fn streaming_finished_there(&self) -> bool {
+        !self.is_here() && self.streaming_finished_there
+    }
+
+    /// Starts a render thread, or stops it and takes the frame half back. Returns what the
+    /// last draw on it came to.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_pipelined(&mut self, pipelined: bool) -> Result<(), RenderError> {
+        match (pipelined, self.thread.is_some()) {
+            (true, false) => self.thread = Some(RenderThread::spawn()),
+            (false, true) => {
+                self.take_back();
+                if let Some(thread) = self.thread.take() {
+                    thread.join();
+                }
+                // Commands can only be queued while the frame half is away, and it is here.
+                debug_assert!(self.commands.is_empty());
+            }
+            _ => {}
+        }
+        if let Some(frame) = self.here.as_deref_mut() {
+            frame.pipelined = pipelined;
+            if !pipelined {
+                // The last real frame goes out, and the presenting thread with it.
+                frame.flush_real_present();
+                frame.real_presenter = None;
+            }
+        }
+        self.published.take();
+        self.failed.take().map_or(Ok(()), Err)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pipelined(&self) -> bool {
+        self.thread.is_some()
+    }
+}
+
+/// What only the frame half knows and the main thread reads back (Phase 23, step 5): the
+/// render size and scale, the upscaler, frame generation's log and whether it can run, dynamic
+/// resolution, the present mode, the caps as the frame half found them. See
+/// [`FrameHalf::published`] for when each copy is made.
+#[derive(Debug, Clone)]
+struct FramePublished {
+    info: RendererInfo,
+    caps: RenderCaps,
+    detected_caps: RenderCaps,
+    width: u32,
+    height: u32,
+    output_width: u32,
+    color_format: wgpu::TextureFormat,
+    gpu_timing_supported: bool,
+    /// Whether the frame half has a voxel clipmap and a probe grid at all (the Full tier's).
+    voxels_built: bool,
+    probes_built: bool,
+    has_probes: bool,
+    has_voxel_clipmap: bool,
+    stats: RenderStats,
+    render_scale: f32,
+    upscaling: bool,
+    spatial_upscaling: bool,
+    /// Whether DLSS draws where it is asked for ([`Renderer::upscaler_available`]).
+    dlss_available: bool,
+    active_upscaler: Option<&'static str>,
+    dlss_model_active: Option<ackee_upscale::dlss::DlssModel>,
+    ray_reconstruction_available: bool,
+    ray_reconstructed: bool,
+    mip_bias: f32,
+    target_generation: u64,
+    frame_generation_available: bool,
+    frame_generator: Option<&'static str>,
+    presented_frames: u64,
+    generated_frames: u64,
+    pending_present: bool,
+    /// The last presents ([`FramePublished::RECENT_PRESENTS`] of them), oldest first.
+    recent_presents: std::collections::VecDeque<crate::PresentRecord>,
+    present_mode: Option<wgpu::PresentMode>,
+    present_modes: Vec<wgpu::PresentMode>,
+    dynamic_running: bool,
+    dynamic_changes: u64,
+    dynamic_timing: Option<crate::FrameTiming>,
+    frame_time_ms: Option<f32>,
+    upscaler_resets: u64,
+    display: crate::grading::DisplayOutput,
+}
+
+impl FramePublished {
+    /// How many recent presents a copy keeps: enough for pacing, which looks at the last few.
+    const RECENT_PRESENTS: usize = 64;
+
+    fn of(frame: &RenderFrame) -> Self {
+        let upscaling = frame.upscaling();
+        let (active_upscaler, dlss_model_active) = {
+            let slot = frame
+                .upscaler
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match (upscaling, slot.as_ref()) {
+                (true, Some((_, active))) => (
+                    Some(active.name()),
+                    match active {
+                        ActiveUpscaler::Dlss(dlss) => dlss.active_model(),
+                        _ => None,
+                    },
+                ),
+                _ => (None, None),
+            }
+        };
+        let log = frame.frame_generation.log();
+        let recent = log.recent();
+        Self {
+            info: frame.info.clone(),
+            caps: frame.caps,
+            detected_caps: frame.detected_caps,
+            width: frame.width,
+            height: frame.height,
+            output_width: frame.output_width,
+            color_format: frame.color_format,
+            gpu_timing_supported: frame.gpu_timer.is_some(),
+            voxels_built: frame.voxels.is_some(),
+            probes_built: frame.probes.is_some(),
+            has_probes: frame.has_probes(),
+            has_voxel_clipmap: frame.has_voxel_clipmap(),
+            stats: frame.stats,
+            render_scale: frame.render_scale(),
+            upscaling,
+            spatial_upscaling: frame.spatial_upscaling(),
+            dlss_available: frame.upscaler_available(AntiAliasing::Dlss),
+            active_upscaler,
+            dlss_model_active,
+            ray_reconstruction_available: frame.ray_reconstruction_available(),
+            ray_reconstructed: frame.ray_reconstructed,
+            mip_bias: frame.parameters.mip_bias(),
+            target_generation: frame.target_generation,
+            frame_generation_available: frame.frame_generation_available(),
+            frame_generator: frame.frame_generation.generator_name(),
+            presented_frames: log.presented(),
+            generated_frames: log.generated(),
+            pending_present: frame.frame_generation.pending(),
+            recent_presents: recent
+                .iter()
+                .skip(recent.len().saturating_sub(Self::RECENT_PRESENTS))
+                .copied()
+                .collect(),
+            present_mode: match &frame.target {
+                Target::Surface { config, .. } => Some(config.present_mode),
+                Target::Offscreen { .. } | Target::Recording { .. } => None,
+            },
+            present_modes: frame.present_modes.clone(),
+            dynamic_running: frame.dynamic.controller.is_some(),
+            dynamic_changes: frame
+                .dynamic
+                .controller
+                .as_ref()
+                .map_or(0, crate::ResolutionController::changes),
+            dynamic_timing: frame.dynamic.timing(),
+            frame_time_ms: frame.dynamic.last_ms,
+            upscaler_resets: frame.upscaler_resets,
+            display: frame.post.display,
+        }
+    }
+
+    /// See [`RenderFrame::upscaler_available`].
+    fn upscaler_available(&self, mode: AntiAliasing) -> bool {
+        match mode {
+            AntiAliasing::Dlss => self.dlss_available,
+            AntiAliasing::None | AntiAliasing::Fxaa | AntiAliasing::Taa | AntiAliasing::Fsr => true,
+        }
+    }
+}
+
+/// What the main thread asks of the frame half that is not a setting (Phase 23, step 4): each
+/// rebuilds or reconfigures something the frame half owns, so none can be done by writing a
+/// value into the next packet. A synchronous renderer runs one the moment it is asked
+/// ([`FrameHalf::command`]); a render thread takes them with the next packet, in order, before
+/// it draws.
+#[derive(Debug, Clone)]
+pub(crate) enum FrameCommand {
+    /// [`Renderer::set_tier`].
+    SetTier(Tier),
+    /// [`Renderer::set_float_render_targets`].
+    SetFloatRenderTargets(bool),
+    /// [`Renderer::set_compressed_textures`].
+    SetCompressedTextures(bool),
+    /// [`Renderer::set_shader_sources`]: the pipelines are built again from the new sources.
+    SetShaderSources(ShaderSources),
+    /// [`Renderer::reload_shaders`]: shader hot reload.
+    ReloadShaders,
+    /// [`Renderer::resize`]: the window or the offscreen target has a new size.
+    Resize { width: u32, height: u32 },
+}
+
+/// A command can go to another thread with the packet (not on the web, where there is no
+/// render thread).
+#[cfg(not(target_arch = "wasm32"))]
+const _: () = {
+    const fn sendable<T: Send + 'static>() {}
+    sendable::<FrameCommand>();
+};
+
+// ----- The render thread (Phase 23, step 5) ------------------------------------------------
+
+/// A packet for the render thread, with the frame half that draws it and the commands asked
+/// for since the last one.
+#[cfg(not(target_arch = "wasm32"))]
+struct RenderJob {
+    frame: Box<RenderFrame>,
+    packet: FramePacket,
+    commands: Vec<FrameCommand>,
+}
+
+/// What the render thread hands back: the frame half, and what the draw came to.
+#[cfg(not(target_arch = "wasm32"))]
+struct RenderDone {
+    frame: Box<RenderFrame>,
+    drawn: Result<(), RenderError>,
+}
+
+/// The thread a pipelined renderer draws on.
+///
+/// The frame half travels with each packet and comes back when the thread has drawn it, so
+/// there is one slot: the main thread cannot hand over the next packet before it has the frame
+/// half back, and the simulation runs at most one frame ahead of the draw.
+#[cfg(not(target_arch = "wasm32"))]
+struct RenderThread {
+    jobs: std::sync::mpsc::SyncSender<RenderJob>,
+    /// Behind a lock only so that the renderer stays `Sync`: one thread ever receives.
+    done: std::sync::Mutex<std::sync::mpsc::Receiver<RenderDone>>,
+    /// Set while the main thread waits for the frame half, which ends a hold of frame
+    /// generation's real frame at once ([`RenderFrame::present_real_frame`]).
+    waiting: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RenderThread {
+    fn spawn() -> Self {
+        let (jobs, received) = std::sync::mpsc::sync_channel(1);
+        let (finished, done) = std::sync::mpsc::sync_channel(1);
+        let waiting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handle = std::thread::Builder::new()
+            .name("ackee-render".into())
+            .spawn({
+                let waiting = std::sync::Arc::clone(&waiting);
+                move || render_thread(&received, &finished, &waiting)
+            })
+            .expect("the render thread starts");
+        Self {
+            jobs,
+            done: std::sync::Mutex::new(done),
+            waiting,
+            handle: Some(handle),
+        }
+    }
+
+    /// Hands the thread a packet to draw.
+    fn hand_over(&mut self, job: RenderJob) {
+        self.waiting
+            .store(false, std::sync::atomic::Ordering::Release);
+        if self.jobs.send(job).is_err() {
+            self.stopped();
+        }
+    }
+
+    /// Waits for the packet the thread has to be drawn, and takes the frame half back.
+    fn take_back(&mut self) -> (Box<RenderFrame>, Result<(), RenderError>) {
+        ackee_core::profile_scope!("wait for the render thread");
+        self.waiting
+            .store(true, std::sync::atomic::Ordering::Release);
+        let received = self
+            .done
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .recv();
+        match received {
+            Ok(RenderDone { frame, drawn }) => (frame, drawn),
+            Err(_) => self.stopped(),
+        }
+    }
+
+    /// Stops the thread, which has nothing of the frame half's: it is here.
+    fn join(self) {
+        let Self { jobs, handle, .. } = self;
+        drop(jobs);
+        if let Some(Err(payload)) = handle.map(std::thread::JoinHandle::join) {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    /// The thread went away with the frame half, which only a panic does: that panic, here.
+    fn stopped(&mut self) -> ! {
+        match self.handle.take().map(std::thread::JoinHandle::join) {
+            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            _ => panic!("the render thread stopped with the frame half"),
+        }
+    }
+}
+
+/// The render thread: draws each packet it is handed with the frame half that comes with it,
+/// and hands the frame half back. Its profiler scopes are filed under the frame each packet
+/// was read in, on a track of their own (`ackee-render`).
+#[cfg(not(target_arch = "wasm32"))]
+fn render_thread(
+    jobs: &std::sync::mpsc::Receiver<RenderJob>,
+    done: &std::sync::mpsc::SyncSender<RenderDone>,
+    waiting: &std::sync::atomic::AtomicBool,
+) {
+    ackee_core::profile::name_thread("ackee-render");
+    let mut pacer = crate::presentation::RealFramePacer::default();
+    while let Ok(RenderJob {
+        mut frame,
+        packet,
+        commands,
+    }) = jobs.recv()
+    {
+        ackee_core::profile::file_thread_under(packet.settings.profiler_frame);
+        let finish_streaming = packet.settings.deterministic_streaming;
+        let drawn = {
+            ackee_core::profile_scope!("render thread");
+            for command in commands {
+                if let Err(error) = frame.run(command) {
+                    tracing::error!(%error, "the frame half could not do what was asked of it");
+                }
+            }
+            let drawn = frame.draw(packet);
+            // A run that must reproduce itself finishes its cluster pages after each draw,
+            // as the main thread does after a draw of its own (`App::frame`).
+            if finish_streaming {
+                frame.finish_virtual_streaming();
+            }
+            drawn.and_then(|()| frame.present_real_frame(&mut pacer, waiting))
+        };
+        ackee_core::profile::file_thread_under(None);
+        if done.send(RenderDone { frame, drawn }).is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RenderFrame {
+    /// Presents the real frame a generating frame left waiting, on the render thread: at once
+    /// where the display paces presents (V-Sync) or the main thread is waiting for the frame
+    /// half, and otherwise halfway to the next generated frame
+    /// ([`crate::presentation::RealFramePacer`]).
+    fn present_real_frame(
+        &mut self,
+        pacer: &mut crate::presentation::RealFramePacer,
+        waiting: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), RenderError> {
+        if !self.frame_generation.pending() {
+            return Ok(());
+        }
+        ackee_core::profile_scope!("frame generation present");
+        let display_paced = match &self.target {
+            Target::Surface { config, .. } => {
+                crate::presentation::waits_for_display(config.present_mode)
+            }
+            Target::Offscreen { .. } | Target::Recording { .. } => false,
+        };
+        if !display_paced
+            && let Some(due) = pacer.due(self.frame_generation.log().recent().iter().copied())
+        {
+            pacer.wait(due, || waiting.load(std::sync::atomic::Ordering::Acquire));
+        }
+        self.present_pending().map(|_| ())
+    }
+}
+
+// ----- Frame generation's frames, presented while the next frame is drawn (Phase 23) -----
+
+/// Where one of the presenter's copies stands, for a render thread's submit to decide whether
+/// it must wait for it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+enum CopyDue {
+    /// Submitted, or given up.
+    Done,
+    /// Due at this time on the profiler's clock (`None`: at once).
+    Due(Option<std::time::Duration>),
+    /// The presenter has not got to it yet.
+    Unknown,
+}
+
+/// A copy the presenter has been handed, which the render thread's own submits must not hold
+/// up on the GPU's queue: its number among the presenter's copies (from 1), and where the
+/// copies go by place, before which of the next frame's command buffers the render thread
+/// lets it go (by time, the presenter says when it is due).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+struct PendingCopy {
+    count: u64,
+    place: Option<usize>,
+}
+
+/// A render thread's generating window's submits, scheduled around the copies the presenter
+/// makes into the window (Phase 23).
+///
+/// The GPU runs one queue in order, so a copy the presenter submits at its time waits behind
+/// whatever the render thread submitted before it: a real frame due while the next frame's
+/// forward pass runs is shown when the pass ends. The copies go one of two ways.
+///
+/// **By time**, where the GPU has room: the presenter submits each at its time, and the render
+/// thread submits a frame's command buffers one at a time while a copy is pending, asking
+/// before each whether it would still be running when the copy is due. If so, what is batched
+/// goes first and the command buffer waits for the copy: all of it where the GPU has nothing
+/// else to do (waiting costs nothing), and where the GPU is behind (waiting leaves it idle)
+/// only if the copy is due in the command buffer's first half.
+///
+/// **By place**, where a frame's own work spans half the interval or more (the GPU sets the
+/// pace, or nearly: waiting would leave it idle for want of room): a copy can only go where one
+/// command buffer ends and the next begins, so the render thread chooses, among the next
+/// frame's command buffers, a place for the generated frame's copy and one for the real
+/// frame's whose GPU times are nearest half the interval apart
+/// ([`CopySchedule::placing`]), and lets each go when its submits get there. The generated
+/// frame is then shown a little later than its generation pass allows, which is what puts the
+/// real frame half-way.
+///
+/// How long each command buffer takes comes from timestamps between them
+/// ([`crate::present_timing::ChunkTimer`]), with work submitted some other way between them
+/// (DLSS's own submits) counted in; when the GPU is free, from those and the generation pass's
+/// own timestamps.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct CopySchedule {
+    /// The presenter's copies so far.
+    handed: u64,
+    /// Those that may still have to go before the render thread's next submits.
+    pending: std::collections::VecDeque<PendingCopy>,
+    /// When the GPU will have finished what was submitted so far, as well as the render
+    /// thread can tell, on the profiler's clock.
+    free_at: std::time::Duration,
+    timer: Option<crate::present_timing::ChunkTimer>,
+    frame: Option<crate::present_timing::ChunkFrame>,
+    /// The command buffers of this frame submitted or batched so far, and those batched.
+    index: usize,
+    batch: Vec<wgpu::CommandBuffer>,
+    /// Whether the render thread held a batch back since the last was submitted.
+    waited: bool,
+    /// Smoothed GPU times, in seconds: a frame's command buffers by their place in it, the
+    /// work the GPU does before each that went to it some other way, and the generation pass.
+    lasting: Vec<Option<f64>>,
+    before: Vec<Option<f64>>,
+    generation: Option<f64>,
+    /// The generation passes' timestamps not back yet (start and end keys).
+    generation_pending: std::collections::VecDeque<(u64, u64)>,
+    /// The end of the last generation pass on the GPU, once known (its end key, and time).
+    generation_end: Option<(u64, Option<std::time::Duration>)>,
+    /// Where the copies go by place: the places last chosen, the GPU time asked for between
+    /// the generated and the real frame, and how much longer the GPU has made it, smoothed
+    /// (seconds).
+    placed: Option<(usize, usize)>,
+    placed_gap: Option<f64>,
+    gap_bias: f64,
+    /// When a generating draw last ended, how long the frame half has waited for the next
+    /// frame since, smoothed, and the interval between generated frames (seconds).
+    drawn_at: Option<std::time::Duration>,
+    waited_for_frames: f64,
+    interval: Option<f64>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CopySchedule {
+    /// How much of each new time the smoothed ones take.
+    const SMOOTHING: f64 = 0.125;
+    /// What a copy into the window takes on the GPU, about.
+    const COPY: std::time::Duration = std::time::Duration::from_micros(50);
+
+    /// A new presenter: its copies count from nothing.
+    fn presenter_started(&mut self) {
+        self.handed = 0;
+        self.pending.clear();
+    }
+
+    /// Where a frame's copies go among the next frame's command buffers, if by place: before
+    /// the `.0`th for the generated frame's and the `.1`th for the real frame's (a place past
+    /// the last is before the next generation pass). `None` where they go by time: the frame's
+    /// own work spans less than half the interval, or no two places come near enough half the
+    /// interval apart, or nothing is known yet.
+    ///
+    /// The generated frame's place is the first that leaves another nearly half the interval
+    /// further on (it is shown no later than it must be); the places chosen before stay while
+    /// they still do nearly as well as the best, so that the noise in the times does not move
+    /// the copies about. What the GPU has added to the gap asked for (the copies' own submits,
+    /// the render thread letting them go) is learnt, and taken off the target.
+    fn placing(&mut self, interval: Option<std::time::Duration>) -> Option<(usize, usize)> {
+        self.interval = interval.map(|interval| interval.as_secs_f64());
+        self.drawn_at = Some(ackee_core::profile::now());
+        let chosen = interval.and_then(|interval| self.choose_places(interval.as_secs_f64()));
+        let places = chosen.map(|(places, _)| places);
+        // What the GPU added to one pair of places' gap is not another's.
+        if places != self.placed {
+            self.gap_bias = 0.0;
+        }
+        self.placed = places;
+        self.placed_gap = chosen.map(|(_, gap)| gap);
+        self.placed
+    }
+
+    fn choose_places(&self, interval: f64) -> Option<((usize, usize), f64)> {
+        let copy = Self::COPY.as_secs_f64();
+        let generation = self.generation?;
+        // When the GPU reaches each place: the end of the command buffer before it, and the
+        // work submitted some other way before the next (DLSS's own submits, made while the
+        // frame records, so before the copy can be let go there).
+        let mut ends = vec![0.0];
+        let mut places = Vec::new();
+        let mut longest: f64 = 0.0;
+        for (lasting, before) in self.lasting.iter().zip(&self.before) {
+            let (lasting, before) = (lasting.unwrap_or_default(), before.unwrap_or_default());
+            let end = ends.last().copied().unwrap_or_default();
+            places.push(end + before);
+            ends.push(end + before + lasting);
+            longest = longest.max(before + lasting);
+        }
+        let span = ends.last().copied().unwrap_or_default();
+        places.push(span);
+        // A copy by time waits at worst for a command buffer that would run past it, leaving
+        // the GPU idle as long: where the interval has room for that, the copies go by time.
+        // (Once placing, a little more room is asked for before going back, so that a frame
+        // with about that much does not go back and forth.)
+        let room = interval - (span + generation + 2.0 * copy);
+        let enough = match self.placed {
+            Some(_) => longest * 1.5,
+            None => longest,
+        };
+        if room >= enough {
+            return None;
+        }
+        let target = interval / 2.0 - self.gap_bias;
+        let gap = |(j, k): (usize, usize)| places[k] - places[j] + copy;
+        let count = places.len();
+        let nearest = |j: usize| {
+            (j..count)
+                .map(|k| (j, k))
+                .min_by(|a, b| {
+                    (gap(*a) - target)
+                        .abs()
+                        .total_cmp(&(gap(*b) - target).abs())
+                })
+                .unwrap_or((j, j))
+        };
+        let miss = |places: (usize, usize)| (gap(places) - target).abs();
+        let best = (0..count)
+            .map(nearest)
+            .find(|places| miss(*places) <= interval * 0.02)
+            .or_else(|| {
+                (0..count)
+                    .map(nearest)
+                    .min_by(|a, b| miss(*a).total_cmp(&miss(*b)))
+            })?;
+        // The places chosen before stay while they miss by little (the real frame within 3.5 %
+        // of half-way, of the 5 % it may be off), or by little more than the best do.
+        let chosen = match self.placed {
+            Some(kept)
+                if kept.1 < count
+                    && miss(kept) <= (miss(best) + interval * 0.02).max(interval * 0.035) =>
+            {
+                kept
+            }
+            _ => best,
+        };
+        // No two places near enough: the copies go by time after all.
+        (miss(chosen) <= interval * 0.05).then(|| (chosen, gap(chosen)))
+    }
+
+    /// Where the copies go by place, whether they do.
+    fn by_place(&self) -> bool {
+        self.placed.is_some()
+    }
+
+    /// A draw begins: how long the frame half waited for it since the last one ended.
+    fn draw_began(&mut self) {
+        if let Some(drawn) = self.drawn_at.take() {
+            let waited = ackee_core::profile::now()
+                .saturating_sub(drawn)
+                .as_secs_f64();
+            self.waited_for_frames += (waited - self.waited_for_frames) * Self::SMOOTHING;
+        }
+    }
+
+    /// Whether the frames come as the CPU hands them over rather than as fast as the frame half
+    /// draws them: it waits for them for a tenth of the interval or more (a frame rate limit,
+    /// or a simulation slower than the draw).
+    fn fed_by_the_cpu(&self) -> bool {
+        self.interval
+            .is_some_and(|interval| self.waited_for_frames >= interval * 0.1)
+    }
+
+    /// A generated frame and its real frame came `gap` apart on the GPU: where they were
+    /// placed, what the GPU added to the gap asked for is learnt.
+    fn observed_gap(&mut self, gap: std::time::Duration) {
+        if let Some(asked) = self.placed_gap {
+            let added = gap.as_secs_f64() - asked;
+            self.gap_bias += (added - self.gap_bias) * Self::SMOOTHING;
+        }
+    }
+
+    /// The copies of a frame just handed to the presenter: the generated frame's where there
+    /// is one, and the real frame's, by place or by time. With the display pacing presents
+    /// (V-Sync) nothing waits for them.
+    fn handed(&mut self, generated: bool, pacing: &HeldPacing) {
+        let first = self.handed + 1;
+        self.handed += u64::from(generated) + 1;
+        if pacing.display_paced {
+            self.pending.clear();
+            return;
+        }
+        let (generated_place, real_place) = match pacing.places {
+            Some((generated, real)) => (Some(generated), Some(real)),
+            None => (None, None),
+        };
+        if generated {
+            self.pending.push_back(PendingCopy {
+                count: first,
+                place: generated_place,
+            });
+        }
+        self.pending.push_back(PendingCopy {
+            count: self.handed,
+            place: real_place,
+        });
+    }
+
+    /// Learns from the timestamps that have come back.
+    fn learn(&mut self, clock: &crate::present_timing::ReadyClock) {
+        let smooth = |smoothed: &mut Option<f64>, seconds: f64| {
+            *smoothed = Some(match *smoothed {
+                Some(smoothed) => smoothed + (seconds - smoothed) * Self::SMOOTHING,
+                None => seconds,
+            });
+        };
+        if let Some(timer) = self.timer.as_mut() {
+            for frame in timer.collect() {
+                // Each command buffer ran from the mark before it to the mark after it; between
+                // a command buffer's end and the next batch's start, the GPU did work submitted
+                // some other way, which counts as the next command buffer's -- unless the batch
+                // was held back, when the GPU may have idled too, and the gap says nothing.
+                let mut previous: Option<std::time::Duration> = None;
+                let mut gap = None;
+                for (mark, at) in frame {
+                    let since =
+                        previous.map_or(0.0, |previous| at.saturating_sub(previous).as_secs_f64());
+                    match mark {
+                        crate::present_timing::Mark::Batch { waited } => {
+                            gap = (!waited && previous.is_some()).then_some(since);
+                        }
+                        crate::present_timing::Mark::After(index) => {
+                            if self.lasting.len() <= index {
+                                self.lasting.resize(index + 1, None);
+                                self.before.resize(index + 1, None);
+                            }
+                            smooth(&mut self.lasting[index], since);
+                            if let Some(gap) = gap {
+                                smooth(&mut self.before[index], gap);
+                            }
+                            gap = Some(0.0);
+                        }
+                    }
+                    previous = Some(at);
+                }
+            }
+        }
+        while let Some(&(began, ended)) = self.generation_pending.front() {
+            let (Some(began), Some(ended)) = (clock.ready(began), clock.ready(ended)) else {
+                break;
+            };
+            self.generation_pending.pop_front();
+            smooth(
+                &mut self.generation,
+                ended.saturating_sub(began).as_secs_f64(),
+            );
+        }
+        // When the last generation pass ended, on the CPU's clock, once its timestamp is back.
+        if let Some((key, None)) = self.generation_end {
+            let ended = clock.ready(key).and_then(|ended| clock.to_cpu(ended));
+            self.generation_end = Some((key, ended));
+        }
+    }
+
+    /// Starts a frame's submits; `scheduled`: whether they go around a presenter's copies.
+    fn begin_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scheduled: bool) {
+        self.index = 0;
+        self.frame = None;
+        self.waited = false;
+        if !scheduled {
+            return;
+        }
+        if self.timer.is_none() {
+            self.timer = crate::present_timing::ChunkTimer::new(device, queue);
+        }
+        self.frame = self
+            .timer
+            .as_mut()
+            .and_then(crate::present_timing::ChunkTimer::begin);
+        // What the GPU has been seen to finish puts the guess of when it is free right.
+        if let Some((_, Some(ended))) = self.generation_end {
+            self.free_at = ended;
+        }
+    }
+
+    /// Submits a frame's command buffers in order, around the presenter's pending copies
+    /// (straight away without a presenter).
+    fn submit(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        presenter: Option<&FramePresenter>,
+        commands: Vec<wgpu::CommandBuffer>,
+    ) {
+        let Some(presenter) = presenter else {
+            queue.submit(commands);
+            return;
+        };
+        for commands in commands {
+            let index = self.index;
+            self.index += 1;
+            let seconds = |times: &[Option<f64>]| times.get(index).copied().flatten();
+            let lasting = std::time::Duration::from_secs_f64(
+                seconds(&self.lasting).unwrap_or_default()
+                    + seconds(&self.before).unwrap_or_default(),
+            );
+            // The copies pending are the frame before's (its generation pass waited for the
+            // ones before them), all by place or all by time.
+            self.let_go(queue, presenter, index);
+            self.hold_for_copies(queue, presenter, lasting);
+            if self.batch.is_empty() {
+                let waited = std::mem::take(&mut self.waited);
+                self.mark(device, crate::present_timing::Mark::Batch { waited });
+            }
+            self.batch.push(commands);
+            self.mark(device, crate::present_timing::Mark::After(index));
+            self.free_at = self.free_at.max(ackee_core::profile::now()) + lasting;
+        }
+        self.flush(queue);
+        // What goes to the GPU next some other way (DLSS's own submits, as the rest of the
+        // frame records) must not hold up a copy by time either.
+        if let Some(upcoming) = self.before.get(self.index).copied().flatten()
+            && upcoming > 0.0
+        {
+            let upcoming = std::time::Duration::from_secs_f64(upcoming);
+            self.hold_for_copies(queue, presenter, upcoming);
+            self.free_at = self.free_at.max(ackee_core::profile::now()) + upcoming;
+        }
+    }
+
+    /// Before a frame's generation pass: the frame before's copies go first, whenever they
+    /// are due. The generated frame this pass makes is shown half an interval after the real
+    /// frame before it, and the pass itself runs up to that: a real frame due while it runs
+    /// would be shown late, and one due after it, after the generated frame it should precede.
+    /// So the interval is at least twice the pass, and a frame rate that would make it shorter
+    /// is held to that ([`crate::presentation::ReadyPacer`]).
+    fn before_generation(&mut self, queue: &wgpu::Queue, presenter: Option<&FramePresenter>) {
+        if let Some(presenter) = presenter {
+            while !self.pending.is_empty() {
+                self.let_go(queue, presenter, usize::MAX);
+                self.hold_for_copies(queue, presenter, std::time::Duration::MAX / 4);
+            }
+        }
+    }
+
+    /// After a frame's generation pass is submitted, with its timestamps' keys where it has
+    /// them.
+    fn generation_submitted(&mut self, keys: Option<(u64, u64)>) {
+        let lasting = self.generation.map_or(
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs_f64,
+        );
+        self.free_at = self.free_at.max(ackee_core::profile::now()) + lasting;
+        if let Some(keys) = keys {
+            if self.generation_pending.len() == 8 {
+                self.generation_pending.pop_front();
+            }
+            self.generation_pending.push_back(keys);
+            self.generation_end = Some((keys.1, None));
+        }
+    }
+
+    /// Lets the copies placed before the frame's command buffer `index` go, and waits for
+    /// them, submitting what is batched first.
+    fn let_go(&mut self, queue: &wgpu::Queue, presenter: &FramePresenter, index: usize) {
+        while let Some(&PendingCopy {
+            count,
+            place: Some(place),
+            ..
+        }) = self.pending.front()
+        {
+            if place > index {
+                break;
+            }
+            self.flush(queue);
+            presenter.let_go(count);
+            presenter.wait_copy(count);
+            self.waited = true;
+            self.pending.pop_front();
+        }
+    }
+
+    /// Waits for the copies going by time that work taking `lasting`, submitted now, would
+    /// hold up on the GPU's queue, submitting what is batched first.
+    fn hold_for_copies(
+        &mut self,
+        queue: &wgpu::Queue,
+        presenter: &FramePresenter,
+        lasting: std::time::Duration,
+    ) {
+        while let Some(&PendingCopy {
+            count, place: None, ..
+        }) = self.pending.front()
+        {
+            let due = match presenter.copy_state(count) {
+                CopyDue::Done => {
+                    self.pending.pop_front();
+                    continue;
+                }
+                CopyDue::Due(due) => due,
+                // The presenter says as soon as the GPU has finished the generated frame.
+                CopyDue::Unknown => {
+                    self.flush(queue);
+                    presenter.wait_known(count);
+                    continue;
+                }
+            };
+            let now = ackee_core::profile::now();
+            // Where the GPU has nothing to do, waiting for a copy costs nothing and the work
+            // waits for any copy due before it would end; where the GPU is behind, waiting
+            // leaves it idle, and the work waits only for a copy due in its first half.
+            let start = self.free_at.max(now);
+            let reach = match self.free_at <= now {
+                true => lasting,
+                false => lasting / 2,
+            };
+            if due.is_some_and(|due| due >= start + reach) {
+                break;
+            }
+            self.flush(queue);
+            presenter.wait_copy(count);
+            self.waited = true;
+            self.pending.pop_front();
+            self.free_at = self.free_at.max(ackee_core::profile::now()) + Self::COPY;
+        }
+    }
+
+    fn mark(&mut self, device: &wgpu::Device, mark: crate::present_timing::Mark) {
+        if let (Some(timer), Some(frame)) = (self.timer.as_ref(), self.frame.as_mut())
+            && let Some(commands) = timer.mark(device, frame, mark)
+        {
+            self.batch.push(commands);
+        }
+    }
+
+    fn flush(&mut self, queue: &wgpu::Queue) {
+        if !self.batch.is_empty() {
+            queue.submit(std::mem::take(&mut self.batch));
+        }
+    }
+
+    /// After the frame's last submit: its timestamps are read out.
+    fn finish_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.flush(queue);
+        if let (Some(timer), Some(frame)) = (self.timer.as_mut(), self.frame.take())
+            && let Some((commands, token)) = timer.finish(device, frame)
+        {
+            queue.submit([commands]);
+            timer.submitted(token);
+        }
+    }
+}
+
+/// On the web there is no render thread, and no presenter to schedule around.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct CopySchedule;
+
+#[cfg(target_arch = "wasm32")]
+type FramePresenter = std::convert::Infallible;
+
+#[cfg(target_arch = "wasm32")]
+impl CopySchedule {
+    fn by_place(&self) -> bool {
+        false
+    }
+    fn draw_began(&mut self) {}
+    fn observed_gap(&mut self, _: std::time::Duration) {}
+    fn learn(&mut self, _: &crate::present_timing::ReadyClock) {}
+    fn begin_frame(&mut self, _: &wgpu::Device, _: &wgpu::Queue, _: bool) {}
+    fn submit(
+        &mut self,
+        _: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _: Option<&FramePresenter>,
+        commands: Vec<wgpu::CommandBuffer>,
+    ) {
+        queue.submit(commands);
+    }
+    fn before_generation(&mut self, _: &wgpu::Queue, _: Option<&FramePresenter>) {}
+    fn generation_submitted(&mut self, _: Option<(u64, u64)>) {}
+    fn finish_frame(&mut self, _: &wgpu::Device, _: &wgpu::Queue) {}
+}
+
+/// How the presenter paces one generating frame's two images.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+struct HeldPacing {
+    /// The display paces presents (V-Sync): each image goes as soon as it can.
+    display_paced: bool,
+    /// Where the copies go by place, the places among the next frame's command buffers
+    /// ([`CopySchedule::placing`]): the presenter submits each when the render thread lets it
+    /// go. Otherwise they go by time, as below.
+    places: Option<(usize, usize)>,
+    /// The generated frame goes no sooner than this after the one before went
+    /// ([`crate::presentation::ReadyPacer::floor`]).
+    floor: Option<std::time::Duration>,
+    /// The real frame goes this long after its generated frame
+    /// ([`crate::presentation::ReadyPacer::hold`], or the CPU's reckoning,
+    /// [`crate::presentation::RealFramePacer::hold_after`], where the GPU keeps no time).
+    hold: Option<std::time::Duration>,
+}
+
+/// A render thread's generating frame's images, for the presenter: its generated frame (unless
+/// the generator started over, when the real frame goes alone and at once) and its real frame,
+/// each held in a texture of its own.
+#[cfg(not(target_arch = "wasm32"))]
+struct HeldFrame {
+    surface: std::sync::Arc<wgpu::Surface<'static>>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// The copy into the window's texture, and its inputs.
+    pipeline: wgpu::RenderPipeline,
+    generated: Option<wgpu::BindGroup>,
+    real: wgpu::BindGroup,
+    profiler_frame: Option<u64>,
+    /// Where the GPU keeps time ([`crate::present_timing`]).
+    clock: Option<std::sync::Arc<crate::present_timing::ReadyClock>>,
+    pacing: HeldPacing,
+}
+
+/// What the presenter did with a frame's images.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Default)]
+struct Shown {
+    /// Each image presented, in order: when, whether it was the generated frame, and the key
+    /// of the timestamp after its copy.
+    presents: Vec<(std::time::Duration, bool, Option<u64>)>,
+    /// The window's surface is out of date, lost or no longer optimal, and wants configuring.
+    reconfigure: bool,
+}
+
+/// Presents a render thread's generating frames from a thread of its own (`ackee-present`),
+/// each image at its time or its place, while the render thread draws the next frame.
+///
+/// A render thread's window draws a generating frame's generated frame and its real frame into
+/// textures of its own ([`crate::frame_generation::FrameGeneration::held`]), two frames' worth,
+/// and hands them here. This thread copies each into the window's next texture and presents
+/// it. By time: the generated frame as soon as the GPU has finished it, but no sooner than the
+/// pacer's floor after the one before, and the real frame half the interval between generated
+/// frames after the GPU finished the generated one, both on the GPU's own timestamps
+/// ([`crate::present_timing`], [`crate::presentation::ReadyPacer`]). By place: each when the
+/// render thread lets it go ([`CopySchedule`]). Neither the main thread nor the render thread
+/// spends the hold, and the frame-generation pass runs on the GPU while the real frame before
+/// is held. With V-Sync the display spaces them and both go at once.
+#[cfg(not(target_arch = "wasm32"))]
+struct FramePresenter {
+    requests: Option<std::sync::mpsc::Sender<HeldFrame>>,
+    /// Behind a lock only so that the renderer stays `Sync`: one thread ever receives.
+    done: std::sync::Mutex<std::sync::mpsc::Receiver<Shown>>,
+    /// Present what is held at once rather than at its time.
+    now: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Frames handed over and not yet reported on.
+    in_flight: usize,
+    /// Its copies into the window: submitted, let go, and when the next is due.
+    copies: std::sync::Arc<CopyGate>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+/// The copies into the window the presenter has submitted or given up on, those the render
+/// thread has let go (by place), when its next one is due (by time), and a condition to wait
+/// on them with.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct CopyGate {
+    state: std::sync::Mutex<CopyState>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct CopyState {
+    /// How many copies are submitted or given up on.
+    done: u64,
+    /// How many the render thread has let go.
+    let_go: u64,
+    /// The next copy's number (counting from 1) and when it is due on the profiler's clock
+    /// (`None`: at once), once the presenter knows.
+    next: Option<(u64, Option<std::time::Duration>)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CopyGate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CopyState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn change(&self, change: impl FnOnce(&mut CopyState)) {
+        change(&mut self.lock());
+        self.changed.notify_all();
+    }
+
+    /// Waits on the state until `until` holds of it, or `stop`.
+    fn wait(&self, until: impl Fn(&CopyState) -> bool, stop: impl Fn() -> bool) {
+        let mut state = self.lock();
+        while !until(&state) && !stop() {
+            state = self
+                .changed
+                .wait_timeout(state, std::time::Duration::from_millis(1))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FramePresenter {
+    fn spawn() -> Self {
+        let (requests, received) = std::sync::mpsc::channel();
+        let (finished, done) = std::sync::mpsc::channel();
+        let now = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let copies = std::sync::Arc::new(CopyGate::default());
+        let handle = std::thread::Builder::new()
+            .name("ackee-present".into())
+            .spawn({
+                let (now, copies) = (std::sync::Arc::clone(&now), std::sync::Arc::clone(&copies));
+                move || present_held(&received, &finished, &now, &copies)
+            })
+            .expect("the presenting thread starts");
+        Self {
+            requests: Some(requests),
+            done: std::sync::Mutex::new(done),
+            now,
+            in_flight: 0,
+            copies,
+            handle: Some(handle),
+        }
+    }
+
+    /// Where the presenter's copy number `count` (counting from 1) stands.
+    fn copy_state(&self, count: u64) -> CopyDue {
+        let state = self.copies.lock();
+        match state.next {
+            _ if state.done >= count || !self.alive() => CopyDue::Done,
+            Some((next, due)) if next == count => CopyDue::Due(due),
+            _ => CopyDue::Unknown,
+        }
+    }
+
+    /// Waits until the presenter knows when its copy number `count` is due (or has submitted
+    /// it).
+    fn wait_known(&self, count: u64) {
+        ackee_core::profile_scope!("wait for the presenter");
+        self.copies.wait(
+            |state| state.done >= count || state.next.is_some_and(|(next, _)| next == count),
+            || !self.alive(),
+        );
+    }
+
+    /// Lets the presenter's copy number `count` go, where the copies go by place.
+    fn let_go(&self, count: u64) {
+        self.copies
+            .change(|state| state.let_go = state.let_go.max(count));
+    }
+
+    /// Waits until the presenter has submitted its copy number `count` (or given it up).
+    fn wait_copy(&self, count: u64) {
+        if self.copies.lock().done >= count {
+            return;
+        }
+        ackee_core::profile_scope!("wait for the presenter");
+        self.copies
+            .wait(|state| state.done >= count, || !self.alive());
+    }
+
+    fn alive(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+    }
+
+    /// Hands over a frame's images to present at their times.
+    fn hand(&mut self, held: HeldFrame) {
+        self.now.store(false, std::sync::atomic::Ordering::Release);
+        if self
+            .requests
+            .as_ref()
+            .is_some_and(|requests| requests.send(held).is_ok())
+        {
+            self.in_flight += 1;
+        }
+    }
+
+    /// What the presenter has shown since the last call: without waiting, and then waiting
+    /// until at most `keep` frames are left with it -- at once (`now`), or at their times.
+    fn collect(&mut self, keep: usize, now: bool) -> Vec<Shown> {
+        let done = self
+            .done
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut shown = Vec::new();
+        while let Ok(frame) = done.try_recv() {
+            self.in_flight = self.in_flight.saturating_sub(1);
+            shown.push(frame);
+        }
+        if self.in_flight > keep && now {
+            self.now.store(true, std::sync::atomic::Ordering::Release);
+            self.copies.change(|_| {});
+        }
+        while self.in_flight > keep {
+            match done.recv() {
+                Ok(frame) => {
+                    self.in_flight -= 1;
+                    shown.push(frame);
+                }
+                // The thread is gone (a panic there): nothing more will be shown.
+                Err(_) => self.in_flight = 0,
+            }
+        }
+        shown
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for FramePresenter {
+    fn drop(&mut self) {
+        drop(self.requests.take());
+        self.now.store(true, std::sync::atomic::Ordering::Release);
+        self.copies.change(|_| {});
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// The presenting thread: for each generating frame, presents the generated frame and the
+/// real one, each at its time or when let go (or at once, when told to go now).
+#[cfg(not(target_arch = "wasm32"))]
+fn present_held(
+    requests: &std::sync::mpsc::Receiver<HeldFrame>,
+    done: &std::sync::mpsc::Sender<Shown>,
+    now: &std::sync::atomic::AtomicBool,
+    copies: &CopyGate,
+) {
+    ackee_core::profile::name_thread("ackee-present");
+    let mut margin = crate::presentation::SleepMargin::default();
+    // When the last generated frame was finished on the GPU, on the profiler's clock.
+    let mut last_generated: Option<std::time::Duration> = None;
+    // The copies submitted or given up on.
+    let mut count = 0;
+    while let Ok(held) = requests.recv() {
+        ackee_core::profile::file_thread_under(held.profiler_frame);
+        let stop = || now.load(std::sync::atomic::Ordering::Acquire);
+        let mut shown = Shown::default();
+        let by_time = !held.pacing.display_paced && held.pacing.places.is_none();
+        let mut real_due = None;
+        if let Some(generated) = held.generated.as_ref() {
+            count += 1;
+            // By time, as soon as the GPU has finished the frame -- the copy follows the
+            // frame-generation pass on the GPU's queue, so it can be submitted before then --
+            // but no sooner than the floor after the generated frame before.
+            let when = match (by_time, held.pacing.places) {
+                (true, _) => When::At(
+                    last_generated
+                        .zip(held.pacing.floor)
+                        .map(|(last, floor)| last + floor)
+                        .filter(|due| *due > ackee_core::profile::now()),
+                ),
+                (false, Some(_)) => When::LetGo(count),
+                (false, None) => When::At(None),
+            };
+            if let When::At(due) = when {
+                copies.change(|state| state.next = Some((count, due)));
+            }
+            let presented = present_held_image(
+                &held,
+                generated,
+                when,
+                true,
+                (&mut margin, copies),
+                stop,
+                &mut shown,
+            );
+            copies.change(|state| {
+                state.done = count;
+                state.next = None;
+            });
+            if let Some((at, key)) = presented {
+                // When the GPU finished it, which is when it could be shown: the real frame
+                // is held from there.
+                let ready = match (&held.clock, key, by_time) {
+                    (Some(clock), Some(key), true) => wait_for_gpu(clock, &held.device, key, stop),
+                    _ => None,
+                };
+                last_generated = Some(ready.unwrap_or(at));
+                real_due = held
+                    .pacing
+                    .hold
+                    .filter(|_| by_time)
+                    .map(|hold| ready.unwrap_or(at) + hold);
+            }
+        }
+        count += 1;
+        let when = match held.pacing.places {
+            Some(_) if !held.pacing.display_paced => When::LetGo(count),
+            _ => When::At(real_due),
+        };
+        if let When::At(due) = when {
+            copies.change(|state| state.next = Some((count, due)));
+        }
+        present_held_image(
+            &held,
+            &held.real,
+            when,
+            false,
+            (&mut margin, copies),
+            stop,
+            &mut shown,
+        );
+        copies.change(|state| {
+            state.done = count;
+            state.next = None;
+        });
+        ackee_core::profile::file_thread_under(None);
+        if done.send(shown).is_err() {
+            return;
+        }
+    }
+}
+
+/// When the presenter submits a copy.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+enum When {
+    /// At this time on the profiler's clock, or at once.
+    At(Option<std::time::Duration>),
+    /// When the render thread has let copy number this go.
+    LetGo(u64),
+}
+
+/// When the GPU finished what was stamped under `key`, on the profiler's clock: looked for
+/// every quarter of a millisecond until it comes back, or until `stop`, or for a tenth of a
+/// second (a readback that failed never comes). `None` where it did not come, or the clock
+/// cannot yet say where the GPU's time falls on the CPU's.
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_gpu(
+    clock: &crate::present_timing::ReadyClock,
+    device: &wgpu::Device,
+    key: u64,
+    stop: impl Fn() -> bool,
+) -> Option<std::time::Duration> {
+    ackee_core::profile_scope!("wait for the GPU");
+    let given_up = ackee_core::profile::now() + std::time::Duration::from_millis(100);
+    loop {
+        clock.poll(device);
+        if let Some(ready) = clock.ready(key) {
+            return clock.to_cpu(ready);
+        }
+        if stop() || ackee_core::profile::now() > given_up {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(250));
+    }
+}
+
+/// Copies one held image into the window's next texture and presents it `when` (at once when
+/// `stop` says so), and notes it in `shown`. Returns when it was presented and the key of the
+/// timestamp after its copy, or `None` where the window had no texture to give.
+#[cfg(not(target_arch = "wasm32"))]
+fn present_held_image(
+    held: &HeldFrame,
+    image: &wgpu::BindGroup,
+    when: When,
+    generated: bool,
+    (margin, copies): (&mut crate::presentation::SleepMargin, &CopyGate),
+    stop: impl Fn() -> bool,
+    shown: &mut Shown,
+) -> Option<(std::time::Duration, Option<u64>)> {
+    let texture = {
+        ackee_core::profile_scope!("acquire");
+        match held.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
+            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                shown.reconfigure = true;
+                Some(texture)
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                // The render thread configures the window again before its next frame.
+                shown.reconfigure = true;
+                None
+            }
+            // Hidden, or timed out: this image is not shown.
+            _ => None,
+        }
+    }?;
+    // The copy is recorded before the wait, so that what is left at the image's time is the
+    // submit and the present.
+    let view = texture.texture.create_view(&Default::default());
+    let mut encoder = held
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ackee frame generation held frame"),
+        });
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ackee frame generation held frame"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&held.pipeline);
+        pass.set_bind_group(0, image, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    let stamp = held.clock.as_ref().and_then(|clock| {
+        let key = clock.next_key();
+        clock.stamp(&held.device, &mut encoder, key, true)
+    });
+    let commands = encoder.finish();
+    drop(view);
+    match when {
+        When::At(Some(due)) => {
+            crate::presentation::wait_until_or(due, margin, &stop);
+        }
+        When::At(None) => {}
+        When::LetGo(count) => {
+            ackee_core::profile_scope!("wait to be let go");
+            copies.wait(|state| state.let_go >= count, &stop);
+        }
+    }
+    // A real frame's present is inside this scope, a generated frame's is not: what the traces
+    // tell them apart by.
+    let _scope = (!generated).then(|| ackee_core::profile::scope("frame generation present"));
+    let submitted = ackee_core::profile::now();
+    held.queue.submit([commands]);
+    let key = match (held.clock.as_ref(), stamp) {
+        (Some(clock), Some(stamp)) => Some(clock.submitted(stamp, submitted)),
+        _ => None,
+    };
+    {
+        ackee_core::profile_scope!("present");
+        held.queue.present(texture);
+    }
+    let at = ackee_core::profile::now();
+    shown.presents.push((at, generated, key));
+    Some((at, key))
+}
+
+impl RenderFrame {
+    /// Whether this frame's images are shown by the presenter ([`FramePresenter`]): a render
+    /// thread's window, generating.
+    fn late_generation(&self) -> bool {
+        !cfg!(target_arch = "wasm32")
+            && self.pipelined
+            && matches!(self.target, Target::Surface { .. })
+            && self.frame_generation.enabled()
+            && self.frame_generation_available()
+    }
+
+    /// The clock a render thread's generating window times its presents on the GPU with, made
+    /// the first time it is asked for; `None` where the device writes no timestamps inside
+    /// encoders.
+    fn ready_clock(&mut self) -> Option<std::sync::Arc<crate::present_timing::ReadyClock>> {
+        let (device, queue) = (&self.device, &self.queue);
+        self.ready_clock
+            .get_or_insert_with(|| crate::present_timing::ReadyClock::new(device, queue))
+            .clone()
+    }
+
+    /// Notes when the GPU finished the presents it has reported on since the last call, and
+    /// what that says of the real frames' place so far.
+    fn collect_ready_times(&mut self) {
+        let Some(Some(clock)) = self.ready_clock.as_ref() else {
+            return;
+        };
+        clock.poll(&self.device);
+        self.copy_schedule.learn(clock);
+        let log = self.frame_generation.log_mut();
+        for (key, ready) in clock.take_arrived() {
+            log.set_ready(key, ready);
+        }
+        let recent = log.recent();
+        let skip = recent.len().saturating_sub(64);
+        let first = log.presented() - recent.len() as u64 + skip as u64;
+        // Where the copies go by place, the real frames' misses are the places' and not the
+        // hold's to correct.
+        let correcting = !self.copy_schedule.by_place();
+        self.ready_pacer
+            .observe(first, recent.iter().skip(skip), correcting);
+        // The newest generated and real frames the GPU has timed: how far apart they came.
+        let newest = recent
+            .iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .find_map(|pair| match (pair[1], pair[0]) {
+                (g, r) if g.generated && !r.generated => r.ready.zip(g.ready),
+                _ => None,
+            });
+        if let Some((r, g)) = newest
+            && let Some(gap) = r.checked_sub(g)
+            && self.observed_key != Some(r)
+        {
+            self.observed_key = Some(r);
+            self.copy_schedule.observed_gap(gap);
+        }
+    }
+
+    /// Notes what the presenter has shown, leaving at most `keep` frames with it, and
+    /// configures the window again where it said to.
+    fn note_shown(&mut self, keep: usize, now: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(presenter) = self.real_presenter.as_mut() else {
+                return;
+            };
+            let mut shown = presenter.collect(keep, now);
+            // The window is configured again with nothing of the presenter's in flight, since
+            // it may be holding the window's texture.
+            let reconfigure = shown.iter().any(|shown| shown.reconfigure);
+            if reconfigure {
+                shown.extend(presenter.collect(0, true));
+            }
+            for shown in shown {
+                for (at, generated, key) in shown.presents {
+                    self.frame_generation
+                        .log_mut()
+                        .record_timed(at, generated, key);
+                }
+            }
+            if reconfigure && let Target::Surface { surface, config } = &self.target {
+                surface.configure(&self.device, config);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (keep, now);
+    }
+
+    /// Lets the presenter show everything it holds, at once, and notes it: before anything
+    /// else acquires or reconfigures the window's surface.
+    fn flush_real_present(&mut self) {
+        self.note_shown(0, true);
+    }
+
+    /// A render thread's generating frame, after the frame is submitted: draws the generated
+    /// frame and puts the real frame together into held textures, and hands both to the
+    /// presenter, which shows them while the next frame is drawn. `motion`: whether the frame
+    /// drew the depth and motion the generator reads.
+    fn present_generated_late(
+        &mut self,
+        frame: crate::frame_generation::GenerationFrame,
+        motion: bool,
+    ) -> Result<(), RenderError> {
+        // What the presenter showed since the frame before, and room for this frame's images:
+        // it holds at most the frame before's.
+        self.note_shown(crate::frame_generation::HELD_SLOTS - 1, false);
+        // The frame before's copies go to the GPU before this frame's generation pass (DLSS's
+        // submits as it records).
+        self.copy_schedule
+            .before_generation(&self.queue, self.real_presenter.as_ref());
+        let Some(slot) = self.frame_generation.next_held(&self.device) else {
+            let _ = self.frame_generation.finish_frame();
+            self.frame_generation.skip_frame();
+            return Ok(());
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee frame generation"),
+            });
+        let clock = self.ready_clock();
+        let generation_began = clock.as_ref().and_then(|clock| {
+            let key = clock.next_key();
+            clock.stamp(&self.device, &mut encoder, key, false)
+        });
+        // Before anything is recorded: DLSS's generator submits what it is handed as it
+        // records, and a timestamp's clock is only learnt from if it was submitted no sooner
+        // than said ([`crate::present_timing::ReadyClock`]).
+        let submitted = ackee_core::profile::now();
+        if motion && let Some(output) = self.frame_generation.held_generated(slot).cloned() {
+            ackee_core::profile_scope!("frame generation");
+            self.frame_generation.record(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &frame,
+                self.screen_space.depth_texture(),
+                self.screen_space.velocity_texture(),
+                &output,
+            );
+        }
+        // As a synchronous window's: a generator that started over or failed shows the real
+        // frame alone, at once.
+        let drew = self.frame_generation.finish_frame();
+        let present_generated = drew && !frame.reset;
+        self.frame_generation.record_real_held(&mut encoder, slot);
+        let generation_ended = clock.as_ref().and_then(|clock| {
+            let key = clock.next_key();
+            clock.stamp(&self.device, &mut encoder, key, false)
+        });
+        self.queue.submit([encoder.finish()]);
+        let keys = match (clock.as_ref(), generation_began, generation_ended) {
+            (Some(clock), Some(began), Some(ended)) => Some((
+                clock.submitted(began, submitted),
+                clock.submitted(ended, submitted),
+            )),
+            _ => None,
+        };
+        self.copy_schedule.generation_submitted(keys);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Target::Surface { surface, config }, Some((pipeline, generated, real))) =
+            (&self.target, self.frame_generation.held(slot))
+        {
+            let display_paced = crate::presentation::waits_for_display(config.present_mode);
+            if self.real_presenter.is_none() {
+                self.real_presenter = Some(FramePresenter::spawn());
+                self.copy_schedule.presenter_started();
+            }
+            let places = match display_paced {
+                true => None,
+                false => self.copy_schedule.placing(self.ready_pacer.interval()),
+            };
+            let log = self.frame_generation.log();
+            let pacing = HeldPacing {
+                display_paced,
+                places,
+                floor: self.ready_pacer.floor(self.copy_schedule.fed_by_the_cpu()),
+                hold: self.ready_pacer.hold().or_else(|| {
+                    self.real_pacer
+                        .hold_after(log.recent().iter().rev().take(8).copied())
+                }),
+            };
+            // The copies this frame's images take, which the next frame's submits must not
+            // hold up on the GPU's queue. With V-Sync the display holds them, not the queue.
+            self.copy_schedule.handed(present_generated, &pacing);
+            let held = HeldFrame {
+                surface: std::sync::Arc::clone(surface),
+                device: self.device.clone(),
+                queue: self.queue.clone(),
+                pipeline,
+                generated: present_generated.then_some(generated),
+                real,
+                profiler_frame: self.profiler_frame,
+                clock,
+                pacing,
+            };
+            if let Some(presenter) = self.real_presenter.as_mut() {
+                presenter.hand(held);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (clock, present_generated);
+        Ok(())
+    }
+}
+
+impl RenderFrame {
+    /// Runs a [`FrameCommand`]. An error leaves the frame half as it was.
+    fn run(&mut self, command: FrameCommand) -> Result<(), String> {
+        match command {
+            FrameCommand::SetTier(tier) => self.set_tier(tier),
+            FrameCommand::SetFloatRenderTargets(enabled) => self.set_float_render_targets(enabled),
+            FrameCommand::SetCompressedTextures(enabled) => self.set_compressed_textures(enabled),
+            FrameCommand::SetShaderSources(sources) => self.set_shader_sources(sources),
+            FrameCommand::ReloadShaders => self.reload_shaders(),
+            FrameCommand::Resize { width, height } => {
+                self.resize(width, height);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The half of the renderer that stays with the world (see [`Renderer`]).
+pub(crate) struct RenderAssets {
+    /// The adapter, the device and the queue, which the frame half holds as well: the handles
+    /// are shared, so both halves make and write resources on the one device.
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// What the GPU can do: this half's copy, which what an upload makes is decided by. The
+    /// frame half's is the one [`Renderer::caps`] reads, since the frame is where DLSS and Ray
+    /// Reconstruction find out that they cannot run after all; a tier switch moves both.
+    caps: RenderCaps,
+    /// What the adapter supports, before any [`Renderer::set_tier`].
+    detected_caps: RenderCaps,
+    /// How the renderer came to be on its backend ([`Renderer::backend_outcome`]).
+    backend_outcome: crate::backend::BackendOutcome,
+    /// The layout every material's bind group is made against, which the frame half's
+    /// pipelines bind: one layout, held by both.
+    material_layout: wgpu::BindGroupLayout,
+    /// Whether [`Self::material_layout`] has the packed layer map, the height map and the
+    /// detail normal in it -- the three the Downlevel tier has no sampled-texture slots for.
+    ///
+    /// Decided once, when the layout is built, and never read from `caps` again.
+    /// `set_tier(Downlevel)` on a device that detected Full moves the tier and leaves the
+    /// layout where it was, so a bind group that followed the tier would be built with ten
+    /// entries against a layout of thirteen and the device would refuse it.
+    material_surface_maps: bool,
+    /// The global material parameters' names, by slot, which the values in
+    /// [`FrameSettings`] are indexed by.
+    parameter_slots: crate::parameters::MaterialParameterSlots,
+    /// Every setting as the main thread last set it, which is what the getters read and what
+    /// each frame is read with (see [`FrameSettings`]).
+    settings: FrameSettings,
+    /// Every photometric profile a spot light has asked for, as one array texture.
+    photometric_profiles: PhotometricAtlas,
+    /// Trilinear, anisotropic, repeating: material textures.
+    sampler: wgpu::Sampler,
+
+    meshes: SharedPool<GpuMesh>,
+    /// Loaded virtual geometry assets: a cluster DAG each, whose descriptors are resident
+    /// and whose pages stream.
+    virtual_meshes: SharedPool<VirtualMesh>,
+    textures: SharedPool<GpuTexture>,
+    materials: SharedPool<Material>,
+    /// A 1x1 white: the map of materials without one, and what overlays draw untextured.
+    white_texture: Handle<GpuTexture>,
+    /// A 1x1 linear (0.5, 0.5, 1): the normal map of materials without one.
+    flat_normal_texture: Handle<GpuTexture>,
+    /// The frame rate limit and the display's refresh rate, which only the windowed runner
+    /// reads ([`Renderer::set_frame_rate_limit`], [`Renderer::set_display_refresh_rate`]).
+    frame_rate_limit: f32,
+    display_refresh_rate: f32,
+    /// Whether an environment was set, and whether a probe volume was, as the assets half
+    /// knows at once; the frame's own state follows by message.
+    environment_present: bool,
+    light_probes_present: bool,
+    /// The diffusion profiles materials have been given indices for, as the assets half
+    /// hands them out; the subsurface pass's table follows by message.
+    diffusion_profiles: crate::subsurface::DiffusionProfiles,
+    /// Entities left out of this frame: what an editor has hidden in its scene view, and
+    /// what the world has switched off ([`crate::Visibility`]).
+    hidden: std::collections::HashSet<Entity>,
+    /// What the editor hid ([`Renderer::set_hidden`]), which the switched-off entities are
+    /// added to each frame.
+    editor_hidden: std::collections::HashSet<Entity>,
+    /// Whether `hidden` holds switched-off entities, and so must be made again next frame
+    /// even if nothing is switched off then.
+    hidden_switched: bool,
+    /// The world's change tick when `hidden` was last made; `None` makes it again.
+    hidden_tick: Option<u64>,
+    /// The shadow settings the scene asked for, under the scalability overrides
+    /// ([`Renderer::set_shadow_settings`], [`Renderer::set_scalability`]).
+    scene_shadows: crate::shadows::ShadowSettings,
+    /// The appearance overrides as the last frame resolved them ([`crate::Appearance`]).
+    appearances: std::sync::Arc<std::collections::HashMap<Entity, crate::Appearance>>,
+    /// The world's change tick when `appearances` was last made; `None` makes it again.
+    appearance_tick: Option<u64>,
+    /// Whether rooms and portals cull what their walls hide ([`Renderer::set_room_culling`]).
+    room_culling: bool,
+    /// What the last frame's room culling came to ([`Renderer::room_report`]). Behind a lock
+    /// because the extraction that writes it only reads the renderer.
+    room_report: std::sync::Mutex<crate::rooms::RoomReport>,
+    /// The rooms and portals as last joined, kept while none of them moves.
+    room_graph: std::sync::Mutex<Option<crate::rooms::RoomGraph>>,
+    /// Where each mesh stands among them, kept while it and they stay put.
+    room_members: std::sync::Mutex<crate::rooms::Memberships>,
+    /// Draw a 3D camera orthographically, this many metres above and below its centre: an
+    /// editor's Top, Front and Side views.
+    orthographic: Option<f32>,
+    /// The soft round dot particles draw with.
+    soft_dot: Handle<GpuTexture>,
+    terrains: SharedPool<crate::terrain::GpuTerrain>,
+    foliage_sets: SharedPool<crate::foliage::GpuFoliage>,
+    /// Whether mesh buffers are bound as storage buffers (the voxelizer reads them there).
+    mesh_storage: bool,
+    /// What the assets half changed since the last frame was read, for the next packet to
+    /// carry: the meshes to place in the arena (ADR 0065), the uploads' side of the arena and
+    /// the only part of it they touch, and the changes the frame's own state is built from.
+    pending: crate::asset_changes::AssetChanges,
+    /// Every groom uploaded, with its rest guides, child offsets and generated cards.
+    grooms: SharedPool<GpuGroom>,
+    /// Whether the device has the geometry arena, the skinning pass that poses into it, and a
+    /// cloth solve that simulates in it: what an upload asks to decide which copies to make.
+    arena: bool,
+    skinning_pass: bool,
+    cloth_simulates: bool,
+    /// The buffer the material parameters are uploaded into, which every material binds.
+    parameter_buffer: wgpu::Buffer,
+    /// What a terrain's own resources are made with.
+    terrain_factory: crate::terrain::TerrainFactory,
+    /// The decals' image arrays, which uploads write a layer of. `None` on the Downlevel tier.
+    decal_images: Option<crate::decals::DecalImages>,
+    /// The size of the window or offscreen target, as the main thread knows it.
+    output_size: (u32, u32),
+    /// Whether the frame half has a virtual geometry streamer, and where the next virtual
+    /// mesh's descriptors go in its arrays.
+    virtual_streamer: bool,
+    virtual_placer: crate::virtual_geometry::VirtualPlacer,
+    /// Where shaders come from, as the main thread last set them, and the newest modification
+    /// in that directory when it last looked: watching the directory is the main thread's, and
+    /// a change it sees is a reload command to the frame half (Phase 23, step 4).
+    shader_sources: ShaderSources,
+    shader_stamp: Option<std::time::SystemTime>,
+}
+
+/// The half of the renderer that draws (see [`Renderer`]).
+pub(crate) struct RenderFrame {
+    /// The same adapter, device and queue as the assets half's.
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -1667,16 +3960,18 @@ pub struct Renderer {
     dlss_recommended: Option<(DlssSizeKey, Option<[u32; 2]>)>,
     /// The switch on top of [`RenderCaps::dlss`] ([`Renderer::set_dlss`]).
     dlss_enabled: bool,
+    /// The network DLSS Super Resolution runs ([`Renderer::set_dlss_model`]).
+    dlss_model: ackee_upscale::dlss::DlssModel,
     /// The upscaler was made since the last upscaled frame, which starts its history over.
     upscaler_fresh: bool,
+    /// What the GPU can do, as the tier features render for: the copy [`Renderer::caps`]
+    /// reads, which DLSS and Ray Reconstruction turn off in when they cannot start.
     caps: RenderCaps,
     /// What the adapter supports, before any [`Renderer::set_tier`].
     detected_caps: RenderCaps,
     /// Transient textures for the frame graph (the depth buffer).
     graph_pool: TexturePool,
     shader_sources: ShaderSources,
-    /// The newest modification time in the shader directory when shaders were last built.
-    shader_stamp: Option<std::time::SystemTime>,
     /// The frame's time step in seconds, for anything that adapts over time (auto-exposure).
     /// Read from the world's `Time`, so a fixed-step replay adapts in fixed steps.
     frame_delta: f32,
@@ -1687,8 +3982,12 @@ pub struct Renderer {
     pupil_override: Option<f32>,
     /// The openness the last frame settled on, which is what `pupil()` reports.
     pupil_radius: f32,
+    /// The wrinkle and pupil words the frame last wrote into character materials' uniforms.
+    character_uniforms: CharacterUniforms,
     /// The active camera's photographic settings this frame, for a physical exposure.
     frame_camera_physical: Option<crate::exposure::PhysicalCamera>,
+    /// The profiler's frame the frame being drawn was read in (see [`FrameSettings`]).
+    profiler_frame: Option<u64>,
 
     scene: ScenePipelines,
     /// The frame bind group layout per tier (Full only where the GPU has it).
@@ -1702,24 +4001,27 @@ pub struct Renderer {
     /// Whether decals and fog volumes are binned into the clusters
     /// ([`Renderer::set_scene_lists_clustered`]).
     scene_lists_clustered: bool,
+    /// RTX Mega Geometry's CLAS, cluster BLAS and raw TLAS build (ADR 0063). `None` unless the
+    /// device has the cluster extension ([`RenderCaps::mega_geometry`]).
+    cluster_rays: Option<crate::mega_geometry::ClusterRays>,
+    /// Whether this frame may trace virtual models through their clusters
+    /// ([`Renderer::set_mega_geometry`]).
+    mega_geometry_on: bool,
+    /// Whether the forward pass may test against the pre-pass's depth
+    /// ([`Renderer::set_depth_reuse`]).
+    depth_reuse_on: bool,
+    /// The scalability settings the frame draws with ([`Renderer::set_scalability`]).
+    scalability: crate::scalability::Scalability,
     shadow_light_layout: wgpu::BindGroupLayout,
+    /// The materials' layout, which the pipelines bind (the assets half's own).
     material_layout: wgpu::BindGroupLayout,
-    /// Whether [`Self::material_layout`] has the packed layer map, the height map and the
-    /// detail normal in it -- the three the Downlevel tier has no sampled-texture slots for.
-    ///
-    /// Decided once, when the layout is built, and never read from `caps` again.
-    /// `set_tier(Downlevel)` on a device that detected Full moves the tier and leaves the
-    /// layout where it was, so a bind group that followed the tier would be built with ten
-    /// entries against a layout of thirteen and the device would refuse it.
-    material_surface_maps: bool,
-    /// Named values every material shader reads, in one uniform every material points at.
+    /// Named values every material shader reads, in one uniform every material points at: the
+    /// values the frame last drew with and their buffer.
     parameters: crate::parameters::MaterialParameterTable,
     /// Depth of field and motion blur.
     camera_effects: crate::camera_effects::CameraEffectsGpu,
     /// The diffusion profiles a scene uses, and the blur that scatters by them.
     subsurface: crate::subsurface::SubsurfaceGpu,
-    /// Every photometric profile a spot light has asked for, as one array texture.
-    photometric_profiles: PhotometricAtlas,
     /// The decals a scene paints with, and the images they paint. `None` on the Downlevel
     /// tier, whose frame group has neither the storage buffer nor the texture budget.
     decals: Option<crate::decals::DecalGpu>,
@@ -1729,6 +4031,13 @@ pub struct Renderer {
     /// What the scene says the fog is. The volumes of thicker air in it come with the frame,
     /// like every other placed thing.
     fog_settings: crate::fog::FogSettings,
+    /// Toon shading, scene-wide. `None` is the physical shading every scene had before.
+    toon: Option<crate::toon::ToonSettings>,
+    /// Ink outlines. `None` keeps their pass out of the frame graph.
+    outline: Option<crate::toon::OutlineSettings>,
+    /// The outline pass, built the first frame that draws outlines and dropped whenever the
+    /// shaders are rebuilt, so a renderer that never draws one never compiles it.
+    outline_gpu: Option<crate::toon::OutlineGpu>,
     /// The procedural sky's tables, and whether a scene has asked for them.
     atmosphere: crate::atmosphere::AtmosphereGpu,
     /// What the scene says the air is made of. `None` leaves the cube-map sky alone.
@@ -1744,18 +4053,9 @@ pub struct Renderer {
     stats: RenderStats,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
-    /// Trilinear, anisotropic, repeating: material textures.
-    sampler: wgpu::Sampler,
-
-    meshes: Pool<GpuMesh>,
-    /// Loaded virtual geometry assets: a cluster DAG each, whose descriptors are resident
-    /// and whose pages stream.
-    virtual_meshes: Pool<VirtualMesh>,
-    textures: Pool<GpuTexture>,
-    materials: Pool<Material>,
+    /// The built-in white and soft-dot textures, by the assets half's handles: what a stale
+    /// texture falls back on and what particles draw with.
     white_texture: Handle<GpuTexture>,
-    /// A 1x1 linear (0.5, 0.5, 1): the normal map of materials without one.
-    flat_normal_texture: Handle<GpuTexture>,
 
     post: crate::post::PostProcess,
     /// What an upscaler takes besides the frame -- the sky's motion, the reactive and
@@ -1786,9 +4086,31 @@ pub struct Renderer {
     /// reads, the real frame waiting to be presented, and what was presented
     /// ([`crate::frame_generation`]).
     frame_generation: crate::frame_generation::FrameGeneration,
+    /// With a render thread, the thread that presents frame generation's images and when it
+    /// does (Phase 23; [`FramePresenter`]). Never one on the web.
+    real_presenter: Option<FramePresenter>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    real_pacer: crate::presentation::RealFramePacer,
+    /// Where the GPU says when presents were finished, when a render thread's real frames go
+    /// ([`crate::presentation::ReadyPacer`]).
+    ready_pacer: crate::presentation::ReadyPacer,
+    /// A render thread's generating window's submits, around the presenter's copies, and the
+    /// last real frame whose gap after its generated frame it has learnt from.
+    copy_schedule: CopySchedule,
+    observed_key: Option<std::time::Duration>,
+    /// When a render thread's generating window's presents were finished on the GPU, where the
+    /// device can say ([`crate::present_timing`]): made with the first such present.
+    ready_clock: Option<Option<std::sync::Arc<crate::present_timing::ReadyClock>>>,
+    /// Whether this frame half draws on a render thread ([`Renderer::set_pipelined`]).
+    pipelined: bool,
     /// Dynamic resolution: the setting, and the controller and frame timer while it runs
     /// ([`crate::dynamic_resolution`]).
     dynamic: crate::dynamic_resolution::DynamicResolutionState,
+    /// Presentation (ADR 0058): the V-Sync mode asked for, the present modes the window's
+    /// surface offers (empty for any other target), the frame rate limit, and the display's
+    /// refresh rate as the window last said. Only the window acts on the last two.
+    vsync_mode: crate::presentation::VsyncMode,
+    present_modes: Vec<wgpu::PresentMode>,
     /// How many upscaled frames started the upscaler's history over.
     upscaler_resets: u64,
     /// Cascade and spot/point shadow maps for the current tier.
@@ -1858,11 +4180,6 @@ pub struct Renderer {
     /// Compiled pipelines kept between runs (Vulkan, when a directory is set).
     pipeline_cache: Option<crate::pipeline_cache::PipelineCacheFile>,
     debug_view: DebugView,
-    /// Entities left out of every frame: what an editor has hidden in its scene view.
-    hidden: std::collections::HashSet<Entity>,
-    /// Draw a 3D camera orthographically, this many metres above and below its centre: an
-    /// editor's Top, Front and Side views.
-    orthographic: Option<f32>,
     ui: crate::ui::UiRenderer,
     debug_lines: crate::debug_lines::DebugLinesGpu,
     /// Lines for the next frame (see [`Renderer::draw_debug_lines`]).
@@ -1873,9 +4190,14 @@ pub struct Renderer {
     /// it and what has walked through it. Allocated with the renderer and zero until a scene
     /// feeds it ([`Renderer::set_surface_state`]).
     surface_state: crate::surface_state::SurfaceStateGpu,
-    terrains: Pool<crate::terrain::GpuTerrain>,
+    /// The grade the frame last drew with, by identity, so an unchanged one costs no
+    /// comparison of its lookup table.
+    drawn_grading: std::sync::Arc<crate::grading::ColorGrading>,
     foliage: crate::foliage::FoliageGpu,
-    foliage_sets: Pool<crate::foliage::GpuFoliage>,
+    /// The sets' per-frame buffers, which are the frame's.
+    foliage_layers: crate::foliage::FoliageLayers,
+    /// How each set sways this frame ([`Renderer::set_foliage_wind`]).
+    foliage_sway: crate::foliage::FoliageSways,
     /// The scene as voxels around the camera, for dynamic global illumination. `None` where
     /// the GPU has no compute shaders or storage buffers, whatever tier is set.
     voxels: Option<VoxelClipmap>,
@@ -1951,19 +4273,30 @@ pub struct Renderer {
     cloth: crate::cloth_pass::ClothGpu,
     cloth_cpu: crate::cloth_pass::ClothCpu,
     cloth_scratch: crate::cloth_pass::ClothCpuScratch,
+    /// The copies those garments are drawn from, which are the frame's rather than the mesh
+    /// pool's ([`crate::frame_meshes`]).
+    cloth_meshes: crate::frame_meshes::FrameMeshes,
+    /// The asset pools the frame being drawn reads: its packet's snapshots, held only while
+    /// it draws ([`Renderer::draw`]).
+    drawn: FramePools,
     /// What [`Renderer::step_cloth`] has been told to advance by, if anything.
     cloth_step: Option<f32>,
-    /// Every groom uploaded, with its rest guides, child offsets and generated cards.
-    grooms: Pool<GpuGroom>,
     hair_settings: HairSettings,
     /// The step the hair simulation advances by, where a caller has said
     /// (see [`Renderer::step_hair`]). `None` takes the frame's own step.
     hair_step: Option<f32>,
+    /// The photometric profiles' array, which the assets half writes a layer of per profile.
+    photometric_view: wgpu::TextureView,
 }
 
 impl Drop for Renderer {
     fn drop(&mut self) {
-        if let Some(file) = &self.pipeline_cache
+        // The render thread is stopped first, which gives the frame half back.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = self.frame.set_pipelined(false) {
+            tracing::warn!(%error, "the last frame drawn on the render thread failed");
+        }
+        if let Some(file) = &self.frame.sync_mut().pipeline_cache
             && let Err(error) = file.save()
         {
             tracing::warn!(%error, path = %file.path().display(), "cannot save the pipeline cache");
@@ -1974,19 +4307,27 @@ impl Drop for Renderer {
 impl std::fmt::Debug for Renderer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Renderer")
-            .field("info", &self.info)
-            .field("size", &(self.width, self.height))
-            .field("color_format", &self.color_format)
-            .field("meshes", &self.meshes.len())
-            .field("materials", &self.materials.len())
+            .field("info", &self.frame.published().info)
+            .field(
+                "size",
+                &(self.frame.published().width, self.frame.published().height),
+            )
+            .field("color_format", &self.frame.published().color_format)
+            .field("meshes", &self.assets.meshes.len())
+            .field("materials", &self.assets.materials.len())
             .finish_non_exhaustive()
     }
 }
 
 impl Renderer {
     /// Creates a renderer that presents to a window.
+    ///
+    /// The window renders on the backend [`crate::backend::prefer_backend`] chose (`[window]
+    /// backend`, Phase 28c), falling back to the other and then to GL where its device will not
+    /// come up; `WGPU_BACKEND` overrides the choice. [`Renderer::backend_outcome`] says what
+    /// happened. `target` is cloned for each backend tried.
     pub async fn with_surface(
-        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        target: impl Into<wgpu::SurfaceTarget<'static>> + Clone,
         width: u32,
         height: u32,
         vsync: bool,
@@ -1999,18 +4340,41 @@ impl Renderer {
     /// `hdr` is what `[window] hdr` in `ackee.toml` asks for. A display that has no HDR
     /// format gets the sRGB one it always had, because a game must render either way.
     pub async fn with_surface_hdr(
-        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        target: impl Into<wgpu::SurfaceTarget<'static>> + Clone,
         width: u32,
         height: u32,
         vsync: bool,
         hdr: bool,
     ) -> Result<Self, RenderError> {
-        let instance = Self::create_instance();
-        let surface = instance
-            .create_surface(target)
-            .map_err(RenderError::CreateSurface)?;
-        let adapter = request_adapter(&instance, Some(&surface)).await?;
-        let (device, queue) = request_device(&adapter).await?;
+        let choice = crate::backend::preferred_backend();
+        let attempts = crate::backend::window_attempts(choice);
+        let ((surface, adapter, device, queue), fell_back) =
+            crate::backend::first_that_comes_up(&attempts, async |backends, last| {
+                let instance = Self::create_instance_on(backends);
+                let surface = instance
+                    .create_surface(target.clone())
+                    .map_err(RenderError::CreateSurface)?;
+                let adapter = match last {
+                    true => request_adapter(&instance, Some(&surface)).await?,
+                    false => {
+                        crate::backend::request_hardware_adapter(&instance, Some(&surface)).await?
+                    }
+                };
+                let (device, queue) = request_device(&adapter).await?;
+                Ok((surface, adapter, device, queue))
+            })
+            .await?;
+        let backend_outcome = crate::backend::BackendOutcome {
+            chosen: Some(choice),
+            from_environment: std::env::var_os("WGPU_BACKEND").is_some(),
+            active: adapter.get_info().backend,
+            fell_back,
+        };
+        tracing::info!(
+            asked = choice.name(),
+            backend = %backend_outcome.describe(),
+            "the window renders on"
+        );
 
         let caps = surface.get_capabilities(&adapter);
         let format = crate::grading::surface_format(&caps.formats, hdr);
@@ -2018,11 +4382,17 @@ impl Renderer {
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or(RenderError::SurfaceUnsupported)?;
         config.format = format.ok_or(RenderError::SurfaceUnsupported)?;
-        config.present_mode = if vsync {
-            wgpu::PresentMode::AutoVsync
-        } else {
-            wgpu::PresentMode::AutoNoVsync
+        // `vsync` is where the window starts; `vsync` and `vsync_mode` by name change it later.
+        let vsync_mode = match vsync {
+            true => crate::VsyncMode::On,
+            false => crate::VsyncMode::Off,
         };
+        config.present_mode = vsync_mode.choose(&caps.present_modes);
+        tracing::info!(
+            present_mode = ?config.present_mode,
+            offered = ?caps.present_modes,
+            "presenting"
+        );
         // Two frames in flight, which is wgpu's default, said here because frame generation
         // relies on it: a generating frame acquires and presents twice, and the second acquire
         // must not wait for the first present to reach the display.
@@ -2030,21 +4400,63 @@ impl Renderer {
         surface.configure(&device, &config);
 
         let color_format = config.format;
-        Ok(Self::build(
+        let mut renderer = Self::build(
             adapter,
             device,
             queue,
-            Target::Surface { surface, config },
+            Target::Surface {
+                surface: std::sync::Arc::new(surface),
+                config,
+            },
             color_format,
             width.max(1),
             height.max(1),
-        ))
+        );
+        renderer.frame.sync_mut().vsync_mode = vsync_mode;
+        renderer.assets.settings.vsync = vsync_mode;
+        renderer.frame.sync_mut().present_modes = caps.present_modes;
+        renderer.assets.backend_outcome = backend_outcome;
+        Ok(renderer)
     }
 
     /// Creates a renderer that draws into an offscreen texture (tests, screenshots, CI).
     pub async fn headless(width: u32, height: u32) -> Result<Self, RenderError> {
         let instance = Self::create_instance();
         Self::offscreen(&instance, None, width, height).await
+    }
+
+    /// An offscreen renderer made as a window's is (Phase 28c): on the backend `choice` names,
+    /// falling back to the other and then to GL, with `WGPU_BACKEND` overriding; for tests of
+    /// the choice and for tools that measure what a window would run on.
+    pub async fn headless_on_choice(
+        choice: crate::backend::BackendChoice,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RenderError> {
+        let attempts = crate::backend::window_attempts(choice);
+        let (mut renderer, fell_back) =
+            crate::backend::first_that_comes_up(&attempts, async |backends, last| {
+                let instance = Self::create_instance_on(backends);
+                if !last {
+                    // A software adapter is worth less than the next backend's hardware.
+                    crate::backend::request_hardware_adapter(&instance, None).await?;
+                }
+                Self::offscreen(&instance, None, width, height).await
+            })
+            .await?;
+        renderer.assets.backend_outcome = crate::backend::BackendOutcome {
+            chosen: Some(choice),
+            from_environment: std::env::var_os("WGPU_BACKEND").is_some(),
+            active: renderer.assets.adapter.get_info().backend,
+            fell_back,
+        };
+        Ok(renderer)
+    }
+
+    /// How this renderer came to be on its backend: what was asked for, and what did not come
+    /// up first (Phase 28c).
+    pub fn backend_outcome(&self) -> &crate::backend::BackendOutcome {
+        &self.assets.backend_outcome
     }
 
     /// Creates a renderer that draws into an offscreen texture on an adapter that can also
@@ -2077,11 +4489,11 @@ impl Renderer {
     /// own: meshes, textures and pipelines are made for it separately.
     pub fn offscreen_sharing(&self, width: u32, height: u32) -> Self {
         let (width, height) = (width.max(1), height.max(1));
-        let (texture, view) = create_offscreen_target(&self.device, width, height);
+        let (texture, view) = create_offscreen_target(&self.assets.device, width, height);
         Self::build(
-            self.adapter.clone(),
-            self.device.clone(),
-            self.queue.clone(),
+            self.assets.adapter.clone(),
+            self.assets.device.clone(),
+            self.assets.queue.clone(),
             Target::Offscreen { texture, view },
             OFFSCREEN_FORMAT,
             width,
@@ -2123,19 +4535,25 @@ impl Renderer {
     /// Vulkan -- an NVIDIA GPU picked on Vulkan, the `ackee_ngx` shim beside the executable --
     /// the instance carries the Vulkan extensions NGX needs, which can only be enabled here.
     /// Everywhere else it is the plain instance, created exactly as without DLSS.
+    ///
+    /// D3D12 is given DXC by path and the Agility SDK where one is beside the executable
+    /// ([`crate::backend`], Phase 28b), rather than wgpu's default compiler, which quietly
+    /// takes FXC.
     pub fn create_instance() -> wgpu::Instance {
-        crate::dlss_device::create_instance(
-            wgpu::InstanceDescriptor::new_without_display_handle_from_env,
-        )
+        crate::dlss_device::create_instance(crate::backend::instance_descriptor)
     }
 
     /// [`Renderer::create_instance`] on `backends` alone, whatever `WGPU_BACKEND` says; the
     /// other options still come from the environment. For tools and tests that want a backend
     /// without changing the process's environment.
     pub fn create_instance_on(backends: wgpu::Backends) -> wgpu::Instance {
-        crate::dlss_device::create_instance(move || wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+        crate::dlss_device::create_instance(move || {
+            let mut descriptor = wgpu::InstanceDescriptor {
+                backends,
+                ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+            };
+            crate::backend::equip_d3d12(&mut descriptor);
+            descriptor
         })
     }
 
@@ -2149,6 +4567,7 @@ impl Renderer {
         height: u32,
     ) -> Self {
         let adapter_info = adapter.get_info();
+        let adapter_backend = adapter_info.backend;
         let mut caps = RenderCaps::detect(&adapter);
         // The adapter says what it could do; the device says what was asked for. A renderer
         // sharing another's device (the editor's client viewports) inherits that answer.
@@ -2169,6 +4588,24 @@ impl Renderer {
         // is only asked where DLSS already runs.
         let why_no_ray_reconstruction = RenderCaps::why_no_ray_reconstruction(&adapter, &caps);
         caps.ray_reconstruction = why_no_ray_reconstruction.is_none();
+        // RTX Mega Geometry where the device was made with the cluster extension (only ever
+        // where it was asked for) and the ray scene and virtual geometry are both there: its
+        // pool is made now, before the shaders, which are built for it or not.
+        let cluster_rays = (caps.ray_query
+            && caps.bindless_materials
+            && caps.gpu_driven
+            && crate::mega_geometry::enabled(&device).clusters)
+            .then(|| crate::mega_geometry::ClusterRays::new(&device))
+            .and_then(|made| {
+                made.map_err(|error| {
+                    tracing::warn!(%error, "RTX Mega Geometry is off; virtual models trace their proxies");
+                })
+                .ok()
+            });
+        caps.mega_geometry = cluster_rays.is_some();
+        // The hardware's own tiers, asked once of the device underneath (Phase 28d);
+        // descriptive only.
+        caps.native = crate::native_caps::query(&adapter, &device);
         let info = RendererInfo {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
@@ -2183,6 +4620,7 @@ impl Renderer {
             tier = caps.tier.name(),
             ray_query = caps.ray_query,
             dlss = caps.dlss,
+            native = %caps.native.summary(adapter_info.backend),
             "renderer initialized"
         );
         // Like ray tracing, DLSS says why it is off on a Full-tier device that asked for it: the
@@ -2209,6 +4647,16 @@ impl Renderer {
             tracing::info!(
                 reason,
                 "ray tracing is off; reflections take the screen-space path"
+            );
+        }
+        // On D3D12 mesh shaders hang on the same compiler, and say so too (Phase 28b).
+        crate::backend::report(adapter_info.backend);
+        if let Some(reason) = RenderCaps::why_no_mesh_shaders(&adapter)
+            .filter(|_| caps.gpu_driven && adapter_info.backend == wgpu::Backend::Dx12)
+        {
+            tracing::info!(
+                reason,
+                "mesh shaders are off; meshlets take the compute cull"
             );
         }
         let shader_sources = ShaderSources::Builtin;
@@ -2333,8 +4781,9 @@ impl Renderer {
         let subsurface = crate::subsurface::SubsurfaceGpu::new(&device, &shaders.subsurface, cache);
         let upscale = crate::upscaling::UpscaleGpu::new(&device, &shaders.upscale_inputs, cache);
         let photometric_profiles = PhotometricAtlas::new(&device, &queue);
-        let decals =
-            (caps.tier == Tier::Full).then(|| crate::decals::DecalGpu::new(&device, &queue));
+        let (decals, decal_images) = (caps.tier == Tier::Full)
+            .then(|| crate::decals::DecalGpu::new(&device, &queue))
+            .unzip();
         // Before the sky, which samples it: the background is where a shaft of light shows.
         let fog = (caps.tier == Tier::Full)
             .then(|| crate::fog::FogGpu::new(&device, frame_layout, &shaders.fog, cache));
@@ -2419,9 +4868,18 @@ impl Renderer {
         // Virtual geometry needs compute, storage buffers and indirect draws, which is what
         // `gpu_driven` is. Built up front and left empty: a scene without a virtual model
         // pays a few kilobytes of descriptors and nothing else.
-        let virtual_geometry = caps
+        let mut virtual_geometry = caps
             .gpu_driven
             .then(|| VirtualGeometryRenderer::new(&device, StreamingSettings::default()));
+        // RTX Mega Geometry: the page buffer made an acceleration-structure input, so the CLAS
+        // read pages where they lie. Only where the device was made with the extension; every
+        // other renderer's page buffer is as it was.
+        if let (Some(_), Some(virtual_geometry)) =
+            (cluster_rays.as_ref(), virtual_geometry.as_mut())
+        {
+            virtual_geometry.enable_cluster_input(&device, &queue);
+            tracing::info!("RTX Mega Geometry: virtual models trace their full-detail clusters");
+        }
         let virtual_culler = shaders.virtual_cull.as_ref().map(|source| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("ackee virtual cull shader"),
@@ -2567,8 +5025,15 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let ray_scene =
-            traces.then(|| RayScene::new(&device, &shaders.ray_scene(), &terrain.layout, cache));
+        let ray_scene = traces.then(|| {
+            RayScene::new(
+                &device,
+                &shaders.ray_scene(),
+                &terrain.factory.layout,
+                cache,
+                caps.mega_geometry,
+            )
+        });
         // After the terrain renderer: the clipmap's ground pass reads height samples through
         // a terrain's own bind group.
         let voxels = mesh_storage.then(|| {
@@ -2577,7 +5042,7 @@ impl Renderer {
                 &shaders.voxels(),
                 VoxelPipelineLayouts {
                     frame: frame_layout_full.as_ref(),
-                    terrain: Some(&terrain.layout),
+                    terrain: Some(&terrain.factory.layout),
                 },
                 cache,
             )
@@ -2721,172 +5186,301 @@ impl Renderer {
             },
         );
 
-        let mut renderer = Self {
-            post,
-            upscale,
-            upscaler: std::sync::Mutex::new(None),
-            ray_reconstruction: std::sync::Mutex::new(None),
-            ray_reconstruction_failed: std::sync::atomic::AtomicBool::new(false),
-            ray_reconstruction_guides: None,
-            ray_reconstructed: false,
-            upscale_key: None,
-            upscale_fallbacks_logged: [false; 2],
-            frame_generation: crate::frame_generation::FrameGeneration::new(),
-            dynamic: Default::default(),
-            upscaler_resets: 0,
-            caps,
-            detected_caps: caps,
-            graph_pool: TexturePool::new(),
-            shader_sources,
-            shader_stamp: None,
-            frame_delta: 1.0 / 60.0,
-            pupil: Default::default(),
-            pupil_override: None,
-            pupil_radius: 1.0,
-            frame_camera_physical: None,
-            frame_layout_full,
-            frame_layout_downlevel,
-            shadow_sampler,
-            clusters,
-            last_cluster_inputs: None,
-            scene_lists_clustered: true,
-            shadow_light_layout,
-            shadow_maps,
-            shadow_settings,
-            capture_jitter: None,
-            shadow_bind_group,
-            shadow_light_buffer,
-            shadow_view_stride,
+        let dynamic = crate::dynamic_resolution::DynamicResolutionState::default();
+        let frame_generation = crate::frame_generation::FrameGeneration::new();
+        // The main thread's copy of every setting starts where the frame half does.
+        let settings = FrameSettings {
+            post: post.settings,
+            fog: crate::fog::FogSettings::default(),
+            shadows: shadow_settings,
+            toon: None,
+            outline: None,
+            atmosphere: None,
+            environment_intensity: environment.intensity,
             wind: WindFrame::default(),
             previous_wind_seconds: 0.0,
-            local_shadow_matrices,
-            environment,
-            light_probes,
-            screen_space,
-            frame_textures,
-            adapter,
-            device,
-            queue,
-            info,
-            target,
-            target_generation: 0,
-            color_format,
-            width,
-            height,
-            output_width: width,
-            output_height: height,
-            render_scale: 1.0,
-            upscale_scale: 1.0,
-            upscale_scale_by_name: false,
-            dlss_sized: false,
-            dlss_recommended: None,
-            dlss_enabled: true,
-            upscaler_fresh: false,
-            scene,
-            material_layout,
-            material_surface_maps,
-            parameters,
-            camera_effects,
-            subsurface,
-            photometric_profiles,
-            decals,
-            fog,
-            fog_settings: crate::fog::FogSettings::default(),
-            atmosphere,
-            atmosphere_settings: None,
-            objects,
-            object_chunk_layout,
-            object_storage_layout,
-            indirect_buffer,
-            indirect_capacity,
-            stats: RenderStats::default(),
-            frame_buffer,
-            frame_bind_group,
-            sampler,
-            meshes: Pool::new(),
-            virtual_meshes: Pool::new(),
-            textures: Pool::new(),
-            materials: Pool::new(),
-            white_texture: Handle::from_raw_parts(u32::MAX, 0),
-            flat_normal_texture: Handle::from_raw_parts(u32::MAX, 0),
-            skin_layout,
-            skin_buffer,
-            skin_bind_group,
-            skin_bytes,
-            skin_window,
-            skin_alignment,
-            skin_generation: 0,
-            skin_storage,
-            morph_layouts,
-            morph_pairs,
-            previous_morph_pairs,
-            morph_groups: std::collections::HashMap::new(),
-            overlay,
-            particle_compute,
-            precipitation,
-            clouds,
-            gpu_timer,
-            pipeline_cache,
-            gpu_driven: caps.gpu_driven,
-            debug_view: DebugView::None,
-            hidden: std::collections::HashSet::new(),
-            orthographic: None,
-            ui,
-            debug_lines,
-            queued_debug_lines: Vec::new(),
-            soft_dot: Handle::from_raw_parts(u32::MAX, 0),
-            terrain,
-            surface_state,
-            terrains: Pool::new(),
-            foliage,
-            foliage_sets: Pool::new(),
-            voxels,
-            mesh_storage,
-            probes,
-            reflection_probes,
-            geometry,
-            skinning,
-            morph_weights,
-            morph_weight_capacity: 1,
-            // Off draws every skinned mesh through the vertex shader, which is what the
-            // Downlevel tier does and what the two paths are compared against.
-            gpu_skinning: !matches!(
-                std::env::var("ACKEE_GPU_SKINNING").as_deref(),
-                Ok("off" | "0")
-            ),
-            ray_scene,
-            meshlets,
-            virtual_geometry,
-            virtual_culler,
-            virtual_rasterer,
-            virtual_software,
-            virtual_raster_frame: RasterFrame::default(),
-            virtual_software_frame: SoftwareFrame::default(),
-            virtual_buckets: Vec::new(),
-            virtual_frame: VirtualFrame::default(),
-            virtual_settings: VirtualSettings::default(),
-            meshlet_frame: MeshletFrame::default(),
-            meshlet_buckets: Vec::new(),
-            meshlet_views,
-            ray_reflections,
-            ray_tracing: caps.ray_query,
-            frame_number: 0,
-            material_table_dirty: true,
-            hair,
-            grooms: Pool::new(),
-            hair_settings: HairSettings::default(),
+            foliage_sway: Default::default(),
+            parameters: crate::parameters::UNSET_PARAMETERS,
+            precipitation: precipitation.frame(),
+            clouds: clouds.frame(),
+            grading: Default::default(),
+            surface: None,
+            material_table_stale: false,
+            capture_jitter: None,
+            hair: HairSettings::default(),
+            virtual_geometry: VirtualSettings::default(),
+            debug_lines: Vec::new(),
             hair_step: None,
-            cloth,
-            cloth_cpu: Default::default(),
-            cloth_scratch: Default::default(),
             cloth_step: None,
+            frame_delta: 1.0 / 60.0,
+            physical_camera: None,
+            profiler_frame: None,
+            render_scale: RenderScale {
+                scale: 1.0,
+                upscale: 1.0,
+                upscale_by_name: false,
+            },
+            dlss: true,
+            dlss_model: ackee_upscale::dlss::DlssModel::Auto,
+            frame_generation: frame_generation.enabled(),
+            vsync: Default::default(),
+            dynamic: DynamicRequest {
+                enabled: dynamic.enabled,
+                settings: dynamic.settings,
+                held: dynamic.held,
+            },
+            debug_view: DebugView::None,
+            pupil: None,
+            pupil_reset: false,
+            voxels: voxels
+                .as_ref()
+                .map_or_else(VoxelSettings::default, VoxelClipmap::settings),
+            probes: probes
+                .as_ref()
+                .map_or_else(ProbeSettings::default, ProbeVolumes::settings),
+            gpu_driven: caps.gpu_driven,
+            ray_tracing: caps.ray_query,
+            deterministic_streaming: false,
+            display_brightness: post.brightness,
+            scene_lists_clustered: true,
+            mega_geometry: true,
+            depth_reuse: false,
+            scalability: Default::default(),
         };
-        renderer.white_texture = renderer.upload_texture(&ImageData {
+        let photometric_view = photometric_profiles.view.clone();
+        let mut renderer = Self {
+            assets: RenderAssets {
+                frame_rate_limit: 0.0,
+                display_refresh_rate: 0.0,
+                caps,
+                detected_caps: caps,
+                backend_outcome: crate::backend::BackendOutcome::told(adapter_backend),
+                environment_present: false,
+                light_probes_present: false,
+                diffusion_profiles: Default::default(),
+                adapter: adapter.clone(),
+                device: device.clone(),
+                queue: queue.clone(),
+                material_layout: material_layout.clone(),
+                material_surface_maps,
+                parameter_slots: Default::default(),
+                settings,
+                photometric_profiles,
+                sampler,
+                meshes: SharedPool::new(),
+                virtual_meshes: SharedPool::new(),
+                textures: SharedPool::new(),
+                materials: SharedPool::new(),
+                white_texture: Handle::from_raw_parts(u32::MAX, 0),
+                flat_normal_texture: Handle::from_raw_parts(u32::MAX, 0),
+                hidden: std::collections::HashSet::new(),
+                editor_hidden: std::collections::HashSet::new(),
+                hidden_switched: false,
+                hidden_tick: None,
+                appearances: std::sync::Arc::default(),
+                appearance_tick: None,
+                scene_shadows: shadow_settings,
+                room_culling: true,
+                room_report: std::sync::Mutex::default(),
+                room_graph: std::sync::Mutex::default(),
+                room_members: std::sync::Mutex::default(),
+                orthographic: None,
+                soft_dot: Handle::from_raw_parts(u32::MAX, 0),
+                terrains: SharedPool::new(),
+                foliage_sets: SharedPool::new(),
+                mesh_storage,
+                pending: Default::default(),
+                grooms: SharedPool::new(),
+                arena: geometry.is_some(),
+                skinning_pass: skinning.is_some(),
+                cloth_simulates: cloth.simulates() && geometry.is_some(),
+                parameter_buffer: parameters.buffer().clone(),
+                terrain_factory: terrain.factory.clone(),
+                decal_images,
+                output_size: (width, height),
+                virtual_streamer: virtual_geometry.is_some(),
+                virtual_placer: Default::default(),
+                shader_sources: ShaderSources::Builtin,
+                shader_stamp: None,
+            },
+            frame: FrameHalf::new(RenderFrame {
+                post,
+                upscale,
+                upscaler: std::sync::Mutex::new(None),
+                ray_reconstruction: std::sync::Mutex::new(None),
+                ray_reconstruction_failed: std::sync::atomic::AtomicBool::new(false),
+                ray_reconstruction_guides: None,
+                ray_reconstructed: false,
+                upscale_key: None,
+                upscale_fallbacks_logged: [false; 2],
+                frame_generation,
+                real_presenter: None,
+                real_pacer: crate::presentation::RealFramePacer::default(),
+                ready_clock: None,
+                ready_pacer: Default::default(),
+                copy_schedule: CopySchedule::default(),
+                observed_key: None,
+                pipelined: false,
+                dynamic,
+                vsync_mode: Default::default(),
+                present_modes: Vec::new(),
+                upscaler_resets: 0,
+                caps,
+                detected_caps: caps,
+                graph_pool: TexturePool::new(),
+                shader_sources,
+                frame_delta: 1.0 / 60.0,
+                pupil: Default::default(),
+                pupil_override: None,
+                pupil_radius: 1.0,
+                character_uniforms: CharacterUniforms::default(),
+                frame_camera_physical: None,
+                profiler_frame: None,
+                frame_layout_full,
+                frame_layout_downlevel,
+                shadow_sampler,
+                clusters,
+                last_cluster_inputs: None,
+                scene_lists_clustered: true,
+                cluster_rays,
+                mega_geometry_on: true,
+                depth_reuse_on: false,
+                scalability: Default::default(),
+                shadow_light_layout,
+                shadow_maps,
+                shadow_settings,
+                capture_jitter: None,
+                shadow_bind_group,
+                shadow_light_buffer,
+                shadow_view_stride,
+                wind: WindFrame::default(),
+                previous_wind_seconds: 0.0,
+                local_shadow_matrices,
+                environment,
+                light_probes,
+                screen_space,
+                frame_textures,
+                adapter,
+                device,
+                queue,
+                info,
+                target,
+                target_generation: 0,
+                color_format,
+                width,
+                height,
+                output_width: width,
+                output_height: height,
+                render_scale: 1.0,
+                upscale_scale: 1.0,
+                upscale_scale_by_name: false,
+                dlss_sized: false,
+                dlss_recommended: None,
+                dlss_enabled: true,
+                dlss_model: ackee_upscale::dlss::DlssModel::Auto,
+                upscaler_fresh: false,
+                scene,
+                material_layout,
+                parameters,
+                camera_effects,
+                subsurface,
+                decals,
+                fog,
+                fog_settings: crate::fog::FogSettings::default(),
+                toon: None,
+                outline: None,
+                outline_gpu: None,
+                atmosphere,
+                atmosphere_settings: None,
+                objects,
+                object_chunk_layout,
+                object_storage_layout,
+                indirect_buffer,
+                indirect_capacity,
+                stats: RenderStats::default(),
+                frame_buffer,
+                frame_bind_group,
+                white_texture: Handle::from_raw_parts(u32::MAX, 0),
+                skin_layout,
+                skin_buffer,
+                skin_bind_group,
+                skin_bytes,
+                skin_window,
+                skin_alignment,
+                skin_generation: 0,
+                skin_storage,
+                morph_layouts,
+                morph_pairs,
+                previous_morph_pairs,
+                morph_groups: std::collections::HashMap::new(),
+                overlay,
+                particle_compute,
+                precipitation,
+                clouds,
+                gpu_timer,
+                pipeline_cache,
+                gpu_driven: caps.gpu_driven,
+                debug_view: DebugView::None,
+                ui,
+                debug_lines,
+                queued_debug_lines: Vec::new(),
+                soft_dot: Handle::from_raw_parts(u32::MAX, 0),
+                terrain,
+                surface_state,
+                drawn_grading: Default::default(),
+                foliage,
+                foliage_layers: Default::default(),
+                foliage_sway: Default::default(),
+                voxels,
+                mesh_storage,
+                probes,
+                reflection_probes,
+                geometry,
+                skinning,
+                morph_weights,
+                morph_weight_capacity: 1,
+                // Off draws every skinned mesh through the vertex shader, which is what the
+                // Downlevel tier does and what the two paths are compared against.
+                gpu_skinning: !matches!(
+                    std::env::var("ACKEE_GPU_SKINNING").as_deref(),
+                    Ok("off" | "0")
+                ),
+                ray_scene,
+                meshlets,
+                virtual_geometry,
+                virtual_culler,
+                virtual_rasterer,
+                virtual_software,
+                virtual_raster_frame: RasterFrame::default(),
+                virtual_software_frame: SoftwareFrame::default(),
+                virtual_buckets: Vec::new(),
+                virtual_frame: VirtualFrame::default(),
+                virtual_settings: VirtualSettings::default(),
+                meshlet_frame: MeshletFrame::default(),
+                meshlet_buckets: Vec::new(),
+                meshlet_views,
+                ray_reflections,
+                ray_tracing: caps.ray_query,
+                frame_number: 0,
+                material_table_dirty: true,
+                hair,
+                hair_settings: HairSettings::default(),
+                hair_step: None,
+                cloth,
+                cloth_cpu: Default::default(),
+                cloth_scratch: Default::default(),
+                cloth_meshes: Default::default(),
+                drawn: FramePools::default(),
+                cloth_step: None,
+                photometric_view,
+            }),
+        };
+        renderer.assets.white_texture = renderer.upload_texture(&ImageData {
             width: 1,
             height: 1,
             rgba8: vec![255, 255, 255, 255],
         });
-        renderer.flat_normal_texture = renderer.upload_texture_with(
+        renderer.assets.flat_normal_texture = renderer.upload_texture_with(
             &ImageData {
                 width: 1,
                 height: 1,
@@ -2894,55 +5488,58 @@ impl Renderer {
             },
             TextureOptions::DATA,
         );
-        renderer.soft_dot = renderer.upload_texture(&crate::overlay::soft_dot_image());
+        renderer.assets.soft_dot = renderer.upload_texture(&crate::overlay::soft_dot_image());
+        // The frame draws with the built-in textures too, and they never change.
+        renderer.frame.sync_mut().white_texture = renderer.assets.white_texture;
+        renderer.frame.sync_mut().soft_dot = renderer.assets.soft_dot;
         renderer
     }
 
     pub fn info(&self) -> &RendererInfo {
-        &self.info
+        &self.frame.published().info
     }
 
     /// What the GPU can do, as the tier features render for.
     pub fn caps(&self) -> &RenderCaps {
-        &self.caps
+        &self.frame.published().caps
     }
 
     /// Transient textures the frame graph holds (for tests and profiling).
     pub fn pooled_textures(&self) -> usize {
-        self.graph_pool.len()
+        self.frame.sync().graph_pool.len()
     }
 
     /// Renders for another tier: Downlevel on any GPU (to test what WebGL2-class devices
     /// see), Full only where the adapter supports it. Rebuilds the shaders.
     pub fn set_tier(&mut self, tier: Tier) -> Result<(), String> {
-        if tier == Tier::Full && self.detected_caps.tier != Tier::Full {
-            return Err("this GPU only supports the downlevel tier".into());
-        }
-        let previous = self.caps;
-        self.caps = match tier {
-            Tier::Full => self.detected_caps,
-            Tier::Downlevel => RenderCaps {
-                tier,
-                compute_shaders: false,
-                storage_buffers: false,
-                indirect_draws: false,
-                // Ray queries and the GPU-driven path sit on top of Full, so the Downlevel
-                // tier never has them.
-                ray_query: false,
-                bindless_materials: false,
-                gpu_driven: false,
-                mesh_shaders: false,
-                dlss: false,
-                ray_reconstruction: false,
-                ..self.detected_caps
-            },
+        // What an upload makes follows the tier, so the main thread works the caps out as the
+        // frame half does rather than wait to read them back.
+        let caps = tier_caps(self.assets.detected_caps, tier)?;
+        self.frame.command(FrameCommand::SetTier(tier))?;
+        // A frame half that is here has switched, and its caps are what it found it can do.
+        let caps = match self.frame.is_here() {
+            true => self.frame.published().caps,
+            false => caps,
         };
+        self.assets.settings.gpu_driven = caps.gpu_driven;
+        self.assets.caps = caps;
+        Ok(())
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::set_tier`].
+    fn set_tier(&mut self, tier: Tier) -> Result<(), String> {
+        let previous = self.caps;
+        self.caps = tier_caps(self.detected_caps, tier)?;
         if let Err(error) = self.reload_shaders() {
             self.caps = previous;
             return Err(error);
         }
         self.info.tier = tier;
-        self.info.ray_query = self.ray_tracing();
+        // The switch against the caps from before the switch, which is what
+        // `Renderer::ray_tracing` read here when this was the renderer's own method.
+        self.info.ray_query = self.ray_tracing && previous.ray_query;
         self.info.dlss = self.dlss();
         self.gpu_driven = self.caps.gpu_driven;
         // An upscaler draws on one tier and not the other, and the scale it draws at goes
@@ -2953,7 +5550,37 @@ impl Renderer {
         }
         Ok(())
     }
+}
 
+/// The caps a tier switch leaves: the device's own on the Full tier, and what the Downlevel
+/// tier does without on the Downlevel one. Worked out on both threads
+/// ([`Renderer::set_tier`]).
+fn tier_caps(detected: RenderCaps, tier: Tier) -> Result<RenderCaps, String> {
+    if tier == Tier::Full && detected.tier != Tier::Full {
+        return Err("this GPU only supports the downlevel tier".into());
+    }
+    Ok(match tier {
+        Tier::Full => detected,
+        Tier::Downlevel => RenderCaps {
+            tier,
+            compute_shaders: false,
+            storage_buffers: false,
+            indirect_draws: false,
+            // Ray queries and the GPU-driven path sit on top of Full, so the Downlevel
+            // tier never has them.
+            ray_query: false,
+            bindless_materials: false,
+            gpu_driven: false,
+            mesh_shaders: false,
+            dlss: false,
+            ray_reconstruction: false,
+            mega_geometry: false,
+            ..detected
+        },
+    })
+}
+
+impl Renderer {
     /// Culls and draws static meshes per meshlet on the GPU (`true`), or draws them the way a
     /// GPU that cannot does (`false`).
     ///
@@ -2963,52 +5590,82 @@ impl Renderer {
     /// own batching and culling ask for the path that does them. `ACKEE_GPU_DRIVEN=off` starts
     /// a renderer with it off. A device that cannot drive itself refuses to turn it on.
     pub fn set_gpu_driven(&mut self, enabled: bool) -> Result<(), String> {
-        if enabled && !self.caps.gpu_driven {
+        if enabled && !self.frame.published().caps.gpu_driven {
             return Err("this GPU cannot drive its own culling".into());
         }
-        self.gpu_driven = enabled;
+        self.assets.settings.gpu_driven = enabled;
+        if let Some(frame) = self.frame.eager() {
+            frame.gpu_driven = enabled;
+        }
         Ok(())
     }
 
     /// Whether frames take the GPU-driven meshlet path.
     pub fn gpu_driven(&self) -> bool {
+        self.assets.settings.gpu_driven && self.assets.caps.gpu_driven
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::gpu_driven`].
+    pub fn gpu_driven(&self) -> bool {
         self.gpu_driven && self.caps.gpu_driven
     }
+}
 
+impl Renderer {
     /// Traces reflections and probe rays against the acceleration structures (`true`), or falls
     /// back to the screen-space and voxel paths as a GPU without ray queries does (`false`).
     /// `ACKEE_RAY_TRACING=off` starts a renderer with it off, and a device that was created
     /// without the features refuses to turn it on — the features are asked for at device
     /// creation, so this cannot conjure them afterwards.
     pub fn set_ray_tracing(&mut self, enabled: bool) -> Result<(), String> {
-        if enabled && !self.detected_caps.ray_query {
+        if enabled && !self.frame.published().detected_caps.ray_query {
             return Err("this GPU has no ray queries".into());
         }
         // The capability itself does not move: the bind group layouts and the shaders were
         // built for a device that traces, and go on holding the bindings whether or not a
         // frame uses them. What moves is whether frames trace.
-        self.ray_tracing = enabled;
-        self.info.ray_query = enabled;
+        self.assets.settings.ray_tracing = enabled;
+        if let Some(frame) = self.frame.eager() {
+            frame.ray_tracing = enabled;
+            frame.info.ray_query = enabled;
+        }
         Ok(())
     }
 
     /// Whether frames trace the acceleration structures. The device's own capability is
     /// [`RenderCaps::ray_query`]; this is the switch on top of it.
     pub fn ray_tracing(&self) -> bool {
+        self.assets.settings.ray_tracing && self.assets.caps.ray_query
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::ray_tracing`].
+    pub fn ray_tracing(&self) -> bool {
         self.ray_tracing && self.caps.ray_query
     }
+}
 
+impl Renderer {
     /// The most instances a frame's TLAS holds on this device, `None` where it does not trace.
     /// Past it the ones nearest the camera are kept and the rest are left out of reflections,
     /// with a warning the first time.
     pub fn ray_instance_limit(&self) -> Option<u32> {
-        self.ray_scene.as_ref().map(RayScene::instance_limit)
+        self.frame
+            .sync()
+            .ray_scene
+            .as_ref()
+            .map(RayScene::instance_limit)
     }
 
     /// The most textures the ray-traced materials can reach on this device, `None` where it
     /// does not trace: the bindless table grows toward it as a scene's textures need.
     pub fn ray_texture_limit(&self) -> Option<u32> {
-        self.ray_scene
+        self.frame
+            .sync()
+            .ray_scene
             .as_ref()
             .map(|scene| scene.materials().texture_limit())
     }
@@ -3020,7 +5677,9 @@ impl Renderer {
     /// lists them. Empty where nothing is past the device's limit, which on a desktop GPU takes
     /// a scene of well over a hundred thousand textures.
     pub fn ray_materials_without_maps(&self) -> &[Handle<Material>] {
-        self.ray_scene
+        self.frame
+            .sync()
+            .ray_scene
             .as_ref()
             .map_or(&[], |scene| scene.materials().dropped())
     }
@@ -3029,7 +5688,7 @@ impl Renderer {
     /// so a test reaches the nearest-first selection without millions of instances.
     #[doc(hidden)]
     pub fn set_ray_instance_limit(&mut self, limit: Option<u32>) {
-        if let Some(scene) = self.ray_scene.as_mut() {
+        if let Some(scene) = self.frame.sync_mut().ray_scene.as_mut() {
             scene.force_instance_limit(limit);
         }
     }
@@ -3039,12 +5698,14 @@ impl Renderer {
     /// again by the next frame that traces.
     #[doc(hidden)]
     pub fn set_ray_texture_limit(&mut self, limit: Option<u32>) {
-        if let Some(scene) = self.ray_scene.as_mut() {
+        if let Some(scene) = self.frame.sync_mut().ray_scene.as_mut() {
             scene.materials_mut().force_texture_limit(limit);
-            self.material_table_dirty = true;
+            self.frame.sync_mut().material_table_dirty = true;
         }
     }
+}
 
+impl RenderFrame {
     /// Builds the pipelines that bind the ray scene again, after its bindless texture array
     /// grew and its layout with it: the traced reflections and the probes' traced update. The
     /// reflections keep their shader module and rebuild from it; the probes are built from the
@@ -3092,39 +5753,95 @@ impl Renderer {
             "the bindless texture table grew; the traced pipelines were rebuilt for it"
         );
     }
+}
 
+impl Renderer {
     /// Lets [`AntiAliasing::Dlss`] draw with DLSS where the device can (`true`, the default), or
     /// makes it draw with the portable FSR as a machine without DLSS does (`false`) -- what
     /// `ACKEE_DLSS=off` does from the start, for one renderer rather than the process. The
     /// instance and device stay as they were created. A device that cannot run DLSS refuses to
     /// turn it on.
     pub fn set_dlss(&mut self, enabled: bool) -> Result<(), String> {
-        if enabled && !self.detected_caps.dlss {
+        if enabled && !self.frame.published().detected_caps.dlss {
             return Err("this device cannot run DLSS".into());
         }
-        if enabled == self.dlss_enabled {
+        if enabled == self.assets.settings.dlss {
             return Ok(());
         }
-        self.dlss_enabled = enabled;
-        self.info.dlss = self.dlss();
-        if self.post.settings.anti_aliasing == AntiAliasing::Dlss {
-            self.log_upscale_fallback(AntiAliasing::Dlss);
-            // The upscaler in use is the other one now, and so may be the render size.
-            self.apply_render_size();
+        self.assets.settings.dlss = enabled;
+        if let Some(frame) = self.frame.eager() {
+            frame.info.dlss = enabled && frame.caps.dlss;
         }
+        self.apply_sizing();
         Ok(())
     }
 
     /// Whether [`AntiAliasing::Dlss`] draws with DLSS: the device's [`RenderCaps::dlss`] and
     /// the switch on top of it ([`Renderer::set_dlss`]).
     pub fn dlss(&self) -> bool {
+        self.assets.settings.dlss && self.frame.published().caps.dlss
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::dlss`].
+    pub fn dlss(&self) -> bool {
         self.dlss_enabled && self.caps.dlss
+    }
+}
+
+impl Renderer {
+    /// Chooses the network DLSS Super Resolution runs: NGX's default for each quality mode
+    /// ([`DlssModel::Auto`](ackee_upscale::dlss::DlssModel::Auto), the default), the
+    /// Transformer model, or the CNN model NVIDIA has deprecated. Kept on any machine, so a
+    /// game's options menu reads back what it wrote; acted on while DLSS draws, from the next
+    /// frame, by creating NGX's feature again -- one frame, with the upscaler's history reset,
+    /// as a new quality mode does. Ray Reconstruction has no CNN model: while it draws, the
+    /// choice waits for Super Resolution.
+    pub fn set_dlss_model(&mut self, model: ackee_upscale::dlss::DlssModel) {
+        self.assets.settings.dlss_model = model;
+        if let Some(frame) = self.frame.eager() {
+            frame.dlss_model = model;
+        }
+    }
+
+    /// The DLSS model asked for ([`Renderer::set_dlss_model`]).
+    pub fn dlss_model(&self) -> ackee_upscale::dlss::DlssModel {
+        self.assets.settings.dlss_model
+    }
+
+    /// The model DLSS Super Resolution runs: `Transformer` or `Cnn`, never `Auto`; `None` while
+    /// DLSS does not draw or before its first frame. A CNN request that NGX did not take -- a
+    /// DLSS library without the CNN model, or a driver-side override such as the NVIDIA app's
+    /// DLSS model presets -- reads `Transformer`, which is how a menu can say the CNN model is
+    /// not available here. See [`ackee_upscale::dlss::Dlss::active_model`].
+    pub fn dlss_model_active(&self) -> Option<ackee_upscale::dlss::DlssModel> {
+        if !self.upscaling() {
+            return None;
+        }
+        self.frame.published().dlss_model_active
     }
 
     /// Renders as if the GPU had no renderable 32-bit float textures (`false`), packing the
     /// screen-space passes' depth into 8-bit channels as such GPUs do, or goes back to what the
     /// GPU supports (`true`). For testing the fallback on any GPU.
     pub fn set_float_render_targets(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.assets.detected_caps.float_render_targets {
+            return Err("this GPU can't render to 32-bit float textures".into());
+        }
+        self.frame
+            .command(FrameCommand::SetFloatRenderTargets(enabled))?;
+        match self.frame.is_here() {
+            true => self.assets.caps = self.frame.published().caps,
+            false => self.assets.caps.float_render_targets = enabled,
+        }
+        Ok(())
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::set_float_render_targets`].
+    fn set_float_render_targets(&mut self, enabled: bool) -> Result<(), String> {
         if enabled && !self.detected_caps.float_render_targets {
             return Err("this GPU can't render to 32-bit float textures".into());
         }
@@ -3136,13 +5853,23 @@ impl Renderer {
         }
         Ok(())
     }
+}
 
+impl Renderer {
     /// Lights the scene with an environment (see [`ackee_asset::load_environment`]) and shows
     /// its sky behind everything, or goes back to the hemisphere ambient light and the clear
     /// color. Both tiers shade it the same way.
     pub fn set_environment(&mut self, environment: Option<&ackee_asset::environment::Environment>) {
-        self.environment.set(&self.device, &self.queue, environment);
-        self.rebuild_frame_bind_group();
+        let textures = crate::environment::EnvironmentTextures::upload(
+            &self.assets.device,
+            &self.assets.queue,
+            environment,
+        );
+        self.assets.environment_present = textures.present();
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::Environment(textures));
     }
 
     /// Lights surfaces inside a baked light probe volume (see [`ackee_asset::load_light_probes`])
@@ -3150,8 +5877,12 @@ impl Renderer {
     /// uses the environment or the hemisphere ambient term. Both tiers read the probes the
     /// same way.
     pub fn set_light_probes(&mut self, volume: Option<&ackee_asset::probes::ProbeVolumeData>) {
-        self.light_probes.set(&self.device, &self.queue, volume);
-        self.rebuild_frame_bind_group();
+        let probes = crate::probes::LightProbesGpu::uploaded(
+            &self.assets.device,
+            &self.assets.queue,
+            volume,
+        );
+        self.set_light_probe_volume(probes);
     }
 
     /// The same, for a scene whose baked light follows the clock: two keyframes of one volume
@@ -3172,14 +5903,81 @@ impl Renderer {
         b: &ackee_asset::probes::ProbeVolumeData,
         t: f32,
     ) {
-        self.light_probes
-            .set_blend(&self.device, &self.queue, Some(a), Some(b), t);
-        self.rebuild_frame_bind_group();
+        let probes = crate::probes::LightProbesGpu::blended(
+            &self.assets.device,
+            &self.assets.queue,
+            Some(a),
+            Some(b),
+            t,
+        );
+        self.set_light_probe_volume(probes);
+    }
+
+    /// Hands an uploaded probe volume to the frame, which binds it from the next frame on.
+    fn set_light_probe_volume(&mut self, probes: crate::probes::LightProbesGpu) {
+        self.assets.light_probes_present = probes.present();
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::LightProbes(probes));
     }
 
     /// Whether a light probe volume lights the scene.
     pub fn has_light_probes(&self) -> bool {
-        self.light_probes.present()
+        self.assets.light_probes_present
+    }
+}
+
+impl RenderFrame {
+    /// Brings the frame's own state up to what the assets half changed since the last frame
+    /// ([`crate::asset_changes`]), in the order it was changed.
+    fn apply_asset_changes(&mut self, changes: Vec<crate::asset_changes::AssetChange>) {
+        use crate::asset_changes::AssetChange;
+        let mut rebind = false;
+        for change in changes {
+            match change {
+                AssetChange::MeshReplaced(handle) => {
+                    if let Some(scene) = self.ray_scene.as_mut() {
+                        // The BLAS built from the old range is now a BLAS of the wrong mesh.
+                        scene.invalidate_mesh(handle);
+                    }
+                    // The morph groups are keyed by handle and hold the *old* mesh's delta
+                    // texture, which is now a texture of the wrong shapes -- and which they
+                    // would otherwise keep alive.
+                    self.morph_groups
+                        .retain(|(mesh, _), _| *mesh != handle.to_bits());
+                    self.screen_space.invalidate_morph_mesh(handle.to_bits());
+                }
+                AssetChange::Environment(textures) => {
+                    self.environment.replace(&self.device, textures);
+                    rebind = true;
+                }
+                AssetChange::LightProbes(probes) => {
+                    self.light_probes = probes;
+                    rebind = true;
+                }
+                AssetChange::DiffusionProfile(profile) => {
+                    self.subsurface.profile_index(profile);
+                }
+                AssetChange::VirtualMesh {
+                    name,
+                    header,
+                    placed,
+                } => {
+                    if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
+                        let inserted =
+                            virtual_geometry.insert(&self.device, &self.queue, &name, &header);
+                        debug_assert_eq!(
+                            inserted, placed,
+                            "the streamer put a virtual mesh somewhere the upload was not told"
+                        );
+                    }
+                }
+            }
+        }
+        if rebind {
+            self.rebuild_frame_bind_group();
+        }
     }
 
     fn rebuild_frame_bind_group(&mut self) {
@@ -3257,16 +6055,23 @@ impl Renderer {
             .filter(|_| self.caps.tier == Tier::Full)
             .map(|decals| (decals.albedo(), decals.normal()))
     }
+}
 
+impl Renderer {
     /// Whether decals and fog volumes are looked up in the cluster grid (the default) or
     /// every one is walked, as they were before Phase 25 binned them. For tests, which render
     /// the same frame both ways and require the same bytes; nothing else has a reason to turn
     /// it off.
     #[doc(hidden)]
     pub fn set_scene_lists_clustered(&mut self, clustered: bool) {
-        self.scene_lists_clustered = clustered;
+        self.assets.settings.scene_lists_clustered = clustered;
+        if let Some(frame) = self.frame.eager() {
+            frame.scene_lists_clustered = clustered;
+        }
     }
+}
 
+impl RenderFrame {
     /// The aerial-perspective froxels, the Full tier only.
     fn aerial_view(&self) -> Option<&wgpu::TextureView> {
         (self.caps.tier == Tier::Full).then(|| self.atmosphere.aerial())
@@ -3291,7 +6096,7 @@ impl Renderer {
     /// The Full tier only: the Downlevel layout has no binding for it, and a spot light with
     /// a profile there is the plain cone it always was.
     fn photometric_view(&self) -> Option<&wgpu::TextureView> {
-        (self.caps.tier == Tier::Full).then_some(&self.photometric_profiles.view)
+        (self.caps.tier == Tier::Full).then_some(&self.photometric_view)
     }
 
     /// The lit frame a transmissive surface shows through itself.
@@ -3320,27 +6125,36 @@ impl Renderer {
             .filter(|_| self.caps.tier == Tier::Full && self.detected_caps.ray_query)
             .map(|traced| traced.resolved_view(self.frame_textures.traced_reflections))
     }
+}
 
+impl Renderer {
     /// Multiplies the environment's sky and lighting (1 by default).
     pub fn set_environment_intensity(&mut self, intensity: f32) {
-        self.environment.intensity = intensity.max(0.0);
+        self.assets.settings.environment_intensity = intensity.max(0.0);
+        if let Some(frame) = self.frame.eager() {
+            frame.environment.intensity = self.assets.settings.environment_intensity;
+        }
     }
 
     /// Whether frames record GPU timings per graph pass while the profiler runs (the device
     /// has timestamp queries inside command encoders).
     pub fn gpu_timing_supported(&self) -> bool {
-        self.gpu_timer.is_some()
+        self.frame.published().gpu_timing_supported
     }
 
     /// Whether pipelines are built through a pipeline cache (Vulkan, with a directory set by
     /// [`crate::set_pipeline_cache_directory`]), and whether it started from a saved file.
     pub fn pipeline_cache_state(&self) -> Option<bool> {
-        self.pipeline_cache.as_ref().map(|file| file.loaded)
+        self.frame
+            .sync()
+            .pipeline_cache
+            .as_ref()
+            .map(|file| file.loaded)
     }
 
     /// Writes the pipeline cache to its file (also done when the renderer is dropped).
     pub fn save_pipeline_cache(&self) -> std::io::Result<()> {
-        match &self.pipeline_cache {
+        match &self.frame.sync().pipeline_cache {
             Some(file) => file.save(),
             None => Ok(()),
         }
@@ -3349,47 +6163,72 @@ impl Renderer {
     /// Adds line segments to draw over the next frame, hidden behind scene geometry unless
     /// `on_top`. The queue is cleared once that frame is rendered.
     pub fn draw_debug_lines(&mut self, lines: impl IntoIterator<Item = crate::DebugLine>) {
-        self.queued_debug_lines.extend(lines);
+        self.assets.settings.debug_lines.extend(lines);
     }
 
     /// Shows a debug view instead of the lit scene (or the scene again with
     /// [`DebugView::None`]). Debug views skip bloom and tonemapping, so their colors are exact.
     /// How finely the voxel clipmap holds the scene.
     pub fn voxel_settings(&self) -> VoxelSettings {
-        self.voxels
-            .as_ref()
-            .map_or_else(VoxelSettings::default, VoxelClipmap::settings)
+        self.assets.settings.voxels
     }
 
     /// Sets how finely the voxel clipmap holds the scene. It takes effect next frame.
     pub fn set_voxel_settings(&mut self, settings: VoxelSettings) {
-        if let Some(voxels) = &mut self.voxels {
-            voxels.set_settings(settings);
+        // Kept only where there is a clipmap to hold it, so it reads back as the default
+        // where there is none.
+        if self.frame.published().voxels_built {
+            self.assets.settings.voxels = settings;
+            if let Some(frame) = self.frame.eager() {
+                frame.apply_gi_settings(self.assets.settings.voxels, self.assets.settings.probes);
+            }
         }
     }
 
     /// Whether the probes trace the clipmap, and how far apart they sit.
     pub fn probe_settings(&self) -> ProbeSettings {
-        self.probes
-            .as_ref()
-            .map_or_else(ProbeSettings::default, ProbeVolumes::settings)
+        self.assets.settings.probes
     }
 
     /// Sets the probe grid. It takes effect next frame, and turning it on builds the voxel
     /// clipmap too, since that is what the probes trace.
     pub fn set_probe_settings(&mut self, settings: ProbeSettings) {
-        if let Some(probes) = &mut self.probes {
-            probes.set_settings(settings);
+        if self.frame.published().probes_built {
+            self.assets.settings.probes = settings;
+            if let Some(frame) = self.frame.eager() {
+                frame.apply_gi_settings(self.assets.settings.voxels, self.assets.settings.probes);
+            }
         }
     }
+}
 
+impl RenderFrame {
+    /// The frame half's clipmap and probes follow the settings.
+    fn apply_gi_settings(&mut self, voxel_settings: VoxelSettings, probe_settings: ProbeSettings) {
+        if let Some(voxels) = &mut self.voxels {
+            voxels.set_settings(voxel_settings);
+        }
+        if let Some(probes) = &mut self.probes {
+            probes.set_settings(probe_settings);
+        }
+    }
+}
+
+impl Renderer {
     /// Reads the average colour of one face of a reflection probe's cube map, for tests
     /// (blocks on the GPU). `None` without the Full tier's probes.
     pub fn read_reflection_probe(&self, probe: usize, face: u32) -> Option<[f32; 4]> {
-        let probes = self.reflection_probes.as_ref().filter(|_| {
-            self.caps.compute_shaders && probe < crate::MAX_REFLECTION_PROBES && face < 6
+        let probes = self.frame.sync().reflection_probes.as_ref().filter(|_| {
+            self.frame.sync().caps.compute_shaders
+                && probe < crate::MAX_REFLECTION_PROBES
+                && face < 6
         })?;
-        Some(probes.face_colour(&self.device, &self.queue, probe, face))
+        Some(probes.face_colour(
+            &self.frame.sync().device,
+            &self.frame.sync().queue,
+            probe,
+            face,
+        ))
     }
 
     /// Reads one face of a reflection probe's prefiltered cube map at one mip, row by row, for
@@ -3400,31 +6239,53 @@ impl Renderer {
         face: u32,
         mip: u32,
     ) -> Option<Vec<[f32; 4]>> {
-        let probes = self.reflection_probes.as_ref().filter(|_| {
-            self.caps.compute_shaders
+        let probes = self.frame.sync().reflection_probes.as_ref().filter(|_| {
+            self.frame.sync().caps.compute_shaders
                 && probe < crate::MAX_REFLECTION_PROBES
                 && face < 6
                 && mip < crate::REFLECTION_PROBE_MIPS
         })?;
-        Some(probes.face_texels(&self.device, &self.queue, probe, face, mip))
+        Some(probes.face_texels(
+            &self.frame.sync().device,
+            &self.frame.sync().queue,
+            probe,
+            face,
+            mip,
+        ))
     }
 
     /// Whether frames update the probes: this GPU can (the Full tier's compute passes) and
     /// [`ProbeSettings::enabled`] asked for it.
     pub fn has_probes(&self) -> bool {
+        self.frame.published().has_probes
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::has_probes`].
+    pub fn has_probes(&self) -> bool {
         self.probes
             .as_ref()
             .is_some_and(|probes| self.has_voxel_clipmap() && probes.settings().enabled)
     }
+}
 
+impl Renderer {
     /// Reads a cascade of probes' irradiance maps back, as the last frame left them (blocks on
     /// the GPU).
     pub fn read_probes(&self, cascade: usize) -> Option<ProbeSnapshot> {
-        let probes = self.probes.as_ref().filter(|_| self.has_probes())?;
+        let probes = self
+            .frame
+            .sync()
+            .probes
+            .as_ref()
+            .filter(|_| self.has_probes())?;
         (cascade < crate::ddgi::PROBE_CASCADES)
-            .then(|| probes.snapshot(&self.device, &self.queue, cascade))
+            .then(|| probes.snapshot(&self.frame.sync().device, &self.frame.sync().queue, cascade))
     }
+}
 
+impl RenderFrame {
     /// Whether frames build the voxel clipmap: this GPU can (the Full tier's compute passes)
     /// and either [`VoxelSettings::enabled`] or the Voxels debug view asked for it.
     /// Whether this frame's reflections trace the scene rather than the screen. `Auto` traces
@@ -3452,7 +6313,16 @@ impl Renderer {
             }
         }
     }
+}
 
+impl Renderer {
+    pub fn has_voxel_clipmap(&self) -> bool {
+        self.frame.published().has_voxel_clipmap
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::has_voxel_clipmap`].
     pub fn has_voxel_clipmap(&self) -> bool {
         self.voxels.as_ref().is_some_and(|voxels| {
             let wanted = voxels.settings().enabled
@@ -3465,30 +6335,138 @@ impl Renderer {
             self.caps.compute_shaders && self.caps.storage_buffers && wanted
         })
     }
+}
 
+impl Renderer {
     /// Reads a cascade of the voxel clipmap back, as the last frame left it (blocks on the
     /// GPU). `None` without a clipmap, or past [`VOXEL_CASCADES`](crate::VOXEL_CASCADES).
     pub fn read_voxels(&self, cascade: usize) -> Option<VoxelSnapshot> {
-        let voxels = self.voxels.as_ref().filter(|_| self.has_voxel_clipmap())?;
+        let voxels = self
+            .frame
+            .sync()
+            .voxels
+            .as_ref()
+            .filter(|_| self.has_voxel_clipmap())?;
         (cascade < crate::voxel::VOXEL_CASCADES)
-            .then(|| voxels.snapshot(&self.device, &self.queue, cascade))
+            .then(|| voxels.snapshot(&self.frame.sync().device, &self.frame.sync().queue, cascade))
     }
 
     /// Leaves these entities out of the frames drawn from now on: their meshes, sprites,
-    /// particles and local lights. For an editor hiding entities in its scene view; the
-    /// game never sets it.
+    /// particles, local lights and terrains. For an editor hiding entities in its scene view;
+    /// a game switches entities off with [`crate::Visibility`] instead, and both are left out.
     pub fn set_hidden(&mut self, hidden: std::collections::HashSet<Entity>) {
-        self.hidden = hidden;
+        self.assets.editor_hidden = hidden.clone();
+        self.assets.hidden = hidden;
+        // Whatever the world has switched off joins them again at the next frame.
+        self.assets.hidden_switched = true;
+        self.assets.hidden_tick = None;
+    }
+
+    /// Switches room and portal culling on or off ([`crate::rooms`], ADR 0064). On by
+    /// default; a scene without rooms culls nothing either way. Gameplay reaches it as the
+    /// graphics setting `room_culling`.
+    pub fn set_room_culling(&mut self, on: bool) {
+        self.assets.room_culling = on;
+    }
+
+    /// Whether rooms and portals cull what their walls hide.
+    pub fn room_culling(&self) -> bool {
+        self.assets.room_culling
+    }
+
+    /// What the last frame's room culling came to: the camera's room, the rooms and portals
+    /// the walk reached, and what it left out of the frame.
+    pub fn room_report(&self) -> crate::rooms::RoomReport {
+        self.assets
+            .room_report
+            .lock()
+            .map(|report| report.clone())
+            .unwrap_or_default()
+    }
+
+    /// Makes this frame's hidden set: the editor's, and whatever the world has switched off.
+    /// It is made again only when a switch or the hierarchy changed since it was last made
+    /// (at or after that tick, so a world nothing advances the tick of is never trusted), and
+    /// nothing is rebuilt while nothing is, or was, switched off.
+    fn refresh_hidden(&mut self, world: &World) {
+        let now = world.change_tick();
+        if let Some(tick) = self.assets.hidden_tick.filter(|&tick| tick <= now) {
+            let after = tick.saturating_sub(1);
+            let changed = |any: &mut dyn Iterator<Item = Entity>| any.next().is_some();
+            use ackee_ecs::Changed;
+            use ackee_scene::hierarchy::{Children, Parent};
+            if !changed(
+                &mut world.query_ref_filtered_since::<Entity, Changed<crate::Visibility>>(after),
+            ) && !changed(&mut world.query_ref_filtered_since::<Entity, Changed<Parent>>(after))
+                && !changed(&mut world.query_ref_filtered_since::<Entity, Changed<Children>>(after))
+            {
+                return;
+            }
+        }
+        self.assets.hidden_tick = Some(now);
+        let switched = crate::visibility::switched_off(world);
+        if switched.is_empty() && !self.assets.hidden_switched {
+            return;
+        }
+        self.assets.hidden_switched = !switched.is_empty();
+        self.assets.hidden = match self.assets.editor_hidden.is_empty() {
+            true => switched,
+            false => self
+                .assets
+                .editor_hidden
+                .union(&switched)
+                .copied()
+                .collect(),
+        };
+    }
+
+    /// Makes the appearance overrides again ([`crate::Appearance`], ADR 0070): every frame
+    /// while any is in force, and otherwise only when an override has changed since the last
+    /// time, so a world that has none costs a scan of an empty query.
+    ///
+    /// Every frame, rather than when an override or the hierarchy changed, because the map
+    /// is keyed by entity: a different world handed to the same renderer (an editor's, a
+    /// test's) has the same entity numbers, and only walking the world again tells the two
+    /// apart. What it walks is the overridden subtrees and nothing else.
+    fn refresh_appearances(&mut self, world: &World) {
+        let now = world.change_tick();
+        if self.assets.appearances.is_empty()
+            && let Some(tick) = self.assets.appearance_tick.filter(|&tick| tick <= now)
+        {
+            let after = tick.saturating_sub(1);
+            let mut changed = world
+                .query_ref_filtered_since::<Entity, ackee_ecs::Changed<crate::Appearance>>(after);
+            if changed.next().is_none() {
+                return;
+            }
+        }
+        self.assets.appearance_tick = Some(now);
+        let resolved = crate::appearance::resolved(world);
+        if resolved.is_empty() && self.assets.appearances.is_empty() {
+            return;
+        }
+        self.assets.appearances = std::sync::Arc::new(resolved);
     }
 
     /// Draws the 3D camera orthographically, `half_height` metres above and below the middle
     /// of the view, as an editor's axis views do; `None` goes back to perspective. It sees
     /// what the 2D camera does: no local lights, depth of field or motion blur.
     pub fn set_orthographic(&mut self, half_height: Option<f32>) {
-        self.orthographic = half_height.filter(|h| h.is_finite() && *h > 0.0);
+        self.assets.orthographic = half_height.filter(|h| h.is_finite() && *h > 0.0);
     }
 
     pub fn set_debug_view(&mut self, view: DebugView) {
+        self.assets.settings.debug_view = view;
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_debug_view(view);
+        }
+    }
+}
+
+impl RenderFrame {
+    /// The frame half draws the view: the post chain is made again for one that changes what
+    /// it shows.
+    fn apply_debug_view(&mut self, view: DebugView) {
         if view == self.debug_view {
             return;
         }
@@ -3497,45 +6475,65 @@ impl Renderer {
         self.post.debug_exposure = view == DebugView::Exposure;
         self.post.resize(&self.device, self.width, self.height);
     }
+}
 
+impl Renderer {
     pub fn debug_view(&self) -> DebugView {
-        self.debug_view
+        self.assets.settings.debug_view
     }
 
     /// Whether an environment lights the scene.
     pub fn has_environment(&self) -> bool {
-        self.environment.present
+        self.assets.environment_present
     }
 
     pub fn shader_sources(&self) -> &ShaderSources {
-        &self.shader_sources
+        &self.assets.shader_sources
     }
 
     /// Where shaders come from. Setting a directory reloads from it right away, and
     /// [`Renderer::poll_shader_changes`] watches it afterwards; the previous shaders stay if
     /// the reload fails.
     pub fn set_shader_sources(&mut self, sources: ShaderSources) -> Result<(), String> {
-        let previous = std::mem::replace(&mut self.shader_sources, sources);
-        match self.reload_shaders() {
-            Ok(()) => {
-                self.shader_stamp = match &self.shader_sources {
-                    ShaderSources::Directory(dir) => newest_modification(dir),
-                    ShaderSources::Builtin => None,
-                };
-                Ok(())
-            }
-            Err(error) => {
-                self.shader_sources = previous;
-                Err(error)
-            }
-        }
+        self.frame
+            .command(FrameCommand::SetShaderSources(sources.clone()))?;
+        self.assets.shader_stamp = match &sources {
+            ShaderSources::Directory(dir) => newest_modification(dir),
+            ShaderSources::Builtin => None,
+        };
+        self.assets.shader_sources = sources;
+        Ok(())
     }
 
     /// Rebuilds every pipeline from the current shader sources. If a shader doesn't
     /// preprocess or compile, the old pipelines stay and the error is returned.
+    ///
+    /// A command for the frame half ([`FrameCommand::ReloadShaders`]), which builds the
+    /// pipelines: with a render thread, the next frame is drawn with the new ones.
     pub fn reload_shaders(&mut self) -> Result<(), String> {
+        self.frame.command(FrameCommand::ReloadShaders)
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::set_shader_sources`]. The previous sources stay if the new ones do not
+    /// build.
+    fn set_shader_sources(&mut self, sources: ShaderSources) -> Result<(), String> {
+        let previous = std::mem::replace(&mut self.shader_sources, sources);
+        let reloaded = self.reload_shaders();
+        if reloaded.is_err() {
+            self.shader_sources = previous;
+        }
+        reloaded
+    }
+
+    /// See [`Renderer::reload_shaders`].
+    fn reload_shaders(&mut self) -> Result<(), String> {
         let shaders =
             BuiltShaders::build(&self.shader_sources, &self.caps).map_err(|e| e.to_string())?;
+        // Built again from these sources, against this tier's frame layout, the next frame that
+        // draws outlines.
+        self.outline_gpu = None;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let full = self.caps.tier == Tier::Full;
         // A joint palette is a storage block on the Full tier and a uniform one below it, so a
@@ -3734,7 +6732,7 @@ impl Renderer {
                 &shaders.voxels(),
                 VoxelPipelineLayouts {
                     frame: self.frame_layout_full.as_ref().filter(|_| full),
-                    terrain: Some(&self.terrain.layout),
+                    terrain: Some(&self.terrain.factory.layout),
                 },
                 cache,
             );
@@ -3902,7 +6900,7 @@ impl Renderer {
             scene.rebuild_pipelines(
                 &self.device,
                 &shaders.ray_scene(),
-                &self.terrain.layout,
+                &self.terrain.factory.layout,
                 cache,
             );
         }
@@ -3964,12 +6962,7 @@ impl Renderer {
         self.terrain.set_pipelines(terrain_pipelines);
         if let Some(foliage) = new_foliage {
             self.foliage = foliage;
-            let sets: Vec<_> = self.foliage_sets.iter().map(|(handle, _)| handle).collect();
-            for handle in sets {
-                if let Some(set) = self.foliage_sets.get_mut(handle) {
-                    crate::foliage::reset_buffers(set);
-                }
-            }
+            self.foliage_layers.reset();
         }
         self.foliage.set_pipelines(foliage_pipelines);
         self.overlay = overlay;
@@ -4023,23 +7016,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// Reloads shaders when a file in the shader directory changed since the last check.
-    /// Returns whether a reload was attempted; errors are logged and the old shaders stay.
-    pub fn poll_shader_changes(&mut self) -> bool {
-        let ShaderSources::Directory(dir) = &self.shader_sources else {
-            return false;
-        };
-        let stamp = newest_modification(dir);
-        if stamp == self.shader_stamp {
-            return false;
-        }
-        self.shader_stamp = stamp;
-        if let Err(error) = self.reload_shaders() {
-            tracing::error!(%error, "shader reload failed; keeping the previous shaders");
-        }
-        true
-    }
-
     /// The object bind group layout the current tier uses.
     fn object_layout(&self) -> &wgpu::BindGroupLayout {
         match (&self.object_storage_layout, self.caps.tier) {
@@ -4047,30 +7023,57 @@ impl Renderer {
             _ => &self.object_chunk_layout,
         }
     }
+}
+
+impl Renderer {
+    /// Reloads shaders when a file in the shader directory changed since the last check.
+    /// Returns whether a reload was attempted; errors are logged and the old shaders stay.
+    ///
+    /// The watch is the main thread's; what it finds is a reload command to the frame half.
+    pub fn poll_shader_changes(&mut self) -> bool {
+        let ShaderSources::Directory(dir) = &self.assets.shader_sources else {
+            return false;
+        };
+        let stamp = newest_modification(dir);
+        if stamp == self.assets.shader_stamp {
+            return false;
+        }
+        self.assets.shader_stamp = stamp;
+        if let Err(error) = self.reload_shaders() {
+            tracing::error!(%error, "shader reload failed; keeping the previous shaders");
+        }
+        true
+    }
 
     /// The last frame's cluster light lists as the CPU bins them, with the current tier's
     /// per-cluster capacity. `None` when the frame had no point or spot lights.
     pub fn light_clusters_cpu(&self) -> Option<LightClusters> {
-        let (inputs, lights) = self.last_cluster_inputs.as_ref()?;
+        let (inputs, lights) = self.frame.sync().last_cluster_inputs.as_ref()?;
         Some(crate::clustered::cpu::bin_lights(
             &inputs.all_bounds(),
             lights,
-            self.clusters.per_cluster(),
+            self.frame.sync().clusters.per_cluster(),
         ))
     }
 
     /// The last frame's cluster light lists as the compute passes built them (Full tier
     /// only; blocks until the GPU finishes).
     pub fn light_clusters_gpu(&self) -> Option<LightClusters> {
-        self.last_cluster_inputs.as_ref()?;
-        self.clusters.read_lists(&self.device, &self.queue)
+        self.frame.sync().last_cluster_inputs.as_ref()?;
+        self.frame
+            .sync()
+            .clusters
+            .read_lists(&self.frame.sync().device, &self.frame.sync().queue)
     }
 
     /// Creates a terrain with no tiles uploaded yet. Draw it by giving an entity a
     /// [`crate::TerrainRenderer`].
     pub fn create_terrain(&mut self, desc: &crate::TerrainDesc) -> Handle<crate::GpuTerrain> {
-        let terrain = self.terrain.create(&self.device, &self.queue, desc);
-        self.terrains.insert(terrain)
+        let terrain =
+            self.assets
+                .terrain_factory
+                .create(&self.assets.device, &self.assets.queue, desc);
+        self.assets.terrains.insert(terrain)
     }
 
     /// Sets a terrain's layer textures, one entry per splat layer (see
@@ -4082,12 +7085,15 @@ impl Renderer {
         terrain: Handle<crate::GpuTerrain>,
         textures: &[crate::TerrainLayerTextures<'_>],
     ) -> Vec<crate::TerrainTextureMisfit> {
-        let compressed = self.caps.compressed_textures;
-        match self.terrains.get_mut(terrain) {
-            Some(gpu) => {
-                self.terrain
-                    .set_textures(&self.device, &self.queue, gpu, textures, compressed)
-            }
+        let compressed = self.assets.caps.compressed_textures;
+        match self.assets.terrains.get_mut(terrain) {
+            Some(gpu) => self.assets.terrain_factory.set_textures(
+                &self.assets.device,
+                &self.assets.queue,
+                gpu,
+                textures,
+                compressed,
+            ),
             None => Vec::new(),
         }
     }
@@ -4101,8 +7107,10 @@ impl Renderer {
         z: u32,
         tile: &ackee_terrain::TileData,
     ) -> bool {
-        match self.terrains.get_mut(terrain) {
-            Some(gpu) => crate::terrain::upload_tile(&self.queue, gpu, x, z, tile),
+        match self.assets.terrains.get_mut(terrain) {
+            Some(gpu) => {
+                crate::terrain::upload_tile(&mut self.assets.pending.writes, gpu, x, z, tile)
+            }
             None => false,
         }
     }
@@ -4117,8 +7125,15 @@ impl Renderer {
         tile: &ackee_terrain::TileData,
         rect: ackee_terrain::TileRect,
     ) -> bool {
-        match self.terrains.get_mut(terrain) {
-            Some(gpu) => crate::terrain::update_tile_region(&self.queue, gpu, x, z, tile, rect),
+        match self.assets.terrains.get_mut(terrain) {
+            Some(gpu) => crate::terrain::update_tile_region(
+                &mut self.assets.pending.writes,
+                gpu,
+                x,
+                z,
+                tile,
+                rect,
+            ),
             None => false,
         }
     }
@@ -4130,25 +7145,26 @@ impl Renderer {
         x: u32,
         z: u32,
     ) -> bool {
-        self.terrains
+        self.assets
+            .terrains
             .get_mut(terrain)
             .is_some_and(|gpu| crate::terrain::remove_tile(gpu, x, z))
     }
 
     /// A terrain's GPU state (which tiles are uploaded).
     pub fn terrain(&self, terrain: Handle<crate::GpuTerrain>) -> Option<&crate::GpuTerrain> {
-        self.terrains.get(terrain)
+        self.assets.terrains.get(terrain)
     }
 
     pub fn destroy_terrain(&mut self, terrain: Handle<crate::GpuTerrain>) {
-        self.terrains.remove(terrain);
+        self.assets.terrains.remove(terrain);
     }
 
     /// Creates a foliage set without instances. Draw it by giving an entity a
     /// [`crate::FoliageRenderer`]; its meshes and materials must stay alive while it draws.
     pub fn create_foliage(&mut self, desc: &crate::FoliageDesc) -> Handle<crate::GpuFoliage> {
-        let set = self.foliage.create(&self.device, desc, &self.meshes);
-        self.foliage_sets.insert(set)
+        let set = crate::foliage::FoliageGpu::create(desc, &self.assets.meshes);
+        self.assets.foliage_sets.insert(set)
     }
 
     /// Sets the instances (in world space) of patch `key` of a foliage set, for layer `layer`.
@@ -4160,7 +7176,7 @@ impl Renderer {
         layer: usize,
         instances: &[crate::FoliageInstanceDesc],
     ) -> bool {
-        match self.foliage_sets.get_mut(foliage) {
+        match self.assets.foliage_sets.get_mut(foliage) {
             Some(set) if layer < set.desc().layers.len() => {
                 crate::foliage::set_patch(set, key, layer, instances);
                 true
@@ -4171,7 +7187,8 @@ impl Renderer {
 
     /// Removes a patch. Returns whether it was there.
     pub fn remove_foliage_patch(&mut self, foliage: Handle<crate::GpuFoliage>, key: u64) -> bool {
-        self.foliage_sets
+        self.assets
+            .foliage_sets
             .get_mut(foliage)
             .is_some_and(|set| crate::foliage::remove_patch(set, key))
     }
@@ -4181,39 +7198,52 @@ impl Renderer {
     /// Which way it sways and how far is the frame's own wind ([`Renderer::set_wind`]), which
     /// every set shares; a layer's `wind_strength` is what scales it per layer.
     pub fn set_foliage_wind(&mut self, foliage: Handle<crate::GpuFoliage>, seconds: f32) {
-        let wind = self.wind;
-        if let Some(set) = self.foliage_sets.get_mut(foliage) {
-            crate::foliage::set_wind(set, seconds, wind);
+        if self.assets.foliage_sets.contains(foliage) {
+            let sway = self
+                .assets
+                .settings
+                .foliage_sway
+                .entry(foliage)
+                .or_default();
+            crate::foliage::set_wind(sway, seconds, self.assets.settings.wind);
         }
     }
 
     pub fn foliage(&self, foliage: Handle<crate::GpuFoliage>) -> Option<&crate::GpuFoliage> {
-        self.foliage_sets.get(foliage)
+        self.assets.foliage_sets.get(foliage)
     }
 
     pub fn destroy_foliage(&mut self, foliage: Handle<crate::GpuFoliage>) {
-        self.foliage_sets.remove(foliage);
+        self.assets.foliage_sets.remove(foliage);
+        self.assets.settings.foliage_sway.remove(&foliage);
     }
 
     /// Draw counts from the last rendered frame.
     pub fn stats(&self) -> RenderStats {
-        self.stats
+        self.frame.published().stats
     }
 
     /// The size of the window or offscreen target, which is what the UI is laid out in.
     pub fn size(&self) -> (u32, u32) {
-        (self.output_width, self.output_height)
+        self.assets.output_size
     }
 
     /// The size the scene is rendered at, before the composite scales it to [`Renderer::size`].
     pub fn render_size(&self) -> (u32, u32) {
-        (self.width, self.height)
+        (self.frame.published().width, self.frame.published().height)
     }
 
     /// Render size over output size, along each axis: dynamic resolution's while it runs
     /// ([`Renderer::dynamic_resolution_running`]), the upscaler's while one draws (the
     /// horizontal ratio of NGX's recommended size while DLSS draws at it), and the one
     /// [`Renderer::set_render_scale`] last set otherwise.
+    pub fn render_scale(&self) -> f32 {
+        self.frame.published().render_scale
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::render_scale`].
     pub fn render_scale(&self) -> f32 {
         if let Some(scale) = self.dynamic.scale() {
             scale
@@ -4231,7 +7261,9 @@ impl Renderer {
     fn upscale_mode(&self) -> bool {
         self.post.settings.anti_aliasing.upscales()
     }
+}
 
+impl Renderer {
     /// Renders the scene at a fraction (or a multiple) of the output's size. The composite
     /// scales it to the output with a linear filter and the UI is drawn after, at the output's
     /// size. Clamped to 0.25..=2. Debug lines are not drawn at any scale but 1: they test
@@ -4250,20 +7282,94 @@ impl Renderer {
         } else {
             1.0
         };
-        if self.upscale_mode() {
+        let asked = &mut self.assets.settings.render_scale;
+        if self.assets.settings.post.anti_aliasing.upscales() {
             let scale = scale.min(1.0);
-            if scale == self.upscale_scale && self.upscale_scale_by_name {
+            if scale == asked.upscale && asked.upscale_by_name {
                 return;
             }
-            self.upscale_scale = scale;
-            self.upscale_scale_by_name = true;
+            asked.upscale = scale;
+            asked.upscale_by_name = true;
         } else {
-            if scale == self.render_scale {
+            if scale == asked.scale {
                 return;
             }
-            self.render_scale = scale;
+            asked.scale = scale;
         }
-        self.apply_render_size();
+        self.apply_sizing();
+    }
+
+    /// Brings the frame half's post settings, render scales and DLSS switch up to what was
+    /// asked for, doing what each change needs: the histories a new mode or reflection path
+    /// cannot reproject start over, the fallbacks are said, and the render size is worked out
+    /// again where an upscaler, a scale or DLSS moved it, which resizes the post chain -- or,
+    /// where only the post settings changed, the post chain is made again at the size it has.
+    /// Nothing is done where nothing changed.
+    fn apply_sizing(&mut self) {
+        let FrameSettings {
+            post: settings,
+            render_scale: asked,
+            dlss,
+            dlss_model,
+            ..
+        } = self.assets.settings;
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_sizing_from(settings, asked, dlss, dlss_model);
+        }
+    }
+}
+
+impl RenderFrame {
+    fn apply_sizing_from(
+        &mut self,
+        settings: crate::post::PostSettings,
+        asked: RenderScale,
+        dlss: bool,
+        dlss_model: ackee_upscale::dlss::DlssModel,
+    ) {
+        self.dlss_model = dlss_model;
+        let previous = self.post.settings;
+        let post_changed = settings != previous;
+        let scale_changed = asked
+            != RenderScale {
+                scale: self.render_scale,
+                upscale: self.upscale_scale,
+                upscale_by_name: self.upscale_scale_by_name,
+            };
+        let dlss_changed = dlss != self.dlss_enabled;
+        if !(post_changed || scale_changed || dlss_changed) {
+            return;
+        }
+        if settings.anti_aliasing != previous.anti_aliasing {
+            self.screen_space.reset_history();
+        }
+        if settings.reflections != previous.reflections
+            && let Some(traced) = self.ray_reflections.as_mut()
+        {
+            traced.reset_history();
+        }
+        self.render_scale = asked.scale;
+        self.upscale_scale = asked.upscale;
+        self.upscale_scale_by_name = asked.upscale_by_name;
+        self.dlss_enabled = dlss;
+        self.post.settings = settings;
+        let mut resize = scale_changed;
+        if dlss_changed && settings.anti_aliasing == AntiAliasing::Dlss {
+            // The upscaler in use is the other one now, and so may be the render size.
+            self.log_upscale_fallback(AntiAliasing::Dlss);
+            resize = true;
+        }
+        if post_changed && (settings.anti_aliasing.upscales() || previous.anti_aliasing.upscales())
+        {
+            // Into or out of an upscaler, the render size may move with it, and that resizes
+            // the post-processing on its own.
+            self.log_upscale_fallback(settings.anti_aliasing);
+            resize = true;
+        }
+        let resized = resize && self.apply_render_size();
+        if post_changed && !resized {
+            self.post.resize(&self.device, self.width, self.height);
+        }
     }
 
     /// Works the render size out from the output's and the scale in force (or NGX's
@@ -4340,23 +7446,43 @@ impl Renderer {
     fn upscaling_supported(&self) -> bool {
         self.caps.tier == Tier::Full && self.caps.compute_shaders && self.caps.float_render_targets
     }
+}
 
+impl Renderer {
     /// Whether a temporal upscaler draws the frames: one is asked for and the device can run
     /// one. On a device that cannot, [`AntiAliasing::Fsr`] and [`AntiAliasing::Dlss`] draw
     /// with TAA at the render size and FSR 1 ([`Renderer::spatial_upscaling`]).
     pub fn upscaling(&self) -> bool {
+        self.frame.published().upscaling
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::upscaling`].
+    pub fn upscaling(&self) -> bool {
         self.upscale_mode() && self.upscaling_supported()
     }
+}
 
+impl Renderer {
     /// Whether an upscaling mode is drawn with FSR 1 in place of a temporal upscaler: on the
     /// Downlevel tier, and on a Full-tier device without what the temporal ones need. TAA
     /// resolves at the render size, the quality mode sets that size as it does for the others,
     /// and FSR 1's EASU and RCAS take the tonemapped frame to the output's size where the
     /// composite would stretch it. No history, no compute: it fits the WebGL2-class budget.
     pub fn spatial_upscaling(&self) -> bool {
+        self.frame.published().spatial_upscaling
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::spatial_upscaling`].
+    pub fn spatial_upscaling(&self) -> bool {
         self.upscale_mode() && !self.upscaling_supported()
     }
+}
 
+impl Renderer {
     /// Whether `mode` runs as itself here rather than falling back.
     ///
     /// The three that are not upscalers always do. FSR does everywhere too: the portable
@@ -4365,13 +7491,22 @@ impl Renderer {
     /// can drive it ([`RenderCaps::dlss`], and [`Renderer::set_dlss`] on top); asking for it
     /// elsewhere draws with FSR.
     pub fn upscaler_available(&self, mode: AntiAliasing) -> bool {
+        self.frame.published().upscaler_available(mode)
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::upscaler_available`].
+    pub fn upscaler_available(&self, mode: AntiAliasing) -> bool {
         match mode {
             AntiAliasing::None | AntiAliasing::Fxaa | AntiAliasing::Taa => true,
             AntiAliasing::Fsr => true,
             AntiAliasing::Dlss => self.upscaling_supported() && self.dlss(),
         }
     }
+}
 
+impl Renderer {
     /// The name of the temporal upscaler drawing the frames (`"fsr3"`, `"dlss"`, or
     /// `"bilinear"` after one failed), or `None` while none is. FSR 1 is not a temporal
     /// upscaler and is not named here.
@@ -4379,13 +7514,11 @@ impl Renderer {
         if !self.upscaling() {
             return None;
         }
-        let slot = self
-            .upscaler
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        slot.as_ref().map(|(_, upscaler)| upscaler.name())
+        self.frame.published().active_upscaler
     }
+}
 
+impl RenderFrame {
     /// Makes the upscaler for the mode asked for, if the one there was made for another mode
     /// or DLSS has come or gone beneath it. Returns whether it made one.
     fn ensure_upscaler(&mut self) -> bool {
@@ -4427,6 +7560,7 @@ impl Renderer {
             match ackee_upscale::dlss::Dlss::new(&self.device, &self.queue) {
                 Ok(mut dlss) => {
                     dlss.set_quality(self.post.settings.upscaler_quality);
+                    dlss.set_model(self.dlss_model);
                     tracing::info!(backend = ?dlss.backend(), "DLSS draws the frames");
                     return ActiveUpscaler::Dlss(Box::new(dlss));
                 }
@@ -4443,21 +7577,32 @@ impl Renderer {
         }
         ActiveUpscaler::Other(Box::new(ackee_upscale::fsr3::Fsr3::new(&self.device)))
     }
+}
 
+impl Renderer {
     /// Whether DLSS Ray Reconstruction can denoise the traced reflections here: DLSS draws
     /// ([`Renderer::upscaler_available`]), the device traces ([`Renderer::ray_tracing`]) and
     /// has [`RenderCaps::ray_reconstruction`]. What `upscaler_available_ray_reconstruction` says
     /// by name. Whether a frame uses it also takes [`crate::PostSettings::ray_reconstruction`],
     /// [`AntiAliasing::Dlss`] and reflections traced that frame.
     pub fn ray_reconstruction_available(&self) -> bool {
+        self.frame.published().ray_reconstruction_available
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::ray_reconstruction_available`].
+    pub fn ray_reconstruction_available(&self) -> bool {
         self.upscaler_available(AntiAliasing::Dlss)
             && self.ray_tracing()
             && self.caps.ray_reconstruction
     }
+}
 
+impl Renderer {
     /// Whether the last frame was denoised and upscaled by DLSS Ray Reconstruction.
     pub fn ray_reconstruction_active(&self) -> bool {
-        self.ray_reconstructed
+        self.frame.published().ray_reconstructed
     }
 
     /// The Ray Reconstruction guides the last frame that drew with it wrote, read back at the
@@ -4466,17 +7611,43 @@ impl Renderer {
         &self,
     ) -> Result<Option<crate::RayReconstructionGuideImages>, RenderError> {
         let Some(textures) = self
+            .frame
+            .sync()
             .ray_reconstruction_guides
             .as_ref()
             .and_then(crate::ray_reconstruction::RayReconstructionGuides::textures)
         else {
             return Ok(None);
         };
-        // All three are four bytes a texel, which is what the readback copies.
-        let hit = read_texture(&self.device, &self.queue, textures.hit_distance)?;
+        // These three are four bytes a texel, which is what the readback copies; the motion,
+        // two floats a texel, has a readback of its own.
+        let hit = read_texture(
+            &self.frame.sync().device,
+            &self.frame.sync().queue,
+            textures.hit_distance,
+        )?;
+        let specular_motion = self
+            .frame
+            .sync()
+            .ray_reconstruction_guides
+            .as_ref()
+            .map(|guides| {
+                guides.read_specular_motion(&self.frame.sync().device, &self.frame.sync().queue)
+            })
+            .transpose()?
+            .flatten()
+            .unwrap_or_default();
         Ok(Some(crate::RayReconstructionGuideImages {
-            diffuse_albedo: read_texture(&self.device, &self.queue, textures.diffuse_albedo)?,
-            specular_albedo: read_texture(&self.device, &self.queue, textures.specular_albedo)?,
+            diffuse_albedo: read_texture(
+                &self.frame.sync().device,
+                &self.frame.sync().queue,
+                textures.diffuse_albedo,
+            )?,
+            specular_albedo: read_texture(
+                &self.frame.sync().device,
+                &self.frame.sync().queue,
+                textures.specular_albedo,
+            )?,
             hit_distance: hit
                 .rgba8
                 .as_chunks::<4>()
@@ -4484,6 +7655,7 @@ impl Renderer {
                 .iter()
                 .map(|bytes| f32::from_le_bytes(*bytes))
                 .collect(),
+            specular_motion,
         }))
     }
 
@@ -4491,19 +7663,25 @@ impl Renderer {
     /// its guide pass and targets, or the pre-pass's guide pipelines. None of it is until a
     /// frame draws with it.
     pub fn ray_reconstruction_resources(&self) -> bool {
-        self.ray_reconstruction_guides.is_some()
-            || self.screen_space.has_guide_pipelines()
+        self.frame.sync().ray_reconstruction_guides.is_some()
+            || self.frame.sync().screen_space.has_guide_pipelines()
             || self
+                .frame
+                .sync()
                 .meshlet_views
                 .as_ref()
                 .is_some_and(|views| views.guide_motion.is_some())
             || self
+                .frame
+                .sync()
                 .ray_reconstruction
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .is_some()
     }
+}
 
+impl RenderFrame {
     /// Whether this frame, whose reflections are traced, is denoised by Ray Reconstruction; and
     /// if so, everything it needs is made. The conditions are those of
     /// [`Renderer::ray_reconstruction_available`], the setting, DLSS actually drawing (not
@@ -4635,6 +7813,71 @@ impl Renderer {
         true
     }
 
+    /// The outline pass for this frame: its pipeline the first time it is wanted, its uniform,
+    /// and its bind group over the pre-pass's depth and normals.
+    ///
+    /// The ink is worked out here once a frame -- the colour asked for, with the tonemapper and
+    /// the white balance undone -- because the curve can change with the grade and the
+    /// exposure with the camera; the shader only divides by the exposure, which it reads from
+    /// the meter where the scene is metered.
+    fn prepare_outline(
+        &mut self,
+        settings: &crate::toon::OutlineSettings,
+        projection: Mat4,
+        view_proj: Mat4,
+    ) {
+        if self.outline_gpu.is_none() {
+            let defines = shader_defines(&self.caps);
+            let source = match self.shader_sources.build("outline.wgsl", &defines) {
+                Ok(source) => source,
+                Err(error) => {
+                    tracing::error!(%error, "the outline shader does not build");
+                    return;
+                }
+            };
+            let frame_layout = match (&self.frame_layout_full, self.caps.tier == Tier::Full) {
+                (Some(layout), true) => layout,
+                _ => &self.frame_layout_downlevel,
+            };
+            let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
+            self.outline_gpu = Some(crate::toon::OutlineGpu::new(
+                &self.device,
+                frame_layout,
+                &source,
+                cache,
+            ));
+        }
+        let post = &self.post;
+        let exposure = post
+            .settings
+            .exposure
+            .multiplier(self.frame_camera_physical.as_ref());
+        let ink = crate::toon::ink(settings, post.settings.tonemapping, &post.grading);
+        let uniform = crate::toon::OutlineUniform::new(
+            settings,
+            projection,
+            view_proj,
+            ink,
+            post.settings.exposure.is_metered(),
+            exposure,
+            (self.width, self.height),
+        );
+        if let Some(gpu) = self.outline_gpu.as_mut() {
+            gpu.prepare(
+                &self.device,
+                &self.queue,
+                &uniform,
+                self.screen_space.generation,
+                self.screen_space.depth_view(),
+                self.screen_space.normal_view(),
+                &post.exposure.result_view,
+                // The pre-pass's opacity marks (its scatter target's alpha): where a surface
+                // under an appearance override is dithered.
+                self.screen_space.scatter_view(),
+            );
+        }
+    }
+
     /// Turns Ray Reconstruction off for good on this renderer, saying why once, and lets its
     /// feature and guides go.
     fn give_up_ray_reconstruction(&mut self, reason: &str) {
@@ -4674,40 +7917,46 @@ impl Renderer {
             );
         }
     }
+}
 
+impl Renderer {
     /// The texture mip bias every material samples with: `log2(render / output)` while an
     /// upscaler draws below the output's size, so textures are as sharp as they would be at
     /// the output's; exactly zero otherwise.
     pub fn texture_mip_bias(&self) -> f32 {
-        self.parameters.mip_bias()
+        self.frame.published().mip_bias
     }
 
     /// How many phases the camera's jitter cycles through: eight for TAA, and more for an
     /// upscaler the further below the output it draws ([`ackee_upscale::jitter_phases`]).
     pub fn jitter_phases(&self) -> u32 {
         if self.upscaling() {
-            ackee_upscale::jitter_phases(self.width, self.output_width)
+            ackee_upscale::jitter_phases(
+                self.frame.published().width,
+                self.frame.published().output_width,
+            )
         } else {
             crate::screen_space::JITTER_PHASES
         }
     }
 
     pub fn adapter(&self) -> &wgpu::Adapter {
-        &self.adapter
+        &self.assets.adapter
     }
 
     pub fn device(&self) -> &wgpu::Device {
-        &self.device
+        &self.assets.device
     }
 
     pub fn queue(&self) -> &wgpu::Queue {
-        &self.queue
+        &self.assets.queue
     }
 
     /// Blocks until the GPU has finished everything submitted so far. Frame times only cover
     /// the GPU's work if each frame waits for it; games otherwise leave it to catch up.
     pub fn wait_for_gpu(&self) -> Result<(), RenderError> {
-        self.device
+        self.assets
+            .device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|source| RenderError::GpuWait(source.to_string()))?;
         Ok(())
@@ -4715,7 +7964,7 @@ impl Renderer {
 
     /// The offscreen color target (sRGB RGBA8, sampleable), or `None` for window renderers.
     pub fn target_view(&self) -> Option<&wgpu::TextureView> {
-        match &self.target {
+        match &self.frame.sync().target {
             Target::Offscreen { view, .. } => Some(view),
             Target::Surface { .. } | Target::Recording { .. } => None,
         }
@@ -4723,18 +7972,36 @@ impl Renderer {
 
     /// Changes whenever [`Renderer::target_view`] is replaced by a new texture (on resize).
     pub fn target_generation(&self) -> u64 {
-        self.target_generation
+        self.frame.published().target_generation
     }
 
     /// Resizes the render target. Zero sizes (minimized windows) are ignored.
+    ///
+    /// The main thread knows the new size at once; the target itself is the frame half's and
+    /// is resized by command ([`FrameCommand::Resize`]).
     pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 || (width, height) == self.assets.output_size {
+            return;
+        }
+        self.assets.output_size = (width, height);
+        self.frame
+            .command(FrameCommand::Resize { width, height })
+            .expect("a resize cannot fail");
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::resize`].
+    fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 || (width, height) == (self.output_width, self.output_height) {
             return;
         }
         self.output_width = width;
         self.output_height = height;
         // A real frame still waiting was drawn for the old size; the next frame draws at the
-        // new one, and the generator starts over at it.
+        // new one, and the generator starts over at it. One the presenting thread holds goes
+        // out first, before the surface changes under it.
+        self.flush_real_present();
         self.frame_generation.set_pending(false);
         match &mut self.target {
             Target::Surface { surface, config } => {
@@ -4754,7 +8021,9 @@ impl Renderer {
         }
         self.apply_render_size();
     }
+}
 
+impl RenderFrame {
     // ----- Presentation and frame generation ------------------------------------------------
 
     /// Whether this renderer presents what it draws: a window's, or a recording one's. Only
@@ -4765,19 +8034,24 @@ impl Renderer {
             Target::Surface { .. } | Target::Recording { .. }
         )
     }
+}
 
+impl Renderer {
     /// Asks for frame generation, or not (`[window] frame_generation`, `frame_generation` by
     /// name). It takes effect on a renderer that presents -- a window's -- on the Full tier; any
     /// other renderer (headless runs, replays, screenshots, `ackee render`, the editor)
     /// stores it, reads it back, and draws exactly what it draws without it. See
     /// [`crate::frame_generation`] (in the crate's source) for what a generating frame does.
     pub fn set_frame_generation(&mut self, enabled: bool) {
-        self.frame_generation.set_enabled(enabled);
+        self.assets.settings.frame_generation = enabled;
+        if let Some(frame) = self.frame.eager() {
+            frame.frame_generation.set_enabled(enabled);
+        }
     }
 
     /// What [`Renderer::set_frame_generation`] last set; off by default.
     pub fn frame_generation(&self) -> bool {
-        self.frame_generation.enabled()
+        self.assets.settings.frame_generation
     }
 
     /// Whether this renderer can generate frames: it presents (a window), draws on the Full
@@ -4785,27 +8059,36 @@ impl Renderer {
     /// format is one the generators take, it is not a browser, and no generator has failed
     /// for good on it. What `frame_generation_available` says by name.
     pub fn frame_generation_available(&self) -> bool {
+        self.frame.published().frame_generation_available
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::frame_generation_available`].
+    pub fn frame_generation_available(&self) -> bool {
         !cfg!(target_arch = "wasm32")
             && self.presents()
             && self.upscaling_supported()
             && crate::frame_generation::FrameGeneration::takes_format(self.color_format)
             && !self.frame_generation.failed()
     }
+}
 
+impl Renderer {
     /// The generator drawing the in-between frames (`"dlss frame generation"` or
     /// `"fsr3 frame generation"`), or `None` before one is made.
     pub fn frame_generator(&self) -> Option<&'static str> {
-        self.frame_generation.generator_name()
+        self.frame.published().frame_generator
     }
 
     /// How many images this renderer has presented, generated ones included.
     pub fn presented_frames(&self) -> u64 {
-        self.frame_generation.log().presented()
+        self.frame.published().presented_frames
     }
 
     /// How many of the presented images were generated frames.
     pub fn generated_frames(&self) -> u64 {
-        self.frame_generation.log().generated()
+        self.frame.published().generated_frames
     }
 
     /// When the recent presents were (the last 65,536), oldest first, on the clock
@@ -4813,19 +8096,77 @@ impl Renderer {
     pub fn present_history(
         &self,
     ) -> impl DoubleEndedIterator<Item = crate::PresentRecord> + ExactSizeIterator + '_ {
-        self.frame_generation.log().recent().iter().copied()
+        // The whole log while the frame half is here; the last few presents while it is away.
+        match self.frame.is_here() {
+            true => self.frame.sync().frame_generation.log().recent(),
+            false => &self.frame.published().recent_presents,
+        }
+        .iter()
+        .copied()
+    }
+
+    /// Draws on a render thread (`true`), or here, in the call that reads the frame (`false`,
+    /// the default): `[window] pipelined_rendering`, which the windowed runner turns on
+    /// (Phase 23, step 5).
+    ///
+    /// Pipelined, [`Renderer::render_world`] reads the frame, waits for the thread to finish the
+    /// frame before, and hands the new one over; the thread draws and presents it while the
+    /// main thread simulates the next. So a frame is on screen one frame later, and the
+    /// simulation never runs more than one frame ahead of the draw. What only the frame
+    /// half knows -- the render size and scale, dynamic resolution, frame generation's log --
+    /// reads back as the frame before the one being drawn left it; the settings and the
+    /// commands (a resize, a shader reload) go with the next packet. Frame generation's images
+    /// are presented off the thread that simulates: a window's by a thread of its own, on the
+    /// GPU's times ([`crate::presentation::ReadyPacer`]), and a recording renderer's real frame
+    /// by the render thread ([`crate::presentation::RealFramePacer`]).
+    ///
+    /// Turning it off waits for the thread's draw and stops the thread, and returns what that
+    /// draw came to. Headless runs, the editor and the tests stay synchronous; on the web
+    /// there is no thread and this does nothing.
+    pub fn set_pipelined(&mut self, pipelined: bool) -> Result<(), RenderError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.frame.set_pipelined(pipelined);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = pipelined;
+            Ok(())
+        }
+    }
+
+    /// Whether frames are drawn on a render thread ([`Renderer::set_pipelined`]).
+    pub fn pipelined(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.frame.pipelined();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    /// Waits for the render thread to finish the frame it is drawing and takes the frame half
+    /// back, so what reads it here and now (GPU read-backs, the tests' switches) can; the next
+    /// frame hands it over again. Returns what the draw came to. Nothing to wait for on a
+    /// synchronous renderer.
+    pub fn finish_drawing(&mut self) -> Result<(), RenderError> {
+        self.frame.take_back();
+        self.frame.failed.take().map_or(Ok(()), Err)
     }
 
     /// Whether a real frame is drawn and waits to be presented after the generated frame
     /// before it ([`Renderer::present_pending`]).
     pub fn has_pending_present(&self) -> bool {
-        self.frame_generation.pending()
+        self.frame.published().pending_present
     }
 
     /// Presents the real frame a generating frame left waiting, if there is one: the caller
     /// paces it after the generated frame (the windowed runner waits for half a frame
     /// without vsync). A frame that starts with one still waiting presents it first, so it
     /// is never lost, only shown late. Returns whether one was presented.
+    pub fn present_pending(&mut self) -> Result<bool, RenderError> {
+        self.frame.sync_mut().present_pending()
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::present_pending`].
     pub fn present_pending(&mut self) -> Result<bool, RenderError> {
         if !self.frame_generation.pending() {
             return Ok(false);
@@ -4845,14 +8186,97 @@ impl Renderer {
         self.present(acquired, false)?;
         Ok(true)
     }
+}
 
+impl Renderer {
     /// The images a recording renderer ([`Renderer::recording`]) presented since this was
     /// last asked, in the order they were presented. Empty for every other renderer.
     pub fn take_presented_images(&mut self) -> Vec<crate::PresentedImage> {
-        match &mut self.target {
+        match &mut self.frame.sync_mut().target {
             Target::Recording { images, .. } => std::mem::take(images),
             _ => Vec::new(),
         }
+    }
+
+    // ----- V-Sync and the frame rate limit ---------------------------------------------------
+
+    /// Asks for a V-Sync mode (`vsync` and `vsync_mode` by name, `[window] vsync` to start
+    /// with). A window's surface takes the present mode at once, without losing anything it
+    /// holds: the first of [`VsyncMode::preferences`](crate::VsyncMode::preferences) it offers
+    /// (FIFO where it offers none of them). Any other renderer stores the mode and reads it
+    /// back. See [`crate::presentation`].
+    ///
+    /// The surface is reconfigured here rather than at the next frame because nothing holds
+    /// one of its textures between frames: a frame acquires, draws and presents inside
+    /// [`Renderer::render_world`], and a real frame frame generation leaves waiting is kept in
+    /// the generator's own texture until [`Renderer::present_pending`] acquires again.
+    pub fn set_vsync_mode(&mut self, mode: crate::VsyncMode) {
+        self.assets.settings.vsync = mode;
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_vsync_mode(mode);
+        }
+    }
+}
+
+impl RenderFrame {
+    /// The window's surface takes the present mode for `mode`, where it is not what it has.
+    fn apply_vsync_mode(&mut self, mode: crate::VsyncMode) {
+        self.vsync_mode = mode;
+        let present_mode = mode.choose(&self.present_modes);
+        if matches!(&self.target, Target::Surface { config, .. } if config.present_mode != present_mode)
+        {
+            self.flush_real_present();
+        }
+        if let Target::Surface { surface, config } = &mut self.target
+            && config.present_mode != present_mode
+        {
+            tracing::info!(?mode, from = ?config.present_mode, to = ?present_mode, "V-Sync");
+            config.present_mode = present_mode;
+            surface.configure(&self.device, config);
+        }
+    }
+}
+
+impl Renderer {
+    /// What [`Renderer::set_vsync_mode`] last asked for; [`VsyncMode::On`](crate::VsyncMode)
+    /// by default.
+    pub fn vsync_mode(&self) -> crate::VsyncMode {
+        self.assets.settings.vsync
+    }
+
+    /// The present mode the window's surface uses, or `None` for a renderer without one
+    /// (headless, recording, the editor's viewports).
+    pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
+        self.frame.published().present_mode
+    }
+
+    /// The present modes the window's surface offers; empty without one.
+    pub fn supported_present_modes(&self) -> &[wgpu::PresentMode] {
+        &self.frame.published().present_modes
+    }
+
+    /// Asks for a frame rate limit in frames a second, 0 for none (`frame_rate_limit` by name).
+    /// Negative and non-finite values are taken as 0. Only the windowed runner acts on it --
+    /// it paces the *rendered* frames, so with frame generation twice as many are presented --
+    /// and every other renderer stores it and reads it back.
+    pub fn set_frame_rate_limit(&mut self, fps: f32) {
+        self.assets.frame_rate_limit = if fps.is_finite() { fps.max(0.0) } else { 0.0 };
+    }
+
+    /// What [`Renderer::set_frame_rate_limit`] last set; 0, no limit, by default.
+    pub fn frame_rate_limit(&self) -> f32 {
+        self.assets.frame_rate_limit
+    }
+
+    /// The refresh rate of the display the window is on, in hertz, as the windowed runner last
+    /// said; 0 where nobody has said (headless, or a platform that does not know).
+    pub fn set_display_refresh_rate(&mut self, hz: f32) {
+        self.assets.display_refresh_rate = if hz.is_finite() { hz.max(0.0) } else { 0.0 };
+    }
+
+    /// See [`Renderer::set_display_refresh_rate`].
+    pub fn display_refresh_rate(&self) -> f32 {
+        self.assets.display_refresh_rate
     }
 
     // ----- Dynamic resolution ------------------------------------------------------------
@@ -4865,67 +8289,88 @@ impl Renderer {
     /// (headless runs, screenshots, captures, parity, `ackee render`, the editor) stores it,
     /// reads it back, and draws at the scale it draws at without it. Off by default.
     pub fn set_dynamic_resolution(&mut self, enabled: bool) {
-        self.dynamic.enabled = enabled;
+        self.assets.settings.dynamic.enabled = enabled;
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_dynamic_request(self.assets.settings.dynamic);
+        }
     }
 
     /// What [`Renderer::set_dynamic_resolution`] last set.
     pub fn dynamic_resolution(&self) -> bool {
-        self.dynamic.enabled
+        self.assets.settings.dynamic.enabled
     }
+}
 
+impl RenderFrame {
+    /// The frame half's controller takes what was asked for; it starts, stops and sizes the
+    /// frame at the next draw.
+    fn apply_dynamic_request(&mut self, request: DynamicRequest) {
+        self.dynamic.enabled = request.enabled;
+        self.dynamic.settings = request.settings;
+        self.dynamic.held = request.held;
+    }
+}
+
+impl Renderer {
     /// Sets dynamic resolution's frame budget and bounds, sanitized
     /// ([`DynamicResolution::sanitized`](crate::DynamicResolution::sanitized)). Kept while
     /// it is off. While an upscaler draws, the upper bound is at most 1; while DLSS does, the
     /// bounds are also kept inside the range NGX evaluates the quality mode at.
     pub fn set_dynamic_resolution_settings(&mut self, settings: crate::DynamicResolution) {
-        self.dynamic.settings = settings.sanitized();
+        self.assets.settings.dynamic.settings = settings.sanitized();
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_dynamic_request(self.assets.settings.dynamic);
+        }
     }
 
     /// The frame budget and bounds dynamic resolution holds to.
     pub fn dynamic_resolution_settings(&self) -> crate::DynamicResolution {
-        self.dynamic.settings
+        self.assets.settings.dynamic.settings
     }
 
     /// Holds the scale although this renderer presents: the windowed runner does this for a
     /// run that must reproduce itself (a replay, on a fixed time step), which then draws at
     /// the scale it would draw at with dynamic resolution off.
     pub fn hold_dynamic_resolution(&mut self, held: bool) {
-        self.dynamic.held = held;
+        self.assets.settings.dynamic.held = held;
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_dynamic_request(self.assets.settings.dynamic);
+        }
     }
 
     /// Whether the controller is choosing the render scale: dynamic resolution is asked for,
     /// this renderer presents and is not held, and a frame has been drawn since.
     pub fn dynamic_resolution_running(&self) -> bool {
-        self.dynamic.controller.is_some()
+        self.frame.published().dynamic_running
     }
 
     /// The render scale in use: the render width over the output width while dynamic
     /// resolution runs, and [`Renderer::render_scale`] otherwise. What
     /// `dynamic_resolution_scale` reads by name.
     pub fn dynamic_resolution_scale(&self) -> f32 {
-        match self.dynamic.controller {
-            Some(_) => self.width as f32 / self.output_width.max(1) as f32,
-            None => self.render_scale(),
+        match self.frame.published().dynamic_running {
+            true => {
+                self.frame.published().width as f32
+                    / self.frame.published().output_width.max(1) as f32
+            }
+            false => self.render_scale(),
         }
     }
 
     /// How the frames are timed while dynamic resolution runs; `None` while it does not.
     pub fn dynamic_resolution_timing(&self) -> Option<crate::FrameTiming> {
-        self.dynamic.timing()
+        self.frame.published().dynamic_timing
     }
 
     /// How many times dynamic resolution has changed the scale since it started running.
     pub fn dynamic_resolution_changes(&self) -> u64 {
-        self.dynamic
-            .controller
-            .as_ref()
-            .map_or(0, crate::ResolutionController::changes)
+        self.frame.published().dynamic_changes
     }
 
     /// The last frame time dynamic resolution measured, in milliseconds (see
     /// [`Renderer::dynamic_resolution_timing`] for what was measured).
     pub fn frame_time_ms(&self) -> Option<f32> {
-        self.dynamic.last_ms
+        self.frame.published().frame_time_ms
     }
 
     /// Replaces the GPU's frame times with `source`'s, for tests and tools: after each frame
@@ -4935,17 +8380,19 @@ impl Renderer {
         &mut self,
         source: Option<crate::dynamic_resolution::FrameTimeSource>,
     ) {
-        self.dynamic.source = source;
-        self.dynamic.injected.clear();
+        self.frame.sync_mut().dynamic.source = source;
+        self.frame.sync_mut().dynamic.injected.clear();
     }
 
     /// How many upscaled frames have started the upscaler's history over: the first, a cut, a
     /// new mode, quality or output size, or a render size that no longer fits the textures.
     /// A render size changed by dynamic resolution inside them does not count.
     pub fn upscaler_resets(&self) -> u64 {
-        self.upscaler_resets
+        self.frame.published().upscaler_resets
     }
+}
 
+impl RenderFrame {
     /// Whether dynamic resolution should run on this renderer now.
     fn dynamic_resolution_wanted(&self) -> bool {
         !cfg!(target_arch = "wasm32")
@@ -5070,6 +8517,9 @@ impl Renderer {
     /// renderer's own. `None` when the window has none to give this frame (hidden, timed out,
     /// or reconfigured because it changed), and the frame is skipped.
     fn acquire(&mut self) -> Result<Option<Acquired>, RenderError> {
+        self.flush_real_present();
+        // Where a frame waits for the display or the GPU to give back an image.
+        ackee_core::profile_scope!("acquire");
         match &mut self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(texture) => {
@@ -5098,6 +8548,7 @@ impl Renderer {
 
     /// Presents an acquired texture whose commands are submitted, and notes it.
     fn present(&mut self, acquired: Acquired, generated: bool) -> Result<(), RenderError> {
+        ackee_core::profile_scope!("present");
         match acquired {
             Acquired::Surface(texture) => self.queue.present(texture),
             Acquired::Recording(texture) => {
@@ -5148,25 +8599,41 @@ impl Renderer {
             },
         )
     }
+}
 
+impl Renderer {
     /// What the surface takes: sRGB, or one of the two HDR encodings.
     ///
     /// An offscreen target -- every screenshot, every parity capture, every test -- is always
     /// sRGB, which is why a capture of an HDR window is the SDR picture.
     pub fn display_output(&self) -> crate::grading::DisplayOutput {
-        self.post.display
+        self.frame.published().display
     }
 
     /// How bright the display is taken to be, for the HDR encodings.
     pub fn display_brightness(&self) -> crate::grading::DisplayBrightness {
-        self.post.brightness
+        self.assets.settings.display_brightness
     }
 
     pub fn set_display_brightness(&mut self, brightness: crate::grading::DisplayBrightness) {
-        self.post.brightness = brightness;
-        self.post.write_grading(&self.queue);
+        self.assets.settings.display_brightness = brightness;
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_display_brightness(brightness);
+        }
     }
+}
 
+impl RenderFrame {
+    /// The composite's grading uniform takes the brightness, where it is a new one.
+    fn apply_display_brightness(&mut self, brightness: crate::grading::DisplayBrightness) {
+        if brightness != self.post.brightness {
+            self.post.brightness = brightness;
+            self.post.write_grading(&self.queue);
+        }
+    }
+}
+
+impl Renderer {
     /// The layer a photometric profile has, uploading it if the scene has not used it yet.
     ///
     /// A spot light names a layer rather than a texture: a clustered forward pass shades
@@ -5174,7 +8641,9 @@ impl Renderer {
     /// in one array. `None` once [`MAX_PHOTOMETRIC_PROFILES`] are in use, and such a light
     /// keeps its plain cone.
     pub fn photometric_profile(&mut self, profile: &ackee_asset::ies::IesProfile) -> Option<u32> {
-        self.photometric_profiles.layer(&self.queue, profile)
+        self.assets
+            .photometric_profiles
+            .layer(&mut self.assets.pending.writes, profile)
     }
 
     /// The index a diffusion profile has, adding it if the scene has not used it yet.
@@ -5185,22 +8654,33 @@ impl Renderer {
         &mut self,
         profile: crate::subsurface::DiffusionProfile,
     ) -> Option<u32> {
-        self.subsurface.profile_index(profile)
+        let (index, added) = self.assets.diffusion_profiles.index(profile);
+        if added {
+            self.assets
+                .pending
+                .changes
+                .push(crate::asset_changes::AssetChange::DiffusionProfile(profile));
+        }
+        index
     }
 
     /// The diffusion profiles the scene has, in index order.
     pub fn diffusion_profiles(&self) -> &[crate::subsurface::DiffusionProfile] {
-        self.subsurface.profiles()
+        self.assets.diffusion_profiles.list()
     }
 
     /// Tonemapping, colour grading and the film effects.
     pub fn grading(&self) -> &crate::grading::ColorGrading {
-        &self.post.grading
+        &self.assets.settings.grading
     }
 
-    /// Sets the grade. A lookup table is uploaded here, so this is not a per-frame call.
+    /// Sets the grade. A lookup table is uploaded with the next frame, and a new grade is held
+    /// (in an `Arc` every frame shares) only when it differs from the last, so this is cheap to
+    /// call with the same grade and not a per-frame call with a new one.
     pub fn set_grading(&mut self, grading: crate::grading::ColorGrading) {
-        self.post.set_grading(&self.device, &self.queue, grading);
+        if *self.assets.settings.grading != grading {
+            self.assets.settings.grading = std::sync::Arc::new(grading);
+        }
     }
 
     /// The slot a global material parameter has, giving it one if it has none.
@@ -5211,7 +8691,7 @@ impl Renderer {
     /// `None` once [`MAX_MATERIAL_PARAMETERS`](crate::MAX_MATERIAL_PARAMETERS) names are in
     /// use.
     pub fn material_parameter_slot(&mut self, name: &str) -> Option<u32> {
-        self.parameters.slot(name)
+        self.assets.parameter_slots.slot(name)
     }
 
     /// Sets a global material parameter, giving it a slot if it has none.
@@ -5219,19 +8699,32 @@ impl Renderer {
     /// Every material that named it multiplies by the new value on the next frame: this
     /// writes four floats into one uniform buffer and rebuilds nothing.
     pub fn set_material_parameter(&mut self, name: &str, value: [f32; 4]) {
-        self.parameters.set(name, value);
+        if let Some(slot) = self.assets.parameter_slots.slot(name) {
+            self.assets.settings.parameters[slot as usize] = value;
+            if let Some(frame) = self.frame.eager() {
+                frame
+                    .parameters
+                    .set_values(&self.assets.settings.parameters);
+            }
+        }
     }
 
     /// A global material parameter's value, if anything has ever set it or named it.
     pub fn material_parameter(&self, name: &str) -> Option<[f32; 4]> {
-        self.parameters.get(name)
+        self.assets
+            .parameter_slots
+            .existing_slot(name)
+            .map(|slot| self.assets.settings.parameters[slot as usize])
     }
 
     /// Every global material parameter with a slot, in the order the slots were handed out.
     pub fn material_parameters(&self) -> Vec<(String, [f32; 4])> {
-        self.parameters
+        self.assets
+            .parameter_slots
+            .names()
             .iter()
-            .map(|(name, value)| (name.to_owned(), value))
+            .zip(self.assets.settings.parameters)
+            .map(|(name, value)| (name.clone(), value))
             .collect()
     }
 
@@ -5260,19 +8753,23 @@ impl Renderer {
         }
         let wind = WindFrame {
             direction: Vec3::new(wind.direction.x, 0.0, wind.direction.z)
-                .normalize_or(self.wind.direction),
+                .normalize_or(self.assets.settings.wind.direction),
             speed: wind.speed.max(0.0),
             gust: wind.gust.clamp(0.0, 1.0),
             seconds: wind.seconds,
         };
-        self.previous_wind_seconds = self.wind.seconds;
-        self.wind = wind;
-        self.parameters.set(crate::WIND_PARAMETER, wind.packed());
+        self.assets.settings.previous_wind_seconds = self.assets.settings.wind.seconds;
+        self.assets.settings.wind = wind;
+        if let Some(frame) = self.frame.eager() {
+            frame.previous_wind_seconds = self.assets.settings.previous_wind_seconds;
+            frame.wind = wind;
+        }
+        self.set_material_parameter(crate::WIND_PARAMETER, wind.packed());
     }
 
     /// The wind the next frame will be drawn in.
     pub fn wind(&self) -> WindFrame {
-        self.wind
+        self.assets.settings.wind
     }
 
     /// Sets what falls on this frame and every frame after it: rain, snow, or nothing.
@@ -5293,12 +8790,15 @@ impl Renderer {
             }
             finite
         });
-        self.precipitation.set_frame(&self.queue, sane);
+        self.assets.settings.precipitation = sane;
+        if let Some(frame) = self.frame.eager() {
+            frame.precipitation.set_frame(&self.assets.queue, sane);
+        }
     }
 
     /// What is falling, or `None` for nothing.
     pub fn precipitation(&self) -> Option<PrecipitationFrame> {
-        self.precipitation.frame()
+        self.assets.settings.precipitation
     }
 
     /// Sets the cloud deck this frame and every frame after it is drawn under.
@@ -5328,12 +8828,15 @@ impl Renderer {
             }
             finite
         });
-        self.clouds.set(sane);
+        self.assets.settings.clouds = sane;
+        if let Some(frame) = self.frame.eager() {
+            frame.clouds.set(sane);
+        }
     }
 
     /// The deck overhead, or `None` for a clear sky.
     pub fn clouds(&self) -> Option<crate::clouds::CloudsFrame> {
-        self.clouds.frame()
+        self.assets.settings.clouds
     }
 
     /// The cloud shadow map as the last frame left it: one byte a texel, row-major from the
@@ -5343,8 +8846,12 @@ impl Renderer {
     /// Copies the map and waits for it, which is a thing to do in a test and not in a frame.
     /// Empty in a frame that drew no deck.
     pub fn read_cloud_shadow(&self) -> Vec<u8> {
-        match self.clouds.shadows() {
-            true => self.clouds.read_shadow_map(&self.device, &self.queue),
+        match self.frame.sync().clouds.shadows() {
+            true => self
+                .frame
+                .sync()
+                .clouds
+                .read_shadow_map(&self.frame.sync().device, &self.frame.sync().queue),
             false => Vec::new(),
         }
     }
@@ -5371,18 +8878,22 @@ impl Renderer {
     /// drew before there was any surface state — the contract
     /// `crates/ackee_render/tests/surface_state.rs` checks. The renderer never sets it itself.
     pub fn set_surface_state(&mut self, state: Option<crate::SurfaceStateFrame<'_>>) {
-        self.surface_state.set(&self.queue, state);
-        // The terrain's own passes bind a light's or a view's uniform at group 0, so the
-        // window has to reach them through the terrain uniform as well, or the shadow of a
-        // footprint would be cast by ground that had not been pressed down.
-        self.terrain.set_surface_window(self.surface_state.window());
+        // Held until the frame uploads it; copied only where it is a new picture.
+        self.assets.settings.surface = state.and_then(|state| {
+            crate::surface_state::SurfaceStateImage::accept(
+                state,
+                self.assets.settings.surface.as_ref(),
+            )
+        });
     }
 
     /// Whether a scene has fed any surface state.
     pub fn surface_state(&self) -> bool {
-        self.surface_state.present()
+        self.assets.settings.surface.is_some()
     }
+}
 
+impl RenderFrame {
     /// The frame uniform's `surface_weather`: the seconds the puddles ripple at, how hard it is
     /// raining and whether snow is falling.
     ///
@@ -5406,7 +8917,9 @@ impl Renderer {
             0.0,
         ]
     }
+}
 
+impl Renderer {
     /// Every splash slot's hit: where precipitation last landed there, when, and what landed.
     ///
     /// The list the surface state reads for its ripples and its wetness, exposed here for the
@@ -5417,25 +8930,35 @@ impl Renderer {
     /// This copies a buffer off the GPU and waits for it, so it is for tools and tests rather
     /// than for a frame.
     pub fn precipitation_hits(&self) -> Vec<crate::precipitation::PrecipitationHit> {
-        self.precipitation.read_hits(&self.device, &self.queue)
+        self.frame
+            .sync()
+            .precipitation
+            .read_hits(&self.frame.sync().device, &self.frame.sync().queue)
     }
 
     /// How many drops have landed and begun a new fall since the counters were last reset, and
     /// how many are above the world right now. Read back, so tools and tests only.
     pub fn precipitation_counters(&self) -> crate::precipitation::PrecipitationCounters {
-        self.precipitation.read_counters(&self.device, &self.queue)
+        self.frame
+            .sync()
+            .precipitation
+            .read_counters(&self.frame.sync().device, &self.frame.sync().queue)
     }
 
     /// Where every drop the last frame placed is, and how wide it is (0 where it is under
     /// something and not drawn). Read back, so tools and tests only.
     pub fn precipitation_drops(&self) -> Vec<crate::precipitation::PrecipitationDropGpu> {
-        self.precipitation.read_drops(&self.device, &self.queue)
+        self.frame
+            .sync()
+            .precipitation
+            .read_drops(&self.frame.sync().device, &self.frame.sync().queue)
     }
 
     /// Zeroes the running hit and spawn counters, so that what follows can be counted on its
     /// own.
     pub fn reset_precipitation_counters(&mut self) {
-        self.precipitation.reset_counters(&self.queue);
+        let frame = self.frame.sync_mut();
+        frame.precipitation.reset_counters(&frame.queue);
     }
 
     /// Bloom and exposure settings.
@@ -5450,7 +8973,10 @@ impl Renderer {
         albedo: &ackee_asset::ImageData,
         normal: Option<&ackee_asset::ImageData>,
     ) -> Option<u32> {
-        self.decals.as_mut()?.image(&self.queue, albedo, normal)
+        self.assets
+            .decal_images
+            .as_mut()?
+            .image(&mut self.assets.pending.writes, albedo, normal)
     }
 
     /// Places the next frame's sub-pixel sample, for an offline capture that accumulates
@@ -5458,16 +8984,29 @@ impl Renderer {
     ///
     /// The offset is in clip space, so half a pixel is `1 / width` across.
     pub fn set_capture_jitter(&mut self, jitter: Option<Vec2>) {
-        self.capture_jitter = jitter;
+        self.assets.settings.capture_jitter = jitter;
+        if let Some(frame) = self.frame.eager() {
+            frame.capture_jitter = jitter;
+        }
     }
 
     /// The fog the scene is under.
     pub fn fog(&self) -> crate::fog::FogSettings {
-        self.fog_settings
+        self.assets.settings.fog
     }
 
     /// Sets it. Density zero is no fog, and renders the frame a scene without fog always did.
     pub fn set_fog(&mut self, settings: crate::fog::FogSettings) {
+        self.assets.settings.fog = settings;
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_fog(settings);
+        }
+    }
+}
+
+impl RenderFrame {
+    /// The frame half's froxel volume turns on or off with the fog.
+    fn apply_fog(&mut self, settings: crate::fog::FogSettings) {
         if settings == self.fog_settings {
             return;
         }
@@ -5476,84 +9015,274 @@ impl Renderer {
             fog.enabled = settings.any();
         }
     }
+}
+
+impl Renderer {
+    /// How many spot lights' shafts through the fog the last frame drew: every spot light the
+    /// camera could see with fog along its cone (ADR 0061). Zero without fog and on the
+    /// Downlevel tier, which draws none.
+    pub fn fog_beams(&self) -> usize {
+        self.frame
+            .sync()
+            .fog
+            .as_ref()
+            .map_or(0, |fog| fog.beams() as usize)
+    }
+
+    /// How many beams one 32-pixel tile of the screen could list in the last frame: as many as
+    /// it had, up to what one storage binding of the device holds for the frame's tiles
+    /// ([`crate::fog::beams_per_tile`]). A tile with more keeps the brightest at the camera.
+    pub fn fog_beams_per_tile(&self) -> usize {
+        self.frame
+            .sync()
+            .fog
+            .as_ref()
+            .map_or(0, |fog| fog.beam_capacity() as usize)
+    }
+
+    /// The geometry arena's vertex bytes held and allowed, and how many meshes its ceiling has
+    /// left unplaced (ADR 0065): `None` where the device has no arena.
+    #[doc(hidden)]
+    pub fn geometry_arena_report(&self) -> Option<(u64, u64, u32)> {
+        self.frame.sync().geometry.as_ref().map(|arena| {
+            let (held, limit) = arena.vertex_bytes();
+            (held, limit, arena.unplaced())
+        })
+    }
+
+    /// Lowers the geometry arena's ceiling to `bytes` a region, as a device at the WebGPU floor
+    /// would have it: for a test of what a full arena does, which a desktop GPU never has.
+    #[doc(hidden)]
+    pub fn cap_geometry_arena(&mut self, bytes: u64) {
+        if let Some(arena) = self.frame.sync_mut().geometry.as_mut() {
+            arena.cap(bytes);
+        }
+    }
+
+    /// Caps [`Renderer::fog_beams_per_tile`] below the device's, or lifts the cap: for a test of
+    /// what a full list keeps, which a desktop GPU never has.
+    #[doc(hidden)]
+    pub fn cap_fog_beams_per_tile(&mut self, cap: Option<usize>) {
+        if let Some(fog) = self.frame.sync_mut().fog.as_mut() {
+            fog.set_beam_capacity_cap(cap.map(|cap| cap.min(u32::MAX as usize) as u32));
+        }
+    }
+
+    /// Toon shading, or `None` for the physical shading.
+    pub fn toon(&self) -> Option<crate::toon::ToonSettings> {
+        self.assets.settings.toon
+    }
+
+    /// Sets it. The settings are three vectors in the frame uniform, so this rebuilds nothing
+    /// and costs nothing to change every frame.
+    pub fn set_toon(&mut self, settings: Option<crate::toon::ToonSettings>) {
+        self.assets.settings.toon = settings;
+        if let Some(frame) = self.frame.eager() {
+            frame.toon = settings;
+        }
+    }
+
+    /// Ink outlines, or `None` for none.
+    pub fn outline(&self) -> Option<crate::toon::OutlineSettings> {
+        self.assets.settings.outline
+    }
+
+    /// Sets them. Outlines read the depth and normal pre-pass, so turning them on asks for it
+    /// the way ambient occlusion does; `None` takes their pass out of the frame graph.
+    pub fn set_outline(&mut self, settings: Option<crate::toon::OutlineSettings>) {
+        self.assets.settings.outline = settings;
+        if let Some(frame) = self.frame.eager() {
+            frame.outline = settings;
+        }
+    }
 
     /// The air the scene is under, or `None` for the cube-map sky.
     pub fn atmosphere(&self) -> Option<crate::atmosphere::AtmosphereSettings> {
-        self.atmosphere_settings
+        self.assets.settings.atmosphere
     }
 
     /// Sets it. A procedural sky replaces the skybox and lights the scene from its own tables,
     /// so a scene with both keeps its cube map for nothing; `None` goes back to it.
     pub fn set_atmosphere(&mut self, settings: Option<crate::atmosphere::AtmosphereSettings>) {
+        self.assets.settings.atmosphere = settings;
+        if let Some(frame) = self.frame.eager()
+            && frame.apply_atmosphere(settings)
+        {
+            frame.rebuild_frame_bind_group();
+        }
+    }
+}
+
+impl RenderFrame {
+    /// The frame half's sky follows the settings. Returns whether the frame bind group has to
+    /// be made again: it holds the sky-view and froxel views, and which of them is bound is
+    /// what turning the atmosphere on or off decides.
+    fn apply_atmosphere(
+        &mut self,
+        settings: Option<crate::atmosphere::AtmosphereSettings>,
+    ) -> bool {
         if settings == self.atmosphere_settings {
-            return;
+            return false;
         }
         self.atmosphere_settings = settings;
         let enabled = settings.is_some();
-        if self.atmosphere.enabled != enabled {
-            self.atmosphere.enabled = enabled;
-            // The frame group holds the sky-view and froxel views, and which of them is bound
-            // is what `enabled` decides.
-            self.rebuild_frame_bind_group();
+        if self.atmosphere.enabled == enabled {
+            return false;
         }
+        self.atmosphere.enabled = enabled;
+        true
     }
+}
 
+impl Renderer {
     /// How far the main light's shadows reach, how finely they are sampled and how soft
     /// they are.
+    /// The shadow settings the scene asked for. What is drawn is these under the scalability
+    /// overrides ([`Renderer::effective_shadow_settings`]).
     pub fn shadow_settings(&self) -> crate::shadows::ShadowSettings {
-        self.shadow_settings
+        self.assets.scene_shadows
+    }
+
+    /// The shadow settings drawn with: the scene's under the scalability overrides.
+    pub fn effective_shadow_settings(&self) -> crate::shadows::ShadowSettings {
+        self.assets.settings.shadows
     }
 
     /// Sets them. A change of resolution or cascade count rebuilds the shadow maps and the
     /// frame bind group that holds them, so this is not a per-frame call; the distance and the
     /// two filters are read afresh each frame and cost nothing to change.
     pub fn set_shadow_settings(&mut self, settings: crate::shadows::ShadowSettings) {
-        if settings == self.shadow_settings {
+        self.assets.scene_shadows = settings;
+        let settings = self.assets.settings.scalability.shadows(settings);
+        self.assets.settings.shadows = settings;
+        if let Some(frame) = self.frame.eager()
+            && frame.apply_shadow_settings(settings)
+        {
+            frame.rebuild_frame_bind_group();
+        }
+    }
+}
+
+impl Renderer {
+    /// The scalability settings ([`crate::Scalability`], ADR 0071), which a game's graphics
+    /// presets set by name. Out-of-range values are brought into range. The shadow overrides
+    /// apply at once (a new resolution or cascade count rebuilds the maps); the texture size
+    /// cap applies to textures uploaded from now on; the rest are read every frame.
+    pub fn set_scalability(&mut self, scalability: crate::scalability::Scalability) {
+        let scalability = scalability.sanitized();
+        if scalability == self.assets.settings.scalability {
             return;
+        }
+        self.assets.settings.scalability = scalability;
+        let scene = self.assets.scene_shadows;
+        self.set_shadow_settings(scene);
+    }
+
+    pub fn scalability(&self) -> crate::scalability::Scalability {
+        self.assets.settings.scalability
+    }
+
+    /// The local lights a view lists at most on this tier, under the scalability budget.
+    pub fn light_budget(&self) -> u32 {
+        let tier = match self.assets.caps.tier {
+            Tier::Full => crate::clustered::FULL_LIGHTS,
+            Tier::Downlevel => crate::clustered::DOWNLEVEL_LIGHTS,
+        } as u32;
+        self.assets.settings.scalability.light_budget.min(tier)
+    }
+
+    /// Frees a texture. Materials still naming it sample as if the map were missing; an engine
+    /// frees only what nothing it loaded uses any more ([`Renderer::textures_in_use`]).
+    pub fn remove_texture(&mut self, handle: Handle<GpuTexture>) -> bool {
+        let removed = self.assets.textures.remove(handle).is_some();
+        if removed {
+            self.assets.settings.material_table_stale = true;
+        }
+        removed
+    }
+
+    /// How many triangles a mesh has: what a `mesh_quality` setting left resident.
+    pub fn mesh_triangles(&self, handle: Handle<GpuMesh>) -> Option<u32> {
+        self.assets
+            .meshes
+            .get(handle)
+            .map(|mesh| mesh.index_count() / 3)
+    }
+
+    /// A texture's size as it was uploaded: what a `texture_quality` cap left of it.
+    pub fn texture_size(&self, handle: Handle<GpuTexture>) -> Option<(u32, u32)> {
+        self.assets.textures.get(handle).map(|texture| {
+            let size = texture._texture.size();
+            (size.width, size.height)
+        })
+    }
+
+    /// Every texture a live material names.
+    pub fn textures_in_use(&self) -> std::collections::HashSet<Handle<GpuTexture>> {
+        self.assets
+            .materials
+            .iter()
+            .flat_map(|(_, material)| {
+                let d = &material.desc;
+                [
+                    d.base_color_texture,
+                    d.metallic_roughness_texture,
+                    d.normal_texture,
+                    d.occlusion_texture,
+                    d.height_texture,
+                    d.detail_normal_texture,
+                    d.emissive_texture,
+                    d.clearcoat_texture,
+                    d.sheen_texture,
+                    d.layer_texture,
+                    d.region_texture,
+                    d.micro_texture,
+                    d.wrinkle_texture,
+                ]
+                .into_iter()
+                .flatten()
+                .map(|map| map.texture)
+            })
+            .collect()
+    }
+}
+
+impl RenderFrame {
+    /// The frame half's shadow maps follow the settings. Returns whether they were made again,
+    /// which the frame bind group that holds them has to be as well.
+    fn apply_shadow_settings(&mut self, settings: crate::shadows::ShadowSettings) -> bool {
+        if settings == self.shadow_settings {
+            return false;
         }
         let rebuild = settings.reallocates(&self.shadow_settings);
         self.shadow_settings = settings;
         if rebuild {
             self.shadow_maps =
                 ShadowMaps::new(&self.device, self.caps.tier == Tier::Full, &settings);
-            self.rebuild_frame_bind_group();
         }
+        rebuild
     }
+}
 
+impl Renderer {
     pub fn post_settings(&self) -> crate::post::PostSettings {
-        self.post.settings
+        self.assets.settings.post
     }
 
     pub fn set_post_settings(&mut self, settings: crate::post::PostSettings) {
-        let previous = self.post.settings;
-        if settings.anti_aliasing != previous.anti_aliasing {
-            self.screen_space.reset_history();
-        }
-        if settings.reflections != previous.reflections
-            && let Some(traced) = self.ray_reflections.as_mut()
-        {
-            traced.reset_history();
-        }
+        let previous = self.assets.settings.post;
         // Choosing an upscaler, or another quality for one, sets the scale it draws at; a
         // scale set by name afterwards still has the last word.
-        let upscales = settings.anti_aliasing.upscales();
-        if upscales
+        if settings.anti_aliasing.upscales()
             && (!previous.anti_aliasing.upscales()
                 || previous.upscaler_quality != settings.upscaler_quality)
         {
-            self.upscale_scale = settings.upscaler_quality.render_scale().min(1.0);
-            self.upscale_scale_by_name = false;
+            self.assets.settings.render_scale.upscale =
+                settings.upscaler_quality.render_scale().min(1.0);
+            self.assets.settings.render_scale.upscale_by_name = false;
         }
-        self.post.settings = settings;
-        if upscales || previous.anti_aliasing.upscales() {
-            self.log_upscale_fallback(settings.anti_aliasing);
-            // Into or out of an upscaler, the render size may move with it, and that resizes
-            // the post-processing on its own.
-            if self.apply_render_size() {
-                return;
-            }
-        }
-        self.post.resize(&self.device, self.width, self.height);
+        self.assets.settings.post = settings;
+        self.apply_sizing();
     }
 
     // ----- Resources ---------------------------------------------------------------------
@@ -5579,23 +9308,32 @@ impl Renderer {
         materials: Vec<Handle<Material>>,
         proxy: Option<Handle<GpuMesh>>,
     ) -> Option<Handle<VirtualMesh>> {
-        if !self.gpu_driven() {
+        if !self.gpu_driven() || !self.assets.virtual_streamer {
             return None;
         }
-        let asset = self
-            .virtual_geometry
-            .as_mut()?
-            .insert(&self.device, &self.queue, name, header);
-        Some(
-            self.virtual_meshes
-                .insert(VirtualMesh::new(header.clone(), asset, materials, proxy)),
-        )
+        // Where its descriptors go is known now; the streamer puts them there, and loads its
+        // roots, with the next frame (`AssetChange::VirtualMesh`).
+        let placed = self.assets.virtual_placer.place(header);
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::VirtualMesh {
+                name: name.to_owned(),
+                header: Box::new(header.clone()),
+                placed,
+            });
+        Some(self.assets.virtual_meshes.insert(VirtualMesh::new(
+            header.clone(),
+            placed,
+            materials,
+            proxy,
+        )))
     }
 
     /// A loaded virtual geometry asset: its clusters, levels and pages, for the inspector and
     /// the tools.
     pub fn virtual_mesh(&self, handle: Handle<VirtualMesh>) -> Option<&VirtualMesh> {
-        self.virtual_meshes.get(handle)
+        self.assets.virtual_meshes.get(handle)
     }
 
     /// Blocks until every cluster page read in progress has finished and been written in.
@@ -5603,10 +9341,15 @@ impl Renderer {
     /// For tools and tests that want a finished picture rather than a frame: a screenshot of a
     /// scene whose pages were still arriving would show whatever had got there, and
     /// `ackee parity` compares screenshots.
+    ///
+    /// With a render thread, a packet drawn with deterministic streaming on
+    /// ([`Renderer::set_deterministic_streaming`]) has its pages finished on the thread after
+    /// it is drawn, so this waits for nothing; otherwise it takes the frame half back first.
     pub fn finish_virtual_streaming(&mut self) {
-        if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
-            virtual_geometry.finish_streaming(&self.queue);
+        if self.frame.streaming_finished_there() {
+            return;
         }
+        self.frame.sync_mut().finish_virtual_streaming();
     }
 
     /// Whether virtual geometry's streaming is held to a schedule rather than to the disk.
@@ -5622,15 +9365,153 @@ impl Renderer {
     /// a parity screenshot — and leaves it off for a run on the wall clock, where waiting for
     /// the disk is the one thing a frame must not do.
     pub fn set_deterministic_streaming(&mut self, deterministic: bool) {
-        if let Some(culler) = self.virtual_culler.as_mut() {
-            culler.set_wait_for_requests(deterministic);
+        self.assets.settings.deterministic_streaming = deterministic;
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_deterministic_streaming(deterministic);
+        }
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::trace_rays`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn trace_rays(
+        &mut self,
+        rays: &[crate::mega_geometry::Ray],
+        textures: &PoolSnapshot<GpuTexture>,
+        white: Handle<GpuTexture>,
+    ) -> Option<Vec<crate::mega_geometry::TracedHit>> {
+        let scene = self.ray_scene.as_ref()?;
+        let arena = self.geometry.as_ref()?;
+        let frame_layout = self.frame_layout_full.as_ref()?;
+        let source = self
+            .shader_sources
+            .build("trace_rays.wgsl", &shader_defines(&self.caps))
+            .ok()?;
+        let device = &self.device;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee trace rays"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
+        });
+        let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let own_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee trace rays"),
+            entries: &[storage(0, true), storage(1, false)],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee trace rays"),
+            bind_group_layouts: &[Some(frame_layout), Some(scene.layout()), Some(&own_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ackee trace rays"),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("cs_trace"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let ray_bytes = bytemuck::cast_slice::<_, u8>(rays);
+        let ray_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee trace rays"),
+            size: ray_bytes.len() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&ray_buffer, 0, ray_bytes);
+        let hit_bytes =
+            (rays.len() * size_of::<crate::mega_geometry::TracedHit>()) as wgpu::BufferAddress;
+        let hits = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee traced hits"),
+            size: hit_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee traced hits readback"),
+            size: hit_bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let white_view = &textures.get(white)?.view;
+        let views = scene.materials().texture_views(textures, white_view);
+        let clusters = self
+            .cluster_rays
+            .as_ref()
+            .zip(self.virtual_geometry.as_ref())
+            .map(|(rays, virtual_geometry)| (virtual_geometry.buffers().pages, rays.entries()));
+        let scene_group =
+            scene.bind_group(device, arena, &views, self.parameters.buffer(), clusters);
+        let own_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee trace rays"),
+            layout: &own_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ray_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: hits.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ackee trace rays"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ackee trace rays"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &own_group, &[]);
+            pass.dispatch_workgroups((rays.len() as u32).div_ceil(64), 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&hits, 0, &readback, 0, hit_bytes);
+        self.queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let mapped = readback.slice(..).get_mapped_range().ok()?;
+        let traced = bytemuck::cast_slice(&mapped).to_vec();
+        Some(traced)
+    }
+
+    /// See [`Renderer::finish_virtual_streaming`].
+    fn finish_virtual_streaming(&mut self) {
+        if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
+            virtual_geometry.finish_streaming(&self.queue);
         }
     }
 
+    fn apply_deterministic_streaming(&mut self, deterministic: bool) {
+        if let Some(culler) = self.virtual_culler.as_mut() {
+            culler.set_wait_for_requests(deterministic);
+        }
+        if let Some(rays) = self.cluster_rays.as_mut() {
+            rays.set_deterministic(deterministic);
+        }
+    }
+}
+
+impl Renderer {
     /// Cluster page reads started since the renderer was made, which is what a test watching
     /// the request loop settle counts.
     pub fn virtual_page_reads(&self) -> u64 {
-        self.virtual_geometry
+        self.frame
+            .sync()
+            .virtual_geometry
             .as_ref()
             .map_or(0, VirtualGeometryRenderer::reads_started)
     }
@@ -5638,14 +9519,73 @@ impl Renderer {
     /// How virtual geometry picks its cut of a DAG and how many pages it keeps resident, from
     /// the scene's `environment`.
     pub fn set_virtual_geometry(&mut self, settings: VirtualSettings) {
+        self.assets.settings.virtual_geometry = settings;
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_virtual_settings(settings);
+        }
+    }
+}
+
+impl RenderFrame {
+    /// The frame half's traversal and streamer follow the settings.
+    fn apply_virtual_settings(&mut self, settings: VirtualSettings) {
+        if settings == self.virtual_settings {
+            return;
+        }
         self.virtual_settings = settings;
         if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {
             virtual_geometry.set_streaming(settings.streaming);
         }
     }
+}
+
+impl Renderer {
+    /// Traces virtual models through their full-detail clusters (RTX Mega Geometry, ADR 0063)
+    /// where the device can (`true`, the default), or through the proxies every other device
+    /// traces (`false`). Ray-traced reflections, the dynamic probes' rays and the shadow rays
+    /// at their hits all follow it; nothing is rebuilt to switch. The graphics setting
+    /// `mega_geometry`; a device without the capability ([`RenderCaps::mega_geometry`]) takes
+    /// the proxies whatever this says.
+    pub fn set_mega_geometry(&mut self, on: bool) {
+        self.assets.settings.mega_geometry = on;
+    }
+
+    /// Whether RTX Mega Geometry is asked for ([`Renderer::set_mega_geometry`]).
+    pub fn mega_geometry(&self) -> bool {
+        self.assets.settings.mega_geometry
+    }
+
+    /// Whether the forward pass tests against the depth the pre-pass drew, rather than drawing
+    /// the opaque scene's depth again (the graphics setting `depth_reuse`; off by default).
+    ///
+    /// The forward pass then shades each pixel's surface once: the pre-pass has already found
+    /// it, alpha test and level-of-detail dither included, so a masked leaf behind another, or a
+    /// wall behind a wall, never reaches the forward pass's fragment shader. A dense forest's
+    /// forward pass costs a fraction of what it did (`docs/perf.md`, Veilwood's frame). It
+    /// takes a frame with a pre-pass (temporal anti-aliasing, an upscaler, ambient occlusion,
+    /// reflections or outlines), on the Full tier; a frame with hair, virtual geometry, Ray
+    /// Reconstruction's guides, a morphing draw on the vertex path or the overdraw view draws as
+    /// before. What changes in the picture: a single-sided surface seen from behind, which the
+    /// pre-pass already took for the nearest surface there, is drawn rather than seen through.
+    pub fn set_depth_reuse(&mut self, on: bool) {
+        self.assets.settings.depth_reuse = on;
+    }
+
+    /// Whether the forward pass tests against the pre-pass's depth
+    /// ([`Renderer::set_depth_reuse`]).
+    pub fn depth_reuse(&self) -> bool {
+        self.assets.settings.depth_reuse
+    }
+
+    /// Whether the last frame drawn traced virtual models through their clusters: the device
+    /// can, it is switched on, the frame traced and it had virtual models in it. The graphics
+    /// setting `mega_geometry_active` (read only). With a render thread it is a frame late.
+    pub fn mega_geometry_active(&self) -> bool {
+        self.frame.published().stats.mega_geometry.active
+    }
 
     pub fn virtual_geometry_settings(&self) -> VirtualSettings {
-        self.virtual_settings
+        self.assets.settings.virtual_geometry
     }
 
     /// Uploads a mesh. Its blendshapes, if it has any, answer to their own names.
@@ -5693,51 +9633,45 @@ impl Renderer {
                 }
             })
             .collect();
-        let vertex_buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ackee mesh vertices"),
-                contents: bytemuck::cast_slice(&vertices),
-                usage: mesh_usage(wgpu::BufferUsages::VERTEX, self.mesh_storage),
-            });
-        let index_buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ackee mesh indices"),
-                contents: bytemuck::cast_slice(&mesh.indices),
-                usage: mesh_usage(wgpu::BufferUsages::INDEX, self.mesh_storage),
-            });
+        let vertex_buffer =
+            self.assets
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ackee mesh vertices"),
+                    contents: bytemuck::cast_slice(&vertices),
+                    usage: mesh_usage(wgpu::BufferUsages::VERTEX, self.assets.mesh_storage),
+                });
+        let index_buffer =
+            self.assets
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ackee mesh indices"),
+                    contents: bytemuck::cast_slice(&mesh.indices),
+                    usage: mesh_usage(wgpu::BufferUsages::INDEX, self.assets.mesh_storage),
+                });
         let index_count = u32::try_from(mesh.indices.len()).expect("mesh has too many indices");
-        let arena = self.geometry.as_mut().map(|arena| {
-            arena.insert(
-                &self.device,
-                &self.queue,
-                bytemuck::cast_slice(&vertices),
-                &mesh.indices,
-            )
-        });
-        // Meshlets for the GPU-driven path. A mesh that arrived from a cooked pack or a glTF
+        // A second copy for the geometry arena, which is what a BLAS is built from and what a
+        // meshlet draw fetches through. The mesh goes on drawing from its own buffers: the
+        // arena is for the passes that have no draw to bind one. The arena is the frame's
+        // (ADR 0065), so the copy is queued and placed before the next frame draws.
+        //
+        // Meshlets for the GPU-driven path: a mesh that arrived from a cooked pack or a glTF
         // file already carries them; one a game built itself is cut here, which costs a
         // millisecond on a mesh of any size worth drawing this way.
-        let built;
-        let meshlets = match (self.caps.gpu_driven, arena) {
-            (true, Some(range)) => {
-                let data = match &mesh.meshlets {
-                    Some(data) => Some(data),
-                    None => {
-                        built = ackee_asset::meshlets::build(mesh);
-                        built.as_ref()
-                    }
-                };
-                data.map(|data| {
-                    self.geometry
-                        .as_mut()
-                        .expect("the arena gave out a range")
-                        .insert_meshlets(&self.device, &self.queue, data, &range)
-                })
-            }
-            _ => None,
-        };
+        let arena_copy = self.assets.arena.then(|| {
+            let meshlets = match self.assets.caps.gpu_driven {
+                true => mesh
+                    .meshlets
+                    .clone()
+                    .or_else(|| ackee_asset::meshlets::build(mesh)),
+                false => None,
+            };
+            (
+                bytemuck::cast_slice(&vertices).to_vec(),
+                mesh.indices.clone(),
+                meshlets,
+            )
+        });
         let skin_buffer = mesh.is_skinned().then(|| {
             // A mesh whose vertices stop at four influences has no second set at all, and gets
             // zeros for it: the same deformation, at the cost of the attributes.
@@ -5755,12 +9689,13 @@ impl Renderer {
                     weights2: mesh.weights2.get(vertex).copied().unwrap_or_default(),
                 })
                 .collect();
-            self.device
+            self.assets
+                .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("ackee mesh skin"),
                     contents: bytemuck::cast_slice(&skin),
                     // The skinning pass reads the same weights as a storage buffer.
-                    usage: mesh_usage(wgpu::BufferUsages::VERTEX, self.geometry.is_some()),
+                    usage: mesh_usage(wgpu::BufferUsages::VERTEX, self.assets.arena),
                 })
         });
         // Which model-level weight each of the mesh's targets answers to. Worked out once here,
@@ -5779,13 +9714,17 @@ impl Renderer {
         // The sparse record table the skinning pass reads is the Full tier's: without a compute
         // pass there is nothing to read it with.
         let morphs = self
-            .skinning
-            .is_some()
-            .then(|| crate::skinning::upload_morphs(&self.device, mesh, &slots))
+            .assets
+            .skinning_pass
+            .then(|| crate::skinning::upload_morphs(&self.assets.device, mesh, &slots))
             .flatten();
         // The delta texture is every tier's, because the vertex path is every tier's fallback.
-        let vertex_morphs =
-            crate::morphs::upload_vertex_morphs(&self.device, &self.queue, mesh, slots);
+        let vertex_morphs = crate::morphs::upload_vertex_morphs(
+            &self.assets.device,
+            &self.assets.queue,
+            mesh,
+            slots,
+        );
         let joint_spheres = match mesh.is_skinned() {
             true => crate::skinning::joint_spheres(mesh),
             false => Vec::new(),
@@ -5804,10 +9743,10 @@ impl Renderer {
         // path has nothing else to weld by -- and only the buffers are the Full tier's.
         let cloth = crate::cloth::build_cloth(mesh).map(|topology| {
             crate::cloth_pass::upload_cloth(
-                &self.device,
+                &self.assets.device,
                 std::sync::Arc::new(topology),
                 bytemuck::cast_slice(&vertices).to_vec(),
-                self.cloth.simulates() && self.geometry.is_some(),
+                self.assets.cloth_simulates,
             )
         });
         let bounds = Aabb::from_points(mesh.positions.iter().copied());
@@ -5818,24 +9757,33 @@ impl Renderer {
             vertex_morphs.as_ref(),
             (bounds, &joint_spheres, morph_displacement),
         );
-        self.meshes.insert(GpuMesh {
+        let handle = self.assets.meshes.insert(GpuMesh {
             vertex_buffer,
             index_buffer,
             index_count,
             skin_buffer,
             bounds: Aabb::from_points(mesh.positions.iter().copied()),
-            // A second copy in the arena, which is what a BLAS is built from and what a
-            // meshlet draw fetches through. The mesh goes on drawing from its own buffers: the
-            // arena is for the passes that have no draw to bind one.
-            arena,
-            meshlets,
             morphs,
             vertex_morphs,
             joint_spheres,
             morph_displacement,
             cloth,
             downlevel,
-        })
+        });
+        if let Some((vertices, indices, meshlets)) = arena_copy {
+            self.assets
+                .pending
+                .arena
+                .push(crate::geometry::ArenaCommand::Place(
+                    crate::geometry::ArenaUpload {
+                        mesh: handle,
+                        vertices,
+                        indices,
+                        meshlets,
+                    },
+                ));
+        }
+        handle
     }
 
     /// The meshes the Downlevel tier draws in place of `mesh` (see [`GpuMesh::downlevel`]):
@@ -5877,6 +9825,7 @@ impl Renderer {
                             rows: Option<&[u32]>| {
             let skin_buffer =
                 renderer
+                    .assets
                     .device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("ackee mesh skin (Downlevel)"),
@@ -5888,7 +9837,7 @@ impl Renderer {
                     .zip(rows)
                     .map(|(whole, rows)| crate::morphs::VertexMorphs {
                         view: whole.view.clone(),
-                        rows: renderer.device.create_buffer_init(
+                        rows: renderer.assets.device.create_buffer_init(
                             &wgpu::util::BufferInitDescriptor {
                                 label: Some("ackee morph rows (Downlevel)"),
                                 contents: bytemuck::cast_slice(rows),
@@ -5897,14 +9846,12 @@ impl Renderer {
                         ),
                         slots: whole.slots.clone(),
                     });
-            renderer.meshes.insert(GpuMesh {
+            renderer.assets.meshes.insert(GpuMesh {
                 vertex_buffer,
                 index_buffer,
                 index_count,
                 skin_buffer: Some(skin_buffer),
                 bounds,
-                arena: None,
-                meshlets: None,
                 morphs: None,
                 vertex_morphs,
                 joint_spheres: joint_spheres.to_vec(),
@@ -5914,7 +9861,7 @@ impl Renderer {
             })
         };
         let rows = vertex_morphs.and_then(|_| {
-            let limit = self.device.limits().max_texture_dimension_2d;
+            let limit = self.assets.device.limits().max_texture_dimension_2d;
             crate::morphs::plan_morph_table(mesh, limit).map(|plan| plan.rows)
         });
         if sections.is_empty() {
@@ -5978,20 +9925,22 @@ impl Renderer {
                     .map(|&source| rows[source as usize])
                     .collect()
             });
-            let vertex_buffer = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("ackee mesh vertices (skin section)"),
-                    contents: bytemuck::cast_slice(&section_vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-            let index_buffer = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("ackee mesh indices (skin section)"),
-                    contents: bytemuck::cast_slice(&local),
-                    usage: wgpu::BufferUsages::INDEX,
-                });
+            let vertex_buffer =
+                self.assets
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("ackee mesh vertices (skin section)"),
+                        contents: bytemuck::cast_slice(&section_vertices),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+            let index_buffer =
+                self.assets
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("ackee mesh indices (skin section)"),
+                        contents: bytemuck::cast_slice(&local),
+                        usage: wgpu::BufferUsages::INDEX,
+                    });
             let handle = section_mesh(
                 self,
                 vertex_buffer,
@@ -6021,7 +9970,7 @@ impl Renderer {
         let built = crate::hair::build_groom(groom);
         // The buffers are only ever bound where the device has storage buffers at all; a
         // WebGL2-class device draws the cards and never looks at them.
-        let storage = match self.detected_caps.storage_buffers {
+        let storage = match self.assets.detected_caps.storage_buffers {
             true => U::STORAGE,
             false => U::COPY_DST,
         };
@@ -6033,7 +9982,8 @@ impl Renderer {
             }
         };
         let buffer = |label: &str, contents: &[u8], usage: U| {
-            self.device
+            self.assets
+                .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(label),
                     contents,
@@ -6084,7 +10034,7 @@ impl Renderer {
                 "a groom asks for more children per guide than the renderer grows",
             );
         }
-        self.grooms.insert(GpuGroom {
+        self.assets.grooms.insert(GpuGroom {
             name: groom.name.clone(),
             rest,
             offsets,
@@ -6112,11 +10062,11 @@ impl Renderer {
 
     /// Gives a groom's buffers back. Hair still naming it draws nothing.
     pub fn destroy_groom(&mut self, groom: Handle<GpuGroom>) -> bool {
-        self.grooms.remove(groom).is_some()
+        self.assets.grooms.remove(groom).is_some()
     }
 
     pub fn groom(&self, groom: Handle<GpuGroom>) -> Option<&GpuGroom> {
-        self.grooms.get(groom)
+        self.assets.grooms.get(groom)
     }
 
     /// The guides a groom was uploaded with, resampled to [`HAIR_POINTS`](crate::HAIR_POINTS)
@@ -6125,28 +10075,38 @@ impl Renderer {
     /// Here so that a test can compare what two uploads produced without a read-back: the
     /// buffers are written from exactly these.
     pub fn groom_guides(&self, groom: Handle<GpuGroom>) -> Option<&[Vec3]> {
-        self.grooms.get(groom).map(|groom| &groom.rest_points[..])
+        self.assets
+            .grooms
+            .get(groom)
+            .map(|groom| &groom.rest_points[..])
     }
 
     /// Every strand's offset from its guide, point by point, as it was uploaded. The guides
     /// come first and are offset from themselves by nothing.
     pub fn groom_child_offsets(&self, groom: Handle<GpuGroom>) -> Option<&[Vec3]> {
-        self.grooms.get(groom).map(|groom| &groom.child_offsets[..])
+        self.assets
+            .grooms
+            .get(groom)
+            .map(|groom| &groom.child_offsets[..])
     }
 
     /// How many strands a groom came to, guides and children together.
     pub fn groom_strands(&self, groom: Handle<GpuGroom>) -> Option<(u32, u32)> {
-        self.grooms
+        self.assets
+            .grooms
             .get(groom)
             .map(|groom| (groom.guide_count, groom.strand_count))
     }
 
     pub fn hair_settings(&self) -> HairSettings {
-        self.hair_settings
+        self.assets.settings.hair
     }
 
     pub fn set_hair_settings(&mut self, settings: HairSettings) {
-        self.hair_settings = settings;
+        self.assets.settings.hair = settings;
+        if let Some(frame) = self.frame.eager() {
+            frame.hair_settings = settings;
+        }
     }
 
     /// Advances the hair simulation by a fixed step on the next frame.
@@ -6159,15 +10119,17 @@ impl Renderer {
     /// has no fixed step wants.
     pub fn step_hair(&mut self, delta: f32) {
         if delta.is_finite() && delta > 0.0 {
-            *self.hair_step.get_or_insert(0.0) += delta;
+            *self.assets.settings.hair_step.get_or_insert(0.0) += delta;
         }
     }
 
     /// What one frame's hair came to, which is also in [`RenderStats::hair`].
     pub fn hair_stats(&self) -> crate::hair::HairStats {
-        self.hair.stats()
+        self.frame.sync().hair.stats()
     }
+}
 
+impl RenderFrame {
     /// This frame's grooms, as the hair passes want them: the world-space root each one is
     /// pinned to, its capsules in world space, and how big it is on screen.
     ///
@@ -6178,8 +10140,8 @@ impl Renderer {
     /// many grooms over few skeletons.
     fn hair_entries<'w>(
         &self,
-        content: &[(Entity, Mat4, &'w HairRenderer, Option<&'w [Mat4]>)],
-        skinned: &[SkinnedEntry<'w>],
+        content: &'w [WornHair],
+        skinned: &'w [SkinnedEntry],
         view: &FrameCamera,
     ) -> Vec<HairEntry<'w>> {
         let wanted = content
@@ -6190,7 +10152,7 @@ impl Renderer {
             true => skinned
                 .iter()
                 .filter_map(|(entity, model, renderer, ..)| {
-                    Some(((*entity)?, (*model, renderer.joints.as_slice())))
+                    Some(((*entity)?, (*model, &renderer.joints[..])))
                 })
                 .collect(),
         };
@@ -6206,14 +10168,14 @@ impl Renderer {
         content
             .iter()
             .filter_map(|(entity, model, hair, palette)| {
-                let groom = self.grooms.get(hair.groom)?;
+                let groom = self.drawn.grooms.get(hair.groom)?;
                 // The model matrix is the wearer's, except where the groom rides another
                 // entity's joint: then it is that entity's, because the joint and the palette
                 // it came from are in that entity's model space and nothing else would agree.
                 let (model, local) = match hair.root {
                     HairRoot::Transform(matrix) => (*model, matrix),
                     HairRoot::Joint { index, bind_global } => {
-                        (*model, joint(*palette, index, bind_global))
+                        (*model, joint(palette.as_deref(), index, bind_global))
                     }
                     HairRoot::JointOf {
                         entity,
@@ -6261,9 +10223,12 @@ impl Renderer {
     /// rewritten each frame from the particles the engine handed in. The same path runs on the
     /// Full tier wherever positions are supplied, because a deterministic replay has to draw the
     /// same frame on both tiers and the only way to promise that is to draw it the same way.
+    ///
+    /// The copies are the frame's own ([`crate::frame_meshes`]): the mesh pool is only read
+    /// here, for the painted mesh a copy is made from.
     fn prepare_supplied_cloth(
         &mut self,
-        cloth: &[(Entity, Mat4, &crate::cloth::ClothRenderer)],
+        cloth: &[(Entity, Mat4, crate::cloth::ClothRenderer)],
         entries: &[SceneEntry],
     ) -> std::collections::HashMap<(Entity, u32), Handle<GpuMesh>> {
         let mut copies = std::collections::HashMap::new();
@@ -6271,15 +10236,14 @@ impl Renderer {
         let mut scratch = std::mem::take(&mut self.cloth_scratch);
         registry.begin(self.frame_number);
         if !cloth.is_empty() {
-            // What the frame actually asks for, gathered before anything reaches into the mesh
-            // pool to change it.
+            // What the frame actually asks for, gathered before any copy is made or written.
             let wanted: Vec<(Entity, u32, Handle<GpuMesh>, Mat4)> = entries
                 .iter()
-                .filter_map(|(entity, model, mesh, _, _, _, slot)| {
+                .filter_map(|(entity, model, mesh, _, _, _, slot, _)| {
                     let entity = (*entity)?;
                     let renderer = cloth_for(cloth, entity, *slot)?;
                     let positions = renderer.positions.as_ref()?;
-                    let painted = self.meshes.get(*mesh)?.cloth()?;
+                    let painted = self.drawn.meshes.get(*mesh)?.cloth()?;
                     if renderer.blend <= 0.0 || positions.is_empty() {
                         return None;
                     }
@@ -6297,7 +10261,7 @@ impl Renderer {
                     Some((entity, *slot, *mesh, *model))
                 })
                 .collect();
-            // The copies themselves, which is the one step that needs the pool to change.
+            // The copies themselves, into the frame's own meshes.
             for &(entity, slot, mesh, _) in &wanted {
                 if registry.copy_of(entity, slot, mesh).is_some() {
                     continue;
@@ -6305,13 +10269,13 @@ impl Renderer {
                 let Some(clone) = self.clone_mesh_for_cloth(mesh) else {
                     continue;
                 };
-                let handle = self.meshes.insert(clone);
+                let handle = self.cloth_meshes.insert(clone);
                 registry.insert(entity, slot, mesh, handle);
             }
             for (entity, slot, mesh, model) in wanted {
                 let (Some(copy), Some(painted), Some(renderer)) = (
                     registry.copy_of(entity, slot, mesh),
-                    self.meshes.get(mesh).and_then(|mesh| mesh.cloth()),
+                    self.drawn.meshes.get(mesh).and_then(|mesh| mesh.cloth()),
                     cloth_for(cloth, entity, slot),
                 ) else {
                     continue;
@@ -6323,7 +10287,7 @@ impl Renderer {
                     model,
                     &mut scratch,
                 );
-                let Some(target) = self.meshes.get(copy) else {
+                let Some(target) = self.cloth_meshes.get(copy) else {
                     continue;
                 };
                 self.queue.write_buffer(
@@ -6334,7 +10298,7 @@ impl Renderer {
                 let particles = painted.particle_count();
                 // The cloth moved: the box it is culled by is the one it moved into rather than
                 // the one it was authored in.
-                if let Some(target) = self.meshes.get_mut(copy) {
+                if let Some(target) = self.cloth_meshes.get_mut(copy) {
                     target.bounds = bounds;
                 }
                 registry.touch(entity, slot, particles);
@@ -6342,7 +10306,7 @@ impl Renderer {
             }
         }
         for dropped in registry.retire() {
-            self.meshes.remove(dropped);
+            self.cloth_meshes.remove(dropped);
         }
         self.cloth_cpu = registry;
         self.cloth_scratch = scratch;
@@ -6356,7 +10320,7 @@ impl Renderer {
     /// meshlets and no blendshapes: every one of those describes the mesh it was cloned from
     /// rather than this one, which is a buffer something rewrites every frame.
     fn clone_mesh_for_cloth(&self, source: Handle<GpuMesh>) -> Option<GpuMesh> {
-        let mesh = self.meshes.get(source)?;
+        let mesh = self.drawn.meshes.get(source)?;
         let bytes = mesh.cloth()?.vertices.len() as u64 * 4;
         let vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee cloth vertices"),
@@ -6373,8 +10337,6 @@ impl Renderer {
             index_count: mesh.index_count(),
             skin_buffer: None,
             bounds: mesh.bounds(),
-            arena: None,
-            meshlets: None,
             morphs: None,
             vertex_morphs: None,
             joint_spheres: Vec::new(),
@@ -6383,7 +10345,9 @@ impl Renderer {
             downlevel: Vec::new(),
         })
     }
+}
 
+impl Renderer {
     /// Advances the cloth simulation by a fixed step on the next frame.
     ///
     /// The same contract as [`Renderer::step_hair`], and for the same reason: the renderer reads
@@ -6393,7 +10357,7 @@ impl Renderer {
     /// cloth on the frame's own step.
     pub fn step_cloth(&mut self, delta: f32) {
         if delta.is_finite() && delta > 0.0 {
-            *self.cloth_step.get_or_insert(0.0) += delta;
+            *self.assets.settings.cloth_step.get_or_insert(0.0) += delta;
         }
     }
 
@@ -6415,13 +10379,21 @@ impl Renderer {
         &self,
         mesh: Handle<GpuMesh>,
     ) -> Option<std::sync::Arc<crate::ClothTopology>> {
-        self.meshes
+        self.assets
+            .meshes
             .get(mesh)
             .and_then(|mesh| mesh.cloth())
             .map(|cloth| std::sync::Arc::clone(&cloth.topology))
     }
 
     /// What one frame's cloth came to, which is also in [`RenderStats::cloth`].
+    pub fn cloth_stats(&self) -> crate::cloth::ClothStats {
+        self.frame.sync().cloth_stats()
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::cloth_stats`].
     pub fn cloth_stats(&self) -> crate::cloth::ClothStats {
         let gpu = self.cloth.stats();
         let cpu = self.cloth_cpu.stats();
@@ -6431,14 +10403,20 @@ impl Renderer {
             ..gpu
         }
     }
+}
 
+impl Renderer {
     /// One garment's particles, read back out of the solver's own buffer, for the tests that
     /// compare the compute path with `ackee_anim`'s.
     #[doc(hidden)]
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_cloth_particles(&self, entity: Entity, slot: u32) -> Option<Vec<Vec3>> {
-        self.cloth
-            .read_particles(&self.device, &self.queue, entity, slot)
+        self.frame.sync().cloth.read_particles(
+            &self.frame.sync().device,
+            &self.frame.sync().queue,
+            entity,
+            slot,
+        )
     }
 
     /// Uploads an sRGB color texture with a single level, for sprites and UI images. Material
@@ -6471,8 +10449,9 @@ impl Renderer {
     ) -> Handle<GpuTexture> {
         // A map larger than the device can hold is not a reason to lose the frame. A cooked
         // texture already carries the smaller versions of itself, so the top levels are simply
-        // not uploaded and the first one that fits becomes level zero.
-        let limit = self.caps.max_texture_size;
+        // not uploaded and the first one that fits becomes level zero. The scalability's
+        // `texture_quality` caps it further, the same way (ADR 0071).
+        let limit = self.material_texture_limit();
         let dropped = levels_over_limit(texture.width, texture.height, texture.levels.len(), limit);
         if dropped > 0 {
             let (width, height) = (texture.width, texture.height);
@@ -6507,7 +10486,7 @@ impl Renderer {
             return self.upload_cooked_texture(&trimmed, color_space);
         }
         let srgb = color_space == ColorSpace::Srgb;
-        let compressed = self.caps.compressed_textures;
+        let compressed = self.assets.caps.compressed_textures;
         let (format, data): (wgpu::TextureFormat, Vec<u8>) = match texture.encoding {
             TextureEncoding::Bc7 if compressed => (
                 if srgb {
@@ -6546,7 +10525,7 @@ impl Renderer {
             format,
             &data,
         );
-        let gpu = self.textures.get_mut(handle).expect("just created");
+        let gpu = self.assets.textures.get_mut(handle).expect("just created");
         gpu.options = TextureOptions {
             color_space,
             mipmaps: true,
@@ -6566,8 +10545,12 @@ impl Renderer {
             "image data size mismatch"
         );
         // A raw image has no smaller version of itself to fall back on, so one is made: halved,
-        // averaging each 2x2 block, until both sides fit what the device allows.
-        let limit = self.caps.max_texture_size;
+        // averaging each 2x2 block, until both sides fit what the device allows -- and, for a
+        // material map (one with mips), what the scalability's `texture_quality` allows.
+        let limit = match options.mipmaps {
+            true => self.material_texture_limit(),
+            false => self.assets.caps.max_texture_size,
+        };
         if !fits_texture_limit(image.width, image.height, limit) {
             let fitted = downsample_to_fit(image, options.color_space, limit);
             tracing::warn!(
@@ -6596,8 +10579,22 @@ impl Renderer {
             rgba8_format(options.color_space),
             &data,
         );
-        self.textures.get_mut(handle).expect("just created").options = options;
+        self.assets
+            .textures
+            .get_mut(handle)
+            .expect("just created")
+            .options = options;
         handle
+    }
+
+    /// The largest a material texture is uploaded at: the device's limit, under the
+    /// scalability's `texture_quality`.
+    fn material_texture_limit(&self) -> u32 {
+        let device = self.assets.caps.max_texture_size;
+        match self.assets.settings.scalability.max_texture_size() {
+            Some(cap) => cap.min(device),
+            None => device,
+        }
     }
 
     /// Creates a sampled texture from every mip level's bytes, level 0 first.
@@ -6609,8 +10606,8 @@ impl Renderer {
         format: wgpu::TextureFormat,
         data: &[u8],
     ) -> Handle<GpuTexture> {
-        let texture = self.device.create_texture_with_data(
-            &self.queue,
+        let texture = self.assets.device.create_texture_with_data(
+            &self.assets.queue,
             &wgpu::TextureDescriptor {
                 label: Some("ackee texture"),
                 size: wgpu::Extent3d {
@@ -6630,8 +10627,8 @@ impl Renderer {
         );
         let view = texture.create_view(&Default::default());
         // A new texture may be the one that lengthens the bindless array.
-        self.material_table_dirty = true;
-        self.textures.insert(GpuTexture {
+        self.assets.settings.material_table_stale = true;
+        self.assets.textures.insert(GpuTexture {
             _texture: texture,
             view,
             options: TextureOptions::SPRITE,
@@ -6642,36 +10639,55 @@ impl Renderer {
     /// without BC support see), but only turned on where the GPU supports them. Affects
     /// textures uploaded afterwards.
     pub fn set_compressed_textures(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.assets.detected_caps.compressed_textures {
+            return Err("this GPU doesn't support BC textures".into());
+        }
+        self.frame
+            .command(FrameCommand::SetCompressedTextures(enabled))?;
+        self.assets.caps.compressed_textures = enabled;
+        Ok(())
+    }
+}
+
+impl RenderFrame {
+    /// See [`Renderer::set_compressed_textures`].
+    fn set_compressed_textures(&mut self, enabled: bool) -> Result<(), String> {
         if enabled && !self.detected_caps.compressed_textures {
             return Err("this GPU doesn't support BC textures".into());
         }
         self.caps.compressed_textures = enabled;
         Ok(())
     }
+}
 
+impl Renderer {
     /// Creates a material. Stale texture handles sample as if the map were missing.
     pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
         let profile = self.subsurface_index(&desc);
         let material = self.build_material(desc, profile);
-        self.material_table_dirty = true;
-        self.materials.insert(material)
+        self.assets.settings.material_table_stale = true;
+        self.assets.materials.insert(material)
     }
 
     /// Changes a material in place (material file hot reload); entities using the handle draw
     /// with the new parameters.
     pub fn update_material(&mut self, handle: Handle<Material>, desc: MaterialDesc) -> bool {
-        if !self.materials.contains(handle) {
+        if !self.assets.materials.contains(handle) {
             return false;
         }
         let profile = self.subsurface_index(&desc);
         let mut rebuilt = self.build_material(desc, profile);
-        let slot = self.materials.get_mut(handle).expect("checked above");
+        let slot = self
+            .assets
+            .materials
+            .get_mut(handle)
+            .expect("checked above");
         // A hot reload replaces what the file said and not what the model did: the wrinkle
         // names were resolved against a model this material never mentions, and resolving them
         // again would need it back.
         rebuilt.wrinkles = slot.wrinkles;
         *slot = rebuilt;
-        self.material_table_dirty = true;
+        self.assets.settings.material_table_stale = true;
         true
     }
 
@@ -6692,7 +10708,7 @@ impl Renderer {
         drives: &[crate::faces::WrinkleDrive],
         morph_names: &[String],
     ) -> bool {
-        let Some(material) = self.materials.get_mut(handle) else {
+        let Some(material) = self.assets.materials.get_mut(handle) else {
             return false;
         };
         material.wrinkles = Default::default();
@@ -6728,17 +10744,33 @@ impl Renderer {
     /// the frame the cut lands on, and an eye in a photograph of a lighting setup wants the
     /// pupil the photograph had. This is the override; everything else follows the scene.
     pub fn set_pupil(&mut self, radius: Option<f32>) {
+        self.assets.settings.pupil = radius;
+        self.assets.settings.pupil_reset |= radius.is_none();
+        if let Some(frame) = self.frame.eager() {
+            frame.apply_pupil(radius, radius.is_none());
+        }
+    }
+}
+
+impl RenderFrame {
+    /// The frame half's pupil takes the override, and starts its adaptation over where it was
+    /// handed back to the light.
+    fn apply_pupil(&mut self, radius: Option<f32>, reset: bool) {
         self.pupil_override = radius;
-        if radius.is_none() {
+        if reset {
             self.pupil.reset();
         }
     }
+}
 
+impl Renderer {
     /// Where the pupil is now, as a fraction of an eye material's own iris radius.
     pub fn pupil(&self) -> f32 {
-        self.pupil_radius
+        self.frame.sync().pupil_radius
     }
+}
 
+impl RenderFrame {
     /// The pupils and the wrinkles of every face in the frame.
     ///
     /// Pupil first: an eye adapts to the light that is there, not to the exposure the image is
@@ -6750,7 +10782,7 @@ impl Renderer {
     /// latency is visible.
     fn update_character_materials(
         &mut self,
-        content: &FrameContent<'_>,
+        content: &FrameContent,
         local_lights: &[&LocalLight],
         camera: Vec3,
         surface_light: [f32; 3],
@@ -6802,7 +10834,7 @@ impl Renderer {
                 .find(|(e, _)| *e == entity)
                 .map(|(_, w)| w.weights.as_slice())
         };
-        for (entity, _, renderer, _) in &content.meshes {
+        for (entity, _, renderer, ..) in &content.meshes {
             updates.push((renderer.material, weights_of(*entity)));
         }
         for (entity, _, renderer, parts, _, levels) in &content.skinned {
@@ -6812,12 +10844,20 @@ impl Renderer {
             updates.extend(
                 levels
                     .iter()
-                    .map(|(_, _, material, _)| (*material, weights)),
+                    .map(|(_, _, material, ..)| (*material, weights)),
+            );
+            updates.extend(
+                levels
+                    .iter()
+                    .flat_map(|level| &level.4)
+                    .map(|part| (part.material, weights)),
             );
         }
         let pupil = self.pupil_radius;
+        // The material pool is only read: the words are the frame's (`CharacterUniforms`).
+        self.character_uniforms.retain_live(&self.drawn.materials);
         for (handle, weights) in updates {
-            let Some(material) = self.materials.get_mut(handle) else {
+            let Some(material) = self.drawn.materials.get(handle) else {
                 continue;
             };
             match material.desc.surface_kind {
@@ -6825,11 +10865,12 @@ impl Renderer {
                     if material.desc.wrinkle_texture.is_none() {
                         continue;
                     }
-                    if material.set_wrinkle_weights(weights.unwrap_or(&[])) {
+                    let words = self.character_uniforms.words(handle, material);
+                    if words.set_wrinkle_weights(&material.wrinkles, weights.unwrap_or(&[])) {
                         self.queue.write_buffer(
                             &material.uniform,
                             WRINKLE_OFFSET,
-                            bytemuck::bytes_of(&material.written_wrinkles),
+                            bytemuck::bytes_of(&words.wrinkles),
                         );
                     }
                 }
@@ -6844,11 +10885,12 @@ impl Renderer {
                             (material.desc.eye.pupil_min, material.desc.eye.pupil_max);
                         low + (high - low) * pupil.clamp(0.0, 1.0)
                     });
-                    if material.set_pupil(radius) {
+                    let words = self.character_uniforms.words(handle, material);
+                    if words.set_pupil(radius) {
                         self.queue.write_buffer(
                             &material.uniform,
                             PUPIL_OFFSET,
-                            bytemuck::bytes_of(&material.written_pupil),
+                            bytemuck::bytes_of(&words.pupil),
                         );
                     }
                 }
@@ -6856,7 +10898,9 @@ impl Renderer {
             }
         }
     }
+}
 
+impl Renderer {
     /// Which morph slot drives each of a skin material's wrinkle maps, as
     /// [`Renderer::set_material_wrinkles`] resolved them. `None` in a slot is a drive whose
     /// shape the model has not got, or a map nothing drives.
@@ -6864,26 +10908,26 @@ impl Renderer {
         &self,
         handle: Handle<Material>,
     ) -> Option<[Option<u32>; crate::faces::WRINKLE_MAPS]> {
-        let material = self.materials.get(handle)?;
+        let material = self.assets.materials.get(handle)?;
         Some(std::array::from_fn(|i| material.wrinkles[i].slot))
     }
 
     /// The parameters a material was created with.
     pub fn material_desc(&self, handle: Handle<Material>) -> Option<&MaterialDesc> {
-        self.materials.get(handle).map(|m| &m.desc)
+        self.assets.materials.get(handle).map(|m| &m.desc)
     }
 
     /// Frees a material. Entities still referencing it are skipped when drawing.
     pub fn remove_material(&mut self, handle: Handle<Material>) -> bool {
-        let removed = self.materials.remove(handle).is_some();
+        let removed = self.assets.materials.remove(handle).is_some();
         // The table keeps a slot per material handle, so a freed one is zeroed rather than
         // shifting every material after it: entries must stay where the handles point.
-        self.material_table_dirty |= removed;
+        self.assets.settings.material_table_stale |= removed;
         removed
     }
 
     pub fn material_count(&self) -> usize {
-        self.materials.len()
+        self.assets.materials.len()
     }
 
     /// The index a material's diffusion profile has, giving it one if the scene has not used
@@ -6891,21 +10935,26 @@ impl Renderer {
     /// building a material that changes the renderer.
     fn subsurface_index(&mut self, desc: &MaterialDesc) -> Option<u32> {
         desc.subsurface
-            .and_then(|profile| self.subsurface.profile_index(profile))
+            .and_then(|profile| self.diffusion_profile(profile))
     }
 
     fn build_material(&self, desc: MaterialDesc, subsurface: Option<u32>) -> Material {
         let maps = desc
             .maps()
-            .map(|map| map.filter(|m| self.textures.contains(m.texture)));
+            .map(|map| map.filter(|m| self.assets.textures.contains(m.texture)));
         let views: [&wgpu::TextureView; MATERIAL_MAPS] = std::array::from_fn(|i| {
             let fallback = if i == 1 {
-                self.flat_normal_texture
+                self.assets.flat_normal_texture
             } else {
-                self.white_texture
+                self.assets.white_texture
             };
             let handle = maps[i].map_or(fallback, |m| m.texture);
-            &self.textures.get(handle).expect("checked above").view
+            &self
+                .assets
+                .textures
+                .get(handle)
+                .expect("checked above")
+                .view
         });
         let uv1_maps = maps
             .iter()
@@ -6946,6 +10995,7 @@ impl Renderer {
             layer_flags |= LAYER_DUAL_LOBE;
         }
         let uniform = self
+            .assets
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("ackee material uniforms"),
@@ -6959,7 +11009,12 @@ impl Renderer {
                     ],
                     emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
                     maps: [u32::from(maps[1].is_some()), uv1_maps, 0, 0],
-                    alpha: [desc.alpha_cutoff, 0.0, 0.0, 0.0],
+                    alpha: [
+                        desc.alpha_cutoff,
+                        f32::from(u8::from(desc.view_model)),
+                        0.0,
+                        0.0,
+                    ],
                     parameters: [
                         crate::parameters::slot_code(desc.base_color_parameter),
                         crate::parameters::slot_code(desc.roughness_parameter),
@@ -7043,8 +11098,11 @@ impl Renderer {
                         // negative for a surface it does not touch at all. A face is never
                         // weathered whatever it asked for -- skin under rain is a thing the
                         // skin shading does, not a thing a wet pavement does -- and the shader
-                        // enforces that as well, so neither side can forget.
+                        // enforces that as well, so neither side can forget. Nor is a view model:
+                        // the surface state under it is whatever the gun is poking through, and
+                        // snow settling on a rifle's receiver indoors is not weather.
                         match desc.weather
+                            && !desc.view_model
                             && desc.surface_kind == crate::faces::SurfaceKind::Standard
                         {
                             true => desc.porosity.clamp(0.0, 1.0),
@@ -7116,7 +11174,9 @@ impl Renderer {
                         desc.teeth.gradient[0],
                         desc.teeth.gradient[1],
                         desc.eye.texture_pupil.clamp(1e-3, 1.0),
-                        0.0,
+                        // 1 for a material that keeps its physical shading in a toon scene;
+                        // zero, as it always was, for one that follows the scene.
+                        f32::from(u8::from(!desc.toon)),
                     ],
                     transform_extra: [
                         transform.rotation.sin(),
@@ -7143,7 +11203,7 @@ impl Renderer {
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                resource: wgpu::BindingResource::Sampler(&self.assets.sampler),
             },
             wgpu::BindGroupEntry {
                 binding: 3,
@@ -7163,7 +11223,7 @@ impl Renderer {
             },
             wgpu::BindGroupEntry {
                 binding: 7,
-                resource: self.parameters.buffer().as_entire_binding(),
+                resource: self.assets.parameter_buffer.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 8,
@@ -7175,21 +11235,24 @@ impl Renderer {
             },
         ];
         // The three the Downlevel tier's layout leaves out (see `material_surface_maps`).
-        if self.material_surface_maps {
+        if self.assets.material_surface_maps {
             entries.extend((10..=12).map(|binding| wgpu::BindGroupEntry {
                 binding,
                 resource: wgpu::BindingResource::TextureView(views[binding as usize - 3]),
             }));
         }
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ackee material bind group"),
-            layout: &self.material_layout,
-            entries: &entries,
-        });
+        let bind_group = self
+            .assets
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ackee material bind group"),
+                layout: &self.assets.material_layout,
+                entries: &entries,
+            });
         Material {
             bind_group,
             uniform,
-            written_wrinkles: [
+            built_wrinkles: [
                 0.0,
                 0.0,
                 0.0,
@@ -7198,7 +11261,7 @@ impl Renderer {
                     false => 0.0,
                 },
             ],
-            written_pupil: [
+            built_pupil: [
                 desc.eye.iris_centre[0],
                 desc.eye.iris_centre[1],
                 desc.eye.pupil_override.unwrap_or(desc.eye.texture_pupil),
@@ -7211,52 +11274,59 @@ impl Renderer {
 
     /// Replaces a mesh's data in place (hot reload); existing handles see the new mesh.
     pub fn replace_mesh(&mut self, handle: Handle<GpuMesh>, mesh: &MeshData) -> bool {
-        if !self.meshes.contains(handle) {
+        if !self.assets.meshes.contains(handle) {
             return false;
         }
         let uploaded = self.upload_mesh(mesh);
-        let new_mesh = self.meshes.remove(uploaded).expect("just uploaded");
-        let replaced = std::mem::replace(
-            self.meshes.get_mut(handle).expect("checked above"),
-            new_mesh,
-        );
+        let new_mesh = self.assets.meshes.remove(uploaded).expect("just uploaded");
+        let replaced = self
+            .assets
+            .meshes
+            .replace(handle, new_mesh)
+            .expect("checked above");
         // The old mesh's Downlevel sections are meshes of the old data; the new one brought its
         // own.
         for section in &replaced.downlevel {
-            self.meshes.remove(section.mesh);
+            self.assets.meshes.remove(section.mesh);
         }
-        if let Some(arena) = self.geometry.as_mut() {
-            // The old arena ranges go back to the free list (the new mesh already took its
-            // own), and every structure built from the old one is forgotten.
-            if let Some(range) = replaced.arena {
-                arena.remove(range);
-            }
-            if let Some(range) = replaced.meshlets {
-                arena.remove_meshlets(range);
-            }
+        if self.assets.arena {
+            // The old arena ranges go back to the free list once the new mesh has taken its
+            // own, when the frame places what was queued, and every structure built from the
+            // old one is forgotten.
+            self.assets
+                .pending
+                .arena
+                .push(crate::geometry::ArenaCommand::Replace {
+                    from: uploaded,
+                    to: handle,
+                });
         }
-        if let Some(scene) = self.ray_scene.as_mut() {
-            // The BLAS built from the old range is now a BLAS of the wrong mesh.
-            scene.invalidate_mesh(handle);
-        }
-        // The morph groups are keyed by handle and hold the *old* mesh's delta texture, which
-        // is now a texture of the wrong shapes -- and which they would otherwise keep alive.
-        self.morph_groups
-            .retain(|(mesh, _), _| *mesh != handle.to_bits());
-        self.screen_space.invalidate_morph_mesh(handle.to_bits());
+        // Every structure the frame built from the old data is forgotten, by the frame.
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::MeshReplaced(handle));
         true
     }
 
     /// Replaces a texture's pixels in place (hot reload), keeping its color space and mipmap
     /// setting, and refreshes materials using it.
     pub fn replace_texture(&mut self, handle: Handle<GpuTexture>, image: &ImageData) -> bool {
-        let Some(options) = self.textures.get(handle).map(|t| t.options) else {
+        let Some(options) = self.assets.textures.get(handle).map(|t| t.options) else {
             return false;
         };
         let uploaded = self.upload_texture_with(image, options);
-        let new_texture = self.textures.remove(uploaded).expect("just uploaded");
-        *self.textures.get_mut(handle).expect("checked above") = new_texture;
+        let new_texture = self
+            .assets
+            .textures
+            .remove(uploaded)
+            .expect("just uploaded");
+        self.assets
+            .textures
+            .replace(handle, new_texture)
+            .expect("checked above");
         let affected: Vec<_> = self
+            .assets
             .materials
             .iter()
             .filter(|(_, m)| m.desc.uses_texture(handle))
@@ -7266,12 +11336,13 @@ impl Renderer {
             let profile = self.subsurface_index(&desc);
             let rebuilt = self.build_material(desc, profile);
             *self
+                .assets
                 .materials
                 .get_mut(material_handle)
                 .expect("iterated above") = rebuilt;
         }
         // The texture kept its slot, but the view behind it is a different texture now.
-        self.material_table_dirty = true;
+        self.assets.settings.material_table_stale = true;
         true
     }
 
@@ -7303,58 +11374,168 @@ impl Renderer {
         camera: Option<(Transform, Camera)>,
     ) -> Result<(), RenderError> {
         // What adapts over time adapts by the world's step, so a fixed-step replay repeats.
-        self.frame_delta = world
+        let frame_delta = world
             .resource::<ackee_core::Time>()
             .map_or(1.0 / 60.0, ackee_core::Time::delta_secs);
-        self.frame_camera_physical = camera.and_then(|(_, camera)| camera.physical);
-        let packet = self.extract(world, camera);
-        self.draw(
-            &packet.camera,
-            &packet.light_transform,
-            &packet.light,
-            packet.content,
-        )
+        let physical_camera = camera.and_then(|(_, camera)| camera.physical);
+        self.refresh_hidden(world);
+        self.refresh_appearances(world);
+        let extract_scope = ackee_core::profile::scope("render extract");
+        let settings = self.take_frame_settings(frame_delta, physical_camera);
+        let changes = std::mem::take(&mut self.assets.pending);
+        // The size the frame half will draw at, which is what the camera's aspect follows. With
+        // a render thread this frame is read while the frame before is still being drawn, so
+        // it is the size the frame before that left (a frame staler, which only a resize or
+        // dynamic resolution's rounding moves).
+        let render_size = self.render_size();
+        let packet = self.extract(world, camera, settings, changes, render_size);
+        drop(extract_scope);
+        self.frame.draw(packet)
     }
 
-    /// The draws one mesh turns into: itself, or the level of detail its size on screen
-    /// picks, or the two either side of a crossover each dithered to a fraction.
-    fn levels_for(
-        &self,
-        view: &FrameCamera,
-        entity: Option<Entity>,
-        model: Mat4,
-        renderer: MeshRenderer,
-        lods: Option<&crate::components::MeshLods>,
-    ) -> Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> {
-        let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
-            return vec![(entity, model, renderer, 1.0)];
-        };
-        let Some(mesh) = self.meshes.get(renderer.mesh) else {
-            return vec![(entity, model, renderer, 1.0)];
-        };
-        let (index, fade) = lods.select(screen_size(view, &model, &mesh.bounds));
-        let at = |level: &crate::components::LodLevel, fade: f32| {
-            (
-                entity,
-                model,
-                MeshRenderer {
-                    mesh: level.mesh,
-                    material: level.material.unwrap_or(renderer.material),
-                },
-                fade,
-            )
-        };
-        let level = &lods.levels[index];
-        if fade >= 1.0 || index + 1 >= lods.levels.len() {
-            return vec![at(level, 1.0)];
+    /// The frame's settings as the schedule left them, taking what accumulates between frames
+    /// (the debug lines and the simulations' steps) so the next frame starts from nothing.
+    fn take_frame_settings(
+        &mut self,
+        frame_delta: f32,
+        physical_camera: Option<crate::exposure::PhysicalCamera>,
+    ) -> FrameSettings {
+        FrameSettings {
+            debug_lines: std::mem::take(&mut self.assets.settings.debug_lines),
+            hair_step: self.assets.settings.hair_step.take(),
+            cloth_step: self.assets.settings.cloth_step.take(),
+            material_table_stale: std::mem::take(&mut self.assets.settings.material_table_stale),
+            pupil_reset: std::mem::take(&mut self.assets.settings.pupil_reset),
+            frame_delta,
+            physical_camera,
+            profiler_frame: ackee_core::profile::current_frame(),
+            ..self.assets.settings.clone()
         }
-        // Mid-crossover: both levels. The fine one keeps the dither cells below `fade`; the
-        // coarse one is given the negative of the same number, which is how it is told to keep
-        // the cells the other left. Two draws each keeping "half" would otherwise keep the
-        // same half, and the coarse level would never appear at all.
-        vec![at(level, fade), at(&lods.levels[index + 1], fade - 1.0)]
     }
+}
 
+impl RenderFrame {
+    /// Brings the frame half up to a frame's settings before the frame is drawn, so the draw,
+    /// and everything it calls, reads them where it always has. Each change does what it needs
+    /// (see [`FrameSettings`]); a synchronous renderer applied them as they were set, and finds
+    /// nothing to do here but the per-frame values.
+    fn apply_frame_settings(&mut self, settings: FrameSettings) {
+        let FrameSettings {
+            post,
+            fog,
+            shadows,
+            toon,
+            outline,
+            atmosphere,
+            environment_intensity,
+            wind,
+            previous_wind_seconds,
+            foliage_sway,
+            parameters,
+            precipitation,
+            clouds,
+            grading,
+            surface,
+            material_table_stale,
+            capture_jitter,
+            hair,
+            virtual_geometry,
+            debug_lines,
+            hair_step,
+            cloth_step,
+            frame_delta,
+            physical_camera,
+            profiler_frame,
+            render_scale,
+            dlss,
+            dlss_model,
+            frame_generation,
+            vsync,
+            dynamic,
+            debug_view,
+            pupil,
+            pupil_reset,
+            voxels,
+            probes,
+            gpu_driven,
+            ray_tracing,
+            deterministic_streaming,
+            display_brightness,
+            scene_lists_clustered,
+            mega_geometry,
+            depth_reuse,
+            scalability,
+        } = settings;
+        if dlss != self.dlss_enabled {
+            // What `Renderer::set_dlss` does as it sets the switch.
+            self.info.dlss = dlss && self.caps.dlss;
+        }
+        self.apply_sizing_from(post, render_scale, dlss, dlss_model);
+        let mut rebind = self.apply_shadow_settings(shadows);
+        rebind |= self.apply_atmosphere(atmosphere);
+        if rebind {
+            self.rebuild_frame_bind_group();
+        }
+        self.apply_fog(fog);
+        self.toon = toon;
+        self.outline = outline;
+        self.environment.intensity = environment_intensity;
+        self.wind = wind;
+        self.previous_wind_seconds = previous_wind_seconds;
+        self.foliage_sway = foliage_sway;
+        self.parameters.set_values(&parameters);
+        self.precipitation.set_frame(&self.queue, precipitation);
+        self.clouds.set(clouds);
+        // The grade and the surface state upload here, with the frame, where their setters
+        // used to upload as they were called: each only where it is not what the GPU has.
+        if !std::sync::Arc::ptr_eq(&self.drawn_grading, &grading) {
+            if self.post.grading != *grading {
+                self.post
+                    .set_grading(&self.device, &self.queue, (*grading).clone());
+            }
+            self.drawn_grading = grading;
+        }
+        self.surface_state
+            .set(&self.queue, surface.as_deref().map(|image| image.frame()));
+        // The terrain's own passes bind a light's or a view's uniform at group 0, so the
+        // window has to reach them through the terrain uniform as well, or the shadow of a
+        // footprint would be cast by ground that had not been pressed down.
+        self.terrain.set_surface_window(self.surface_state.window());
+        // Kept until a frame that traces rebuilds the table, as before.
+        self.material_table_dirty |= material_table_stale;
+        self.capture_jitter = capture_jitter;
+        self.hair_settings = hair;
+        self.apply_virtual_settings(virtual_geometry);
+        self.queued_debug_lines = debug_lines;
+        self.hair_step = hair_step;
+        self.cloth_step = cloth_step;
+        self.frame_delta = frame_delta;
+        self.frame_camera_physical = physical_camera;
+        self.profiler_frame = profiler_frame;
+        self.frame_generation.set_enabled(frame_generation);
+        if vsync != self.vsync_mode {
+            self.apply_vsync_mode(vsync);
+        }
+        self.apply_dynamic_request(dynamic);
+        self.apply_debug_view(debug_view);
+        self.apply_pupil(pupil, pupil_reset);
+        self.apply_gi_settings(voxels, probes);
+        self.gpu_driven = gpu_driven;
+        if ray_tracing != self.ray_tracing {
+            // What `Renderer::set_ray_tracing` does as it sets the switch.
+            self.info.ray_query = ray_tracing;
+        }
+        self.ray_tracing = ray_tracing;
+        self.apply_deterministic_streaming(deterministic_streaming);
+        self.apply_display_brightness(display_brightness);
+        self.scene_lists_clustered = scene_lists_clustered;
+        self.mega_geometry_on = mega_geometry;
+        self.depth_reuse_on = depth_reuse;
+        self.scalability = scalability;
+    }
+}
+
+impl Renderer {
     /// The levels of detail a skinned model draws its own mesh at.
     ///
     /// The same component and the same thresholds a static model uses, and for the same reason:
@@ -7362,21 +11543,31 @@ impl Renderer {
     /// of it. What differs is that every level shares the skeleton — a simplified body is the
     /// same body with fewer vertices, bound to the same joints — so they share the palette, and
     /// the model's other primitives are not levels of anything and draw at all of them.
+    /// The levels a skinned model draws at, and whether they carry their own further
+    /// primitives (in which case the entity's own parts are not drawn beside them).
     fn skinned_levels(
         &self,
         view: &FrameCamera,
         model: Mat4,
         renderer: &SkinnedMeshRenderer,
         lods: Option<&crate::components::MeshLods>,
-    ) -> Vec<(usize, Handle<GpuMesh>, Handle<Material>, f32)> {
-        let plain = || vec![(0, renderer.mesh, renderer.material, 1.0)];
+        scalability: &crate::scalability::Scalability,
+    ) -> (Vec<SkinnedLevel>, bool) {
+        let plain = || {
+            (
+                vec![(0, renderer.mesh, renderer.material, 1.0, Vec::new())],
+                false,
+            )
+        };
         let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
             return plain();
         };
-        let Some(mesh) = self.meshes.get(renderer.mesh) else {
+        let Some(mesh) = self.assets.meshes.get(renderer.mesh) else {
             return plain();
         };
-        let (index, fade) = lods.select(screen_size(view, &model, &mesh.bounds));
+        let (index, fade) =
+            lods.select(scalability.biased_screen_size(screen_size(view, &model, &mesh.bounds)));
+        let own = has_level_parts(lods);
         let at = |index: usize, fade: f32| {
             let level = &lods.levels[index];
             (
@@ -7384,24 +11575,31 @@ impl Renderer {
                 level.mesh,
                 level.material.unwrap_or(renderer.material),
                 fade,
+                match own {
+                    true => lods.level_parts[index].clone(),
+                    false => Vec::new(),
+                },
             )
         };
         if fade >= 1.0 || index + 1 >= lods.levels.len() {
-            return vec![at(index, 1.0)];
+            return (vec![at(index, 1.0)], own);
         }
         // Mid-crossover, exactly as a static model does it: the fine level keeps the dither
         // cells below `fade` and the coarse one is given the negative of the same number, so
         // the two interleave rather than both keeping the same half.
-        vec![at(index, fade), at(index + 1, fade - 1.0)]
+        (vec![at(index, fade), at(index + 1, fade - 1.0)], own)
     }
 
     /// Reads one frame out of the world. Touches no GPU state, so it can run while the GPU is
     /// still busy with the frame before it.
-    pub(crate) fn extract<'w>(
+    pub(crate) fn extract(
         &self,
-        world: &'w World,
+        world: &World,
         camera: Option<(Transform, Camera)>,
-    ) -> FramePacket<'w> {
+        settings: FrameSettings,
+        changes: crate::asset_changes::AssetChanges,
+        render_size: (u32, u32),
+    ) -> FramePacket {
         let alpha = interpolation_alpha(world);
         // The main light casts the shadows and gives the ambient light: the first with
         // shadows, or else the first.
@@ -7451,7 +11649,7 @@ impl Renderer {
                 Option<&Interpolated>,
                 &PointLight,
             )>()
-            .filter(|(e, ..)| !self.hidden.contains(e))
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
             .map(|(_, t, g, i, l)| LocalLight {
                 kind: LightKind::Point,
                 position: render_transform(t, g, i, alpha).translation,
@@ -7472,7 +11670,7 @@ impl Renderer {
                 Option<&Interpolated>,
                 &SpotLight,
             )>()
-            .filter(|(e, ..)| !self.hidden.contains(e))
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
             .map(|(_, t, g, i, l)| {
                 let transform = render_transform(t, g, i, alpha);
                 let outer = l.outer_angle.clamp(1e-3, std::f32::consts::FRAC_PI_2);
@@ -7488,6 +11686,7 @@ impl Renderer {
                     shadows: l.shadows,
                     radius: l.radius,
                     profile: l.profile,
+                    volumetric: l.volumetric.max(0.0),
                     ..Default::default()
                 }
             });
@@ -7499,7 +11698,7 @@ impl Renderer {
                 Option<&Interpolated>,
                 &RectLight,
             )>()
-            .filter(|(e, ..)| !self.hidden.contains(e))
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
             .map(|(_, t, g, i, l)| {
                 let transform = render_transform(t, g, i, alpha);
                 let half = [l.size[0].max(0.0) * 0.5, l.size[1].max(0.0) * 0.5];
@@ -7528,7 +11727,7 @@ impl Renderer {
                 Option<&Interpolated>,
                 &DiscLight,
             )>()
-            .filter(|(e, ..)| !self.hidden.contains(e))
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
             .map(|(_, t, g, i, l)| {
                 let transform = render_transform(t, g, i, alpha);
                 let radius = l.radius.max(1e-4);
@@ -7547,8 +11746,15 @@ impl Renderer {
                     ..Default::default()
                 }
             });
-        let local_lights: Vec<LocalLight> = points.chain(spots).chain(rects).chain(discs).collect();
-        let aspect = self.width as f32 / self.height as f32;
+        // The lights that are off are dropped here, so they take no place in the budget, no
+        // cluster lists and no shadow slot (see `LocalLight::is_dark`).
+        let mut local_lights: Vec<LocalLight> = points
+            .chain(spots)
+            .chain(rects)
+            .chain(discs)
+            .filter(|light| !light.is_dark())
+            .collect();
+        let aspect = render_size.0 as f32 / render_size.1 as f32;
         let camera_2d = world
             .query_ref::<(
                 &Transform,
@@ -7560,8 +11766,8 @@ impl Renderer {
             .map(|(t, g, i, c)| (render_transform(t, g, i, alpha), *c));
 
         let view = match (camera, camera_2d) {
-            (Some((transform, camera)), _) if self.orthographic.is_some() => {
-                let half_height = self.orthographic.unwrap_or(1.0);
+            (Some((transform, camera)), _) if self.assets.orthographic.is_some() => {
+                let half_height = self.assets.orthographic.unwrap_or(1.0);
                 let half_width = half_height * aspect;
                 let depth = camera.far.max(1.0);
                 let proj = ackee_core::math::camera::rh::proj::directx::orthographic(
@@ -7643,9 +11849,10 @@ impl Renderer {
                     up: Vec3::Y,
                     clear_color: Camera::default().clear_color,
                 };
+                let (ui, ui_images) = self.extract_ui(world);
                 let content = FrameContent {
-                    ui: world.resource::<ackee_scene::ui::UiCanvas>(),
-                    ui_textures: world.resource::<crate::ui::UiTextures>(),
+                    ui,
+                    ui_images,
                     ..Default::default()
                 };
                 return FramePacket {
@@ -7653,97 +11860,301 @@ impl Renderer {
                     light_transform,
                     light,
                     content,
+                    settings,
+                    pools: self.frame_pools(),
+                    changes,
                 };
             }
         };
 
-        let content = FrameContent {
-            meshes: world
-                .query_ref::<(
-                    Entity,
-                    &Transform,
-                    Option<&GlobalTransform>,
-                    Option<&Interpolated>,
-                    &MeshRenderer,
-                    Option<&crate::components::MeshLods>,
-                    Option<&MeshParts>,
-                )>()
-                .filter(|(e, ..)| !self.hidden.contains(e))
-                .flat_map(|(e, t, g, i, r, lods, parts)| {
-                    let model = render_transform(t, g, i, alpha).matrix();
-                    let mut levels = self.levels_for(&view, Some(e), model, *r, lods);
-                    // Levels are the *model's*: a second primitive is another part of the same
-                    // object, not a coarser version of it, so it draws at every distance.
-                    levels.extend(parts.iter().flat_map(|p| &p.parts).map(|part| {
-                        let renderer = MeshRenderer {
-                            mesh: part.mesh,
-                            material: part.material,
+        // Rooms and portals (ADR 0064): the rooms the camera's own and the open portals it
+        // can see reach, and a test everything below is read through. Without rooms, or
+        // without perspective, the test keeps everything.
+        let mut graph_cache = self
+            .assets
+            .room_graph
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let room_graph = match self.assets.room_culling && view.perspective {
+            true => crate::rooms::RoomGraph::from_world_cached(world, &mut graph_cache),
+            false => None,
+        };
+        let no_rooms = crate::rooms::RoomGraph::default();
+        let graph = room_graph.unwrap_or(&no_rooms);
+        let mut rooms = match room_graph {
+            Some(graph) => graph.visit(&crate::rooms::RoomView {
+                eye: view.position,
+                view_proj: view.view_proj,
+            }),
+            None => crate::rooms::RoomVisit::inactive(),
+        };
+        let mut culled = crate::rooms::RoomCounts::default();
+        // A culled room's meshes stay for the sun's views, the ray scene and the clipmap,
+        // where any of them could be drawn this frame; otherwise they are dropped.
+        // (Probes carry them whether or not rays are traced, so the traced case needs only
+        // reflections.)
+        let carry_culled = light.shadows
+            || (settings.ray_tracing && settings.post.reflections.is_some())
+            || settings.voxels.enabled
+            || settings.probes.enabled
+            || settings.debug_view != DebugView::None;
+        let mut room_members = self
+            .assets
+            .room_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        room_members.begin_frame();
+        rooms.begin_members(graph, &mut room_members);
+        let placed = |t: &Transform, g: Option<&GlobalTransform>, i: Option<&Interpolated>| {
+            render_transform(t, g, i, alpha)
+        };
+        // A mesh's bounds where it stands; `None` where the mesh is not uploaded.
+        let mesh_bounds = |model: &Mat4, mesh: Handle<GpuMesh>| {
+            self.assets
+                .meshes
+                .get(mesh)
+                .map(|mesh| crate::rooms::world_bounds(model, &mesh.bounds))
+        };
+        if rooms.active {
+            let before = local_lights.len();
+            local_lights.retain(|l| {
+                let outer = (l.kind == LightKind::Spot).then_some(l.outer_angle);
+                let reach =
+                    crate::rooms::light_bounds(l.position, l.direction, l.cull_radius(), outer);
+                rooms.keeps(graph, &reach)
+            });
+            culled.lights = (before - local_lights.len()) as u32;
+        }
+        // Whether something stays by its bounds (kept where it has none), or by a sphere about
+        // a point.
+        let keeps = |bounds: Option<Aabb>| bounds.is_none_or(|bounds| rooms.keeps(graph, &bounds));
+        let keeps_near =
+            |at: Vec3, reach: f32| rooms.keeps(graph, &crate::rooms::sphere_bounds(at, reach));
+        let (ui, ui_images) = self.extract_ui(world);
+        let skinned: Vec<SkinnedEntry> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &SkinnedMeshRenderer,
+                Option<&MeshParts>,
+                Option<&crate::skinning::SkinningMode>,
+                Option<&crate::components::MeshLods>,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .filter(|(_, t, g, i, r, ..)| {
+                // A raised arm leaves the bind pose's box: a metre's allowance.
+                let kept = !rooms.active || {
+                    let model = placed(t, *g, *i).matrix();
+                    keeps(mesh_bounds(&model, r.mesh).map(|b| crate::rooms::grown(&b, 1.0)))
+                };
+                culled.models += u32::from(!kept);
+                kept
+            })
+            .map(|(e, t, g, i, r, parts, mode, lods)| {
+                let model = render_transform(t, g, i, alpha).matrix();
+                let (levels, own_parts) =
+                    self.skinned_levels(&view, model, r, lods, &settings.scalability);
+                // Levels with further primitives of their own draw those in place of these.
+                let parts = match own_parts {
+                    true => Vec::new(),
+                    false => parts.map_or_else(Vec::new, |parts| parts.parts.clone()),
+                };
+                (
+                    Some(e),
+                    model,
+                    SkinnedPose::new(r),
+                    parts,
+                    mode.copied().unwrap_or_default(),
+                    levels,
+                )
+            })
+            .collect();
+        // Poses by entity, made only if some groom is worn by a skinned model.
+        let mut poses: Option<std::collections::HashMap<Entity, std::sync::Arc<[Mat4]>>> = None;
+        let hair = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &HairRenderer,
+                Option<&SkinnedMeshRenderer>,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .filter(|(_, t, g, i, ..)| {
+                let kept = !rooms.active || keeps_near(placed(t, *g, *i).translation, 1.5);
+                culled.models += u32::from(!kept);
+                kept
+            })
+            .map(|(e, t, g, i, hair, own)| {
+                // The wearer's own pose where it is a skinned model: shared with its
+                // skinned entry rather than copied again.
+                let palette = own.map(|own| {
+                    poses
+                        .get_or_insert_with(|| {
+                            skinned
+                                .iter()
+                                .filter_map(|entry| Some((entry.0?, entry.2.joints.clone())))
+                                .collect()
+                        })
+                        .get(&e)
+                        .cloned()
+                        .unwrap_or_else(|| std::sync::Arc::from(own.joints.as_slice()))
+                });
+                (
+                    e,
+                    render_transform(t, g, i, alpha).matrix(),
+                    hair.clone(),
+                    palette,
+                )
+            })
+            .collect();
+        // The camera's walk over the static meshes -- where each stands, whether the rooms keep
+        // it and which levels of detail it draws -- on the worker pool, in the world's order
+        // (Phase 23). What the rooms remember of each is read there and written back here, so
+        // what they decide and remember is what one thread would have.
+        let rows: Vec<_> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &MeshRenderer,
+                Option<&crate::components::MeshLods>,
+                Option<&MeshParts>,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .collect();
+        let walked: Vec<(Entity, crate::rooms::Found, bool, Vec<MeshEntry>)> = {
+            let (rooms, members, view) = (&rooms, &*room_members, &view);
+            let scalability = &settings.scalability;
+            let mesh_pool = &self.assets.meshes;
+            ackee_core::tasks::par_chunks_here(&rows, EXTRACT_CHUNK, |_, chunk| {
+                chunk
+                    .iter()
+                    .map(|&(e, t, g, i, r, lods, parts)| {
+                        let model = render_transform(t, g, i, alpha).matrix();
+                        // Held by the rooms as the model's own mesh and its other primitives,
+                        // together, worked out once for as long as it stands still.
+                        let bounds = || {
+                            let mesh_bounds = |mesh: Handle<GpuMesh>| {
+                                mesh_pool
+                                    .get(mesh)
+                                    .map(|mesh| crate::rooms::world_bounds(&model, &mesh.bounds))
+                            };
+                            parts
+                                .iter()
+                                .flat_map(|p| &p.parts)
+                                .filter_map(|part| mesh_bounds(part.mesh))
+                                .fold(mesh_bounds(r.mesh), |all, b| {
+                                    Some(all.map_or(b, |a| crate::rooms::union(&a, &b)))
+                                })
                         };
-                        (Some(e), model, renderer, 1.0)
-                    }));
-                    levels
-                })
-                .collect(),
-            virtual_meshes: world
-                .query_ref::<(
-                    Entity,
-                    &Transform,
-                    Option<&GlobalTransform>,
-                    Option<&Interpolated>,
-                    &VirtualMeshRenderer,
-                )>()
-                .filter(|(e, ..)| !self.hidden.contains(e))
-                .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
-                .collect(),
-            skinned: world
-                .query_ref::<(
-                    Entity,
-                    &Transform,
-                    Option<&GlobalTransform>,
-                    Option<&Interpolated>,
-                    &SkinnedMeshRenderer,
-                    Option<&MeshParts>,
-                    Option<&crate::skinning::SkinningMode>,
-                    Option<&crate::components::MeshLods>,
-                )>()
-                .filter(|(e, ..)| !self.hidden.contains(e))
-                .map(|(e, t, g, i, r, parts, mode, lods)| {
-                    let parts = parts.map_or(&[][..], |parts| parts.parts.as_slice());
-                    let model = render_transform(t, g, i, alpha).matrix();
-                    let levels = self.skinned_levels(&view, model, r, lods);
-                    (
-                        Some(e),
-                        model,
-                        r,
-                        parts,
-                        mode.copied().unwrap_or_default(),
-                        levels,
-                    )
-                })
-                .collect(),
+                        let key =
+                            r.mesh.to_bits() ^ parts.map_or(0, |p| p.parts.len() as u64) << 48;
+                        let (keeps, found) = rooms.look_up(graph, members, e, &model, key, bounds);
+                        let behind = !keeps;
+                        if behind && !carry_culled {
+                            return (e, found, behind, Vec::new());
+                        }
+                        let chosen = level_choice(mesh_pool, view, model, *r, lods, scalability);
+                        let mut levels = levels_at(&chosen, Some(e), model, *r, lods);
+                        match lods.filter(|lods| has_level_parts(lods) && !chosen.is_empty()) {
+                            // A model whose levels carry their own further primitives: each
+                            // drawn level's own, at its fade.
+                            Some(lods) => {
+                                levels.extend(chosen.iter().flat_map(|&(index, fade)| {
+                                    lods.level_parts[index].iter().map(move |part| {
+                                        let renderer = MeshRenderer {
+                                            mesh: part.mesh,
+                                            material: part.material,
+                                        };
+                                        (Some(e), model, renderer, fade)
+                                    })
+                                }))
+                            }
+                            // Otherwise the levels are the *model's*: a second primitive is
+                            // another part of the same object, not a coarser version of it,
+                            // so it draws at every distance.
+                            None => {
+                                levels.extend(parts.iter().flat_map(|p| &p.parts).map(|part| {
+                                    let renderer = MeshRenderer {
+                                        mesh: part.mesh,
+                                        material: part.material,
+                                    };
+                                    (Some(e), model, renderer, 1.0)
+                                }));
+                            }
+                        }
+                        let levels = levels
+                            .into_iter()
+                            .map(|(e, model, r, fade)| (e, model, r, fade, behind))
+                            .collect();
+                        (e, found, behind, levels)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        };
+        let mut meshes: Vec<MeshEntry> = Vec::with_capacity(walked.len());
+        for (e, found, behind, levels) in walked {
+            room_members.remember(e, found);
+            culled.meshes += u32::from(behind);
+            meshes.extend(levels);
+        }
+        let mut virtual_room_culled = Vec::new();
+        let virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &VirtualMeshRenderer,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            // A model at no opacity under an appearance override is drawn nowhere.
+            .filter(|(e, ..)| {
+                !self
+                    .assets
+                    .appearances
+                    .get(e)
+                    .is_some_and(crate::Appearance::is_invisible)
+            })
+            .map(|(e, t, g, i, r)| (Some(e), render_transform(t, g, i, alpha).matrix(), *r))
+            .filter(|(e, model, r)| {
+                let kept = !rooms.active || {
+                    let bounds = self
+                        .assets
+                        .virtual_meshes
+                        .get(r.asset)
+                        .map(|mesh| crate::rooms::world_bounds(model, &mesh.bounds()));
+                    keeps(bounds)
+                };
+                if !kept {
+                    culled.models += 1;
+                    if settings.ray_tracing {
+                        virtual_room_culled.push((*e, *model, *r));
+                    }
+                }
+                kept
+            })
+            .collect();
+        let content = FrameContent {
+            appearances: self.assets.appearances.clone(),
+            meshes,
+            virtual_meshes,
+            virtual_room_culled,
+            skinned,
             morphs: world
                 .query_ref::<(Entity, &crate::components::MorphWeights)>()
                 .filter(|(_, weights)| !weights.weights.is_empty())
+                .map(|(entity, weights)| (entity, weights.clone()))
                 .collect(),
-            hair: world
-                .query_ref::<(
-                    Entity,
-                    &Transform,
-                    Option<&GlobalTransform>,
-                    Option<&Interpolated>,
-                    &HairRenderer,
-                    Option<&SkinnedMeshRenderer>,
-                )>()
-                .filter(|(e, ..)| !self.hidden.contains(e))
-                .map(|(e, t, g, i, hair, skinned)| {
-                    (
-                        e,
-                        render_transform(t, g, i, alpha).matrix(),
-                        hair,
-                        skinned.map(|skinned| skinned.joints.as_slice()),
-                    )
-                })
-                .collect(),
+            hair,
             cloth: world
                 .query_ref::<(
                     Entity,
@@ -7752,8 +12163,15 @@ impl Renderer {
                     Option<&Interpolated>,
                     &crate::cloth::ClothRenderer,
                 )>()
-                .filter(|(e, ..)| !self.hidden.contains(e))
-                .map(|(e, t, g, i, cloth)| (e, render_transform(t, g, i, alpha).matrix(), cloth))
+                .filter(|(e, ..)| !self.assets.hidden.contains(e))
+                .filter(|(_, t, g, i, _)| {
+                    let kept = !rooms.active || keeps_near(placed(t, *g, *i).translation, 2.0);
+                    culled.models += u32::from(!kept);
+                    kept
+                })
+                .map(|(e, t, g, i, cloth)| {
+                    (e, render_transform(t, g, i, alpha).matrix(), cloth.clone())
+                })
                 .collect(),
             sprites: world
                 .query_ref::<(
@@ -7763,30 +12181,49 @@ impl Renderer {
                     Option<&Interpolated>,
                     &Sprite,
                 )>()
-                .filter(|(e, ..)| !self.hidden.contains(e))
+                .filter(|(e, ..)| !self.assets.hidden.contains(e))
+                .filter(|(_, t, g, i, s)| {
+                    let kept = !rooms.active || {
+                        let at = placed(t, *g, *i);
+                        let size = s.size[0].abs().max(s.size[1].abs());
+                        keeps_near(at.translation, size * at.scale.abs().max_element())
+                    };
+                    culled.models += u32::from(!kept);
+                    kept
+                })
                 .map(|(_, t, g, i, s)| (render_transform(t, g, i, alpha).matrix(), *s))
                 .collect(),
             particles: world
                 .query_ref::<(Entity, &ParticleEmitter)>()
-                .filter(|(e, _)| !self.hidden.contains(e))
-                .map(|(_, emitter)| emitter)
+                .filter(|(e, emitter)| {
+                    !self.assets.hidden.contains(e) && !emitter.particles.is_empty()
+                })
+                .filter(|(_, emitter)| {
+                    let kept = !rooms.active || keeps(Some(crate::rooms::particle_bounds(emitter)));
+                    culled.emitters += u32::from(!kept);
+                    kept
+                })
+                .map(|(_, emitter)| emitter.clone())
                 .collect(),
-            ui: world.resource::<ackee_scene::ui::UiCanvas>(),
-            ui_textures: world.resource::<crate::ui::UiTextures>(),
+            ui,
+            ui_images,
             extra_directional: directional,
             local_lights,
             terrains: world
                 .query_ref::<(
+                    Entity,
                     &Transform,
                     Option<&GlobalTransform>,
                     Option<&Interpolated>,
                     &crate::terrain::TerrainRenderer,
                 )>()
-                .map(|(t, g, i, r)| (render_transform(t, g, i, alpha).translation, r.terrain))
+                .filter(|(e, ..)| !self.assets.hidden.contains(e))
+                .map(|(_, t, g, i, r)| (render_transform(t, g, i, alpha).translation, r.terrain))
                 .collect(),
             foliage: world
-                .query_ref::<&crate::foliage::FoliageRenderer>()
-                .map(|renderer| renderer.foliage)
+                .query_ref::<(Entity, &crate::foliage::FoliageRenderer)>()
+                .filter(|(e, _)| !self.assets.hidden.contains(e))
+                .map(|(_, renderer)| renderer.foliage)
                 .collect(),
             reflection_probes: world
                 .query_ref::<(
@@ -7799,6 +12236,17 @@ impl Renderer {
                     position: render_transform(t, g, i, alpha).translation,
                     half_extents: probe.half_extents,
                     blend: probe.blend,
+                })
+                .filter(|probe| {
+                    let kept = rooms.keeps(
+                        graph,
+                        &Aabb {
+                            min: probe.position - probe.half_extents,
+                            max: probe.position + probe.half_extents,
+                        },
+                    );
+                    culled.volumes += u32::from(!kept);
+                    kept
                 })
                 .collect(),
             fog_volumes: world
@@ -7827,6 +12275,18 @@ impl Renderer {
                         fog: volume.fog,
                     })
                 })
+                .filter(|volume| {
+                    let local = Aabb {
+                        min: -volume.half_extents,
+                        max: volume.half_extents,
+                    };
+                    let kept = rooms.keeps(
+                        graph,
+                        &crate::rooms::world_bounds(&volume.transform, &local),
+                    );
+                    culled.volumes += u32::from(!kept);
+                    kept
+                })
                 .collect(),
             decals: world
                 .query_ref::<(
@@ -7839,23 +12299,108 @@ impl Renderer {
                     transform: render_transform(t, g, i, alpha).matrix(),
                     desc: decal.desc,
                 })
+                .filter(|decal| {
+                    // The unit box either way of the projector is what it paints inside.
+                    let local = Aabb {
+                        min: Vec3::splat(-1.0),
+                        max: Vec3::splat(1.0),
+                    };
+                    let kept =
+                        rooms.keeps(graph, &crate::rooms::world_bounds(&decal.transform, &local));
+                    culled.volumes += u32::from(!kept);
+                    kept
+                })
                 .collect(),
         };
+        rooms.culled = culled;
+        if let Ok(mut report) = self.assets.room_report.lock() {
+            *report = crate::rooms::RoomReport::new(room_graph, &rooms);
+        }
         FramePacket {
             camera: view,
             light_transform,
             light,
             content,
+            settings,
+            pools: self.frame_pools(),
+            changes,
         }
     }
 
+    /// Snapshots of the asset pools, for a packet: a reference each, copying nothing.
+    fn frame_pools(&self) -> FramePools {
+        FramePools {
+            meshes: self.assets.meshes.snapshot(),
+            virtual_meshes: self.assets.virtual_meshes.snapshot(),
+            textures: self.assets.textures.snapshot(),
+            materials: self.assets.materials.snapshot(),
+            terrains: self.assets.terrains.snapshot(),
+            foliage_sets: self.assets.foliage_sets.snapshot(),
+            grooms: self.assets.grooms.snapshot(),
+        }
+    }
+
+    /// How many times an asset pool has been copied because a frame still held a snapshot of
+    /// it when the pool changed. Zero on one thread, where the draw lets go of its snapshots
+    /// before the schedule runs again; with a render thread, one per changed pool per frame.
+    #[doc(hidden)]
+    pub fn pool_snapshot_copies(&self) -> u64 {
+        self.assets.meshes.copies()
+            + self.assets.virtual_meshes.copies()
+            + self.assets.textures.copies()
+            + self.assets.materials.copies()
+            + self.assets.terrains.copies()
+            + self.assets.foliage_sets.copies()
+            + self.assets.grooms.copies()
+    }
+
+    /// How many of the uploads' writes into existing resources are waiting for the next frame
+    /// ([`GpuWrites`](crate::asset_changes::GpuWrites)).
+    #[doc(hidden)]
+    pub fn deferred_gpu_writes(&self) -> usize {
+        self.assets.pending.writes.len()
+    }
+
+    /// The UI's commands and the views of the images they name, or nothing where the world has
+    /// no canvas.
+    fn extract_ui(
+        &self,
+        world: &World,
+    ) -> (
+        Option<ackee_scene::ui::UiCanvas>,
+        std::collections::HashMap<String, wgpu::TextureView>,
+    ) {
+        let Some(canvas) = world.resource::<ackee_scene::ui::UiCanvas>() else {
+            return (None, std::collections::HashMap::new());
+        };
+        let images = world
+            .resource::<crate::ui::UiTextures>()
+            .map(|textures| {
+                textures
+                    .0
+                    .iter()
+                    .filter_map(|(path, handle)| {
+                        Some((
+                            path.clone(),
+                            self.assets.textures.get(*handle)?.view.clone(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (Some(canvas.clone()), images)
+    }
+}
+
+impl RenderFrame {
     fn overlay_texture_view(&self, texture: OverlayTexture) -> &wgpu::TextureView {
         let handle = match texture {
-            OverlayTexture::Texture(handle) if self.textures.contains(handle) => handle,
+            OverlayTexture::Texture(handle) if self.drawn.textures.contains(handle) => handle,
             OverlayTexture::SoftDot => self.soft_dot,
             _ => self.white_texture,
         };
         &self
+            .drawn
             .textures
             .get(handle)
             .expect("built-in textures exist")
@@ -7877,6 +12422,7 @@ impl Renderer {
         // The deepest DAG in the frame is how many waves the traversal can need; a wave that
         // expanded nothing dispatches nothing, so this is a ceiling and not a cost.
         let waves = self
+            .drawn
             .virtual_meshes
             .iter()
             .map(|(_, mesh)| mesh.levels() + 1)
@@ -8046,7 +12592,9 @@ impl Renderer {
         }
         frame
     }
+}
 
+impl Renderer {
     /// The cut of an asset's DAG the traversal's CPU mirror picks, as the asset's own cluster
     /// indices, and the pages it wanted and could not have.
     ///
@@ -8067,8 +12615,8 @@ impl Renderer {
         error: f32,
     ) -> (Vec<u32>, Vec<u32>) {
         let (Some(mesh), Some(resident)) = (
-            self.virtual_meshes.get(asset),
-            self.virtual_geometry.as_ref(),
+            self.assets.virtual_meshes.get(asset),
+            self.frame.sync().virtual_geometry.as_ref(),
         ) else {
             return (Vec::new(), Vec::new());
         };
@@ -8086,6 +12634,7 @@ impl Renderer {
             frustum: Some(Frustum::new(&(*view_proj * *model))),
             cone_culling: true,
             perspective: true,
+            max_error: f32::INFINITY,
         };
         let index = mesh.asset();
         let selection = crate::virtual_geometry_cpu::select(mesh.header(), &view, &|page| {
@@ -8097,26 +12646,31 @@ impl Renderer {
     /// Pixels one world unit covers at one unit from the camera, for the frame's size and a
     /// camera's projection: what a cluster's error is projected by.
     pub fn pixels_per_unit(&self, projection: &Mat4) -> f32 {
-        (projection.y_axis.y * self.height as f32 * 0.5).max(1.0)
+        (projection.y_axis.y * self.frame.published().height as f32 * 0.5).max(1.0)
     }
 
     /// The clusters the last frame's traversal selected, as (instance, cluster) pairs into the
     /// renderer's shared arrays. Waits for the GPU, so it is for tests and tools only.
     pub fn virtual_visible_clusters(&self) -> Vec<(u32, u32)> {
-        self.virtual_culler
+        self.frame
+            .sync()
+            .virtual_culler
             .as_ref()
-            .map(|culler| culler.read_visible(&self.device, &self.queue))
+            .map(|culler| culler.read_visible(&self.frame.sync().device, &self.frame.sync().queue))
             .unwrap_or_default()
     }
 
     /// Where an asset's clusters start in the renderer's shared array, so a pair the traversal
     /// reported can be read as one of the asset's own cluster indices.
     pub fn virtual_cluster_offset(&self, asset: Handle<VirtualMesh>) -> Option<u32> {
-        self.virtual_meshes
+        self.assets
+            .virtual_meshes
             .get(asset)
             .map(|mesh| mesh.placed().cluster_offset)
     }
+}
 
+impl RenderFrame {
     /// Readies an upscaled frame: the inputs' textures at this frame's sizes, the upscaler for
     /// the mode asked for, the post-processing pointed at what it writes, and the numbers the
     /// upscale pass hands over. `clip_jitter` is the offset the frame is drawn with, in clip
@@ -8159,6 +12713,7 @@ impl Renderer {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
         {
             dlss.set_quality(settings.upscaler_quality);
+            dlss.set_model(self.dlss_model);
         }
         // A new mode, quality or size is a new image to accumulate, and a pre-pass history
         // that was thrown away (a cut, a tier change, a frame without motion vectors) is a
@@ -8196,21 +12751,60 @@ impl Renderer {
         }
     }
 
-    fn draw(
-        &mut self,
-        camera: &FrameCamera,
-        light_transform: &Transform,
-        light: &DirectionalLight,
-        mut content: FrameContent<'_>,
-    ) -> Result<(), RenderError> {
+    /// Draws a packet, reading the asset pools as the packet has them, and lets go of them
+    /// afterwards: a snapshot kept past the draw would make the next upload copy its pool.
+    fn draw(&mut self, packet: FramePacket) -> Result<(), RenderError> {
+        let drawn = self.draw_packet(packet);
+        self.drawn = FramePools::default();
+        drawn
+    }
+
+    fn draw_packet(&mut self, packet: FramePacket) -> Result<(), RenderError> {
+        let FramePacket {
+            camera,
+            light_transform,
+            light,
+            mut content,
+            settings,
+            pools,
+            changes,
+        } = packet;
+        let (camera, light_transform, light) = (&camera, &light_transform, &light);
+        self.apply_frame_settings(settings);
+        // How long this frame half waited for the frame since it drew the last one: where it
+        // waits, the CPU hands the frames over at its own pace (a frame rate limit).
+        self.copy_schedule.draw_began();
+        // The pools the draw reads are the packet's (`self.drawn`), not the renderer's own.
+        self.drawn = pools;
+        // What was uploaded since the last frame, into the arena the frame owns.
+        if let Some(arena) = self.geometry.as_mut() {
+            arena.apply(&self.device, &self.queue, changes.arena);
+        }
+        // The uploads' writes into what already existed, before anything is recorded: they
+        // land with this frame's first submit, after the last frame's last (Phase 23, step 4).
+        changes.writes.apply(&self.queue);
+        // And what else changed, into what the frame built from it.
+        self.apply_asset_changes(changes.changes);
         // Earlier frames' GPU timings, if the GPU has reported them.
         if let Some(timer) = self.gpu_timer.as_mut() {
             timer.collect(&self.device);
         }
+        self.collect_ready_times();
         // An upscaler draws below the output's size, so textures are sampled as sharply as they
         // would be at the output's: the mip bias rides in the parameter uniform, written before
         // it is uploaded. Zero whenever no upscaler draws, which uploads nothing new.
         let upscaling = self.upscaling();
+        // The appearance override's dither phase (common/appearance.wgsl): stepped through the
+        // pattern's sixteen cells a frame at a time wherever a temporal filter or an upscaler
+        // resolves the frames, so a dithered surface comes out see-through; 0 without one,
+        // where a moving pattern would only shimmer. Every pass that dithers reads this one.
+        let temporal = matches!(self.post.settings.anti_aliasing, AntiAliasing::Taa)
+            || self.post.settings.anti_aliasing.upscales()
+            || self.capture_jitter.is_some();
+        let dither_phase = match temporal {
+            true => self.screen_space.frame_counter() % 16,
+            false => 0,
+        };
         // The upscaler for the mode, made before anything is sized: DLSS's recommended render
         // size is its to give, and one that could not start after all gives the size back.
         if upscaling && self.ensure_upscaler() {
@@ -8232,8 +12826,11 @@ impl Renderer {
         // Whether the frame before this one generated, which the generator's history needs;
         // taken before anything can skip this frame, so a skipped frame starts it over.
         let generation_continues = self.frame_generation.take_continuing();
+        // A render thread's generating window acquires after the frame is submitted, so the
+        // real frame the presenter holds can be shown while this one is drawn (Phase 23).
+        let late = self.late_generation();
         // Acquire the frame first so a skipped frame does no work.
-        let surface_texture = match self.presents() {
+        let surface_texture = match self.presents() && !late {
             true => match self.acquire()? {
                 Some(acquired) => Some(acquired),
                 None => return Ok(()),
@@ -8325,7 +12922,10 @@ impl Renderer {
                 camera.perspective && camera_frustum.intersects(&Mat4::IDENTITY, &reach)
             })
             .collect();
-        let budget = self.clusters.light_budget();
+        let budget = self
+            .clusters
+            .light_budget()
+            .min(self.scalability.light_budget as usize);
         if local_lights.len() > budget {
             local_lights.sort_by(|a, b| {
                 let distance = |l: &LocalLight| l.position.distance_squared(camera_position);
@@ -8372,6 +12972,51 @@ impl Renderer {
             uniforms[i].spot[2] = (first + 1) as f32;
             uniforms[i].spot[3] = texel;
         }
+        // The spot lights' shafts, which the fog works out per pixel rather than through its
+        // froxels, which draw a narrow cone's edge as a staircase (fog.rs, `fog.wgsl`, ADR
+        // 0061): every spot light of the frame, each flagged in its own uniform so the froxels
+        // leave it out, and of those the ones the camera can see with fog along them drawn,
+        // brightest at the camera first. The Full tier's, where there is fog to draw them in.
+        let fog_beams: Vec<crate::fog::FogBeam> =
+            match self.caps.tier == Tier::Full && self.fog.is_some() && self.fog_settings.any() {
+                true => {
+                    let spots: Vec<crate::fog::BeamSource> = (0..local_lights.len())
+                        .filter(|&i| local_lights[i].kind == LightKind::Spot)
+                        .map(|i| {
+                            // A spot light has no area axes; `axis_y.w` is the flag.
+                            uniforms[i].axis_y[3] = 1.0;
+                            let light = local_lights[i];
+                            let (cos_inner, cos_outer) = light.cone.unwrap_or((-1.0, -1.0));
+                            let [r, g, b] = light.color;
+                            crate::fog::BeamSource {
+                                light: i as u32,
+                                apex: light.position,
+                                direction: light.direction.normalize_or(Vec3::NEG_Z),
+                                cos_inner,
+                                cos_outer,
+                                range: light.range,
+                                intensity: light.intensity
+                                    * (0.2126 * r + 0.7152 * g + 0.0722 * b).max(0.0),
+                                radius: light.radius,
+                                volumetric: light.volumetric,
+                            }
+                        })
+                        .collect();
+                    let mut beams = crate::fog::select_beams(
+                        &spots,
+                        &crate::fog::BeamView {
+                            camera: camera_position,
+                            view_proj,
+                            fog: self.fog_settings,
+                            volumes: &content.fog_volumes,
+                        },
+                    );
+                    // The brightest first, the camera's own lamp before them all.
+                    beams.truncate(self.scalability.fog_beams as usize);
+                    beams
+                }
+                false => Vec::new(),
+            };
         let mut local_matrices =
             vec![[[0.0f32; 4]; 4]; self.shadow_maps.local_lights * LOCAL_SHADOW_LAYERS_PER_LIGHT];
         for &(layer, view_proj, _) in &local_views {
@@ -8406,7 +13051,7 @@ impl Renderer {
                 let view = ShadowViewUniform {
                     view_proj: view_proj.to_cols_array_2d(),
                     wind: self.wind.packed(),
-                    wind_time: [self.wind.seconds, 0.0, 0.0, 0.0],
+                    wind_time: [self.wind.seconds, dither_phase as f32, 0.0, 0.0],
                 };
                 bytes[i * stride..i * stride + entry].copy_from_slice(bytemuck::bytes_of(&view));
             }
@@ -8550,6 +13195,21 @@ impl Renderer {
             true => self.frame_generation_frame(),
             false => (false, false),
         };
+        // A frame that was to generate late and cannot (its generator could not be made)
+        // acquires here instead, as any other frame does at the top.
+        let surface_texture = match (surface_texture, late && !generating) {
+            (None, true) => match self.acquire()? {
+                Some(acquired) => Some(acquired),
+                None => return Ok(()),
+            },
+            (texture, _) => texture,
+        };
+        // Ink outlines read the pre-pass's depth and normals. Not in a debug view, whose colours
+        // are exact, and not under an orthographic camera, whose depth is not the one the
+        // silhouette test is written for.
+        let outline_frame = self
+            .outline
+            .filter(|_| camera.perspective && self.debug_view == DebugView::None);
         let pre_pass = taa
             || upscaling
             || upscale_debug.is_some()
@@ -8558,7 +13218,8 @@ impl Renderer {
             || effects.wanted()
             || subsurface
             || contact_shadows
-            || generating;
+            || generating
+            || outline_frame.is_some();
         if effects.wanted() {
             self.camera_effects
                 .ensure_targets(&self.device, self.width, self.height);
@@ -8676,6 +13337,7 @@ impl Renderer {
             let [r, g, b] = extra.color.map(|c| c * extra.intensity);
             extra_colors[i] = [r, g, b, 1.0];
         }
+        let toon_params = crate::toon::ToonSettings::frame_params(self.toon.as_ref());
         let frame = FrameUniform {
             camera_forward: camera.forward.extend(0.0).to_array(),
             cluster_params,
@@ -8705,7 +13367,7 @@ impl Renderer {
             probe_min: self.light_probes.min,
             probe_cell: self.light_probes.cell,
             probe_counts: self.light_probes.counts,
-            debug: [self.debug_view.code(), 0, 0, 0],
+            debug: [self.debug_view.code(), dither_phase, 0, 0],
             screen: [
                 1.0 / self.width as f32,
                 1.0 / self.height as f32,
@@ -8785,9 +13447,17 @@ impl Renderer {
             cloud_weather: cloud_params[1],
             cloud_detail: cloud_params[2],
             cloud_shadow: self.clouds.shadow_window(),
+            toon: toon_params[0],
+            toon_shadow: toon_params[1],
+            toon_rim: toon_params[2],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        // The outline pass's uniform and bind group, over the pre-pass this frame draws, and its
+        // pipeline the first time a frame asks for one.
+        if let Some(settings) = outline_frame {
+            self.prepare_outline(&settings, camera.projection, view_proj);
+        }
         if self.environment.present {
             self.environment.prepare_sky(
                 &self.queue,
@@ -8799,6 +13469,7 @@ impl Renderer {
         }
         if fog_on && let Some(fog) = self.fog.as_mut() {
             fog.prepare(
+                &self.device,
                 &self.queue,
                 &crate::fog::FogFrame {
                     settings: fog_settings,
@@ -8808,35 +13479,52 @@ impl Renderer {
                     previous_view_proj: self.screen_space.history.view_proj,
                     camera: camera_position,
                     frame: self.screen_space.frame_counter(),
+                    beams: &fog_beams,
+                    size: (self.width, self.height),
                 },
             );
         }
         if let Some(settings) = atmosphere {
+            // A scene with no sun whose key light is the moon: the moon took
+            // the cascades, but it is still the moon to the sky. The air is given no sun at
+            // all -- a direction straight down and no light from it, which is the night a
+            // sun far under the horizon draws -- and the moon as the moon, so the sky is the
+            // night sky with its stars and the moon's own scattering rather than a day sky lit
+            // from the moon's direction.
+            let moon_key = moon_is_key(light);
+            let (to_sun, sun_colour) = match moon_key {
+                true => (Vec3::NEG_Y, [0.0; 3]),
+                false => (-light_transform.forward(), color),
+            };
             // The moon is the light that says it is the moon. Where none does -- every scene
             // written before the flag existed -- the old guess stands: the second directional
             // light, because a scene that wanted a moon said so by spawning one second.
-            let moon = content
-                .extra_directional
-                .iter()
-                .find(|(_, light)| light.moon)
-                .or_else(|| {
-                    content
-                        .extra_directional
-                        .iter()
-                        .find(|(_, light)| light.intensity > 0.0)
-                })
-                .map(|(transform, light)| {
-                    let colour = tinted(light.color, light.temperature);
-                    (-transform.forward(), colour.map(|c| c * light.intensity))
-                });
+            let moon = match moon_key {
+                true => Some((light_transform, light)),
+                false => content
+                    .extra_directional
+                    .iter()
+                    .find(|(_, light)| light.moon)
+                    .or_else(|| {
+                        content
+                            .extra_directional
+                            .iter()
+                            .find(|(_, light)| light.intensity > 0.0)
+                    })
+                    .map(|(transform, light)| (transform, light)),
+            }
+            .map(|(transform, light)| {
+                let colour = tinted(light.color, light.temperature);
+                (-transform.forward(), colour.map(|c| c * light.intensity))
+            });
             self.atmosphere.prepare(
                 &self.queue,
                 &crate::atmosphere::AtmosphereFrame {
                     settings,
                     view_proj: draw_view_proj,
                     camera: camera_position,
-                    sun: -light_transform.forward(),
-                    sun_colour: color,
+                    sun: to_sun,
+                    sun_colour,
                     moon,
                     size: (self.width, self.height),
                     fog: fog_on,
@@ -8850,10 +13538,7 @@ impl Renderer {
                     // The stars come out as the sun goes down and are gone by the time it is
                     // properly up: a smooth step over the last few degrees of it, which is
                     // twilight said in one number.
-                    stars: (
-                        STAR_INTENSITY * night(-light_transform.forward()),
-                        self.wind.seconds,
-                    ),
+                    stars: (STAR_INTENSITY * night(to_sun), self.wind.seconds),
                 },
             );
         }
@@ -8880,34 +13565,39 @@ impl Renderer {
 
         // Per-object uniforms, packed at the dynamic-offset stride: static meshes first, then
         // skinned ones (which also get a block of joint matrices).
-        let visible: Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> = content
+        let visible: Vec<(Option<Entity>, Mat4, MeshRenderer, f32, bool)> = content
             .meshes
             .iter()
-            .filter(|(_, _, r, _)| {
-                self.meshes.contains(r.mesh) && self.materials.contains(r.material)
+            .filter(|(_, _, r, ..)| {
+                self.drawn.meshes.contains(r.mesh) && self.drawn.materials.contains(r.material)
             })
             .copied()
             .collect();
         // Whether a mesh and a material are both still there to draw with. A part of a model
         // whose handle has gone stale is dropped exactly as the model's own first mesh is.
         let skin_drawable = |mesh: Handle<GpuMesh>, material: Handle<Material>| {
-            self.materials.contains(material)
+            self.drawn.materials.contains(material)
                 && self
+                    .drawn
                     .meshes
                     .get(mesh)
                     .is_some_and(|m| m.skin_buffer.is_some())
         };
-        let skinned: Vec<SkinnedEntry<'_>> = content
+        // Borrowed from the packet, which the draw owns: nothing here needs a copy.
+        let skinned: Vec<&SkinnedEntry> = content
             .skinned
             .iter()
             .filter(|(_, _, r, ..)| skin_drawable(r.mesh, r.material))
-            .cloned()
             .collect();
         // One block of joint matrices a character, as long as the longest of its skeleton and
         // the joints its meshes name (a mesh naming a joint the pose does not reach reads the
         // identity there, as it always has).
-        let joint_span =
-            |mesh: Handle<GpuMesh>| self.meshes.get(mesh).map_or(0, |m| m.joint_spheres.len());
+        let joint_span = |mesh: Handle<GpuMesh>| {
+            self.drawn
+                .meshes
+                .get(mesh)
+                .map_or(0, |m| m.joint_spheres.len())
+        };
         let mut palette_lengths: Vec<usize> = skinned
             .iter()
             .map(|(_, _, renderer, parts, _, levels)| {
@@ -8915,6 +13605,12 @@ impl Renderer {
                     .iter()
                     .map(|&(_, mesh, ..)| joint_span(mesh))
                     .chain(parts.iter().map(|part| joint_span(part.mesh)))
+                    .chain(
+                        levels
+                            .iter()
+                            .flat_map(|level| &level.4)
+                            .map(|part| joint_span(part.mesh)),
+                    )
                     .chain([renderer.joints.len(), joint_span(renderer.mesh)])
                     .max()
                     .unwrap_or(0)
@@ -8933,9 +13629,15 @@ impl Renderer {
                 let meshes = levels
                     .iter()
                     .map(|&(_, mesh, ..)| mesh)
-                    .chain(parts.iter().map(|part| part.mesh));
+                    .chain(parts.iter().map(|part| part.mesh))
+                    .chain(
+                        levels
+                            .iter()
+                            .flat_map(|level| &level.4)
+                            .map(|part| part.mesh),
+                    );
                 for mesh in meshes {
-                    let Some(gpu_mesh) = self.meshes.get(mesh) else {
+                    let Some(gpu_mesh) = self.drawn.meshes.get(mesh) else {
                         continue;
                     };
                     for section in &gpu_mesh.downlevel {
@@ -9038,6 +13740,9 @@ impl Renderer {
             pass.begin(self.frame_number);
         }
 
+        // The CPU's share of the frame, by what it scales with (`docs/perf.md`): the draw
+        // lists, the shadow views' casters and the objects grow with the meshes in the world.
+        let mut cpu_scope = ackee_core::profile::scope("render draw lists");
         // Draw lists. Meshes outside the camera's frustum are culled, skinned ones by the
         // bounds their palette gives them. Opaque meshes are sorted by pipeline, material
         // and mesh, so equal runs become instanced draws; transparent ones follow, back to
@@ -9077,6 +13782,14 @@ impl Renderer {
         }
         let mut ray_instances: Vec<RayInstance> = Vec::new();
         let mut ray_skinned: Vec<crate::ray_scene::RaySkinned> = Vec::new();
+        // The lowest point of anything in the camera's view, which is as far down as a shadow
+        // can fall onto something the cascades shade (`CascadeReceivers`); a terrain's lowest
+        // possible point, its origin, counts whether or not its ground is that low.
+        let mut receiver_floor = content
+            .terrains
+            .iter()
+            .map(|(origin, _)| origin.y)
+            .fold(f32::INFINITY, f32::min);
         let mut culled = 0;
         let mut skinned_draws = 0u32;
         let mut skinned_culled = 0u32;
@@ -9093,15 +13806,18 @@ impl Renderer {
         // same shape of reason: which casters a cascade draws is decided on the GPU, from the
         // arena, where there is no material to ask. Keeping such a draw on the vertex path is
         // what makes leaving it out of the caster lists below the whole answer.
+        //
+        // Nor, last, is a view model ([`MaterialDesc::view_model`]): its depth is squeezed in
+        // the vertex stage from a flag in its object, and the meshlet shaders do not read it.
         let driven_path = self.gpu_driven();
         let meshlet_path = move |classic: bool,
                                  key: PipelineKey,
                                  mesh: Handle<GpuMesh>,
-                                 meshes: &Pool<GpuMesh>| {
+                                 arena: Option<&GeometryArena>| {
             driven_path
                 && !classic
                 && key.takes_meshlets()
-                && meshes.get(mesh).is_some_and(|m| m.meshlets().is_some())
+                && arena.is_some_and(|arena| arena.placement(mesh).meshlets.is_some())
         };
         // A skinned entry carries its palette's index *and* which draw of the model it is,
         // because a character is several draws sharing one palette and anything keyed per draw
@@ -9132,7 +13848,7 @@ impl Renderer {
         )> = Vec::new();
         let entries: Vec<SceneEntry> = visible
             .iter()
-            .map(|(entity, model, r, fade)| {
+            .map(|(entity, model, r, fade, behind)| {
                 // An unskinned draw needs a slot only when it morphs, but it needs a *stable*
                 // one: the copy it is posed into is found by it from frame to frame. Counting
                 // an entity's draws in the order the world gave them is that.
@@ -9142,7 +13858,9 @@ impl Renderer {
                     *slot += 1;
                     at
                 });
-                (*entity, *model, r.mesh, r.material, None, *fade, slot)
+                (
+                    *entity, *model, r.mesh, r.material, None, *fade, slot, *behind,
+                )
             })
             .chain(
                 skinned
@@ -9155,9 +13873,10 @@ impl Renderer {
                         // mid-crossover draws both levels and they are different geometry.
                         levels
                             .iter()
-                            .flat_map(move |(level, mesh, material, fade)| {
+                            .flat_map(move |(level, mesh, material, fade, own)| {
                                 std::iter::once((*mesh, *material))
                                     .chain(parts.iter().map(|part| (part.mesh, part.material)))
+                                    .chain(own.iter().map(|part| (part.mesh, part.material)))
                                     .enumerate()
                                     .map(move |(part, (mesh, material))| {
                                         let slot = crate::skinning::posed_slot(*level, part);
@@ -9169,6 +13888,7 @@ impl Renderer {
                                             Some((i, slot, *mode)),
                                             *fade,
                                             slot,
+                                            false,
                                         )
                                     })
                             })
@@ -9190,10 +13910,10 @@ impl Renderer {
             entries
                 .into_iter()
                 .flat_map(|entry| {
-                    let (entity, model, mesh, material, skin, fade, slot) = entry;
+                    let (entity, model, mesh, material, skin, fade, slot, behind) = entry;
                     let supplied = entity.is_some_and(|e| cloth_copies.contains_key(&(e, slot)));
                     let sections: Vec<Handle<GpuMesh>> = match (skin, supplied) {
-                        (Some(_), false) => self.meshes.get(mesh).map_or(Vec::new(), |m| {
+                        (Some(_), false) => self.drawn.meshes.get(mesh).map_or(Vec::new(), |m| {
                             m.downlevel.iter().map(|section| section.mesh).collect()
                         }),
                         _ => Vec::new(),
@@ -9203,12 +13923,12 @@ impl Renderer {
                     }
                     sections
                         .into_iter()
-                        .map(|section| (entity, model, section, material, skin, fade, slot))
+                        .map(|section| (entity, model, section, material, skin, fade, slot, behind))
                         .collect()
                 })
                 .collect()
         };
-        for (entity, model, mesh, material, skin, fade, slot) in entries {
+        for (entity, model, mesh, material, skin, fade, slot, behind) in entries {
             // A garment drawn from an engine's own particles is an ordinary unskinned mesh by
             // the time it gets here: the deformation is already in the vertices, so the copy
             // replaces the mesh and the palette has nothing left to do.
@@ -9218,8 +13938,15 @@ impl Renderer {
                 None => (mesh, skin),
             };
             let model = &model;
-            let desc = &self.materials.get(material).expect("filtered above").desc;
-            let gpu_mesh = self.meshes.get(mesh).expect("filtered above");
+            let desc = &self
+                .drawn
+                .materials
+                .get(material)
+                .expect("filtered above")
+                .desc;
+            let gpu_mesh = crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes)
+                .get(mesh)
+                .expect("filtered above");
             let bind_bounds = gpu_mesh.bounds;
             // A skinned draw's bounds are not its bind pose's: an arm raised leaves the box its
             // vertices were authored in. They come from the palette, joint sphere by joint
@@ -9275,7 +14002,10 @@ impl Renderer {
                 && ((skin.is_some() && (self.gpu_skinning || ray_traced))
                     || (morphing && (self.gpu_skinning || ray_traced || !vertex_morphing))
                     || simulated_cloth.is_some());
-            let source = gpu_mesh.arena();
+            let source = self
+                .geometry
+                .as_ref()
+                .and_then(|arena| arena.placement(mesh).vertices);
             let posed_key = entity.map(|e| (e, slot));
             let posed = match (wants_copy, source, posed_key) {
                 (true, Some(source), Some(key)) if self.skinning.is_some() => {
@@ -9334,7 +14064,7 @@ impl Renderer {
                 }
                 _ => None,
             };
-            let draw = Draw {
+            let mut draw = Draw {
                 entity,
                 mesh,
                 material,
@@ -9356,11 +14086,27 @@ impl Renderer {
                 fade,
                 sway: desc.sway,
                 cast_shadows: desc.cast_shadows,
+                view_model: desc.view_model,
+                behind,
+                driven: false,
+                appearance: entity
+                    .and_then(|e| content.appearances.get(&e))
+                    .map(crate::appearance::ObjectAppearance::new)
+                    .unwrap_or_default(),
             };
+            // An override at no opacity draws nothing, casts nothing and is in no bounce of
+            // light: the draw stops here, after its cloth has been asked for, so a cape that
+            // fades back in is where it should be.
+            if draw.appearance.transparency >= 1.0 {
+                continue;
+            }
             let transparent_template = desc.template == MaterialTemplate::Transparent;
             // Skinned meshes stand still in the clipmap: the voxelizer reads a mesh's vertices
             // as they were uploaded, without its joints.
-            if voxelize && !transparent_template && skin.is_none() {
+            // A view model is not part of the world the light bounces around: it is half a
+            // metre from the eye wherever the eye goes, and poking through whatever wall that
+            // is. Nothing sees it but the camera.
+            if voxelize && !transparent_template && skin.is_none() && !desc.view_model {
                 voxel_objects.push(VoxelObject {
                     mesh,
                     model: *model,
@@ -9371,6 +14117,7 @@ impl Renderer {
             }
             if ray_traced
                 && !transparent_template
+                && !desc.view_model
                 && within_ray_distance(model, &bounds, camera.position, ray_distance)
             {
                 let instance = RayInstance {
@@ -9419,12 +14166,23 @@ impl Renderer {
             // same mesh somewhere else in a different shape.
             let driven = draw.posed.is_none()
                 && meshlet_path(
-                    draw.sway || !draw.cast_shadows,
+                    draw.needs_vertex_path(),
                     draw.key,
                     mesh,
-                    &self.meshes,
+                    self.geometry.as_ref(),
                 );
-            if driven || camera_frustum.intersects(model, &bounds) {
+            draw.driven = driven;
+            if !behind && camera_frustum.intersects(model, &bounds) {
+                receiver_floor = receiver_floor.min(world_lowest(model, &bounds));
+            }
+            if behind {
+                // Behind a wall the camera cannot see past (ADR 0064): the sun's views only.
+                // One the GPU culls goes to it marked so, and its view of the camera drops it
+                // first; one on the vertex path is in the sun's caster lists below.
+                if driven {
+                    opaque.push(draw);
+                }
+            } else if driven || camera_frustum.intersects(model, &bounds) {
                 if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
                     pass.request(key);
                 }
@@ -9445,15 +14203,14 @@ impl Renderer {
             }
             // A material that has asked not to cast is in neither list: not in the cascades,
             // not in the rain occlusion map and not in the coloured-shadow layer, which is
-            // every shadow view there is.
-            if !shadow_views.is_empty() && !transparent_template && desc.cast_shadows {
+            // every shadow view there is. Nor is a view model, whatever it asked: a gun's
+            // shadow on the far wall is a shadow of something that is not there, and a gun in
+            // the rain occlusion map is a roof that follows the player about.
+            let casts = desc.cast_shadows && !desc.view_model;
+            if !shadow_views.is_empty() && !transparent_template && casts {
                 shadow_candidates.push((draw, bounds));
             }
-            if coloured_shadows
-                && transparent_template
-                && desc.cast_shadows
-                && !shadow_views.is_empty()
-            {
+            if coloured_shadows && transparent_template && casts && !shadow_views.is_empty() {
                 tint_candidates.push((draw, bounds));
             }
         }
@@ -9462,7 +14219,8 @@ impl Renderer {
         };
         opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let masked = |d: &Draw| d.key.template == MaterialTemplate::Masked;
+        drop(cpu_scope);
+        cpu_scope = ackee_core::profile::scope("render shadow lists");
         // Each shadow view's casters: candidates in its frustum, sorted for batching. The
         // cascades come first, and each of them is a view the meshlet path culls for, so their
         // static casters are left out here and drawn from the arena instead. Spot and point
@@ -9472,10 +14230,25 @@ impl Renderer {
         let cascade_count = cascades.len();
         // The rain occlusion map's slot, where there is one: straight after the cascades.
         let occlusion_index = occlusion_view.map(|_| cascade_count);
-        let shadow_casters: Vec<Vec<Draw>> = shadow_views
+        // One view a task, the render thread and the worker pool's free threads taking them
+        // (Phase 23), back in the views' order.
+        // A cascade leaves out the casters whose shadow cannot fall into the slice the camera
+        // reads it for (`CascadeReceivers`). Not where something reads the cascades from outside
+        // the camera's view -- the voxel clipmap lighting what it injects, the probes and the
+        // traced reflections shading what their rays hit -- nor for a camera with no view to
+        // slice.
+        let receiver_culling = !voxelize && !trace_probes && !traced_reflections;
+        let sweep = crate::shadows::ShadowSweep {
+            direction: light_transform.forward().normalize_or(Vec3::NEG_Y),
+            floor: receiver_floor,
+        };
+        let receivers: Vec<Option<crate::shadows::CascadeReceivers>> = cascades
             .iter()
-            .enumerate()
-            .map(|(index, view_proj)| {
+            .map(|c| c.receivers.filter(|_| receiver_culling))
+            .collect();
+        let shadow_casters: Vec<Vec<Draw>> =
+            ackee_core::tasks::par_chunks_here(&shadow_views, 1, |index, views| {
+                let view_proj = &views[0];
                 let driven = index < cascade_count;
                 // The occlusion map is the *static* world seen from above: a character
                 // standing in the rain does not keep it off the ground behind him, and a map
@@ -9483,24 +14256,35 @@ impl Renderer {
                 // it also takes the vertex path, because that map is not one of the views the
                 // GPU-driven cull runs for.
                 let static_only = occlusion_index == Some(index);
+                // A mesh rooms culled casts into the sun's views -- the cascades and the rain
+                // occlusion map -- and into no local light's (ADR 0064).
+                let sun_view = index < cascade_count || static_only;
                 let frustum = Frustum::new(view_proj);
                 let mut casters: Vec<Draw> = shadow_candidates
                     .iter()
-                    .filter(|(d, _)| {
-                        !(driven
-                            && d.posed.is_none()
-                            && meshlet_path(d.sway || !d.cast_shadows, d.key, d.mesh, &self.meshes))
-                    })
+                    .filter(|(d, _)| sun_view || !d.behind)
+                    .filter(|(d, _)| !(driven && d.driven))
                     .filter(|(d, _)| {
                         !static_only || (!d.key.skinned && !d.key.morphing && d.posed.is_none())
                     })
                     .filter(|(d, bounds)| d.key.skinned || frustum.intersects(&d.model, bounds))
+                    .filter(|(d, bounds)| {
+                        let Some(slice) = receivers.get(index).copied().flatten() else {
+                            return true;
+                        };
+                        let (center, radius) = world_sphere(&d.model, bounds);
+                        d.key.skinned || slice.reached_by(center, radius, &sweep)
+                    })
                     .map(|(d, _)| *d)
                     .collect();
                 casters.sort_by_key(|d| {
-                    let material = if masked(d) { d.material.to_bits() } else { 0 };
+                    let material = if d.shadow_mode() != 0 {
+                        d.material.to_bits()
+                    } else {
+                        0
+                    };
                     (
-                        masked(d),
+                        d.shadow_mode(),
                         d.key.skinned,
                         d.key.morphing,
                         material,
@@ -9508,8 +14292,7 @@ impl Renderer {
                     )
                 });
                 casters
-            })
-            .collect();
+            });
         // A character the camera cannot see may still cast into a cascade, and the cascade
         // draws its posed copy: the pass has to fill it whatever the camera thought.
         if let Some(pass) = self.skinning.as_mut() {
@@ -9527,7 +14310,7 @@ impl Renderer {
                     &self.device,
                     &self.queue,
                     arena,
-                    &self.meshes,
+                    &self.drawn.meshes,
                     &self.skin_buffer,
                     &self.morph_weights,
                 );
@@ -9570,7 +14353,7 @@ impl Renderer {
                 &self.queue,
                 &inputs,
                 &entries,
-                &self.meshes,
+                &self.drawn.meshes,
                 arena.vertex_buffer(),
                 skinning.current_positions(),
             );
@@ -9581,15 +14364,8 @@ impl Renderer {
         // The partition is stable and the list is already sorted by `(key, material, mesh)`,
         // of which a bucket is a prefix — so a bucket's draws come out as a contiguous run
         // and its block of the visible list is a prefix sum.
-        let (driven, on_foot): (Vec<Draw>, Vec<Draw>) = opaque.into_iter().partition(|draw| {
-            draw.posed.is_none()
-                && meshlet_path(
-                    draw.sway || !draw.cast_shadows,
-                    draw.key,
-                    draw.mesh,
-                    &self.meshes,
-                )
-        });
+        let (driven, on_foot): (Vec<Draw>, Vec<Draw>) =
+            opaque.into_iter().partition(|draw| draw.driven);
         let meshlet_count = driven.len();
         let mut meshlet_buckets: Vec<(PipelineKey, Handle<Material>)> = Vec::new();
         let meshlet_draws: Vec<MeshletDraw> = driven
@@ -9603,11 +14379,18 @@ impl Renderer {
                         meshlet_buckets.len() - 1
                     }
                 };
-                let mesh = self.meshes.get(draw.mesh).expect("filtered above");
-                let arena = mesh
-                    .arena()
+                let placement = self
+                    .geometry
+                    .as_ref()
+                    .expect("a meshlet draw has an arena")
+                    .placement(draw.mesh);
+                let mesh = crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes)
+                    .get(draw.mesh)
+                    .expect("filtered above");
+                let arena = placement
+                    .vertices
                     .expect("a mesh with meshlets has an arena range");
-                let meshlets = mesh.meshlets().expect("filtered above");
+                let meshlets = placement.meshlets.expect("filtered above");
                 MeshletDraw {
                     object: object as u32,
                     mesh: MeshletMesh {
@@ -9621,6 +14404,7 @@ impl Renderer {
                     // so its clusters keep every one of them.
                     cone_cullable: draw.key.template != MaterialTemplate::Masked
                         && !draw.key.double_sided,
+                    sun_only: draw.behind,
                 }
             })
             .collect();
@@ -9668,11 +14452,28 @@ impl Renderer {
             .virtual_meshes
             .iter()
             .filter(|(_, _, r)| {
-                self.virtual_meshes.contains(r.asset) && self.materials.contains(r.material)
+                self.drawn.virtual_meshes.contains(r.asset)
+                    && self.drawn.materials.contains(r.material)
             })
             .map(|(entity, model, _)| (*entity, *model))
             .collect();
         let virtual_models: Vec<Mat4> = virtual_placed.iter().map(|(_, model)| *model).collect();
+        // Their appearance overrides, in the same order (extraction left out the ones at no
+        // opacity); a frame with one under an opacity draws the visibility buffer and the
+        // cascades with the pipelines that dither, and the hardware raster takes both bins.
+        let virtual_appearances: Vec<crate::appearance::ObjectAppearance> = virtual_placed
+            .iter()
+            .map(|(entity, _)| {
+                entity
+                    .and_then(|e| content.appearances.get(&e))
+                    .map(crate::appearance::ObjectAppearance::new)
+                    .unwrap_or_default()
+            })
+            .collect();
+        let virtual_dithered = virtual_appearances.iter().any(|a| a.dithered());
+        if let Some(rasterer) = self.virtual_rasterer.as_mut() {
+            rasterer.set_dithered(virtual_dithered);
+        }
         // One resolve pass per material, so the buckets are the distinct materials the
         // frame's virtual models name. The CPU knows them — a virtual model names one — which
         // is why there is no list built on the GPU here.
@@ -9680,9 +14481,10 @@ impl Renderer {
         let virtual_draws: Vec<VirtualDraw> = content
             .virtual_meshes
             .iter()
-            .filter(|(_, _, r)| self.materials.contains(r.material))
+            .filter(|(_, _, r)| self.drawn.materials.contains(r.material))
             .filter_map(|(_, _, renderer)| {
-                self.virtual_meshes
+                self.drawn
+                    .virtual_meshes
                     .get(renderer.asset)
                     .map(|mesh| (mesh, renderer.material))
             })
@@ -9711,12 +14513,116 @@ impl Renderer {
             .collect();
         self.virtual_buckets = virtual_buckets;
 
+        // RTX Mega Geometry: where the device can and it is on, each virtual model within reach
+        // is offered to the cluster pool first, which answers with the cluster BLAS its ray
+        // cut has; a model it has none for yet traces its proxy below. A frame without virtual
+        // models, or on any other device, is the ray scene it always was.
+        let room_culled = &content.virtual_room_culled;
+        let mut cluster_frame = ray_traced
+            && self.mega_geometry_on
+            && !(content.virtual_meshes.is_empty() && room_culled.is_empty());
+        let clustered: Vec<Option<crate::mega_geometry::ClusterPlacement>> =
+            match (self.cluster_rays.as_mut(), self.virtual_geometry.as_mut()) {
+                (Some(rays), Some(virtual_geometry)) if cluster_frame => {
+                    let mut unkeyed = 0u32;
+                    let mut reach: Vec<Option<usize>> = Vec::new();
+                    let mut offered = Vec::new();
+                    for (entity, model, renderer) in
+                        content.virtual_meshes.iter().chain(room_culled)
+                    {
+                        let key = match entity {
+                            Some(entity) => (entity.to_bits(), 0),
+                            None => {
+                                unkeyed += 1;
+                                (u64::MAX, unkeyed)
+                            }
+                        };
+                        let mesh = self
+                            .drawn
+                            .virtual_meshes
+                            .get(renderer.asset)
+                            .filter(|mesh| {
+                                within_ray_distance(
+                                    model,
+                                    &mesh.bounds(),
+                                    camera.position,
+                                    ray_distance,
+                                )
+                            });
+                        match mesh {
+                            Some(mesh) => {
+                                reach.push(Some(offered.len()));
+                                offered.push(crate::mega_geometry::VirtualRay {
+                                    key,
+                                    mesh,
+                                    model: *model,
+                                    material: renderer.material,
+                                });
+                            }
+                            None => reach.push(None),
+                        }
+                    }
+                    match rays.prepare(
+                        &self.device,
+                        &self.queue,
+                        virtual_geometry,
+                        &self.drawn.virtual_meshes,
+                        &offered,
+                        camera.position,
+                    ) {
+                        Some(placements) => reach
+                            .iter()
+                            .map(|at| at.and_then(|at| placements[at]))
+                            .collect(),
+                        None => {
+                            cluster_frame = false;
+                            Vec::new()
+                        }
+                    }
+                }
+                (Some(rays), Some(virtual_geometry)) => {
+                    rays.idle(virtual_geometry);
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+        let mut ray_clusters: Vec<crate::ray_scene::RayClusterInstance> = Vec::new();
         // A ray has no DAG to walk, so a virtual model traces as the proxy cooked beside it:
         // one mesh at a detail the arena can hold, which is the same answer physics and the
         // light bake get.
         if ray_traced {
-            for (entity, model, renderer) in &content.virtual_meshes {
+            for (index, (entity, model, renderer)) in
+                content.virtual_meshes.iter().chain(room_culled).enumerate()
+            {
+                if let Some(Some(placement)) = clustered.get(index) {
+                    let (Some(mesh), Some(material)) = (
+                        self.drawn.virtual_meshes.get(renderer.asset),
+                        self.drawn
+                            .materials
+                            .get(renderer.material)
+                            .map(|m| *m.desc()),
+                    ) else {
+                        continue;
+                    };
+                    let bounds = mesh.bounds();
+                    ray_clusters.push(crate::ray_scene::RayClusterInstance {
+                        blas_address: placement.blas_address,
+                        materials_base: placement.materials_base,
+                        materials_count: placement.materials_count,
+                        material: renderer.material,
+                        model: *model,
+                        previous_model: entity
+                            .and_then(|e| self.screen_space.history.models.get(&e))
+                            .copied()
+                            .unwrap_or(*model),
+                        masked: material.template == MaterialTemplate::Masked,
+                        double_sided: material.double_sided,
+                        centre: model.transform_point3((bounds.min + bounds.max) * 0.5),
+                    });
+                    continue;
+                }
                 let Some(proxy) = self
+                    .drawn
                     .virtual_meshes
                     .get(renderer.asset)
                     .and_then(VirtualMesh::proxy)
@@ -9724,8 +14630,11 @@ impl Renderer {
                     continue;
                 };
                 let (Some(mesh), Some(material)) = (
-                    self.meshes.get(proxy),
-                    self.materials.get(renderer.material).map(|m| *m.desc()),
+                    self.drawn.meshes.get(proxy),
+                    self.drawn
+                        .materials
+                        .get(renderer.material)
+                        .map(|m| *m.desc()),
                 ) else {
                     continue;
                 };
@@ -9768,7 +14677,7 @@ impl Renderer {
         }
         for draw in shadow_casters.iter().flatten().filter(|d| d.key.morphing) {
             self.scene
-                .ensure_shadow(&self.device, masked(draw), draw.key.skinned);
+                .ensure_shadow(&self.device, draw.shadow_mode(), draw.key.skinned);
         }
         for draw in forward
             .iter()
@@ -9780,6 +14689,8 @@ impl Renderer {
             self.ensure_morph_group(draw.0, draw.1);
         }
 
+        drop(cpu_scope);
+        cpu_scope = ackee_core::profile::scope("render objects");
         // Objects: the forward draws, then each shadow view's casters, then the coloured
         // shadow layer's, then the virtual models.
         //
@@ -9790,13 +14701,18 @@ impl Renderer {
             true => SWAY_AMPLITUDE,
             false => 0.0,
         };
-        let objects: Vec<ObjectUniform> = forward
-            .iter()
-            .chain(shadow_casters.iter().flatten())
-            .map(|d| ObjectUniform::faded(&d.model, d.fade, sway(d)))
-            .chain(tint_models.iter().map(ObjectUniform::new))
-            .chain(virtual_models.iter().map(ObjectUniform::new))
-            .collect();
+        let objects: Vec<ObjectUniform> =
+            forward
+                .iter()
+                .chain(shadow_casters.iter().flatten())
+                .map(|d| {
+                    ObjectUniform::drawn(&d.model, d.fade, sway(d), d.view_model, &d.appearance)
+                })
+                .chain(tint_models.iter().map(ObjectUniform::new))
+                .chain(virtual_models.iter().zip(&virtual_appearances).map(
+                    |(model, appearance)| ObjectUniform::drawn(model, 1.0, 0.0, false, appearance),
+                ))
+                .collect();
         let object_layout = match (&self.object_storage_layout, self.caps.tier) {
             (Some(storage), Tier::Full) => storage,
             _ => &self.object_chunk_layout,
@@ -9847,7 +14763,12 @@ impl Renderer {
                     current: view_proj.to_cols_array_2d(),
                     previous: previous_view_proj.to_cols_array_2d(),
                     wind: self.wind.packed(),
-                    wind_time: [self.wind.seconds, self.previous_wind_seconds, 0.0, 0.0],
+                    wind_time: [
+                        self.wind.seconds,
+                        self.previous_wind_seconds,
+                        dither_phase as f32,
+                        0.0,
+                    ],
                 },
                 &self.objects,
                 &previous_models,
@@ -9869,6 +14790,7 @@ impl Renderer {
                 .collect();
             for (mesh, skinned) in morphing {
                 let Some(deltas) = self
+                    .drawn
                     .meshes
                     .get(Handle::from_bits(mesh))
                     .and_then(GpuMesh::vertex_morphs)
@@ -9884,10 +14806,13 @@ impl Renderer {
                     .prepare_ao(&self.queue, &camera.projection, settings);
             }
             if contact_shadows {
+                // The view itself (world to view), which turns the light's direction into the
+                // space the march walks in -- not its inverse, the camera's own transform,
+                // which the cascades take and which would turn it the wrong way.
                 self.screen_space.prepare_contact(
                     &self.queue,
                     &camera.projection,
-                    &view_proj_view(camera).inverse(),
+                    &view_proj_view(camera),
                     light_transform.forward(),
                     shadow_settings,
                 );
@@ -9945,10 +14870,10 @@ impl Renderer {
                     .iter()
                     .map(|d| DrawItem {
                         key: (
-                            masked(d),
+                            d.shadow_mode(),
                             d.key.skinned,
                             d.key.morphing,
-                            masked(d).then_some(d.material),
+                            (d.shadow_mode() != 0).then_some(d.material),
                             d.mesh,
                             d.skin_offset,
                             d.posed.map(|range| range.current),
@@ -9978,8 +14903,9 @@ impl Renderer {
                 self.indirect_buffer = create_indirect_buffer(&self.device, self.indirect_capacity);
             }
             let mut args = Vec::with_capacity(forward_batches.len() * 20);
+            let meshes = crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes);
             for b in &forward_batches {
-                let mesh = self.meshes.get(b.key.2).expect("filtered above");
+                let mesh = meshes.get(b.key.2).expect("filtered above");
                 args.extend_from_slice(
                     wgpu::util::DrawIndexedIndirectArgs {
                         index_count: mesh.index_count,
@@ -10004,7 +14930,7 @@ impl Renderer {
         let (terrain_draws, terrain_nodes, terrain_shadow_nodes) = self.terrain.prepare(
             &self.device,
             &self.queue,
-            &self.terrains,
+            &self.drawn.terrains,
             &content.terrains,
             (camera.position, &view_proj),
             &cascade_view_projs,
@@ -10047,15 +14973,27 @@ impl Renderer {
                     cone_culling: true,
                     occlusion,
                     show_occluded: self.debug_view == DebugView::Occlusion,
+                    receivers: None,
                 }];
-                views.extend(cascade_view_projs.iter().map(|view_proj| MeshletView {
-                    frustum: Frustum::new(view_proj),
-                    view_proj: *view_proj,
-                    camera: camera.position,
-                    cone_culling: false,
-                    occlusion: false,
-                    show_occluded: false,
-                }));
+                views.extend(
+                    cascade_view_projs
+                        .iter()
+                        .enumerate()
+                        .map(|(index, view_proj)| MeshletView {
+                            frustum: Frustum::new(view_proj),
+                            view_proj: *view_proj,
+                            camera: camera.position,
+                            cone_culling: false,
+                            occlusion: false,
+                            show_occluded: false,
+                            // The rain occlusion map, after the cascades, has none.
+                            receivers: receivers
+                                .get(index)
+                                .copied()
+                                .flatten()
+                                .map(|slice| (slice, sweep)),
+                        }),
+                );
                 meshlets.prepare(
                     &self.device,
                     &self.queue,
@@ -10106,14 +15044,18 @@ impl Renderer {
             },
         );
         self.virtual_software_frame = self.prepare_virtual_software(&view_proj);
+        self.foliage_layers.retain_live(&self.drawn.foliage_sets);
         let foliage_frame = self.foliage.prepare(
             &self.device,
             &self.queue,
-            &mut self.foliage_sets,
+            &self.drawn.foliage_sets,
+            &mut self.foliage_layers,
             &content.foliage,
-            &self.meshes,
+            &self.foliage_sway,
+            &self.drawn.meshes,
             (camera.position, &view_proj),
             &cascade_view_projs,
+            &self.scalability,
         );
         // Hair, decided before the statistics and before the graph: what the passes will draw
         // is laid out here, on the CPU, and the passes below only record it. A frame with no
@@ -10144,7 +15086,7 @@ impl Renderer {
             &self.queue,
             &hair_inputs,
             &hair_entries,
-            &self.grooms,
+            &self.drawn.grooms,
         );
         self.stats = RenderStats {
             hair: self.hair.stats(),
@@ -10191,6 +15133,8 @@ impl Renderer {
             vg_clusters_software: virtual_counts.software,
             vg_shadow_clusters: virtual_counts.shadow,
             forward_draws: forward_batches.len() as u32,
+            // Decided with the depth target, below.
+            depth_reused: false,
             shadow_casters: shadow_casters.iter().map(|c| c.len() as u32).sum(),
             shadow_draws: shadow_batches.iter().map(|b| b.len() as u32).sum(),
             shadow_cascades: cascades.len() as u32,
@@ -10209,6 +15153,7 @@ impl Renderer {
             blas_builds: 0,
             ray_skinned: 0,
             ray_terrain_tiles: 0,
+            mega_geometry: Default::default(),
         };
         let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
         // Precipitation, before the particles: on the Downlevel tier its drops go down the
@@ -10374,21 +15319,7 @@ impl Renderer {
             }
         };
 
-        let ui_images: std::collections::HashMap<String, wgpu::TextureView> = match content.ui {
-            Some(_) => content
-                .ui_textures
-                .map(|textures| {
-                    textures
-                        .0
-                        .iter()
-                        .filter_map(|(path, handle)| {
-                            Some((path.clone(), self.textures.get(*handle)?.view.clone()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            None => Default::default(),
-        };
+        let ui_images = std::mem::take(&mut content.ui_images);
         // The terrain's ground goes into the clipmap from its height samples, not from the
         // draw list: it has no vertex buffer for the voxelizer to read.
         let voxel_tiles: Vec<(usize, Vec<crate::voxel::TileSlot>)> = match voxelize {
@@ -10397,7 +15328,7 @@ impl Renderer {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, &(_, handle))| {
-                    Some((index, self.terrains.get(handle)?.tile_slots()))
+                    Some((index, self.drawn.terrains.get(handle)?.tile_slots()))
                 })
                 .collect(),
             false => Vec::new(),
@@ -10406,7 +15337,7 @@ impl Renderer {
             .iter()
             .filter_map(|(index, tiles)| {
                 let (origin, handle) = content.terrains[*index];
-                let terrain = self.terrains.get(handle)?;
+                let terrain = self.drawn.terrains.get(handle)?;
                 let layout = terrain.desc().layout();
                 let [min_x, min_z] = layout.tile_min(0, 0);
                 Some(VoxelGround {
@@ -10447,7 +15378,7 @@ impl Renderer {
                 },
                 &voxel_objects,
                 &voxel_grounds,
-                &self.meshes,
+                crate::frame_meshes::Meshes::new(&self.drawn.meshes, &self.cloth_meshes),
             );
         }
         // Foliage: the trees of every layer that casts shadows, as ordinary instances of their
@@ -10456,12 +15387,13 @@ impl Renderer {
         // uploaded — so a reflected tree does not sway.
         if ray_traced {
             for handle in &content.foliage {
-                let Some(foliage) = self.foliage_sets.get(*handle) else {
+                let Some(foliage) = self.drawn.foliage_sets.get(*handle) else {
                     continue;
                 };
                 for (mesh, material, model) in foliage.ray_instances(camera.position, ray_distance)
                 {
                     let desc = self
+                        .drawn
                         .materials
                         .get(material)
                         .map_or(MaterialDesc::default(), |m| *m.desc());
@@ -10482,7 +15414,7 @@ impl Renderer {
         let mut ray_terrain: Vec<crate::ray_scene::RayTerrainTile> = Vec::new();
         if ray_traced {
             for &(origin, handle) in &content.terrains {
-                let Some(terrain) = self.terrains.get(handle) else {
+                let Some(terrain) = self.drawn.terrains.get(handle) else {
                     continue;
                 };
                 let layout = terrain.desc().layout();
@@ -10515,6 +15447,11 @@ impl Renderer {
         }
         // The ray scene: the material table where it has moved, a structure per mesh, per posed
         // character and per tile, and this frame's TLAS instances. Only in a frame that traces.
+        let cluster_address = self
+            .cluster_rays
+            .as_ref()
+            .filter(|_| cluster_frame)
+            .map(|rays| move |blas: &wgpu::Blas| rays.blas_address(blas));
         let ray_build = match (
             self.ray_scene.as_mut().filter(|_| ray_traced),
             self.geometry.as_mut(),
@@ -10525,15 +15462,19 @@ impl Renderer {
                     &self.queue,
                     arena,
                     &crate::ray_scene::RayFrame {
-                        meshes: &self.meshes,
-                        materials: &self.materials,
-                        textures: &self.textures,
+                        meshes: &self.drawn.meshes,
+                        materials: &self.drawn.materials,
+                        textures: &self.drawn.textures,
                         table_stale: self.material_table_dirty,
                         instances: &ray_instances,
                         skinned: &ray_skinned,
                         terrain: &ray_terrain,
                         camera: camera.position,
                         frame: self.frame_number,
+                        clusters: &ray_clusters,
+                        raw_address: cluster_address
+                            .as_ref()
+                            .map(|address| address as &dyn Fn(&wgpu::Blas) -> u64),
                     },
                 );
                 self.material_table_dirty = false;
@@ -10541,6 +15482,25 @@ impl Renderer {
             }
             _ => None,
         };
+        // RTX Mega Geometry builds the TLAS: its instances, and the upload of everything its
+        // encoder reads.
+        if cluster_frame
+            && ray_build.is_some()
+            && let (Some(rays), Some(scene)) = (self.cluster_rays.as_mut(), self.ray_scene.as_mut())
+        {
+            let (instances, structures) = scene.take_raw_instances();
+            rays.prepare_tlas(
+                &self.device,
+                &self.queue,
+                scene.tlas(),
+                &instances,
+                structures,
+            );
+        }
+        self.stats.mega_geometry = self
+            .cluster_rays
+            .as_ref()
+            .map_or_else(Default::default, crate::mega_geometry::ClusterRays::stats);
         // A bindless array that grew is a new scene layout, and the pipelines that trace were
         // built against the old one: they follow it before anything below binds it.
         if ray_build.is_some_and(|build| build.layout_changed) {
@@ -10565,8 +15525,9 @@ impl Renderer {
         // The texture views the bindless array binds, and this frame's trace parameters.
         let ray_textures: Vec<&wgpu::TextureView> = match self.ray_scene.as_ref() {
             Some(scene) if ray_traced => scene.materials().texture_views(
-                &self.textures,
+                &self.drawn.textures,
                 &self
+                    .drawn
                     .textures
                     .get(self.white_texture)
                     .expect("uploaded first")
@@ -10608,13 +15569,29 @@ impl Renderer {
         // The UI is laid out in, and drawn at, the output's size.
         let size = (self.output_width, self.output_height);
         let native_scale = size == (self.width, self.height);
+        // The fog's beams stop where the scene does, which they read from the depth target
+        // itself (`fs_beams` in `fog.wgsl`). Drawn in the frame and in the fog's own debug view,
+        // which is the air's light and nothing else; every other view is something else.
+        let fog_beams_drawn = fog_on
+            && self.caps.tier == Tier::Full
+            && !fog_beams.is_empty()
+            && matches!(self.debug_view, DebugView::None | DebugView::Fog);
         let depth_desc = TextureDesc {
             label: "ackee depth",
             width: self.width,
             height: self.height,
             format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: match fog_beams_drawn {
+                true => {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                }
+                false => wgpu::TextureUsages::RENDER_ATTACHMENT,
+            },
         };
+        drop(cpu_scope);
+        // What goes to the GPU ahead of the graph: dynamic resolution's first timestamp and the
+        // cluster traversal. The graph's groups record into encoders of their own, and what
+        // follows it -- the readbacks, the timer's resolve -- into one more (Phase 23).
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -10637,6 +15614,27 @@ impl Renderer {
         self.post
             .write_frame_params(&self.queue, self.frame_camera_physical.as_ref());
         let delta = self.frame_delta;
+        // Whether the forward pass tests against the pre-pass's depth rather than drawing its
+        // own (`Renderer::set_depth_reuse`): where the pre-pass drew everything opaque the
+        // forward pass draws, with the same levels of detail, dither and cut-outs. Not where
+        // hair or virtual geometry write into either depth first, where Ray Reconstruction's
+        // guides split the pre-pass, or where a morphing draw on the vertex path has no pipeline
+        // that reuses it. The pre-pass's depth is then the frame's.
+        let depth_reuse = self.depth_reuse_on
+            && pre_pass
+            && self.caps.tier == Tier::Full
+            && self.debug_view == DebugView::None
+            && self.screen_space.target_size() == Some((self.width, self.height))
+            && self.hair.is_empty()
+            && !ray_reconstruction
+            && self
+                .virtual_rasterer
+                .as_ref()
+                .is_none_or(|_| self.virtual_raster_frame.is_empty())
+            && forward_batches
+                .iter()
+                .all(|b| b.key.0.template == MaterialTemplate::Transparent || !b.key.0.morphing);
+        self.stats.depth_reused = depth_reuse;
         let Self {
             ref device,
             ref queue,
@@ -10650,8 +15648,8 @@ impl Renderer {
             ref ray_reconstruction_guides,
             ref camera_effects,
             subsurface: ref mut subsurface_gpu,
-            ref meshes,
-            ref materials,
+            ref drawn,
+            ref cloth_meshes,
             ref shadow_maps,
             ref shadow_bind_group,
             shadow_view_stride,
@@ -10679,9 +15677,8 @@ impl Renderer {
             ref screen_space,
             ref debug_lines,
             ref terrain,
-            ref terrains,
             ref foliage,
-            ref foliage_sets,
+            ref foliage_layers,
             ref voxels,
             ref probes,
             ref reflection_probes,
@@ -10693,18 +15690,49 @@ impl Renderer {
             ref meshlet_views,
             ref ray_scene,
             ref ray_reflections,
+            ref cluster_rays,
             ref hair,
             ref cloth,
-            grooms: ref hair_grooms,
             ref frame_generation,
             ref dynamic,
+            ref outline_gpu,
             ..
         } = *self;
         // Every pass below that reaches into the arena also needs the ray scene, which only
         // exists on a device that has one.
         let arena = geometry.as_ref();
+        // The pools as the packet has them.
+        let FramePools {
+            meshes: ref asset_meshes,
+            ref materials,
+            ref terrains,
+            ref foliage_sets,
+            grooms: ref hair_grooms,
+            ..
+        } = *drawn;
+        // What a draw names: an asset, or a copy the frame made (a garment's).
+        let meshes = crate::frame_meshes::Meshes::new(asset_meshes, cloth_meshes);
+        // RTX Mega Geometry's page buffer and cluster table, for the scene groups below, and
+        // where the frame's recording is cut in two around its raw encoder.
+        let ray_cluster_buffers = cluster_rays
+            .as_ref()
+            .zip(self.virtual_geometry.as_ref())
+            .map(|(rays, virtual_geometry)| (virtual_geometry.buffers().pages, rays.entries()));
+        let cluster_recording = cluster_rays.as_ref().filter(|_| cluster_frame);
+        // Whether the upscaler and the frame generator submit the encoder they are handed:
+        // DLSS's do, and the graph then submits everything before them first.
+        let upscaler_submits = upscale_frame.is_some()
+            && (ray_reconstruction
+                || matches!(
+                    *upscaler.lock().expect("not poisoned"),
+                    Some((_, ActiveUpscaler::Dlss(_)))
+                ));
+        let generator_submits = generation_frame.is_some() && frame_generation.submits();
 
+        // The frame's recording groups (Phase 23): each records into an encoder of its own, the
+        // pool's at once on the worker pool, and the GPU is handed them in this order.
         let mut graph = RenderGraph::new();
+        graph.begin_group(RecordingGroup::pool("record setup"));
         // The frame's one skinning pass, before anything that draws or traces: every pass
         // below reads the copies it writes.
         let posed_geometry = skinning
@@ -10786,7 +15814,10 @@ impl Renderer {
             graph.import("spot and point shadow maps", &shadow_maps.local_array);
         let hdr = graph.import("hdr scene", &post.hdr_view);
         let output = graph.import("output", color_view);
-        let depth = graph.create(depth_desc);
+        let depth = match depth_reuse {
+            true => graph.import("pre-pass depth", screen_space.depth_buffer_view()),
+            false => graph.create(depth_desc),
+        };
         // An upscaler's textures: the opaque scene the forward pass keeps, the two masks made
         // from it, and the output the upscaler writes.
         let upscale_targets = upscale_frame.and_then(|_| upscale.targets());
@@ -10816,9 +15847,12 @@ impl Renderer {
             let seen = graph.import("visibility", visibility);
             // The compute rasterizer takes the small bin when it is on, and the hardware
             // pipeline draws one bin instead of two.
+            // A frame that dithers a virtual model leaves it to the hardware raster, whose
+            // fragment stage is where the dither is.
             let software = virtual_software
                 .as_ref()
                 .filter(|_| !virtual_software_frame.is_empty())
+                .filter(|_| !rasterer.dithered())
                 .zip(virtual_culler.as_ref());
             let bins = if software.is_some() { 1 } else { 2 };
             graph.add_pass("virtual raster", &[], &[seen, depth], move |ctx| {
@@ -10989,15 +16023,16 @@ impl Renderer {
                 foliage.draw_shadow(
                     &mut pass,
                     (shadow_bind_group, view_offset),
-                    foliage_sets,
+                    (foliage_sets, foliage_layers),
                     &foliage_frame,
                     index,
-                    meshes,
+                    asset_meshes,
                     materials,
                 );
             }
         };
         let cascade_passes = cascades.len();
+        graph.begin_group(RecordingGroup::pool("record shadows"));
         if cascade_passes > 0 {
             // The cull wrote the arguments each cascade's meshlet draws are issued with.
             let reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
@@ -11042,6 +16077,7 @@ impl Renderer {
         // The acceleration structures everything that traces reads. They outlive the frame (a
         // static mesh's is built once), so the resource is declared rather than a texture; the
         // pass is kept because the probes or the reflections read it.
+        graph.begin_group(RecordingGroup::pool("record ray scene"));
         let ray_structures = ray_scene.as_ref().filter(|_| ray_traced).map(|scene| {
             let structures = graph.declare("ray scene");
             let reads: Vec<_> = posed_geometry.into_iter().collect();
@@ -11049,13 +16085,28 @@ impl Renderer {
                 "build acceleration structures",
                 &reads,
                 &[structures],
-                move |ctx| scene.record(arena.expect("the ray scene has an arena"), ctx.encoder),
+                move |ctx| {
+                    scene.record(arena.expect("the ray scene has an arena"), ctx.encoder);
+                    // RTX Mega Geometry: the CLAS, the cluster BLAS and the TLAS, in an encoder
+                    // of their own (a wgpu 30 encoder is wgpu's or raw, never both) that goes to
+                    // the GPU between what was recorded so far and the rest of the frame.
+                    if let Some(rays) = cluster_recording {
+                        match rays.record(device, scene.tlas()) {
+                            Ok(raw) => ctx.splice(raw),
+                            Err(error) => tracing::error!(
+                                %error,
+                                "RTX Mega Geometry could not record the ray scene's builds"
+                            ),
+                        }
+                    }
+                },
             );
             structures
         });
         // The clipmap outlives the frame: it is imported rather than declared, so that the
         // voxelize passes run even when nothing this frame reads it (the game may still ask
         // for a cascade, and the passes past this milestone will).
+        graph.begin_group(RecordingGroup::pool("record gi and fog"));
         let voxel_clipmap = voxels.as_ref().filter(|_| voxelize).map(|clipmap| {
             let imported = graph.import("voxel clipmap", clipmap.view());
             // Lighting the voxels reads the shadow maps and the frame's cluster lists, so the
@@ -11095,6 +16146,7 @@ impl Renderer {
                                 arena.expect("the ray scene has an arena"),
                                 ray_textures,
                                 parameters_buffer,
+                                ray_cluster_buffers,
                             )
                         });
                     volumes.record(ctx.encoder, frame_bind_group, scene.as_ref());
@@ -11131,8 +16183,10 @@ impl Renderer {
         // The fog's froxels: what scatters in each one, then the march along the view. It
         // reads the shadow maps and the cluster lists through the frame group, which is why it
         // comes after them and before the forward pass.
+        let mut fog_froxels = None;
         if let (Some(fog), true) = (fog.as_ref(), fog_on && self.caps.tier == Tier::Full) {
             let froxels = graph.declare("fog froxels");
+            fog_froxels = Some(froxels);
             let mut reads = vec![shadow_map, local_shadow_maps, light_clusters];
             // The froxels dim the sun by the cloud shadow too (`shadow_factor` in
             // `common/lighting.wgsl` is what they call), so a beam under a cloud is a beam
@@ -11253,11 +16307,13 @@ impl Renderer {
             for (bucket, &(key, material)) in meshlet_buckets.iter().enumerate() {
                 let masked = key.template == MaterialTemplate::Masked;
                 if current != Some(masked) {
-                    pass.set_pipeline(match guides {
-                        true => pipelines
+                    pass.set_pipeline(match (guides, depth_reuse) {
+                        (true, _) => pipelines
                             .guide_motion(masked, tasks)
                             .expect("built with the guide targets"),
-                        false => pipelines.motion(masked, tasks),
+                        // The forward pass shades exactly what this keeps (`depth_reuse`).
+                        (false, true) => pipelines.faded_motion(masked, tasks),
+                        (false, false) => pipelines.motion(masked, tasks),
                     });
                     pass.set_bind_group(0, &screen_space.view_group, &[]);
                     current = Some(masked);
@@ -11295,6 +16351,7 @@ impl Renderer {
             });
         // The traced reflections' target, which Ray Reconstruction's guides read too.
         let mut traced_target = None;
+        graph.begin_group(RecordingGroup::pool("record pre-pass"));
         if let Some((scene_depth, velocity, normals, scatter)) = motion_targets {
             let motion_batches = &forward_batches;
             let previous_posed = &previous_posed;
@@ -11438,9 +16495,9 @@ impl Renderer {
                         foliage.draw_motion(
                             pass,
                             &screen_space.view_group,
-                            foliage_sets,
+                            (foliage_sets, foliage_layers),
                             foliage_frame,
-                            meshes,
+                            asset_meshes,
                             materials,
                         );
                     };
@@ -11581,6 +16638,7 @@ impl Renderer {
                             arena.expect("the ray scene has an arena"),
                             ray_textures,
                             parameters_buffer,
+                            ray_cluster_buffers,
                         );
                         traced_pass.record(
                             device,
@@ -11716,35 +16774,85 @@ impl Renderer {
             });
             field
         });
-        let forward_writes: Vec<_> = [hdr, depth]
-            .into_iter()
-            .chain(upscale_ids.map(|(opaque, ..)| opaque))
-            .collect();
-        graph.add_pass("forward pass", &forward_reads, &forward_writes, |ctx| {
-            let (color, depth) = (ctx.view(hdr), ctx.view(depth));
-            // Virtual geometry cleared both and drew into them; without it this is the first
-            // pass to touch them, and the frame is what it always was.
-            let clear = (!virtual_drew).then_some(wgpu::Color {
-                r: clear_color[0],
-                g: clear_color[1],
-                b: clear_color[2],
-                a: clear_color[3],
-            });
-            let mut pass =
-                begin_forward_pass(ctx.encoder, "ackee forward pass", color, depth, clear);
-            // With an upscaler, the pass is cut in two after the opaque scene and its sky, and
-            // what it has drawn so far is kept for the reactive mask: everything drawn after it
-            // is what has no motion vectors of its own. Without one it is one pass, as always.
-            let mut opaque_kept = opaque_copy.is_none();
+        // Ink outlines go in between the opaque scene and everything that blends over it: after
+        // the sky, which would otherwise paint over the ink against it, and before the
+        // transparent surfaces, the particles, the rain and the hair, so that each of them
+        // covers the ink behind it by as much as it covers the surface the ink is on. Still
+        // before the temporal filter, which resolves the lines like every other edge.
+        let outline_pass = outline_gpu
+            .as_ref()
+            .filter(|_| outline_frame.is_some())
+            .zip(motion_targets.map(|(scene_depth, _, normals, _)| (scene_depth, normals)));
+        // Where the opaque batches end: the first transparent one, sorted after them all.
+        let first_blended = forward_batches
+            .iter()
+            .position(|b| b.key.0.template == MaterialTemplate::Transparent)
+            .unwrap_or(forward_batches.len());
+        // `reuse` draws through the pipelines that test against the pre-pass's depth
+        // (`depth_reuse`), which only the opaque batches have.
+        let draw_batches = |pass: &mut wgpu::RenderPass<'_>,
+                            range: std::ops::Range<usize>,
+                            reuse: bool| {
+            let mut current = None;
+            for i in range {
+                let b = &forward_batches[i];
+                let (key, material, handle, skin, posed, morph) = b.key;
+                if current != Some(key) {
+                    let reused = key
+                        .reuse_key()
+                        .filter(|_| reuse)
+                        .and_then(|reused| scene.forward_reuse.get(&reused));
+                    pass.set_pipeline(if overdraw {
+                        scene.overdraw(key.skinned, key.morphing)
+                    } else if let Some(pipeline) = reused {
+                        pipeline
+                    } else {
+                        &scene.forward[&key]
+                    });
+                    pass.set_bind_group(0, frame_bind_group, &[]);
+                    current = Some(key);
+                }
+                let mesh = meshes.get(handle).expect("filtered above");
+                let material = materials.get(material).expect("filtered above");
+                pass.set_bind_group(1, &material.bind_group, &[]);
+                let (offset, instance) = objects.locate(b.first);
+                pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                bind_draw_vertices(pass, mesh, posed, arena);
+                if let Some(skin) = skin.filter(|_| !key.morphing) {
+                    pass.set_bind_group(3, skin_bind_group, &[skin]);
+                    let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                    pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                }
+                if key.morphing {
+                    bind_morphing_draw(pass, morph_groups, mesh, handle, key.skinned, skin, morph);
+                }
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                if indirect {
+                    pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
+                } else {
+                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                }
+            }
+        };
+        // The opaque scene: the terrain, the foliage, the GPU-driven buckets and the opaque
+        // batches, and then the sky.
+        let draw_opaque = |pass: &mut wgpu::RenderPass<'_>| {
             if !overdraw {
-                terrain.draw_forward(&mut pass, frame_bind_group, terrains, &terrain_draws);
-                foliage.draw_forward(
-                    &mut pass,
+                terrain.draw_forward(
+                    pass,
                     frame_bind_group,
-                    foliage_sets,
+                    terrains,
+                    &terrain_draws,
+                    depth_reuse,
+                );
+                foliage.draw_forward(
+                    pass,
+                    frame_bind_group,
+                    (foliage_sets, foliage_layers),
                     &foliage_frame,
-                    meshes,
+                    asset_meshes,
                     materials,
+                    depth_reuse,
                 );
             }
             // The GPU-driven buckets: one draw each, covering every mesh in the frame that
@@ -11759,10 +16867,11 @@ impl Renderer {
                     let tasks = phase == 0
                         && meshlet_frame.path == crate::meshlets::MeshletPath::MeshShader;
                     for (bucket, &(key, material)) in meshlet_buckets.iter().enumerate() {
-                        let pipeline = if tasks {
-                            scene.meshlet_tasks.get(&key)
-                        } else {
-                            scene.meshlet.get(&key)
+                        let pipeline = match (tasks, key.reuse_key().filter(|_| depth_reuse)) {
+                            (true, Some(reused)) => scene.meshlet_tasks_reuse.get(&reused),
+                            (false, Some(reused)) => scene.meshlet_reuse.get(&reused),
+                            (true, None) => scene.meshlet_tasks.get(&key),
+                            (false, None) => scene.meshlet.get(&key),
                         };
                         let Some(pipeline) = pipeline else {
                             continue;
@@ -11784,79 +16893,24 @@ impl Renderer {
                             phase,
                             bucket as u32,
                         );
-                        meshlets.draw_bucket(&mut pass, entry, tasks);
+                        meshlets.draw_bucket(pass, entry, tasks);
                     }
                 }
             }
-            let mut current = None;
+            draw_batches(pass, 0..first_blended, depth_reuse);
             // The sky goes after opaque geometry (so depth rejects most of it) and before
             // transparent geometry (which blends over it).
-            let mut sky_drawn = !environment.present && !atmosphere_sky;
-            let draw_sky = |pass: &mut wgpu::RenderPass<'_>| match atmosphere_sky {
-                true => atmosphere_gpu.draw_background(pass),
-                false => environment.draw_sky(pass),
-            };
-            for (i, b) in forward_batches.iter().enumerate() {
-                let (key, material, handle, skin, posed, morph) = b.key;
-                if !sky_drawn && key.template == MaterialTemplate::Transparent {
-                    draw_sky(&mut pass);
-                    sky_drawn = true;
-                    current = None;
-                }
-                if let (false, Some((targets, scene))) = (
-                    opaque_kept || key.template != MaterialTemplate::Transparent,
-                    opaque_copy,
-                ) {
-                    drop(pass);
-                    pass = keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth);
-                    opaque_kept = true;
-                    current = None;
-                }
-                if current != Some(key) {
-                    pass.set_pipeline(if overdraw {
-                        scene.overdraw(key.skinned, key.morphing)
-                    } else {
-                        &scene.forward[&key]
-                    });
-                    pass.set_bind_group(0, frame_bind_group, &[]);
-                    current = Some(key);
-                }
-                let mesh = meshes.get(handle).expect("filtered above");
-                let material = materials.get(material).expect("filtered above");
-                pass.set_bind_group(1, &material.bind_group, &[]);
-                let (offset, instance) = objects.locate(b.first);
-                pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
-                bind_draw_vertices(&mut pass, mesh, posed, arena);
-                if let Some(skin) = skin.filter(|_| !key.morphing) {
-                    pass.set_bind_group(3, skin_bind_group, &[skin]);
-                    let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
-                    pass.set_vertex_buffer(1, skin_buffer.slice(..));
-                }
-                if key.morphing {
-                    bind_morphing_draw(
-                        &mut pass,
-                        morph_groups,
-                        mesh,
-                        handle,
-                        key.skinned,
-                        skin,
-                        morph,
-                    );
-                }
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                if indirect {
-                    pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
-                } else {
-                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+            if environment.present || atmosphere_sky {
+                match atmosphere_sky {
+                    true => atmosphere_gpu.draw_background(pass),
+                    false => environment.draw_sky(pass),
                 }
             }
-            if !sky_drawn {
-                draw_sky(&mut pass);
-            }
-            if let (false, Some((targets, scene))) = (opaque_kept, opaque_copy) {
-                drop(pass);
-                pass = keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth);
-            }
+        };
+        // Everything that blends over the opaque scene: the transparent batches, back to
+        // front, then the sprites and the particles.
+        let draw_blended = |pass: &mut wgpu::RenderPass<'_>| {
+            draw_batches(pass, first_blended..forward_batches.len(), false);
             if !sprite_batches.is_empty() {
                 pass.set_pipeline(&overlay.sprite_pipeline);
                 pass.set_bind_group(0, &overlay.view_bind_group, &[]);
@@ -11881,7 +16935,108 @@ impl Renderer {
                     pass.draw(0..6, batch.instances.clone());
                 }
             }
+        };
+        let forward_writes: Vec<_> = [hdr, depth]
+            .into_iter()
+            .chain(upscale_ids.map(|(opaque, ..)| opaque))
+            .collect();
+        // With outlines the forward pass is the opaque scene alone, and the ink and what
+        // blends over it are passes of their own after it.
+        let opaque_writes: &[crate::graph::TextureId] = match outline_pass {
+            Some(_) => &[hdr, depth],
+            None => &forward_writes,
+        };
+        graph.begin_group(RecordingGroup::pool("record forward"));
+        graph.add_pass("forward pass", &forward_reads, opaque_writes, |ctx| {
+            let (color, depth) = (ctx.view(hdr), ctx.view(depth));
+            // Virtual geometry cleared both and drew into them; without it this is the first
+            // pass to touch them, and the frame is what it always was.
+            let clear = (!virtual_drew).then_some(wgpu::Color {
+                r: clear_color[0],
+                g: clear_color[1],
+                b: clear_color[2],
+                a: clear_color[3],
+            });
+            let mut pass = match depth_reuse {
+                // The pre-pass's depth, kept: the colour alone starts afresh.
+                true => begin_forward_pass_over_depth(
+                    ctx.encoder,
+                    color,
+                    depth,
+                    clear.expect("no virtual geometry drew in a frame that reuses the depth"),
+                ),
+                false => begin_forward_pass(ctx.encoder, "ackee forward pass", color, depth, clear),
+            };
+            draw_opaque(&mut pass);
+            if outline_pass.is_some() {
+                return;
+            }
+            // With an upscaler, the pass is cut in two after the opaque scene and its sky, and
+            // what it has drawn so far is kept for the reactive mask: everything drawn after it
+            // is what has no motion vectors of its own. Without one it is one pass, as always.
+            if let Some((targets, scene)) = opaque_copy {
+                drop(pass);
+                pass = keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth);
+            }
+            draw_blended(&mut pass);
         });
+        if let Some((outline_gpu, (scene_depth, normals))) = outline_pass {
+            // The ink over the opaque scene, from the pre-pass. Not in the graph at all
+            // without outlines.
+            graph.add_pass(
+                "outlines",
+                &[hdr, scene_depth, normals],
+                &[hdr],
+                move |ctx| {
+                    outline_gpu.record(ctx.encoder, &post.hdr_view, frame_bind_group);
+                },
+            );
+            // Then everything that blends, over the inked scene. An upscaler keeps the scene
+            // here, ink and all: the ink is part of the surface it is drawn on and moves with
+            // it, and is not something the reactive mask should call reactive.
+            let mut reads = forward_reads.clone();
+            reads.extend([hdr, depth]);
+            graph.add_pass(
+                "forward pass over the ink",
+                &reads,
+                &forward_writes,
+                |ctx| {
+                    let (color, depth) = (ctx.view(hdr), ctx.view(depth));
+                    let mut pass = match opaque_copy {
+                        Some((targets, scene)) => {
+                            keep_opaque(ctx.encoder, scene, &targets.opaque, color, depth)
+                        }
+                        None => begin_forward_pass(
+                            ctx.encoder,
+                            "ackee forward pass over the ink",
+                            color,
+                            depth,
+                            None,
+                        ),
+                    };
+                    draw_blended(&mut pass);
+                },
+            );
+        }
+        // The fog's beams over the lit frame (fog.rs): after everything the forward pass and the
+        // ink drew, whose depth is where each view ray stops, and before the rain, the hair and
+        // the temporal filter, which take them as light at the depth it scattered from.
+        if let (Some(fog), Some(froxels), true) = (fog.as_ref(), fog_froxels, fog_beams_drawn) {
+            graph.add_pass(
+                "fog beams",
+                &[hdr, depth, froxels, local_shadow_maps, light_clusters],
+                &[hdr],
+                move |ctx| {
+                    fog.record_beams(
+                        device,
+                        ctx.encoder,
+                        frame_bind_group,
+                        ctx.view(hdr),
+                        ctx.view(depth),
+                    );
+                },
+            );
+        }
         // Rain and snow over the lit frame, and the splashes over them. After the opaque pass
         // and before the temporal filter, exactly where the particles are: a drop is a
         // transparent thing at a depth, and it should go out of focus, motion-blur and be
@@ -11985,6 +17140,7 @@ impl Renderer {
         // lens: those change opaque pixels too, and a mask made after them would call every
         // blurred pixel reactive.
         let render_size = (self.width, self.height);
+        graph.begin_group(RecordingGroup::pool("record post"));
         if let (Some((opaque, reactive, transparency, _)), Some((scene_depth, ..))) =
             (upscale_ids, motion_targets)
         {
@@ -12185,22 +17341,28 @@ impl Renderer {
             guide_targets,
             traced_target,
             motion_targets,
-            ray_reflections.as_ref().and_then(|t| t.traced_view()),
+            ray_reflections
+                .as_ref()
+                .and_then(|t| Some((t.traced_view()?, t.motion_view()?))),
         ) {
             (
                 Some(guides),
                 Some(drawn),
                 Some(traced),
-                Some((scene_depth, _, normals, _)),
-                Some(traced_view),
+                Some((scene_depth, velocity, normals, _)),
+                Some((traced_view, reflection_motion)),
             ) => {
                 let [diffuse, specular, hit] = guides.guide_views().expect("made with the drawn");
+                let motion = guides.specular_motion_view().expect("made with the others");
                 let finished = [
                     graph.import("ray reconstruction diffuse albedo", diffuse),
                     graph.import("ray reconstruction specular albedo", specular),
                     graph.import("ray reconstruction hit distance", hit),
+                    graph.import("ray reconstruction specular motion", motion),
                 ];
-                let mut reads = vec![scene_depth, normals, traced];
+                // The trace writes the reflection motion beside the rays, so reading `traced`
+                // orders this after both.
+                let mut reads = vec![scene_depth, velocity, normals, traced];
                 reads.extend(drawn);
                 graph.add_pass("ray reconstruction guides", &reads, &finished, move |ctx| {
                     guides.record(
@@ -12208,7 +17370,9 @@ impl Renderer {
                         ctx.encoder,
                         screen_space.depth_view(),
                         screen_space.normal_view(),
+                        screen_space.velocity_view(),
                         traced_view,
+                        reflection_motion,
                     );
                 });
                 Some((finished, normals))
@@ -12251,6 +17415,10 @@ impl Renderer {
                 reads.extend(finished);
                 reads.push(normals);
             }
+            // On this thread, in order: DLSS may submit the encoder it is handed.
+            graph.begin_group(
+                RecordingGroup::in_order("record upscale").submitting(upscaler_submits),
+            );
             graph.add_pass("upscale", &reads, &[upscaled], move |ctx| {
                 // Pooled (dynamic resolution), the upscaler reads copies at the capacity, with
                 // this frame's render size in their corner.
@@ -12302,7 +17470,11 @@ impl Renderer {
                             screen_space.normal_view().texture(),
                         ),
                         specular_hit_distance: Some(textures.hit_distance),
-                        specular_motion: None,
+                        // How the image in each reflection moved: the trace's motion where a
+                        // ray was traced, the surface's elsewhere. Without it NGX works the
+                        // motion out from the hit distance, which is right for a mirror and
+                        // guesswork for a rough lobe or a moving reflector.
+                        specular_motion: Some(textures.specular_motion),
                         matrices: ray_reconstruction_matrices,
                     };
                     match rr.record(device, queue, ctx.encoder, &inputs, &guides) {
@@ -12347,6 +17519,7 @@ impl Renderer {
                 }
             });
         }
+        graph.begin_group(RecordingGroup::pool("record output"));
         graph.add_pass("post-processing", &[post_source], &[output], |ctx| {
             let target = ctx.view(output);
             post.run(device, queue, ctx.encoder, target, delta);
@@ -12363,8 +17536,9 @@ impl Renderer {
             // coverage there. The generator then writes the frame halfway between the last
             // HUD-less frame and this one, with this UI over it, into the window's texture.
             (Some(frame), Some(targets)) => {
+                graph.begin_group(RecordingGroup::in_order("record ui"));
                 let layer = graph.import("ui layer", targets.ui_view());
-                let canvas = content.ui;
+                let canvas = content.ui.as_ref();
                 let ui_images = &ui_images;
                 graph.add_pass("ui", &[], &[layer], move |ctx| {
                     let target = ctx.view(layer);
@@ -12394,6 +17568,11 @@ impl Renderer {
                     surface_texture.as_ref(),
                 ) {
                     let generated = graph.import("generated frame", view);
+                    // DLSS's generator submits the encoder it is handed, as its upscaler does.
+                    graph.begin_group(
+                        RecordingGroup::in_order("record frame generation")
+                            .submitting(generator_submits),
+                    );
                     graph.add_pass(
                         "frame generation",
                         &[output, layer, scene_depth, velocity],
@@ -12418,7 +17597,8 @@ impl Renderer {
                 }
             }
             _ => {
-                if let Some(canvas) = content.ui {
+                if let Some(canvas) = content.ui.as_ref() {
+                    graph.begin_group(RecordingGroup::in_order("record ui"));
                     graph.add_pass("ui", &[], &[output], |ctx| {
                         let target = ctx.view(output);
                         ui.draw(device, queue, ctx.encoder, target, canvas, &ui_images, size);
@@ -12450,9 +17630,22 @@ impl Renderer {
                 rasterer.record_counts(&mut encoder, culler.control(), &counters);
             }
         }
-        graph
-            .execute_timed(device, &mut encoder, graph_pool, timer)
+        let head = encoder.finish();
+        // A render thread's generating window submits around the copies the presenter has to
+        // make, and times each command buffer on the GPU to know what it would hold up.
+        let mut schedule = std::mem::take(&mut self.copy_schedule);
+        let presenter = self.real_presenter.as_ref().filter(|_| late);
+        schedule.begin_frame(device, queue, presenter.is_some());
+        let recorded = graph
+            .record_submitting(device, graph_pool, timer, vec![head], &mut |commands| {
+                schedule.submit(device, queue, presenter, commands);
+            })
             .expect("the frame graph is well formed");
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ackee frame end"),
+            });
         // The counters, copied out where the next frame can read them without waiting.
         if let Some(culler) = self
             .virtual_culler
@@ -12476,7 +17669,7 @@ impl Renderer {
         // ([`Renderer::present_pending`]), unless the generator started over -- its frame is
         // then a copy of this one -- or failed: the real frame is then drawn over the window's
         // texture and presented at once.
-        let generated = match generation_frame {
+        let generated = match generation_frame.filter(|_| !late) {
             Some(frame) => {
                 let drew = self.frame_generation.finish_frame();
                 let present_generated = drew && !frame.reset;
@@ -12497,7 +17690,19 @@ impl Renderer {
         {
             timer.finish(&self.device, &mut encoder, scale);
         }
-        self.queue.submit([encoder.finish()]);
+        {
+            // The groups' command buffers in declaration order, RTX Mega Geometry's raw one
+            // among them where it was spliced, then the frame's end.
+            ackee_core::profile_scope!("render submit");
+            let presenter = self.real_presenter.as_ref().filter(|_| late);
+            let commands = recorded.commands.into_iter().chain([encoder.finish()]);
+            schedule.submit(&self.device, &self.queue, presenter, commands.collect());
+            schedule.finish_frame(&self.device, &self.queue);
+            self.copy_schedule = schedule;
+        }
+        if let Some(rays) = self.cluster_rays.as_mut() {
+            rays.submitted(&self.queue);
+        }
         if let Some(timer) = self.dynamic.timer.as_mut() {
             timer.submitted();
         }
@@ -12522,7 +17727,7 @@ impl Renderer {
         }
         self.precipitation.start_occlusion_readback();
         if let (Some(timer), Some(timestamps)) = (self.gpu_timer.as_mut(), timestamps) {
-            timer.submitted(timestamps);
+            timer.submitted(timestamps, self.profiler_frame);
         }
         drop(surface_view);
         let presented = match surface_texture {
@@ -12533,6 +17738,13 @@ impl Renderer {
                 presented
             }
             None => Ok(()),
+        };
+        // A render thread's generating frame acquires, generates and presents now.
+        let presented = match generation_frame.filter(|_| late) {
+            Some(frame) => {
+                presented.and(self.present_generated_late(frame, motion_targets.is_some()))
+            }
+            None => presented,
         };
         // Whatever ran the pre-pass wants motion vectors, and a motion vector is the
         // difference between this frame's transforms and the last one's -- so the history is
@@ -12578,25 +17790,34 @@ impl Renderer {
         if let Some(traced) = self.ray_reflections.as_mut() {
             if traced_reflections && !ray_reconstruction {
                 traced.set_history_valid();
+            } else if ray_reconstruction {
+                // One Ray Reconstruction denoised left the history where it was, so the next
+                // frame the engine's denoiser runs on starts over rather than reprojecting it.
+                // The camera stays: the next frame's reflection motion, which Ray
+                // Reconstruction reads, is measured from it.
+                traced.forget_denoised_history();
             } else {
                 // A frame that traced nothing leaves a history of another camera and another
-                // scene, and one Ray Reconstruction denoised left the history where it was; the
-                // next one the engine's denoiser runs on starts over rather than reprojecting it.
+                // scene.
                 traced.reset_history();
             }
         }
         presented
     }
+}
 
+impl Renderer {
     /// Reads the last rendered frame back from an offscreen renderer, blocking until the GPU
     /// finishes.
     pub fn read_pixels(&self) -> Result<ImageData, RenderError> {
-        let Target::Offscreen { texture, .. } = &self.target else {
+        let Target::Offscreen { texture, .. } = &self.frame.sync().target else {
             return Err(RenderError::NotOffscreen);
         };
-        read_texture(&self.device, &self.queue, texture)
+        read_texture(&self.frame.sync().device, &self.frame.sync().queue, texture)
     }
+}
 
+impl RenderFrame {
     /// Builds bind group 3 for one morphing mesh, unless it is already cached.
     ///
     /// Per mesh, because it holds the mesh's own delta texture; cached, because that texture
@@ -12608,7 +17829,7 @@ impl Renderer {
         if self.morph_groups.contains_key(&key) {
             return;
         }
-        let Some(table) = self.meshes.get(mesh).and_then(GpuMesh::vertex_morphs) else {
+        let Some(table) = self.drawn.meshes.get(mesh).and_then(GpuMesh::vertex_morphs) else {
             return;
         };
         let mut entries = Vec::with_capacity(3);
@@ -12641,7 +17862,9 @@ impl Renderer {
         });
         self.morph_groups.insert(key, group);
     }
+}
 
+impl Renderer {
     /// Whether skinned meshes are drawn from the copies the skinning pass poses, or skinned
     /// again in every vertex shader that draws them.
     ///
@@ -12649,18 +17872,20 @@ impl Renderer {
     /// off. The two paths draw the same character, which is the point of being able to ask for
     /// either: the tests render a scene both ways and compare.
     pub fn set_gpu_skinning(&mut self, on: bool) {
-        self.gpu_skinning = on;
+        self.frame.sync_mut().gpu_skinning = on;
     }
 
     pub fn gpu_skinning(&self) -> bool {
-        self.gpu_skinning && self.skinning.is_some() && self.skin_storage
+        self.frame.sync().gpu_skinning
+            && self.frame.sync().skinning.is_some()
+            && self.frame.sync().skin_storage
     }
 
     /// Splits the skinning pass's dispatches at `limit` copies rather than at its own bound.
     /// A limit of one is a dispatch per character, which is what a crowd is compared against.
     #[doc(hidden)]
     pub fn set_skinning_group_limit(&mut self, limit: u32) {
-        if let Some(pass) = self.skinning.as_mut() {
+        if let Some(pass) = self.frame.sync_mut().skinning.as_mut() {
             pass.set_group_limit(limit);
         }
     }
@@ -12678,21 +17903,32 @@ impl Renderer {
     #[doc(hidden)]
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_posed_positions(&self, entity: Entity, slot: u32) -> Option<Vec<Vec3>> {
-        let range = self.skinning.as_ref()?.posed_range((entity, slot))?;
-        let arena = self.geometry.as_ref()?;
+        let range = self
+            .frame
+            .sync()
+            .skinning
+            .as_ref()?
+            .posed_range((entity, slot))?;
+        let arena = self.frame.sync().geometry.as_ref()?;
         let stride = crate::geometry::ARENA_VERTEX_STRIDE;
         let bytes = u64::from(range.vertex_count) * stride;
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ackee posed readback"),
-            size: bytes,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self
+        let staging = self
+            .frame
+            .sync()
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            .create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee posed readback"),
+                size: bytes,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
             });
+        let mut encoder =
+            self.frame
+                .sync()
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("ackee posed readback"),
+                });
         encoder.copy_buffer_to_buffer(
             arena.vertex_buffer(),
             u64::from(range.current) * stride,
@@ -12700,9 +17936,13 @@ impl Renderer {
             0,
             bytes,
         );
-        self.queue.submit([encoder.finish()]);
+        self.frame.sync().queue.submit([encoder.finish()]);
         staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        self.frame
+            .sync()
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .ok()?;
         let view = staging.slice(..).get_mapped_range().ok()?;
         let floats: &[f32] = bytemuck::cast_slice(&view);
         let positions = floats
@@ -12716,6 +17956,75 @@ impl Renderer {
         Some(positions)
     }
 
+    /// The index run every terrain tile's ray-traced grid shares, read back out of the
+    /// geometry arena. `None` before a traced frame has met a terrain tile.
+    ///
+    /// It waits for the GPU and is here for the tests: the run is shared by every tile and
+    /// written once, so a test checks that nothing else in the arena has written over it.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_ray_terrain_indices(&self) -> Option<Vec<u32>> {
+        let range = self.frame.sync().ray_scene.as_ref()?.terrain_indices()?;
+        let arena = self.frame.sync().geometry.as_ref()?;
+        let bytes = u64::from(range.index_count) * 4;
+        let staging = self
+            .frame
+            .sync()
+            .device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee terrain index readback"),
+                size: bytes,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        let mut encoder =
+            self.frame
+                .sync()
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("ackee terrain index readback"),
+                });
+        encoder.copy_buffer_to_buffer(
+            arena.index_buffer(),
+            u64::from(range.index_offset) * 4,
+            &staging,
+            0,
+            bytes,
+        );
+        self.frame.sync().queue.submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.frame
+            .sync()
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .ok()?;
+        let view = staging.slice(..).get_mapped_range().ok()?;
+        let indices = bytemuck::cast_slice::<u8, u32>(&view).to_vec();
+        drop(view);
+        staging.unmap();
+        Some(indices)
+    }
+
+    /// Traces `rays` against the ray scene the last frame built, through the functions every
+    /// traced pass uses (`ray_trace` and `ray_hit_surface` in `common/ray_scene.wgsl`), and
+    /// reads back what each met: the distance, the object, the triangle and its geometry index,
+    /// and the hit point and face normal worked out from the triangle's own vertices. `None`
+    /// where the renderer does not trace or no frame has built the scene yet. For tests and
+    /// tools; it waits for the GPU, and a pipelined renderer is taken back first.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn trace_rays(
+        &mut self,
+        rays: &[crate::mega_geometry::Ray],
+    ) -> Option<Vec<crate::mega_geometry::TracedHit>> {
+        if rays.is_empty() {
+            return Some(Vec::new());
+        }
+        let textures = self.assets.textures.clone();
+        let white = self.assets.white_texture;
+        self.frame.sync_mut().trace_rays(rays, &textures, white)
+    }
+
     /// Where one entity's hair guides ended up, in world space, after the last frame.
     ///
     /// The Full tier steps the guides in a compute pass and nothing else reads them back, so
@@ -12723,22 +18032,32 @@ impl Renderer {
     /// where the groom was not drawn, or where nothing is moving its guides at all.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_hair_guides(&self, entity: Entity) -> Option<Vec<Vec3>> {
-        let (buffer, bytes) = self.hair.guide_buffer(entity)?;
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ackee hair readback"),
-            size: bytes,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self
+        let (buffer, bytes) = self.frame.sync().hair.guide_buffer(entity)?;
+        let staging = self
+            .frame
+            .sync()
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            .create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee hair readback"),
+                size: bytes,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
             });
+        let mut encoder =
+            self.frame
+                .sync()
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("ackee hair readback"),
+                });
         encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
-        self.queue.submit([encoder.finish()]);
+        self.frame.sync().queue.submit([encoder.finish()]);
         staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        self.frame
+            .sync()
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .ok()?;
         let view = staging.slice(..).get_mapped_range().ok()?;
         let floats: &[f32] = bytemuck::cast_slice(&view);
         // The buffer holds a `vec4` per point, because that is what a storage array of
@@ -12757,10 +18076,14 @@ impl Renderer {
     /// Like [`Renderer::read_pixels`], without blocking: poll or await the result (from a
     /// later frame, say). Required in browsers, where the main thread can't wait for the GPU.
     pub fn read_pixels_async(&self) -> Result<Readback, RenderError> {
-        let Target::Offscreen { texture, .. } = &self.target else {
+        let Target::Offscreen { texture, .. } = &self.frame.sync().target else {
             return Err(RenderError::NotOffscreen);
         };
-        Ok(read_texture_async(&self.device, &self.queue, texture))
+        Ok(read_texture_async(
+            &self.frame.sync().device,
+            &self.frame.sync().queue,
+            texture,
+        ))
     }
 }
 
@@ -12946,6 +18269,15 @@ pub fn read_texture(
     }
 }
 
+/// The most the device is asked to allow in one buffer and one storage binding: 2 GiB, or what
+/// the adapter has where that is less. See [`request_device`].
+const LARGE_BUFFER: u64 = 1 << 31;
+
+/// The WebGPU-class storage binding every device has: what the passes that size themselves
+/// from the binding limit go on sizing themselves from now that the device is asked for more
+/// (the arena alone takes the larger figure), so what they draw does not change with it.
+pub(crate) const CLASSIC_STORAGE_BINDING: u64 = 128 << 20;
+
 /// How long a blocking readback waits for the GPU before giving up on that copy.
 #[cfg(not(target_arch = "wasm32"))]
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -13066,6 +18398,24 @@ async fn request_device(
         limits.max_binding_array_elements_per_shader_stage =
             adapter_limits.max_binding_array_elements_per_shader_stage;
     }
+    // The geometry arena's buffers (ADR 0065's "Large arenas"): a second copy of every static
+    // mesh, 56 bytes a vertex, which a painted level of millions of vertices takes past the
+    // WebGPU-class 256 MiB buffer and 128 MiB storage binding the limits above start from.
+    // The adapter's own are asked for, up to 2 GiB (D3D12 reports 2 GiB less a byte, Vulkan on
+    // desktop GPUs far more). Only the arena sizes itself from them: the passes that used to
+    // read the binding limit -- the fog shafts' tile lists, the ray scene's instance budget,
+    // virtual geometry's page pool -- keep the WebGPU-class figure ([`CLASSIC_STORAGE_BINDING`])
+    // so every frame they draw is the frame it was, and past the arena's own ceiling a mesh
+    // draws from its own buffers without a second copy (`geometry.rs`).
+    let adapter_limits = adapter.limits();
+    limits.max_buffer_size = limits
+        .max_buffer_size
+        .max(adapter_limits.max_buffer_size.min(LARGE_BUFFER));
+    limits.max_storage_buffer_binding_size = limits.max_storage_buffer_binding_size.max(
+        adapter_limits
+            .max_storage_buffer_binding_size
+            .min(LARGE_BUFFER),
+    );
     // The WebGPU-class guarantee is sixteen sampled textures a stage, and the forward pass is
     // past it: twenty-two in the frame group on the Full tier, eight in the material group
     // once a material can have layers over its base slab, and eleven more in virtual
@@ -13100,6 +18450,11 @@ async fn request_device(
         experimental_features,
         ..Default::default()
     };
+    // RTX Mega Geometry's extensions (with NGX's beside them) where they were asked for and
+    // the adapter has them (crate::mega_geometry).
+    if let Some(device) = crate::mega_geometry::request_device(adapter, &descriptor) {
+        return Ok(device);
+    }
     // The same device with NGX's Vulkan extensions added, where DLSS can run on it; the plain
     // one everywhere else, and wherever that fails.
     if let Some(device) = crate::dlss_device::request_device(adapter, &descriptor) {
@@ -13422,6 +18777,39 @@ fn create_indirect_buffer(device: &wgpu::Device, batches: usize) -> wgpu::Buffer
     })
 }
 
+/// Begins the forward pass over the depth the pre-pass drew (`Renderer::set_depth_reuse`): the
+/// colour cleared to `clear`, the depth loaded.
+fn begin_forward_pass_over_depth<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    color: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    clear: wgpu::Color,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("ackee forward pass over the pre-pass depth"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: color,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
 /// Begins the forward pass (or, with `clear` at `None`, its continuation over what is already
 /// in the targets).
 fn begin_forward_pass<'e>(
@@ -13589,6 +18977,11 @@ fn shader_defines(caps: &RenderCaps) -> Vec<&'static str> {
     }
     if caps.ray_query {
         define_list.push("RAY_QUERY");
+    }
+    // The ray scene's cluster bindings and hit lookup (RTX Mega Geometry), only where the
+    // device has them: every other device's shaders are the text they were.
+    if caps.mega_geometry {
+        define_list.push("MEGA_GEOMETRY");
     }
     if caps.mesh_shaders {
         define_list.push("MESH_SHADERS");
@@ -13869,12 +19262,12 @@ impl BuiltShaders {
 /// the entity's own mesh and `Some(i)` is [`MeshParts`] entry `i`, which is part `i + 1` of the
 /// draw list because the model's own mesh comes first. The level of detail is the other half of
 /// the slot and says nothing about which garment this is: one cape is one cape at every level.
-fn cloth_for<'w>(
-    cloth: &[(Entity, Mat4, &'w crate::cloth::ClothRenderer)],
+fn cloth_for(
+    cloth: &[(Entity, Mat4, crate::cloth::ClothRenderer)],
     entity: Entity,
     slot: u32,
-) -> Option<&'w crate::cloth::ClothRenderer> {
-    let wanted = cloth.iter().find(|(e, ..)| *e == entity)?.2;
+) -> Option<&crate::cloth::ClothRenderer> {
+    let wanted = &cloth.iter().find(|(e, ..)| *e == entity)?.2;
     let part = wanted.part.map_or(0, |part| part as u32 + 1);
     (slot & 0xffff == part).then_some(wanted)
 }
@@ -13966,9 +19359,21 @@ struct MeshletViewPipelines {
     /// Reconstruction's guides: `[opaque, masked]`, and through a mesh shader where the others
     /// are. Made the first time a frame asks for them.
     guide_motion: Option<([wgpu::RenderPipeline; 2], Option<[wgpu::RenderPipeline; 2]>)>,
+    /// The pre-pass pipelines for a frame whose forward pass tests against the pre-pass's depth
+    /// ([`Renderer::set_depth_reuse`]): a model crossing between two levels of detail keeps
+    /// only the pixels the forward pass keeps of each, `[opaque, masked]`, and through a mesh
+    /// shader where the others are.
+    faded_motion: ([wgpu::RenderPipeline; 2], Option<[wgpu::RenderPipeline; 2]>),
 }
 
 impl MeshletViewPipelines {
+    /// The pre-pass pipeline for a frame that reuses its depth ([`Self::faded_motion`]).
+    fn faded_motion(&self, masked: bool, tasks: bool) -> &wgpu::RenderPipeline {
+        let (motion, motion_mesh) = &self.faded_motion;
+        let set = motion_mesh.as_ref().filter(|_| tasks).unwrap_or(motion);
+        &set[usize::from(masked)]
+    }
+
     /// The pre-pass pipeline for a material, on the path `tasks` asks for.
     fn motion(&self, masked: bool, tasks: bool) -> &wgpu::RenderPipeline {
         let set = self
@@ -14008,7 +19413,7 @@ impl MeshletViewPipelines {
             &module,
             &self.motion_layout,
             targets,
-            self.mesh_shaders,
+            (self.mesh_shaders, false),
             cache,
         ));
     }
@@ -14072,12 +19477,21 @@ fn create_meshlet_view_pipelines(
         ],
         immediate_size: 0,
     });
+    let targets = crate::screen_space::motion_targets(screen_space.packed_depth());
     let (motion, motion_mesh) = meshlet_motion_pipelines(
         device,
         &motion_shader,
         &motion_layout,
-        &crate::screen_space::motion_targets(screen_space.packed_depth()),
-        mesh_shaders,
+        &targets,
+        (mesh_shaders, false),
+        cache,
+    );
+    let faded_motion = meshlet_motion_pipelines(
+        device,
+        &motion_shader,
+        &motion_layout,
+        &targets,
+        (mesh_shaders, true),
         cache,
     );
     let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -14173,20 +19587,29 @@ fn create_meshlet_view_pipelines(
         motion_layout,
         mesh_shaders,
         guide_motion: None,
+        faded_motion,
     })
 }
 
 /// The meshlet path's pre-pass pipelines, `[opaque, masked]`, from `module` (`meshlet_motion.wgsl`
 /// built for the tier, or with `RR_GUIDES` as well) into the colour `targets` it writes; and the
-/// same two through a mesh shader where `mesh_shaders` says the adapter has one.
+/// same two through a mesh shader where `mesh_shaders` says the adapter has one. `faded` takes
+/// the fragment stages that keep only the pixels a crossfading draw keeps in the forward pass
+/// ([`MeshletViewPipelines::faded_motion`]).
 fn meshlet_motion_pipelines(
     device: &wgpu::Device,
     motion_shader: &wgpu::ShaderModule,
     motion_layout: &wgpu::PipelineLayout,
     motion_targets: &[Option<wgpu::ColorTargetState>],
-    mesh_shaders: bool,
+    (mesh_shaders, faded): (bool, bool),
     cache: Option<&wgpu::PipelineCache>,
 ) -> ([wgpu::RenderPipeline; 2], Option<[wgpu::RenderPipeline; 2]>) {
+    let fragment_entry = |masked: bool| match (masked, faded) {
+        (false, false) => "fs_meshlet_motion",
+        (true, false) => "fs_meshlet_motion_masked",
+        (false, true) => "fs_meshlet_motion_faded",
+        (true, true) => "fs_meshlet_motion_masked_faded",
+    };
     let motion = [false, true].map(|masked| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ackee meshlet motion pipeline"),
@@ -14208,11 +19631,7 @@ fn meshlet_motion_pipelines(
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: motion_shader,
-                entry_point: Some(if masked {
-                    "fs_meshlet_motion_masked"
-                } else {
-                    "fs_meshlet_motion"
-                }),
+                entry_point: Some(fragment_entry(masked)),
                 compilation_options: Default::default(),
                 targets: motion_targets,
             }),
@@ -14244,11 +19663,7 @@ fn meshlet_motion_pipelines(
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: motion_shader,
-                    entry_point: Some(if masked {
-                        "fs_meshlet_motion_masked"
-                    } else {
-                        "fs_meshlet_motion"
-                    }),
+                    entry_point: Some(fragment_entry(masked)),
                     compilation_options: Default::default(),
                     targets: motion_targets,
                 }),
@@ -14287,16 +19702,23 @@ struct ScenePipelines {
     /// The same again, with a task and a mesh shader in place of the vertex one. Empty where
     /// the adapter has no mesh shaders.
     meshlet_tasks: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    /// The forward, meshlet and mesh-shader pipelines a frame takes when its forward pass tests
+    /// against the pre-pass's depth ([`Renderer::set_depth_reuse`]): one for each
+    /// [`PipelineKey::reuse_key`], drawing both faces with no depth write.
+    forward_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    meshlet_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
+    meshlet_tasks_reuse: std::collections::HashMap<PipelineKey, wgpu::RenderPipeline>,
     /// The overdraw debug view: `[static, skinned]`, additive with no depth test.
     overdraw: [wgpu::RenderPipeline; 2],
-    /// Shadow pipelines: `[opaque, masked]` × `[static, skinned]`.
-    shadows: [[wgpu::RenderPipeline; 2]; 2],
+    /// Shadow pipelines: `[opaque, masked, dithered]` × `[static, skinned]`, where dithered
+    /// is an opaque material under an appearance override's opacity ([`Draw::shadow_mode`]).
+    shadows: [[wgpu::RenderPipeline; 2]; 3],
     /// The coloured shadow layer's, `[static, skinned]`. Empty on Downlevel, which has no
     /// layer to draw into.
     tints: Vec<wgpu::RenderPipeline>,
-    /// The morphing halves of the shadow and overdraw sets, built on demand: `(masked,
+    /// The morphing halves of the shadow and overdraw sets, built on demand: `(shadow mode,
     /// skinned)` and `skinned`. The forward ones go into `forward` beside the rest.
-    shadows_morphing: std::collections::HashMap<(bool, bool), wgpu::RenderPipeline>,
+    shadows_morphing: std::collections::HashMap<(u8, bool), wgpu::RenderPipeline>,
     overdraw_morphing: std::collections::HashMap<bool, wgpu::RenderPipeline>,
     /// What a morphing pipeline is built from, kept because the first frame that needs one is
     /// not the frame the renderer started on.
@@ -14344,6 +19766,8 @@ impl MorphPipelineParts {
         masked: bool,
         skinned: bool,
     ) -> wgpu::PipelineLayout {
+        // `masked` here is whether the material is bound: a masked caster's, and a dithered
+        // one's, whose vertex stage is the masked one.
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee morphing shadow layout"),
             bind_group_layouts: &[
@@ -14358,13 +19782,13 @@ impl MorphPipelineParts {
 }
 
 impl ScenePipelines {
-    fn shadow(&self, masked: bool, skinned: bool, morphing: bool) -> &wgpu::RenderPipeline {
+    fn shadow(&self, mode: u8, skinned: bool, morphing: bool) -> &wgpu::RenderPipeline {
         match morphing {
             true => self
                 .shadows_morphing
-                .get(&(masked, skinned))
+                .get(&(mode, skinned))
                 .expect("the frame asked for this before it recorded"),
-            false => &self.shadows[usize::from(masked)][usize::from(skinned)],
+            false => &self.shadows[usize::from(mode)][usize::from(skinned)],
         }
     }
 
@@ -14491,11 +19915,13 @@ impl ScenePipelines {
         self.overdraw_morphing.insert(skinned, pipeline);
     }
 
-    /// A cascade's morphing casters.
-    fn ensure_shadow(&mut self, device: &wgpu::Device, masked: bool, skinned: bool) {
-        if self.shadows_morphing.contains_key(&(masked, skinned)) {
+    /// A cascade's morphing casters, in a shadow mode ([`Draw::shadow_mode`]).
+    fn ensure_shadow(&mut self, device: &wgpu::Device, mode: u8, skinned: bool) {
+        if self.shadows_morphing.contains_key(&(mode, skinned)) {
             return;
         }
+        // A dithered caster takes the masked vertex stage, which hands on the coverage.
+        let masked = mode != 0;
         let parts = &self.morph_parts;
         let layout = parts.shadow_layout(device, masked, skinned);
         let attributes: &[wgpu::VertexAttribute] = if masked {
@@ -14542,14 +19968,17 @@ impl ScenePipelines {
             multisample: Default::default(),
             fragment: masked.then(|| wgpu::FragmentState {
                 module: &parts.shadow,
-                entry_point: Some("fs_shadow_masked"),
+                entry_point: Some(match mode {
+                    2 => "fs_shadow_dithered",
+                    _ => "fs_shadow_masked",
+                }),
                 compilation_options: Default::default(),
                 targets: &[],
             }),
             multiview_mask: None,
             cache: parts.cache.as_ref(),
         });
-        self.shadows_morphing.insert((masked, skinned), pipeline);
+        self.shadows_morphing.insert((mode, skinned), pipeline);
     }
 }
 
@@ -14601,6 +20030,47 @@ fn morph_vertex_entry(skinned: bool) -> &'static str {
 /// points, with joint matrices in bind group 3 and joints and weights in a second vertex
 /// buffer. Material templates differ in fragment entry point (`fs_main`, `fs_unlit`,
 /// `fs_masked`), blending and depth writes; double-sided materials don't cull.
+/// The lowest world-space point of a model's bounds.
+fn world_lowest(model: &Mat4, bounds: &Aabb) -> f32 {
+    let center = model.transform_point3((bounds.min + bounds.max) * 0.5);
+    let half = (bounds.max - bounds.min) * 0.5;
+    // How far the box reaches along world y: each local axis's half-extent times how much of
+    // world y that axis carries.
+    let reach = model.x_axis.y.abs() * half.x
+        + model.y_axis.y.abs() * half.y
+        + model.z_axis.y.abs() * half.z;
+    center.y - reach
+}
+
+/// A sphere round a model's bounds, in world space.
+fn world_sphere(model: &Mat4, bounds: &Aabb) -> (Vec3, f32) {
+    let center = model.transform_point3((bounds.min + bounds.max) * 0.5);
+    let half = (bounds.max - bounds.min) * 0.5;
+    let scale = model
+        .x_axis
+        .truncate()
+        .length()
+        .max(model.y_axis.truncate().length())
+        .max(model.z_axis.truncate().length());
+    (center, half.length() * scale)
+}
+
+/// The forward pass's depth state: the usual test, writing `write`; or, with `reuse`, the
+/// pre-pass's depth tested and left as it is (a surface passes where it is the one the pre-pass
+/// kept, and its fragment shader runs nowhere else).
+fn forward_depth(write: bool, reuse: bool) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(write && !reuse),
+        depth_compare: Some(match reuse {
+            true => wgpu::CompareFunction::LessEqual,
+            false => wgpu::CompareFunction::Less,
+        }),
+        stencil: Default::default(),
+        bias: Default::default(),
+    }
+}
+
 fn create_scene_pipelines(
     device: &wgpu::Device,
     layouts: &SceneLayouts<'_>,
@@ -14663,80 +20133,83 @@ fn create_scene_pipelines(
             immediate_size: 0,
         })
     });
-    let forward = PipelineKey::all()
-        .map(|key| {
-            let transparent = key.template == MaterialTemplate::Transparent;
-            // A face is not a pipeline: `PipelineKey::all` builds these four and nothing else,
-            // and a skin or eye material reaches the renderer as `Lit` or `Transparent` with a
-            // `SurfaceKind` in its uniform. The arm is written the way the pre-pass and shadow
-            // pipelines below write theirs.
-            let fragment_entry = match key.template {
-                MaterialTemplate::Unlit => "fs_unlit",
-                MaterialTemplate::Masked => "fs_masked",
-                MaterialTemplate::Transparent => "fs_transparent",
-                _ => "fs_main",
+    // `reuse` builds the permutation a frame takes when its forward pass tests against the
+    // pre-pass's depth (`Renderer::set_depth_reuse`): what is not behind it passes, nothing is
+    // written, and both faces are drawn because the pre-pass drew both. A masked material still
+    // cuts its texels out, which the pre-pass cut out the same way: a texel in front of the depth
+    // it left there would otherwise pass.
+    let forward_pipeline = |key: PipelineKey, reuse: bool| {
+        let transparent = key.template == MaterialTemplate::Transparent;
+        // A face is not a pipeline: `PipelineKey::all` builds these four and nothing else,
+        // and a skin or eye material reaches the renderer as `Lit` or `Transparent` with a
+        // `SurfaceKind` in its uniform. The arm is written the way the pre-pass and shadow
+        // pipelines below write theirs.
+        let fragment_entry = match key.template {
+            MaterialTemplate::Unlit => "fs_unlit",
+            MaterialTemplate::Masked => "fs_masked",
+            MaterialTemplate::Transparent => "fs_transparent",
+            _ => "fs_main",
+        };
+        let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
+            if key.skinned {
+                (
+                    &skinned_layout,
+                    "vs_skinned",
+                    &[
+                        Some(vertex_layout.clone()),
+                        Some(skin_vertex_layout.clone()),
+                    ],
+                )
+            } else {
+                (&static_layout, "vs_main", &[Some(vertex_layout.clone())])
             };
-            let (layout, vertex_entry, buffers): (_, _, &[Option<wgpu::VertexBufferLayout<'_>>]) =
-                if key.skinned {
-                    (
-                        &skinned_layout,
-                        "vs_skinned",
-                        &[
-                            Some(vertex_layout.clone()),
-                            Some(skin_vertex_layout.clone()),
-                        ],
-                    )
-                } else {
-                    (&static_layout, "vs_main", &[Some(vertex_layout.clone())])
-                };
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("ackee forward pipeline"),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vertex_entry),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(!transparent),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment_entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: crate::post::HDR_FORMAT,
-                        blend: Some(if transparent {
-                            wgpu::BlendState::ALPHA_BLENDING
-                        } else {
-                            wgpu::BlendState::REPLACE
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache,
-            });
-            (key, pipeline)
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee forward pipeline"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some(vertex_entry),
+                compilation_options: Default::default(),
+                buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(forward_depth(!transparent, reuse)),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(fragment_entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(if transparent {
+                        wgpu::BlendState::ALPHA_BLENDING
+                    } else {
+                        wgpu::BlendState::REPLACE
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
         })
+    };
+    let forward = PipelineKey::all()
+        .map(|key| (key, forward_pipeline(key, false)))
+        .collect();
+    let forward_reuse = PipelineKey::all()
+        .filter(|key| key.reuse_key() == Some(*key))
+        .map(|key| (key, forward_pipeline(key, true)))
         .collect();
 
     // The meshlet path draws the keys it can take and leaves the rest to the vertex path: a
     // skinned mesh is posed rather than fetched, and a transparent one has to be drawn back to
     // front, which a GPU that appends in whatever order its lanes finish cannot promise.
-    let meshlet = match (meshlet_shader.as_ref(), meshlet_layout.as_ref()) {
+    let meshlet_pipelines = |reuse: bool| match (meshlet_shader.as_ref(), meshlet_layout.as_ref()) {
         (Some(shader), Some(layout)) => PipelineKey::all()
-            .filter(|key| key.takes_meshlets())
+            .filter(|key| key.takes_meshlets() && (!reuse || key.reuse_key() == Some(*key)))
             .map(|key| {
                 let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("ackee meshlet pipeline"),
@@ -14748,16 +20221,10 @@ fn create_scene_pipelines(
                         buffers: &[],
                     },
                     primitive: wgpu::PrimitiveState {
-                        cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
+                        cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
                         ..Default::default()
                     },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::Less),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
+                    depth_stencil: Some(forward_depth(true, reuse)),
                     multisample: Default::default(),
                     fragment: Some(wgpu::FragmentState {
                         module: shader,
@@ -14781,6 +20248,8 @@ fn create_scene_pipelines(
             .collect(),
         _ => std::collections::HashMap::new(),
     };
+    let meshlet = meshlet_pipelines(false);
+    let meshlet_reuse = meshlet_pipelines(true);
 
     // The same keys again through a mesh shader, where the adapter has one. The
     // fragment stages are the forward shader's either way, which is what makes the two paths
@@ -14791,7 +20260,7 @@ fn create_scene_pipelines(
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
         })
     });
-    let meshlet_tasks = match (mesh_shader.as_ref(), layouts.meshlet) {
+    let meshlet_task_pipelines = |reuse: bool| match (mesh_shader.as_ref(), layouts.meshlet) {
         (Some(shader), Some(meshlet)) if layouts.mesh_shaders => {
             // The same groups the vertex path binds: a mesh shader reads the same objects and
             // the same tables, and the layouts say so, so one bind group serves both.
@@ -14806,7 +20275,7 @@ fn create_scene_pipelines(
                 immediate_size: 0,
             });
             PipelineKey::all()
-                .filter(|key| key.takes_meshlets())
+                .filter(|key| key.takes_meshlets() && (!reuse || key.reuse_key() == Some(*key)))
                 .map(|key| {
                     let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
                         label: Some("ackee meshlet mesh pipeline"),
@@ -14818,16 +20287,10 @@ fn create_scene_pipelines(
                             compilation_options: Default::default(),
                         },
                         primitive: wgpu::PrimitiveState {
-                            cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
+                            cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
                             ..Default::default()
                         },
-                        depth_stencil: Some(wgpu::DepthStencilState {
-                            format: DEPTH_FORMAT,
-                            depth_write_enabled: Some(true),
-                            depth_compare: Some(wgpu::CompareFunction::Less),
-                            stencil: Default::default(),
-                            bias: Default::default(),
-                        }),
+                        depth_stencil: Some(forward_depth(true, reuse)),
                         multisample: Default::default(),
                         fragment: Some(wgpu::FragmentState {
                             module: shader,
@@ -14852,6 +20315,8 @@ fn create_scene_pipelines(
         }
         _ => std::collections::HashMap::new(),
     };
+    let meshlet_tasks = meshlet_task_pipelines(false);
+    let meshlet_tasks_reuse = meshlet_task_pipelines(true);
 
     // Opaque shadows only need positions; masked ones also read UVs and the material.
     let masked_attributes = [
@@ -14859,7 +20324,10 @@ fn create_scene_pipelines(
         VERTEX_ATTRIBUTES[2],
         VERTEX_ATTRIBUTES[4],
     ];
-    let shadow = |masked: bool, skinned: bool| {
+    // `mode` as `Draw::shadow_mode`: a dithered caster (2) is drawn with the masked vertex
+    // stage and material, and a fragment stage that discards by the dither alone.
+    let shadow = |mode: u8, skinned: bool| {
+        let masked = mode != 0;
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee shadow layout"),
             bind_group_layouts: &[
@@ -14914,7 +20382,10 @@ fn create_scene_pipelines(
             multisample: Default::default(),
             fragment: masked.then(|| wgpu::FragmentState {
                 module: &shadow_shader,
-                entry_point: Some("fs_shadow_masked"),
+                entry_point: Some(match mode {
+                    2 => "fs_shadow_dithered",
+                    _ => "fs_shadow_masked",
+                }),
                 compilation_options: Default::default(),
                 targets: &[],
             }),
@@ -15048,10 +20519,14 @@ fn create_scene_pipelines(
         forward,
         meshlet,
         meshlet_tasks,
+        forward_reuse,
+        meshlet_reuse,
+        meshlet_tasks_reuse,
         overdraw: [overdraw(false), overdraw(true)],
         shadows: [
-            [shadow(false, false), shadow(false, true)],
-            [shadow(true, false), shadow(true, true)],
+            [shadow(0, false), shadow(0, true)],
+            [shadow(1, false), shadow(1, true)],
+            [shadow(2, false), shadow(2, true)],
         ],
         tints: match layouts.coloured_shadows {
             true => vec![tint(false), tint(true)],
@@ -15096,6 +20571,72 @@ fn screen_size(view: &FrameCamera, model: &Mat4, bounds: &Aabb) -> f32 {
         // The orthographic projection's Y scale is two over the view's height.
         false => radius * view.projection.y_axis.y,
     }
+}
+
+/// The levels of detail one mesh draws at, and each one's fade: none for a mesh drawn as it
+/// is (it has no levels, or its mesh is gone), the level its size on screen picks, or the two
+/// either side of a crossover each dithered to a fraction. Over the mesh pool alone, so that
+/// extraction's walk can call it on the worker pool (Phase 23).
+fn level_choice(
+    meshes: &crate::shared_pool::SharedPool<GpuMesh>,
+    view: &FrameCamera,
+    model: Mat4,
+    renderer: MeshRenderer,
+    lods: Option<&crate::components::MeshLods>,
+    scalability: &crate::scalability::Scalability,
+) -> Vec<(usize, f32)> {
+    let Some(lods) = lods.filter(|lods| lods.levels.len() > 1) else {
+        return Vec::new();
+    };
+    let Some(mesh) = meshes.get(renderer.mesh) else {
+        return Vec::new();
+    };
+    let (index, fade) =
+        lods.select(scalability.biased_screen_size(screen_size(view, &model, &mesh.bounds)));
+    if fade >= 1.0 || index + 1 >= lods.levels.len() {
+        return vec![(index, 1.0)];
+    }
+    // Mid-crossover: both levels. The fine one keeps the dither cells below `fade`; the
+    // coarse one is given the negative of the same number, which is how it is told to keep
+    // the cells the other left. Two draws each keeping "half" would otherwise keep the
+    // same half, and the coarse level would never appear at all.
+    vec![(index, fade), (index + 1, fade - 1.0)]
+}
+
+/// The draws of the model's own mesh at the levels [`level_choice`] picked: the mesh itself
+/// where it picked none.
+fn levels_at(
+    chosen: &[(usize, f32)],
+    entity: Option<Entity>,
+    model: Mat4,
+    renderer: MeshRenderer,
+    lods: Option<&crate::components::MeshLods>,
+) -> Vec<(Option<Entity>, Mat4, MeshRenderer, f32)> {
+    let Some(lods) = lods.filter(|lods| lods.levels.len() > 1 && !chosen.is_empty()) else {
+        return vec![(entity, model, renderer, 1.0)];
+    };
+    chosen
+        .iter()
+        .map(|&(index, fade)| {
+            let level = &lods.levels[index];
+            (
+                entity,
+                model,
+                MeshRenderer {
+                    mesh: level.mesh,
+                    material: level.material.unwrap_or(renderer.material),
+                },
+                fade,
+            )
+        })
+        .collect()
+}
+
+/// Whether a model's levels carry their own further primitives ([`MeshLods::level_parts`]).
+///
+/// [`MeshLods::level_parts`]: crate::components::MeshLods::level_parts
+fn has_level_parts(lods: &crate::components::MeshLods) -> bool {
+    lods.levels.len() > 1 && lods.level_parts.len() == lods.levels.len()
 }
 
 /// Binds a draw's vertices: the mesh's own, or the copy the skinning pass posed into the arena.
@@ -15260,6 +20801,56 @@ fn newest_modification(dir: &std::path::Path) -> Option<std::time::SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a frame's own work spans half the interval, the copies go by place: the first
+    /// place for the generated frame that leaves one for the real frame nearly half the
+    /// interval on, with DLSS's own work before a command buffer counted before its place.
+    /// With room to wait for a command buffer, they go by time.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn copies_go_by_place_where_the_frame_leaves_no_room() {
+        let ms = |ms: f64| Some(ms / 1000.0);
+        // The villa at 1600x900 with FSR 3: its command buffers (ms), then a 2.64 ms pass.
+        let mut schedule = CopySchedule {
+            lasting: [0.0, 0.1, 0.0, 0.6, 1.0, 3.1, 0.7, 0.2, 0.0, 0.0]
+                .map(ms)
+                .to_vec(),
+            before: vec![ms(0.0); 10],
+            generation: ms(2.64),
+            ..CopySchedule::default()
+        };
+        let interval = |ms: f64| Some(std::time::Duration::from_secs_f64(ms / 1000.0));
+        assert_eq!(schedule.placing(interval(16.7)), None, "60 fps leaves room");
+        let (generated, real) = schedule.placing(interval(8.9)).expect("placed");
+        let places: [f64; 11] = [0.0, 0.0, 0.1, 0.1, 0.7, 1.7, 4.8, 5.5, 5.7, 5.7, 5.7];
+        let gap = places[real] - places[generated] + 0.05;
+        assert!(
+            (gap - 4.45).abs() <= 8.9 * 0.05,
+            "{gap} ms from place {generated} to {real}"
+        );
+        assert!(schedule.by_place());
+        // The same places stay while they do nearly as well.
+        assert_eq!(schedule.placing(interval(9.0)), Some((generated, real)));
+        // DLSS's own submits before the eighth command buffer come before the copy there.
+        let mut dlss = CopySchedule {
+            lasting: [0.0, 0.1, 0.0, 0.6, 0.5, 1.5, 0.4, 0.2, 0.0]
+                .map(ms)
+                .to_vec(),
+            before: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+                .map(ms)
+                .to_vec(),
+            generation: ms(2.2),
+            ..CopySchedule::default()
+        };
+        let (generated, real) = dlss.placing(interval(6.7)).expect("placed");
+        let places: [f64; 10] = [0.0, 0.0, 0.1, 0.1, 0.7, 1.2, 2.7, 4.1, 4.3, 4.3];
+        let gap = places[real] - places[generated] + 0.05;
+        assert!(
+            (gap - 3.35).abs() <= 6.7 * 0.02,
+            "{gap} ms from place {generated} to {real}"
+        );
+        assert_eq!(dlss.placing(None), None, "nothing known, nothing placed");
+    }
 
     /// An oversized texture is a bug in an asset, not in the GPU, and the renderer's answer is
     /// to draw the biggest version of it the device can hold rather than to fail validating.

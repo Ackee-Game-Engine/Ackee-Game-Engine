@@ -161,7 +161,7 @@ pub fn simulate_scene_with_layers(
     frames: u64,
     save_dir: &Path,
 ) -> GameReport {
-    simulate_scene_with_graphics(
+    simulate_full(
         module,
         graphs,
         scene,
@@ -171,6 +171,33 @@ pub fn simulate_scene_with_layers(
         recording,
         frames,
         save_dir,
+        false,
+    )
+}
+
+/// [`simulate`] with the asset watchers on, as `ackee run` has them: the scene file is
+/// checked for changes twice a second and reloaded cold when it has. A test of what a game
+/// does across `load_scene` needs the watcher, because that is where a loaded scene can be
+/// mistaken for an edited one.
+#[allow(dead_code)]
+pub fn simulate_watching(
+    module: &Path,
+    assets: &Path,
+    recording: InputRecording,
+    frames: u64,
+    save_dir: &Path,
+) -> GameReport {
+    simulate_full(
+        Some(module),
+        &[],
+        &assets.join("level.ron"),
+        Some(&assets.join("input.ron")),
+        Default::default(),
+        &Default::default(),
+        recording,
+        frames,
+        save_dir,
+        true,
     )
 }
 
@@ -188,6 +215,33 @@ pub fn simulate_scene_with_graphics(
     recording: InputRecording,
     frames: u64,
     save_dir: &Path,
+) -> GameReport {
+    simulate_full(
+        module,
+        graphs,
+        scene,
+        input_map,
+        physics_layers,
+        graphics,
+        recording,
+        frames,
+        save_dir,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn simulate_full(
+    module: Option<&Path>,
+    graphs: &[(String, PathBuf)],
+    scene: &Path,
+    input_map: Option<&Path>,
+    physics_layers: ackee_engine::physics::CollisionLayers,
+    graphics: &std::collections::BTreeMap<String, f32>,
+    recording: InputRecording,
+    frames: u64,
+    save_dir: &Path,
+    hot_reload: bool,
 ) -> GameReport {
     let mut app = App::new();
     if !graphics.is_empty() {
@@ -214,7 +268,7 @@ pub fn simulate_scene_with_graphics(
         },
         input_map: input_map.map(Path::to_owned),
         audio_output: false,
-        hot_reload: false,
+        hot_reload,
         physics_layers,
         net: Default::default(),
     });

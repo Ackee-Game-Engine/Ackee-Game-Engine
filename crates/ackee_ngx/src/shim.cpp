@@ -159,6 +159,13 @@ struct CommonInfo {
         paths[0] = directory;
         info.PathListInfo.Path = paths;
         info.PathListInfo.Length = 1;
+        // ACKEE_NGX_LOG=1 asks NGX for verbose logs in the data path (%TEMP%\ackee-ngx): the
+        // way to see what NGX made of a request, such as a render preset a driver-side override
+        // replaced ("Using DRS Overridden Preset").
+        char log[4] = {};
+        if (GetEnvironmentVariableA("ACKEE_NGX_LOG", log, sizeof log) == 1 && log[0] == '1') {
+            info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_VERBOSE;
+        }
     }
 };
 
@@ -317,6 +324,32 @@ void set_rr_preset(NVSDK_NGX_Parameter *params, int32_t quality, uint32_t preset
     }
     NVSDK_NGX_Parameter_SetUI(params, name, preset);
 }
+
+// The Super Resolution preset hint NGX reads for a quality mode when a feature is created. The
+// hints live on the context's capability parameters, which every creation on the context is
+// given, so each creation sets its own mode's hint -- to NGX's default (0) when it asks for
+// none -- rather than inheriting whatever an earlier creation left there.
+const char *sr_preset_name(int32_t quality) {
+    switch (quality) {
+    case ACKEE_NGX_QUALITY_NATIVE:
+        return NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA;
+    case ACKEE_NGX_QUALITY_BALANCED:
+        return NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced;
+    case ACKEE_NGX_QUALITY_PERFORMANCE:
+        return NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance;
+    case ACKEE_NGX_QUALITY_ULTRA_PERFORMANCE:
+        return NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance;
+    default:
+        return NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality;
+    }
+}
+
+void set_sr_preset(NVSDK_NGX_Parameter *params, int32_t quality, uint32_t preset) {
+    NVSDK_NGX_Parameter_SetUI(params, sr_preset_name(quality), preset);
+}
+
+// The largest value NVSDK_NGX_DLSS_Hint_Render_Preset has in the SDK (preset O).
+constexpr uint32_t kMaxPreset = 15;
 
 // What every context has, whichever the API.
 struct Context {
@@ -924,18 +957,25 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_create_context(void *device, void *queue,
     return ACKEE_NGX_OK;
 }
 
-AckeeNgxStatus ackee_ngx_impl_d3d12_create_dlss(void *context, const AckeeNgxDlssCreate *desc,
-                                                void **out_feature, char *err, size_t err_len) {
+AckeeNgxStatus ackee_ngx_impl_d3d12_create_dlss_preset(void *context,
+                                                       const AckeeNgxDlssCreate *desc,
+                                                       uint32_t preset, void **out_feature,
+                                                       char *err, size_t err_len) {
     if (context == nullptr || desc == nullptr || out_feature == nullptr) {
         write_error(err, err_len, "a null context, description or output");
         return ACKEE_NGX_INVALID;
     }
     *out_feature = nullptr;
+    if (preset > kMaxPreset) {
+        write_error(err, err_len, "%u is not a DLSS render preset (0 to %u)", preset, kMaxPreset);
+        return ACKEE_NGX_INVALID;
+    }
     auto *ctx = static_cast<D3d12Context *>(context);
     AckeeNgxStatus status = d3d12_begin(ctx, err, err_len);
     if (status != ACKEE_NGX_OK) {
         return status;
     }
+    set_sr_preset(ctx->params, desc->quality, preset);
     NVSDK_NGX_DLSS_Create_Params params = create_params(*desc);
     NVSDK_NGX_Handle *handle = nullptr;
     NVSDK_NGX_Result result =
@@ -954,6 +994,12 @@ AckeeNgxStatus ackee_ngx_impl_d3d12_create_dlss(void *context, const AckeeNgxDls
     d3d12_wait(ctx, ctx->fence_value);
     *out_feature = handle;
     return ACKEE_NGX_OK;
+}
+
+AckeeNgxStatus ackee_ngx_impl_d3d12_create_dlss(void *context, const AckeeNgxDlssCreate *desc,
+                                                void **out_feature, char *err, size_t err_len) {
+    return ackee_ngx_impl_d3d12_create_dlss_preset(context, desc, ACKEE_NGX_PRESET_DEFAULT,
+                                                   out_feature, err, err_len);
 }
 
 AckeeNgxStatus ackee_ngx_impl_d3d12_evaluate_dlss(void *context, void *feature, void *colour,
@@ -1152,16 +1198,22 @@ AckeeNgxStatus ackee_ngx_impl_vulkan_create_context(void *instance, void *physic
     return ACKEE_NGX_OK;
 }
 
-AckeeNgxStatus ackee_ngx_impl_vulkan_create_dlss(void *context, void *command_buffer,
-                                                 const AckeeNgxDlssCreate *desc,
-                                                 void **out_feature, char *err, size_t err_len) {
+AckeeNgxStatus ackee_ngx_impl_vulkan_create_dlss_preset(void *context, void *command_buffer,
+                                                        const AckeeNgxDlssCreate *desc,
+                                                        uint32_t preset, void **out_feature,
+                                                        char *err, size_t err_len) {
     if (context == nullptr || command_buffer == nullptr || desc == nullptr ||
         out_feature == nullptr) {
         write_error(err, err_len, "a null context, command buffer, description or output");
         return ACKEE_NGX_INVALID;
     }
     *out_feature = nullptr;
+    if (preset > kMaxPreset) {
+        write_error(err, err_len, "%u is not a DLSS render preset (0 to %u)", preset, kMaxPreset);
+        return ACKEE_NGX_INVALID;
+    }
     auto *ctx = static_cast<VulkanContext *>(context);
+    set_sr_preset(ctx->params, desc->quality, preset);
     NVSDK_NGX_DLSS_Create_Params params = create_params(*desc);
     NVSDK_NGX_Handle *handle = nullptr;
     NVSDK_NGX_Result result =
@@ -1174,6 +1226,32 @@ AckeeNgxStatus ackee_ngx_impl_vulkan_create_dlss(void *context, void *command_bu
         return ngx_status(result);
     }
     *out_feature = handle;
+    return ACKEE_NGX_OK;
+}
+
+AckeeNgxStatus ackee_ngx_impl_vulkan_create_dlss(void *context, void *command_buffer,
+                                                 const AckeeNgxDlssCreate *desc,
+                                                 void **out_feature, char *err, size_t err_len) {
+    return ackee_ngx_impl_vulkan_create_dlss_preset(context, command_buffer, desc,
+                                                    ACKEE_NGX_PRESET_DEFAULT, out_feature, err,
+                                                    err_len);
+}
+
+AckeeNgxStatus ackee_ngx_impl_dlss_vram(void *context, uint64_t *out_bytes, char *err,
+                                        size_t err_len) {
+    if (context == nullptr || out_bytes == nullptr) {
+        write_error(err, err_len, "a null context or output");
+        return ACKEE_NGX_INVALID;
+    }
+    *out_bytes = 0;
+    auto *ctx = static_cast<Context *>(context);
+    unsigned long long bytes = 0;
+    NVSDK_NGX_Result result = NGX_DLSS_GET_STATS(ctx->params, &bytes);
+    if (NVSDK_NGX_FAILED(result)) {
+        write_error(err, err_len, "NGX_DLSS_GET_STATS failed: %s", result_name(result).c_str());
+        return ACKEE_NGX_UNAVAILABLE;
+    }
+    *out_bytes = bytes;
     return ACKEE_NGX_OK;
 }
 

@@ -97,6 +97,19 @@ pub struct Animator {
     /// before it touches an entity's [`MorphWeights`], so a model whose clips move joints only
     /// costs nothing per frame for the face it has not got.
     morph_keys: bool,
+    /// Takes its pose from a leader instead of from its own clips: the nearest ancestor (by
+    /// [`ackee_scene::Parent`]) whose animator does not follow one itself. Each joint takes the
+    /// leader's local pose of the joint with the same name, and a joint the leader has not got
+    /// keeps its own rest pose. See [`update_animations`].
+    ///
+    /// It is how separate skinned pieces play as one: a first-person weapon and the arms and
+    /// sleeves that hold it, each its own model on joints of the same names, move with the one
+    /// animator the game drives, however many pieces there are and whenever each was spawned.
+    /// An animator that follows and has no leader plays its own clips as any other does.
+    pub follow: bool,
+    /// Which of the leader's joints stands for each of this skeleton's, by name, and the
+    /// leader's skeleton that was worked out for: made once per leader, not every frame.
+    follow_map: Option<(Arc<Skeleton>, Vec<Option<u32>>)>,
 }
 
 impl Component for Animator {}
@@ -120,6 +133,8 @@ impl Animator {
             pending_delta: 0.0,
             always_sample: false,
             morph_keys,
+            follow: false,
+            follow_map: None,
         }
     }
 
@@ -506,6 +521,39 @@ impl Animator {
         }
     }
 
+    /// Poses this animator from a leader's local pose (`pose`, one per joint of `leader`): every
+    /// joint named as one of the leader's takes that joint's pose, and every other joint its own
+    /// rest pose. What [`update_animations`] does for an animator that [follows](Self::follow).
+    ///
+    /// The name map is made the first time a leader is seen and kept until the leader's skeleton
+    /// changes, so following costs a copy per joint per frame. A pose shorter than the leader's
+    /// skeleton leaves the joints it does not reach at rest.
+    pub fn follow_pose(&mut self, leader: &Arc<Skeleton>, pose: &[JointPose]) {
+        let known = self
+            .follow_map
+            .as_ref()
+            .is_some_and(|(skeleton, _)| Arc::ptr_eq(skeleton, leader));
+        if !known {
+            let map = self
+                .skeleton
+                .joints
+                .iter()
+                .map(|joint| leader.joint_index(&joint.name).map(|index| index as u32))
+                .collect();
+            self.follow_map = Some((leader.clone(), map));
+        }
+        let Some((_, map)) = &self.follow_map else {
+            return;
+        };
+        for (joint, (target, source)) in self.pose.iter_mut().zip(map).enumerate() {
+            *target = source
+                .and_then(|index| pose.get(index as usize))
+                .copied()
+                .unwrap_or(self.skeleton.joints[joint].rest);
+        }
+        self.corrected = None;
+    }
+
     /// Puts an override on a joint, applied from the next palette on until cleared.
     pub fn override_joint(&mut self, joint: usize, pose: JointPose, blend: f32) {
         if let Some(slot) = self.overrides.get_mut(joint) {
@@ -641,7 +689,9 @@ impl AnimationLod {
 ///
 /// Both writes happen here for every animator, fixed-step or not, so that what the renderer
 /// draws is one consistent pose per frame however the animator is stepped. Distant render-only
-/// animators are advanced less often; see [`AnimationLod`].
+/// animators are advanced less often; see [`AnimationLod`]. Animators that
+/// [follow](Animator::follow) a leader take its pose after every leader has been sampled, so a
+/// follower is never a frame behind the animator it follows.
 pub fn update_animations(world: &mut impl WorldView, delta: f32) {
     let lod = world
         .resource::<AnimationLod>()
@@ -685,6 +735,7 @@ pub fn update_animations(world: &mut impl WorldView, delta: f32) {
                 animator.sample();
             }
         });
+    follow_leaders(world);
     world
         .query::<(&Animator, &mut SkinnedMeshRenderer)>()
         .par_for_each(ANIMATOR_CHUNK, |chunk| {
@@ -701,6 +752,52 @@ pub fn update_animations(world: &mut impl WorldView, delta: f32) {
                 }
             }
         });
+}
+
+/// How far up the hierarchy a follower looks for its leader.
+const FOLLOW_DEPTH: usize = 64;
+
+/// The animator a [following](Animator::follow) entity takes its pose from: its nearest ancestor
+/// with an animator that does not follow one itself. A follower's own following ancestor is
+/// passed over, so a chain of followers (a sleeve's cuff under the sleeve, under the weapon)
+/// reaches the one animator that plays clips, and the order they are visited in never matters.
+fn leader_of(world: &impl WorldView, entity: ackee_ecs::Entity) -> Option<ackee_ecs::Entity> {
+    let mut at = entity;
+    for _ in 0..FOLLOW_DEPTH {
+        at = world.get::<ackee_scene::Parent>(at)?.0;
+        if world
+            .get::<Animator>(at)
+            .is_some_and(|animator| !animator.follow)
+        {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// Gives every following animator its leader's pose (see [`Animator::follow`]), after the
+/// leaders have been advanced and sampled this frame. A follower without a leader keeps the
+/// pose its own clips gave it.
+fn follow_leaders(world: &mut impl WorldView) {
+    let followers: Vec<ackee_ecs::Entity> = world
+        .query::<(ackee_ecs::Entity, &Animator)>()
+        .filter(|(_, animator)| animator.follow)
+        .map(|(entity, _)| entity)
+        .collect();
+    for follower in followers {
+        let Some(leader) = leader_of(world, follower) else {
+            continue;
+        };
+        let Some((skeleton, pose)) = world
+            .get::<Animator>(leader)
+            .map(|animator| (animator.skeleton.clone(), animator.posed().to_vec()))
+        else {
+            continue;
+        };
+        if let Some(animator) = world.get_mut::<Animator>(follower) {
+            animator.follow_pose(&skeleton, &pose);
+        }
+    }
 }
 
 /// Advances and samples every fixed-step animator by one fixed step of `step` seconds. Runs
@@ -1193,6 +1290,68 @@ mod tests {
         assert!((driven[0] - 0.5).abs() < 1e-6, "{driven:?}");
         assert_eq!(driven[1], 0.4, "the shape the clip says nothing about");
         assert_eq!(weights(&world, quiet), vec![0.4, 0.4]);
+    }
+
+    /// A follower takes its leader's pose joint by joint by name, whatever order its skeleton
+    /// has them in; a joint the leader has not got stays at the follower's rest; a follower
+    /// under a follower reaches the animator that plays; and one with no leader plays its own.
+    #[test]
+    fn followers_take_their_leader_s_pose_by_joint_name() {
+        use ackee_scene::Parent;
+        let joint = |name: &str, parent: Option<usize>, y: f32| Joint {
+            name: name.into(),
+            parent,
+            rest: JointPose {
+                translation: Vec3::new(0.0, y, 0.0),
+                ..Default::default()
+            },
+        };
+        // The leader: `root`, `head` (the `animator()` rig). A piece that has `head` and its own
+        // `cuff` (not the leader's), listed the other way round, with other rest poses.
+        let piece = || {
+            let skeleton = Skeleton {
+                joints: vec![joint("cuff", None, 5.0), joint("head", None, 2.0)],
+                inverse_bind: vec![Mat4::IDENTITY; 2],
+                root: Mat4::IDENTITY,
+            };
+            let mut animator = Animator::new(Arc::new(skeleton), Arc::new(Vec::new()));
+            animator.follow = true;
+            animator
+        };
+        let mut leader = animator();
+        leader.play("Right", 0.0, true);
+
+        let mut world = World::new();
+        let weapon = world.spawn_bundle((leader,));
+        let sleeve = world.spawn_bundle((piece(), Parent(weapon)));
+        let cuff = world.spawn_bundle((piece(), Parent(sleeve)));
+        let alone = world.spawn_bundle((piece(),));
+        update_animations(&mut world, 0.5);
+
+        let leader_pose = world.get::<Animator>(weapon).unwrap().pose().to_vec();
+        assert!(leader_pose[0].translation.x > 0.1, "the leader played");
+        for follower in [sleeve, cuff] {
+            let pose = world.get::<Animator>(follower).unwrap().pose().to_vec();
+            assert_eq!(pose[1], leader_pose[1], "`head` is the leader's `head`");
+            assert_eq!(
+                pose[0].translation,
+                Vec3::new(0.0, 5.0, 0.0),
+                "`cuff` is not the leader's: its own rest"
+            );
+        }
+        let pose = world.get::<Animator>(alone).unwrap().pose().to_vec();
+        assert_eq!(
+            pose[1].translation,
+            Vec3::new(0.0, 2.0, 0.0),
+            "no leader: its own"
+        );
+
+        // The next frame follows the leader on, and the palette is built from the copy.
+        update_animations(&mut world, 0.25);
+        let later = world.get::<Animator>(weapon).unwrap().pose()[1];
+        let follower = world.get::<Animator>(cuff).unwrap();
+        assert_eq!(follower.pose()[1], later);
+        assert_eq!(follower.palette().len(), 2);
     }
 
     #[test]

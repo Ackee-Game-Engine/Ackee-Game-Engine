@@ -47,17 +47,45 @@ struct MeshletCull {
     pyramid: vec4<f32>,
     // x: the bucket offset appends go through, so the deferred pass fills a block of its own
     // and the two draws never have to know how much the other kept. y: 1 to keep what the
-    // pyramid culled and drop what it did not, which is the Occlusion debug view.
+    // pyramid culled and drop what it did not, which is the Occlusion debug view. w: 1 in the
+    // camera's view, which leaves out the draws flagged `MESHLET_SUN_ONLY`.
     flags: vec4<u32>,
     // Where this view's own blocks start, since every view culls the same draws into one set
     // of buffers. x: its surviving draws in the scratch buffer. y: its control words. z: where
     // the marks start in the control buffer, which are every view's and come after every
-    // view's control words. w: unused.
+    // view's control words. w: 1 where the cascade's receivers below cull too.
     offsets: vec4<u32>,
     // What the pyramid's depths were rendered with: the previous frame's view-projection in
     // the second pass, this frame's in the third.
     pyramid_view_proj: mat4x4<f32>,
+    // A cascade's receivers, where `offsets.w` is 1 (`CascadeReceivers` in shadows.rs): the
+    // slice the camera reads this cascade for, as inward planes with their margin. A draw whose
+    // sphere, swept along the light (`sweep.xyz`) down to the lowest surface in view
+    // (`sweep.w`), stays outside it casts onto nothing the cascade shades.
+    receivers: array<vec4<f32>, 6>,
+    sweep: vec4<f32>,
+    // The compaction's (`cs_compact_*`): x where its words start in the control buffer (a
+    // count per chunk of `COMPACT_BITS` marks, made a prefix by the scan, then a base per
+    // bucket), y the chunks, z the buckets, w the marks this view and phase have (its meshlets).
+    compact: vec4<u32>,
 };
+
+// `CascadeReceivers::reached_by` in shadows.rs, the same arithmetic.
+fn shadow_reaches_receivers(sphere: vec4<f32>) -> bool {
+    let descent = -cull.sweep.y;
+    if descent < 0.05 {
+        return true;
+    }
+    let drop = max(sphere.y + sphere.w - cull.sweep.w, 0.0);
+    let end = sphere.xyz + cull.sweep.xyz * (drop / descent);
+    var reaches = true;
+    for (var p = 0u; p < 6u; p++) {
+        let plane = cull.receivers[p];
+        let near = max(dot(plane.xyz, sphere.xyz), dot(plane.xyz, end)) + plane.w;
+        reaches = reaches && near >= -sphere.w;
+    }
+    return reaches;
+}
 
 // One bucket's indirect draw. wgpu reads the first four words as `DrawIndirectArgs`; the rest
 // is this shader's own, which is why the array is strided at 32 bytes and each bucket's draw is
@@ -122,9 +150,15 @@ fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if instance.data.w == 0u {
         return;
     }
+    if cull.flags.w == 1u && (instance.extra.y & MESHLET_SUN_ONLY) != 0u {
+        return;
+    }
     let model = objects[instance.data.x].model;
     let sphere = meshlet_world_sphere(model, instance.bounds_min.xyz, instance.bounds_max.xyz);
     if !meshlet_in_frustum(cull.planes, sphere) {
+        return;
+    }
+    if cull.offsets.w == 1u && !shadow_reaches_receivers(sphere) {
         return;
     }
     let slot = atomicAdd(&control[cull.offsets.y + CONTROL_MESHLET_DISPATCH], 1u);
@@ -229,71 +263,193 @@ fn marks_from(bit: u32, end: u32) -> u32 {
     return atomicLoad(&control[word]) & run;
 }
 
-var<workgroup> kept_through: array<u32, 64>;
+// The compaction: what the passes above marked, written out in the frame's order -- draw by
+// draw, meshlet by meshlet -- into each bucket's block, and the buckets' counts set. A view's
+// and phase's marks are one run of bits (every bucket's block after the one before, the run
+// starting on a word), so it is a stream compaction over that run in three passes, each spread
+// over chunks of `COMPACT_BITS` marks: what each chunk kept, a scan of those and each bucket's
+// base, and each chunk writing its own out. Nothing depends on which lane got anywhere first.
+const COMPACT_BITS: u32 = 2048u;
 
-// One workgroup per bucket. The bucket's draws are split into 64 runs; each lane counts what
-// its run kept, a scan over the lanes says where each run's meshlets start, and each lane then
-// writes its run's out, draw by draw and meshlet by meshlet. The last lane sets the bucket's
-// counts. Nothing here depends on which lane got anywhere first.
-@compute @workgroup_size(64)
-fn cs_meshlet_compact(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
-    let bucket = cull.flags.x + group.x;
-    let block = draws[bucket].first_visible;
-    let first = draws[bucket].bucket_first_instance;
-    let count = draws[bucket].bucket_instances;
-    let per_lane = (count + 63u) / 64u;
-    let begin = first + min(lane * per_lane, count);
-    let end = first + min((lane + 1u) * per_lane, count);
+var<workgroup> word_kept: array<u32, 64>;
+var<workgroup> run_total: u32;
 
-    var kept = 0u;
-    for (var index = begin; index < end; index++) {
-        let instance = instances[index];
-        let start = block + instance.extra.z;
-        let stop = start + instance.data.w;
-        for (var bit = start; bit < stop; bit = (bit / 32u + 1u) * 32u) {
-            kept += countOneBits(marks_from(bit, stop));
-        }
+// The marks of word `w` of this view's and phase's run, cut to the run.
+fn run_word(w: u32) -> u32 {
+    let bit = w * 32u;
+    if bit >= cull.compact.w {
+        return 0u;
     }
+    let word = cull.offsets.z + draws[cull.flags.x].first_visible / 32u + w;
+    if word >= arrayLength(&control) {
+        return 0u;
+    }
+    var marks = atomicLoad(&control[word]);
+    let left = cull.compact.w - bit;
+    if left < 32u {
+        marks &= (1u << left) - 1u;
+    }
+    return marks;
+}
 
-    // An inclusive scan over the lanes' counts.
-    kept_through[lane] = kept;
+// Where bucket `b`'s block starts in the run.
+fn bucket_start(b: u32) -> u32 {
+    return draws[cull.flags.x + b].first_visible - draws[cull.flags.x].first_visible;
+}
+
+// What the 64 lanes' `word_kept` sums to below each lane, in place (an exclusive scan).
+fn scan_word_kept(lane: u32) {
+    let own = word_kept[lane];
     workgroupBarrier();
     for (var stride = 1u; stride < 64u; stride *= 2u) {
         var below = 0u;
         if lane >= stride {
-            below = kept_through[lane - stride];
+            below = word_kept[lane - stride];
         }
         workgroupBarrier();
-        kept_through[lane] += below;
+        word_kept[lane] += below;
         workgroupBarrier();
     }
+    word_kept[lane] -= own;
+    workgroupBarrier();
+}
 
-    var at = block + kept_through[lane] - kept;
-    for (var index = begin; index < end; index++) {
-        let instance = instances[index];
-        let start = block + instance.extra.z;
-        let stop = start + instance.data.w;
-        for (var bit = start; bit < stop; bit = (bit / 32u + 1u) * 32u) {
-            var marks = marks_from(bit, stop);
-            let word_start = bit - bit % 32u;
-            while marks != 0u {
-                let meshlet = word_start + firstTrailingBit(marks) - start;
-                if at < arrayLength(&visible) {
-                    visible[at] = VisibleMeshlet(index, meshlet);
-                }
-                at += 1u;
-                marks &= marks - 1u;
+// One workgroup per chunk: how many of its marks are set.
+@compute @workgroup_size(64)
+fn cs_compact_count(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    word_kept[lane] = countOneBits(run_word(group.x * 64u + lane));
+    workgroupBarrier();
+    for (var stride = 32u; stride > 0u; stride /= 2u) {
+        if lane < stride {
+            word_kept[lane] += word_kept[lane + stride];
+        }
+        workgroupBarrier();
+    }
+    if lane == 0u {
+        atomicStore(&control[cull.compact.x + group.x], word_kept[0]);
+    }
+}
+
+// One workgroup: the chunks' counts made a running sum, then each bucket's base -- the kept
+// marks before its block -- and its count, which is what its draw is issued with.
+@compute @workgroup_size(64)
+fn cs_compact_scan(@builtin(local_invocation_index) lane: u32) {
+    let chunks = cull.compact.y;
+    if lane == 0u {
+        var sum = 0u;
+        for (var c = 0u; c < chunks; c++) {
+            let kept = atomicLoad(&control[cull.compact.x + c]);
+            atomicStore(&control[cull.compact.x + c], sum);
+            sum += kept;
+        }
+        run_total = sum;
+    }
+    storageBarrier();
+    workgroupBarrier();
+    let buckets = cull.compact.z;
+    let total = run_total;
+    for (var b = lane; b < buckets; b += 64u) {
+        let at = bucket_start(b);
+        var base = total;
+        if at < cull.compact.w {
+            let chunk = at / COMPACT_BITS;
+            base = atomicLoad(&control[cull.compact.x + chunk]);
+            for (var w = chunk * 64u; w < at / 32u; w++) {
+                base += countOneBits(run_word(w));
+            }
+            let part = at % 32u;
+            if part > 0u {
+                base += countOneBits(run_word(at / 32u) & ((1u << part) - 1u));
             }
         }
+        atomicStore(&control[cull.compact.x + chunks + b], base);
     }
+    storageBarrier();
+    workgroupBarrier();
+    for (var b = lane; b < buckets; b += 64u) {
+        let base = atomicLoad(&control[cull.compact.x + chunks + b]);
+        var next = total;
+        if b + 1u < buckets {
+            next = atomicLoad(&control[cull.compact.x + chunks + b + 1u]);
+        }
+        let entry = cull.flags.x + b;
+        atomicStore(&draws[entry].instance_count, next - base);
+        atomicStore(&tasks[entry * 3u], next - base);
+    }
+}
 
-    if lane == 63u {
-        let total = kept_through[63];
-        atomicStore(&draws[bucket].instance_count, total);
-        atomicStore(&tasks[bucket * 3u], total);
+// The bucket a run's mark `q` falls in: the last whose block starts at or before it.
+fn bucket_of(q: u32) -> u32 {
+    var low = 0u;
+    var high = cull.compact.z;
+    while high - low > 1u {
+        let mid = (low + high) / 2u;
+        if bucket_start(mid) <= q {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    return low;
+}
+
+// The draw of bucket `b` whose meshlets hold the block's slot `slot`: the last whose first slot
+// is at or before it.
+fn instance_of(b: u32, slot: u32) -> u32 {
+    let entry = cull.flags.x + b;
+    var low = draws[entry].bucket_first_instance;
+    var high = low + draws[entry].bucket_instances;
+    while high - low > 1u {
+        let mid = (low + high) / 2u;
+        if instances[mid].extra.z <= slot {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    return low;
+}
+
+// One workgroup per chunk, a lane per word: each kept mark written to its bucket's block, at
+// its place among the bucket's kept marks.
+@compute @workgroup_size(64)
+fn cs_compact_write(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let w = group.x * 64u + lane;
+    var marks = run_word(w);
+    word_kept[lane] = countOneBits(marks);
+    scan_word_kept(lane);
+    var kept = atomicLoad(&control[cull.compact.x + group.x]) + word_kept[lane];
+    var bucket = 0xffffffffu;
+    var base = 0u;
+    var start = 0u;
+    var instance = 0u;
+    while marks != 0u {
+        let q = w * 32u + firstTrailingBit(marks);
+        marks &= marks - 1u;
+        // Most of a word's marks are one draw's: the bucket and the draw are looked up again
+        // only where a mark has left the last one's.
+        if bucket == 0xffffffffu
+            || (bucket + 1u < cull.compact.z && q >= bucket_start(bucket + 1u)) {
+            bucket = bucket_of(q);
+            base = atomicLoad(&control[cull.compact.x + cull.compact.y + bucket]);
+            start = bucket_start(bucket);
+            instance = instance_of(bucket, q - start);
+        }
+        let slot = q - start;
+        if slot >= instances[instance].extra.z + instances[instance].data.w {
+            instance = instance_of(bucket, slot);
+        }
+        let at = draws[cull.flags.x + bucket].first_visible + kept - base;
+        if at < arrayLength(&visible) {
+            visible[at] = VisibleMeshlet(instance, slot - instances[instance].extra.z);
+        }
+        kept += 1u;
     }
 }
 

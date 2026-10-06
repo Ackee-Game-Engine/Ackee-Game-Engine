@@ -133,6 +133,14 @@ impl SystemAccess {
         self
     }
 
+    /// Whether the system said it reads or writes the resource `id`.
+    pub fn declares_resource(&self, id: TypeId) -> bool {
+        self.resource_reads
+            .iter()
+            .chain(&self.resource_writes)
+            .any(|(declared, _)| *declared == id)
+    }
+
     /// Whether this declaration says nothing, and so has to be treated as exclusive.
     pub fn is_exclusive(&self) -> bool {
         self.exclusive

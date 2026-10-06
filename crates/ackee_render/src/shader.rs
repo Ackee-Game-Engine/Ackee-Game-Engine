@@ -26,6 +26,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/object.wgsl"),
     ),
     (
+        "common/appearance.wgsl",
+        include_str!("shaders/common/appearance.wgsl"),
+    ),
+    (
         "common/material.wgsl",
         include_str!("shaders/common/material.wgsl"),
     ),
@@ -112,6 +116,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("forward.wgsl", include_str!("shaders/forward.wgsl")),
     ("shadow.wgsl", include_str!("shaders/shadow.wgsl")),
     ("post.wgsl", include_str!("shaders/post.wgsl")),
+    ("outline.wgsl", include_str!("shaders/outline.wgsl")),
     ("exposure.wgsl", include_str!("shaders/exposure.wgsl")),
     ("subsurface.wgsl", include_str!("shaders/subsurface.wgsl")),
     (
@@ -242,6 +247,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "probe_rays_traced.wgsl",
         include_str!("shaders/probe_rays_traced.wgsl"),
     ),
+    ("trace_rays.wgsl", include_str!("shaders/trace_rays.wgsl")),
     (
         "common/precipitation.wgsl",
         include_str!("shaders/common/precipitation.wgsl"),

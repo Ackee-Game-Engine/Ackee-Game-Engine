@@ -509,6 +509,61 @@ fn prefab_children_are_shown_but_belong_to_the_instance() {
     let _: Option<EntityDesc> = editor.prefab_template(lamp);
 }
 
+/// "Make Prefab" on an entity that is already an instance: the new prefab names the one it
+/// was an instance of, the entity resolves to what it was, and undo takes the file away.
+#[test]
+fn an_instance_is_made_into_a_prefab_of_its_own() {
+    use ackee_engine::scene::format::EntityDesc;
+
+    let assets = demo_copy("make_prefab");
+    let mut editor = open(&assets, Vec::new());
+    let platform = find(&editor, "Platform");
+    let before = editor.description(platform).unwrap();
+    let world_before = editor.world_transform(platform).unwrap();
+    let path = editor.prefab_path_for(platform);
+    assert!(path.ends_with("prefabs/platform.ron"), "{}", path.display());
+
+    editor.make_prefab(platform, &path, true, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let prefab: EntityDesc = ron::from_str(&text).unwrap();
+    assert_eq!(prefab.prefab.as_deref(), Some("prefabs/block.ron"));
+    assert_eq!(prefab.id, None);
+
+    let platform = find(&editor, "Platform");
+    let instance = editor.instance(platform).unwrap();
+    assert_eq!(instance.prefab.as_deref(), Some("prefabs/platform.ron"));
+    assert!(
+        instance.material.is_none(),
+        "the material is the prefab's now"
+    );
+    let after = editor.description(platform).unwrap();
+    assert_eq!(after.material, before.material);
+    assert_eq!(after.collider, before.collider);
+    assert_eq!(after.mesh, before.mesh);
+    let world_after = editor.world_transform(platform).unwrap();
+    assert!(close(world_after.translation, world_before.translation));
+    assert!(close(world_after.scale, world_before.scale));
+    // The next one is numbered.
+    assert!(
+        editor
+            .prefab_path_for(platform)
+            .ends_with("prefabs/platform_2.ron")
+    );
+
+    // Written over only on purpose.
+    assert!(editor.make_prefab(platform, &path, false, false).is_err());
+
+    editor.undo().unwrap();
+    assert!(!path.exists());
+    let platform = find(&editor, "Platform");
+    assert_eq!(
+        editor.instance(platform).unwrap().prefab.as_deref(),
+        Some("prefabs/block.ron")
+    );
+    editor.redo().unwrap();
+    assert!(path.is_file());
+}
+
 #[test]
 fn replication_overrides_on_a_prefab_instance_survive_a_reload() {
     use ackee_engine::scene::format::{RelevancyDesc, ReplicatedDesc};
@@ -1471,6 +1526,191 @@ fn render_volumes_draw_their_shape_and_their_blend() {
 
     // A global volume has no bounds to draw.
     assert!(editor.gizmo_lines(find(&editor, "Everywhere")).is_empty());
+}
+
+/// A reverb zone draws its box or sphere and, inside it, where it is heard at full strength;
+/// the Reverb Zone preset places one.
+#[test]
+fn reverb_zones_draw_their_shape_and_their_blend() {
+    use ackee_editor_core::Preset;
+    use ackee_editor_core::gizmos::GizmoShape;
+
+    let dir = root().join("target/ackee-test-scratch/editor/reverb-zones");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Station"), transform: (translation: (0.0, 2.0, 0.0)), reverb_zone: Some((
+        half_extents: (4.0, 2.0, 4.0), preset: Station, blend: 1.0))),
+    (name: Some("Cavern"), reverb_zone: Some((shape: Sphere, radius: 12.0, preset: Cavern,
+        blend: 0.0))),
+])"#,
+    )
+    .unwrap();
+    let mut editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(dir.join("level.ron")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let station = editor.gizmo_lines(find(&editor, "Station"));
+    assert_eq!(station.len(), 24, "two boxes of twelve edges");
+    assert_eq!(
+        station
+            .iter()
+            .filter(|l| l.shape == GizmoShape::ReverbZoneInner)
+            .count(),
+        12
+    );
+    assert!(station.iter().all(|l| (l.from.y - 2.0).abs() <= 2.0 + 1e-3));
+
+    let cavern = editor.gizmo_lines(find(&editor, "Cavern"));
+    assert!(!cavern.is_empty());
+    assert!(
+        cavern
+            .iter()
+            .all(|l| l.shape == GizmoShape::ReverbZone && (l.from.length() - 12.0).abs() < 1e-3)
+    );
+
+    let placed = editor
+        .create(Preset::ReverbZone.entity(), "Create")
+        .unwrap();
+    assert!(
+        editor
+            .description(placed)
+            .is_some_and(|desc| desc.reverb_zone.is_some())
+    );
+    assert!(!editor.gizmo_lines(placed).is_empty());
+}
+
+/// Rooms and portals (ADR 0064): the gizmos, the presets, how the scene's portals join its
+/// rooms, what a view from a doorway reaches, and a group fitted with the room it holds.
+#[test]
+fn rooms_and_portals_are_drawn_joined_seen_and_fitted() {
+    use ackee_editor_core::Preset;
+    use ackee_editor_core::gizmos::GizmoShape;
+    use ackee_engine::core::math::Vec3;
+
+    let dir = root().join("target/ackee-test-scratch/editor/rooms");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Two rooms along x with a wall between them at x = 3.1, a door in it, a window out of
+    // the second, a stray portal in the middle of the first, and a group of crates.
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Hall"), transform: (translation: (0.0, 1.5, 0.0)),
+     room: Some((half_extents: (3.0, 1.5, 3.0)))),
+    (name: Some("Kitchen"), transform: (translation: (6.2, 1.5, 0.0)),
+     room: Some((half_extents: (3.0, 1.5, 3.0)))),
+    (name: Some("Door"), transform: (translation: (3.1, 1.05, 0.0),
+     rotation: (0.0, 90.0, 0.0)), portal: Some((size: (1.0, 2.1), open: false))),
+    (name: Some("Window"), transform: (translation: (9.3, 1.5, 0.0),
+     rotation: (0.0, 90.0, 0.0)), portal: Some((size: (1.5, 1.2)))),
+    (name: Some("Stray"), transform: (translation: (0.0, 1.0, 0.0)), portal: Some(())),
+    (name: Some("Crates"), transform: (translation: (20.0, 0.0, 0.0)), children: [
+        (name: Some("A"), mesh: Some(Cube), transform: (translation: (-1.0, 0.5, 0.0))),
+        (name: Some("B"), mesh: Some(Cube), transform: (translation: (2.0, 1.5, 1.0))),
+    ]),
+])"#,
+    )
+    .unwrap();
+    let mut editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(dir.join("level.ron")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (hall, kitchen, door, window, stray) = (
+        find(&editor, "Hall"),
+        find(&editor, "Kitchen"),
+        find(&editor, "Door"),
+        find(&editor, "Window"),
+        find(&editor, "Stray"),
+    );
+
+    // The gizmos: a room's twelve edges; a shut door crossed out, an open window not.
+    let room = editor.gizmo_lines(hall);
+    assert_eq!(room.len(), 12);
+    assert!(room.iter().all(|l| l.shape == GizmoShape::Room));
+    let shut = editor.gizmo_lines(door);
+    assert_eq!(shut.len(), 7, "four edges, a cross and the tick");
+    assert!(shut.iter().all(|l| l.shape == GizmoShape::PortalShut));
+    let open = editor.gizmo_lines(window);
+    assert_eq!(open.len(), 5);
+    assert!(open.iter().all(|l| l.shape == GizmoShape::Portal));
+
+    // Joined as the renderer joins them: the door between the rooms (its +Z, turned to +x,
+    // looks into the kitchen), the window from the kitchen to the outside, the stray nothing.
+    let layout = editor.room_layout();
+    assert_eq!(layout.rooms.len(), 2);
+    let joined = |entity| layout.portals.iter().find(|p| p.entity == entity).unwrap();
+    assert_eq!(
+        (joined(door).back, joined(door).front),
+        (Some(hall), Some(kitchen))
+    );
+    assert!(!joined(door).open);
+    assert_eq!(
+        (joined(window).back, joined(window).front),
+        (Some(kitchen), None)
+    );
+    assert_eq!(layout.unjoined, vec![stray]);
+
+    // In the hall looking at the shut door: the hall only. From outside, through the window:
+    // the kitchen, and not the hall behind the shut door.
+    let sight = editor.rooms_seen_from(
+        Vec3::new(-2.0, 1.6, 0.0),
+        Vec3::new(3.0, 1.2, 0.0),
+        1.0,
+        1.5,
+    );
+    assert_eq!(sight.camera_room, Some(hall));
+    assert_eq!(sight.reached, vec![hall]);
+    let sight = editor.rooms_seen_from(
+        Vec3::new(14.0, 1.6, 0.0),
+        Vec3::new(0.0, 1.5, 0.0),
+        1.0,
+        1.5,
+    );
+    assert_eq!(sight.camera_room, None);
+    assert!(sight.outside);
+    assert_eq!(sight.reached, vec![kitchen]);
+    assert_eq!(sight.crossed, vec![window]);
+
+    // A group fitted with the room it holds: the crates' bounds, in the group's frame.
+    let crates = find(&editor, "Crates");
+    let fitted = editor.fit_room_to_children(crates, 0.0).unwrap();
+    assert_eq!(fitted.offset, [0.5, 1.0, 0.5]);
+    assert_eq!(fitted.half_extents, [2.0, 1.0, 1.0]);
+    assert!(
+        editor
+            .description(find(&editor, "Crates"))
+            .is_some_and(|desc| desc.room == Some(fitted))
+    );
+    editor.undo().unwrap();
+    assert!(
+        editor
+            .description(find(&editor, "Crates"))
+            .is_some_and(|desc| desc.room.is_none())
+    );
+    assert!(
+        editor
+            .fit_room_to_children(find(&editor, "A"), 0.0)
+            .is_err()
+    );
+
+    // The presets place a room and an open portal.
+    for (preset, room) in [(Preset::Room, true), (Preset::Portal, false)] {
+        let placed = editor.create(preset.entity(), "Create").unwrap();
+        let desc = editor.description(placed).unwrap();
+        assert_eq!((desc.room.is_some(), desc.portal.is_some()), (room, !room));
+        assert!(!editor.gizmo_lines(placed).is_empty());
+    }
 }
 
 /// The weather the editor's panel and the assistant's tools drive: the presets it can offer,

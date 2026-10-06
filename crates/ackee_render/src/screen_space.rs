@@ -153,7 +153,7 @@ struct TaaParams {
 #[derive(Debug, Default)]
 pub(crate) struct MotionHistory {
     pub models: HashMap<Entity, Mat4>,
-    pub joints: HashMap<Entity, Vec<Mat4>>,
+    pub joints: HashMap<Entity, std::sync::Arc<[Mat4]>>,
     /// The eight shapes each vertex-path draw wore, keyed by entity and draw. A face that is
     /// only morphing moves without its matrix or its palette changing at all, so this is the
     /// only record of where its lips were.
@@ -697,12 +697,14 @@ impl ScreenSpace {
         };
         use wgpu::TextureUsages as U;
         let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
+        // Sampled too: a frame whose forward pass tests against it hands it on as the frame's
+        // depth (`Renderer::set_depth_reuse`), which the fog's beams read.
         let depth_buffer = texture(
             "ackee pre-pass depth buffer",
             width,
             height,
             DEPTH_FORMAT,
-            U::RENDER_ATTACHMENT,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
         );
         // Both are copied into the upscaler's pool while dynamic resolution runs.
         let depth = texture(
@@ -1014,6 +1016,11 @@ impl ScreenSpace {
             .as_ref()
             .expect("targets are created first")
             .depth
+    }
+
+    /// The size the pre-pass's targets were made at, once they are.
+    pub fn target_size(&self) -> Option<(u32, u32)> {
+        self.targets.as_ref().map(|t| (t.width, t.height))
     }
 
     pub fn depth_buffer_view(&self) -> &wgpu::TextureView {

@@ -44,7 +44,12 @@ fn d3d12_device(compiler: wgpu::Dx12Compiler) -> Option<(wgpu::Adapter, wgpu::De
             return None;
         }
     };
-    let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+    // The engine's limits: eight storage buffers a stage where the adapter has them (the frame
+    // generation's passes bind up to five).
+    let mut limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+    limits.max_storage_buffers_per_shader_stage = limits
+        .max_storage_buffers_per_shader_stage
+        .max(adapter.limits().max_storage_buffers_per_shader_stage.min(8));
     let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("dx12 pipelines test"),
         required_limits: limits,

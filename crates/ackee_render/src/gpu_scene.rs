@@ -12,6 +12,8 @@
 use ackee_core::math::{Mat4, Vec3, Vec4};
 use bytemuck::{Pod, Zeroable};
 
+use crate::appearance::ObjectAppearance;
+
 /// Objects per uniform chunk on the Downlevel tier. Must match `common/object.wgsl`.
 pub const OBJECT_CHUNK: usize = 128;
 
@@ -48,8 +50,41 @@ impl ObjectUniform {
     /// per object rather than per material: the shadow pass binds a material only for the
     /// masked casters, and a banner has to bend in its own cascade.
     pub fn faded(model: &Mat4, fade: f32, sway: f32) -> Self {
+        Self::drawn(model, fade, sway, false, &ObjectAppearance::default())
+    }
+
+    /// The same, and whether the object is a first-person view model
+    /// ([`MaterialDesc::view_model`](crate::MaterialDesc::view_model)), whose vertex stages
+    /// squeeze its depth towards the near plane, and its appearance override
+    /// ([`Appearance`](crate::Appearance), ADR 0070).
+    ///
+    /// They ride in the same column's third component and in the fourth components of all
+    /// four columns, for the same reasons: every shader takes the upper 3x3 or multiplies a
+    /// direction with a zero w and keeps the xyz, so none of those numbers is read as a
+    /// matrix. Each is zero where there is nothing to say, so a plain object is the matrix
+    /// with zeros along its bottom row and in that one slot:
+    ///
+    /// - columns 0 to 2, w: one minus the tint's red, green and blue;
+    /// - column 3, w: how much of the base colour the tint colour replaces;
+    /// - column 3, z: `v = (1 - opacity) + 2 * dither`, negated and less one for a view model,
+    ///   so `-1` is a whole view model and `0` a whole anything else.
+    pub fn drawn(
+        model: &Mat4,
+        fade: f32,
+        sway: f32,
+        view_model: bool,
+        appearance: &ObjectAppearance,
+    ) -> Self {
         let mut normal_matrix = model.inverse().transpose().to_cols_array_2d();
-        normal_matrix[3] = [fade, sway, 0.0, 1.0];
+        let packed = appearance.transparency.clamp(0.0, 1.0) + 2.0 * appearance.dither;
+        let packed = match view_model {
+            true => -1.0 - packed,
+            false => packed,
+        };
+        normal_matrix[3] = [fade, sway, packed, appearance.wash];
+        for (column, untint) in normal_matrix.iter_mut().zip(appearance.untint) {
+            column[3] = untint;
+        }
         Self {
             model: model.to_cols_array_2d(),
             normal_matrix,
@@ -199,6 +234,9 @@ pub struct RenderStats {
     pub debug_lines: u32,
     /// Whether the frame's static meshes were culled and drawn by the GPU (the meshlet path).
     pub gpu_driven: bool,
+    /// Whether the forward pass tested against the pre-pass's depth rather than drawing its own
+    /// (`Renderer::set_depth_reuse`).
+    pub depth_reused: bool,
     /// Whether task and mesh shaders drew them, rather than a compute cull writing indirect
     /// arguments. The two draw the same frame; this says which one did.
     pub mesh_shader_draws: bool,
@@ -278,6 +316,10 @@ pub struct RenderStats {
     pub hair: crate::hair::HairStats,
     /// What the cloth pass came to: garments, particles, sweeps, and which path ran.
     pub cloth: crate::cloth::ClothStats,
+    /// What RTX Mega Geometry's cluster acceleration structures came to: models traced
+    /// through their clusters and through their proxies, CLAS and cluster BLAS built and held,
+    /// and the GPU time of their builds.
+    pub mega_geometry: crate::mega_geometry::MegaGeometryStats,
 }
 
 /// Where per-object data lives on the GPU.

@@ -162,6 +162,34 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     sound_play_loop: api_weather::sound_play_loop,
     sound_set_volume: api_weather::sound_set_volume,
     sound_stop: api_weather::sound_stop,
+    scene_load: crate::api_graphics::scene_load,
+    pad_count: crate::api_input::pad_count,
+    pad_connected: crate::api_input::pad_connected,
+    pad_button_down: crate::api_input::pad_button_down,
+    pad_button_pressed: crate::api_input::pad_button_pressed,
+    pad_button_released: crate::api_input::pad_button_released,
+    pad_axis: crate::api_input::pad_axis,
+    pad_stick: crate::api_input::pad_stick,
+    pad_family: crate::api_input::pad_family,
+    pad_rumble: crate::api_input::pad_rumble,
+    pad_set_deadzones: crate::api_input::pad_set_deadzones,
+    last_input_device: crate::api_input::last_input_device,
+    input_binding_name: crate::api_input::input_binding_name,
+    mouse_wheel: crate::api_input::mouse_wheel,
+    nav_agent: crate::api_nav::nav_agent,
+    nav_find_path: crate::api_nav::nav_find_path,
+    nav_nearest_point: crate::api_nav::nav_nearest_point,
+    nav_random_point: crate::api_nav::nav_random_point,
+    nav_raycast: crate::api_nav::nav_raycast,
+    nav_height: crate::api_nav::nav_height,
+    nav_area: crate::api_nav::nav_area,
+    nav_set_area_cost: crate::api_nav::nav_set_area_cost,
+    nav_set_link_enabled: crate::api_nav::nav_set_link_enabled,
+    nav_rebuild: crate::api_nav::nav_rebuild,
+    nav_version: crate::api_nav::nav_version,
+    nav_path_stale: crate::api_nav::nav_path_stale,
+    sound_set_reverb: crate::api_audio::sound_set_reverb,
+    sound_clear_reverb: crate::api_audio::sound_clear_reverb,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.
@@ -600,6 +628,11 @@ fn key_code(key: u32) -> Option<KeyCode> {
         ACKEE_KEY_CONTROL_RIGHT => ControlRight,
         ACKEE_KEY_ALT_LEFT => AltLeft,
         ACKEE_KEY_ALT_RIGHT => AltRight,
+        ACKEE_KEY_BACKQUOTE => Backquote,
+        ACKEE_KEY_MINUS => Minus,
+        ACKEE_KEY_EQUAL => Equal,
+        ACKEE_KEY_PERIOD => Period,
+        ACKEE_KEY_F1 => F1,
         _ => return None,
     })
 }
@@ -614,6 +647,12 @@ mod tests {
         assert_eq!(key_code(ACKEE_KEY_Z), Some(KeyCode::KeyZ));
         assert_eq!(key_code(ACKEE_KEY_DIGIT_7), Some(KeyCode::Digit7));
         assert_eq!(key_code(ACKEE_KEY_ALT_RIGHT), Some(KeyCode::AltRight));
+        assert_eq!(key_code(ACKEE_KEY_BACKQUOTE), Some(KeyCode::Backquote));
+        assert_eq!(key_code(ACKEE_KEY_MINUS), Some(KeyCode::Minus));
+        assert_eq!(key_code(ACKEE_KEY_EQUAL), Some(KeyCode::Equal));
+        assert_eq!(key_code(ACKEE_KEY_PERIOD), Some(KeyCode::Period));
+        assert_eq!(key_code(ACKEE_KEY_F1), Some(KeyCode::F1));
+        assert_eq!(key_code(ACKEE_KEY_F1 + 1), None);
         assert_eq!(key_code(ACKEE_KEY_UNKNOWN), None);
         assert_eq!(key_code(999), None);
     }

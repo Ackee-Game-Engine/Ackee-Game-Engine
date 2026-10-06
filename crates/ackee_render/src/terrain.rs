@@ -140,7 +140,7 @@ pub struct TerrainRenderer {
 impl Component for TerrainRenderer {}
 
 /// A terrain's GPU data.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GpuTerrain {
     pub(crate) desc: TerrainDesc,
     heights: wgpu::Texture,
@@ -335,8 +335,14 @@ pub(crate) struct TerrainDraw {
     pub cascades: Vec<std::ops::Range<u64>>,
 }
 
-/// The renderer's terrain state: layouts, pipelines, the node mesh and the frame's instances.
-pub(crate) struct TerrainGpu {
+/// What a terrain's own resources are made with: the layout of its bind group and what every
+/// terrain's group binds besides its own textures.
+///
+/// A copy is the assets half's (Phase 23, step 3): making a terrain and setting its textures
+/// are uploads, and the frame half's [`TerrainGpu`] keeps the pipelines. Every handle here is
+/// shared, so the copies are the same layout and the same buffers.
+#[derive(Clone)]
+pub(crate) struct TerrainFactory {
     pub layout: wgpu::BindGroupLayout,
     /// The global material parameters, bound into every terrain's group.
     parameters: wgpu::Buffer,
@@ -344,10 +350,16 @@ pub(crate) struct TerrainGpu {
     /// vertex stage. The renderer's, and the same view for its whole life, which is what lets
     /// a terrain's bind group be built once and a tier be switched under it.
     surface_state: wgpu::TextureView,
-    /// Where that texture's window sits, copied into every terrain's uniform.
-    surface_window: [f32; 4],
     sampler: wgpu::Sampler,
     layer_sampler: wgpu::Sampler,
+}
+
+/// The renderer's terrain state: layouts, pipelines, the node mesh and the frame's instances.
+pub(crate) struct TerrainGpu {
+    /// The layout and the shared bindings every terrain's group is made with.
+    pub factory: TerrainFactory,
+    /// Where the surface state's window sits, copied into every terrain's uniform.
+    surface_window: [f32; 4],
     pipelines: Option<TerrainPipelines>,
     grid_vertices: wgpu::Buffer,
     grid_indices: wgpu::Buffer,
@@ -358,6 +370,9 @@ pub(crate) struct TerrainGpu {
 
 pub(crate) struct TerrainPipelines {
     forward: wgpu::RenderPipeline,
+    /// The forward pipeline of a frame that tests against the pre-pass's depth
+    /// (`Renderer::set_depth_reuse`): the same, writing no depth.
+    forward_reuse: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     motion: wgpu::RenderPipeline,
 }
@@ -523,12 +538,14 @@ impl TerrainGpu {
         });
         let instance_capacity = 256;
         Self {
-            layout,
-            parameters: parameters.clone(),
-            surface_state: surface_state.clone(),
+            factory: TerrainFactory {
+                layout,
+                parameters: parameters.clone(),
+                surface_state: surface_state.clone(),
+                sampler,
+                layer_sampler,
+            },
             surface_window: [0.0; 4],
-            sampler,
-            layer_sampler,
             pipelines: None,
             grid_vertices,
             grid_indices,
@@ -566,7 +583,7 @@ impl TerrainGpu {
         let pipeline_layout = |label, first: &wgpu::BindGroupLayout| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &[Some(first), Some(&self.layout)],
+                bind_group_layouts: &[Some(first), Some(&self.factory.layout)],
                 immediate_size: 0,
             })
         };
@@ -591,27 +608,36 @@ impl TerrainGpu {
             })
         };
         let forward_layout = pipeline_layout("ackee terrain layout", inputs.frame_layout);
-        let forward = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee terrain pipeline"),
-            layout: Some(&forward_layout),
-            vertex: wgpu::VertexState {
-                module: &forward_shader,
-                entry_point: Some("vs_terrain"),
-                compilation_options: Default::default(),
-                buffers: &buffers,
-            },
-            primitive,
-            depth_stencil: Some(depth(Default::default())),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &forward_shader,
-                entry_point: Some("fs_terrain"),
-                compilation_options: Default::default(),
-                targets: &[target(inputs.hdr_format)],
-            }),
-            multiview_mask: None,
-            cache: inputs.cache,
-        });
+        let forward = |reuse: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee terrain pipeline"),
+                layout: Some(&forward_layout),
+                vertex: wgpu::VertexState {
+                    module: &forward_shader,
+                    entry_point: Some("vs_terrain"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive,
+                depth_stencil: Some(match reuse {
+                    true => wgpu::DepthStencilState {
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        ..depth(Default::default())
+                    },
+                    false => depth(Default::default()),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &forward_shader,
+                    entry_point: Some("fs_terrain"),
+                    compilation_options: Default::default(),
+                    targets: &[target(inputs.hdr_format)],
+                }),
+                multiview_mask: None,
+                cache: inputs.cache,
+            })
+        };
         let shadow_layout =
             pipeline_layout("ackee terrain shadow layout", inputs.shadow_light_layout);
         let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -668,12 +694,15 @@ impl TerrainGpu {
             cache: inputs.cache,
         });
         TerrainPipelines {
-            forward,
+            forward: forward(false),
+            forward_reuse: forward(true),
             shadow,
             motion,
         }
     }
+}
 
+impl TerrainFactory {
     /// A terrain with empty slots and untextured layers.
     pub fn create(
         &self,
@@ -843,14 +872,16 @@ impl TerrainGpu {
             ],
         })
     }
+}
 
+impl TerrainGpu {
     /// Selects every terrain's nodes for the camera and the cascades, writes the instances and
     /// uniforms, and returns the draw ranges.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        terrains: &ackee_core::Pool<GpuTerrain>,
+        terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
         placed: &[(Vec3, ackee_core::Handle<GpuTerrain>)],
         (camera, camera_view_proj): (Vec3, &Mat4),
         cascades: &[Mat4],
@@ -977,20 +1008,27 @@ impl TerrainGpu {
 
     /// Draws the terrains into the forward pass (the frame bind group is set by the caller at
     /// group 0 before each terrain).
+    /// Draws the terrain into the forward pass; with `reuse`, tested against the pre-pass's
+    /// depth (`Renderer::set_depth_reuse`).
     pub fn draw_forward(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         frame: &wgpu::BindGroup,
-        terrains: &ackee_core::Pool<GpuTerrain>,
+        terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
         draws: &[TerrainDraw],
+        reuse: bool,
     ) {
         let Some(pipelines) = &self.pipelines else {
             return;
         };
+        let pipeline = match reuse {
+            true => &pipelines.forward_reuse,
+            false => &pipelines.forward,
+        };
         for draw in draws {
             if let Some(terrain) = terrains.get(draw.terrain) {
                 pass.set_bind_group(0, frame, &[]);
-                self.draw(pass, &pipelines.forward, terrain, &draw.forward);
+                self.draw(pass, pipeline, terrain, &draw.forward);
             }
         }
     }
@@ -999,7 +1037,7 @@ impl TerrainGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         light: (&wgpu::BindGroup, u32),
-        terrains: &ackee_core::Pool<GpuTerrain>,
+        terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
         draws: &[TerrainDraw],
         cascade: usize,
     ) {
@@ -1020,7 +1058,7 @@ impl TerrainGpu {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         view: &wgpu::BindGroup,
-        terrains: &ackee_core::Pool<GpuTerrain>,
+        terrains: &crate::shared_pool::PoolSnapshot<GpuTerrain>,
         draws: &[TerrainDraw],
     ) {
         let Some(pipelines) = &self.pipelines else {
@@ -1317,8 +1355,11 @@ fn plain_levels(
 }
 
 /// Uploads a tile into a free slot (or its existing one). False when every slot is taken.
+///
+/// The slot may have held another tile a frame is still drawing, so the texels wait for the
+/// frame ([`GpuWrites`](crate::asset_changes::GpuWrites)).
 pub(crate) fn upload_tile(
-    queue: &wgpu::Queue,
+    writes: &mut crate::asset_changes::GpuWrites,
     terrain: &mut GpuTerrain,
     x: u32,
     z: u32,
@@ -1331,31 +1372,32 @@ pub(crate) fn upload_tile(
             None => return false,
         },
     };
-    let write = |texture: &wgpu::Texture, layer: u32, size: u32, bytes: &[u8], per_texel: u32| {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: layer,
+    let mut write =
+        |texture: &wgpu::Texture, layer: u32, size: u32, bytes: &[u8], per_texel: u32| {
+            writes.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytes,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size * per_texel),
-                rows_per_image: Some(size),
-            },
-            wgpu::Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: 1,
-            },
-        );
-    };
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size * per_texel),
+                    rows_per_image: Some(size),
+                },
+                wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+            );
+        };
     let heights: Vec<u8> = tile
         .heights()
         .iter()
@@ -1382,8 +1424,9 @@ pub(crate) fn upload_tile(
 
 /// Writes the part of an uploaded tile inside `rect` again (an editor's brush dab): heights and
 /// splat weights of its vertices and holes of its cells. False when the tile isn't uploaded.
+/// The texels wait for the frame, as [`upload_tile`]'s do.
 pub(crate) fn update_tile_region(
-    queue: &wgpu::Queue,
+    writes: &mut crate::asset_changes::GpuWrites,
     terrain: &mut GpuTerrain,
     x: u32,
     z: u32,
@@ -1394,15 +1437,15 @@ pub(crate) fn update_tile_region(
         return false;
     };
     let slot = *slot;
-    let write = |texture: &wgpu::Texture,
-                 layer: u32,
-                 rect: ackee_terrain::TileRect,
-                 bytes: &[u8],
-                 per_texel: u32| {
+    let mut write = |texture: &wgpu::Texture,
+                     layer: u32,
+                     rect: ackee_terrain::TileRect,
+                     bytes: &[u8],
+                     per_texel: u32| {
         if rect.is_empty() {
             return;
         }
-        queue.write_texture(
+        writes.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,

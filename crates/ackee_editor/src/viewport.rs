@@ -377,9 +377,30 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             ui.checkbox(&mut show.gizmos, "Selection Gizmos")
                 .on_hover_text("Light ranges, volumes, colliders, joints and skeletons");
             ui.checkbox(&mut state.physics_debug, "Physics Shapes");
+            ui.checkbox(&mut state.nav_overlay, "Navigation")
+                .on_hover_text(
+                    "The baked navigation: polygons by area, links, and the path between two \
+                     selected entities",
+                );
+            if state.nav_overlay {
+                ui.add(
+                    egui::DragValue::new(&mut state.nav_agent)
+                        .range(0..=15)
+                        .prefix("Agent type "),
+                )
+                .on_hover_text("Which agent type's navigation to draw, by its place in the list");
+            }
+            ui.checkbox(&mut state.rooms_overlay, "Rooms")
+                .on_hover_text(
+                    "Rooms and portals: rooms the last frame reached in green, culled ones in                      grey; portals blue when open, red when shut, cyan where the view went                      through",
+                );
             ui.checkbox(&mut show.axes, "World Axes");
         });
         ui.separator();
+        ui.checkbox(&mut state.room_culling, "Room Culling")
+            .on_hover_text(
+                "Leave out what is in rooms the view cannot see into, as the game does. Off                  draws every room",
+            );
         ui.checkbox(&mut show.stats, "Stats")
             .on_hover_text("Frame rate, draws, lights and entities in the corner of the view");
     });
@@ -1548,6 +1569,15 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
         }
         GizmoShape::MoonNow => Stroke::new(1.8, Color32::from_rgb(180, 200, 240)),
         GizmoShape::Horizon => Stroke::new(1.0, Color32::from_white_alpha(60)),
+        GizmoShape::NavLink => Stroke::new(1.8, Color32::from_rgb(255, 215, 60)),
+        GizmoShape::NavArea => Stroke::new(1.4, Color32::from_rgb(70, 150, 255)),
+        GizmoShape::ReverbZone => Stroke::new(1.4, Color32::from_rgb(120, 200, 180)),
+        GizmoShape::ReverbZoneInner => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 200, 180, 110))
+        }
+        GizmoShape::Room => Stroke::new(1.4, Color32::from_rgb(110, 220, 120)),
+        GizmoShape::Portal => Stroke::new(1.8, Color32::from_rgb(80, 150, 255)),
+        GizmoShape::PortalShut => Stroke::new(1.8, Color32::from_rgb(240, 80, 60)),
     }
 }
 

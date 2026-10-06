@@ -16,6 +16,8 @@ const DEFINE_SETS: &[&[&str]] = &[
     &["TIER_FULL", "MESH_SHADERS"],
     &["TIER_FULL", "DEPTH_PACKED"],
     &["TIER_FULL", "RAY_QUERY"],
+    // RTX Mega Geometry's cluster hit lookup in the ray scene, on top of ray queries.
+    &["TIER_FULL", "RAY_QUERY", "MEGA_GEOMETRY"],
     // The pre-pass's permutation for DLSS Ray Reconstruction's guides.
     &["TIER_FULL", "RR_GUIDES"],
     &["TIER_DOWNLEVEL"],
@@ -30,6 +32,7 @@ const NEEDS_RAY_QUERY: &[&str] = &[
     "ray_skin.wgsl",
     "ray_terrain.wgsl",
     "probe_rays_traced.wgsl",
+    "trace_rays.wgsl",
 ];
 
 /// Shaders the renderer only builds on a device that drives itself, which is the Full tier.
@@ -256,7 +259,9 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
         "cs_instance_cull",
         "cs_meshlet_cull",
         "cs_meshlet_deferred",
-        "cs_meshlet_compact",
+        "cs_compact_count",
+        "cs_compact_scan",
+        "cs_compact_write",
     ] {
         assert!(cull.contains(&wanted.to_string()), "{wanted} in {cull:?}");
     }
@@ -270,6 +275,8 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
         "ms_meshlet_motion",
         "fs_meshlet_motion",
         "fs_meshlet_motion_masked",
+        "fs_meshlet_motion_faded",
+        "fs_meshlet_motion_masked_faded",
     ] {
         assert!(
             motion.contains(&wanted.to_string()),

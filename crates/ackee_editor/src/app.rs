@@ -322,6 +322,17 @@ pub struct UiState {
     pub panes: [crate::viewport::Pane; 3],
     /// Draw collider shapes, joints and contacts over the view.
     pub physics_debug: bool,
+    /// Draw the baked navigation (Show > Navigation).
+    pub nav_overlay: bool,
+    /// Which agent type's navigation the overlay draws.
+    pub nav_agent: usize,
+    /// Draw the rooms and portals, and which rooms the last frame reached (Show > Rooms).
+    pub rooms_overlay: bool,
+    /// Whether the scene view culls by rooms and portals, as the game does (Show > Room
+    /// Culling). On by default, so what the view draws is what the game draws.
+    pub room_culling: bool,
+    /// A navigation bake in progress.
+    pub nav_bake: Option<ackee_editor_core::navigation::NavBakeJob>,
     /// The scale tool resizes the selection's collider shape instead of the entity.
     pub collider_handles: bool,
     pub ragdoll_preview: Option<RagdollPreview>,
@@ -580,6 +591,11 @@ impl EditorApp {
                 layout: Default::default(),
                 panes: Default::default(),
                 physics_debug: false,
+                nav_overlay: false,
+                nav_agent: 0,
+                rooms_overlay: false,
+                room_culling: true,
+                nav_bake: None,
                 collider_handles: false,
                 ragdoll_preview: None,
                 ragdoll_panel: None,
@@ -1079,6 +1095,55 @@ impl EditorApp {
         }
     }
 
+    /// Bakes the scene's navigation in the background and shows it.
+    /// Fits the selected entity's room to what is under it (adding a room if it has none):
+    /// a group becomes the room it holds.
+    pub fn fit_room_to_children(&mut self) {
+        let Some(entity) = self.editor.selection() else {
+            self.ui
+                .error("select the group to fit a room to".to_owned());
+            return;
+        };
+        match self.editor.fit_room_to_children(entity, 0.0) {
+            Ok(_) => self.ui.notify("Room fitted to the selection's children"),
+            Err(error) => self.ui.error(format!("cannot fit a room: {error}")),
+        }
+    }
+
+    pub fn bake_navigation(&mut self) {
+        if self.ui.nav_bake.is_some() {
+            return;
+        }
+        match self.editor.start_navigation_bake() {
+            Ok(job) => {
+                self.ui.nav_bake = Some(job);
+                self.ui.notify("Baking navigation...");
+            }
+            Err(error) => self.ui.error(format!("cannot bake navigation: {error}")),
+        }
+    }
+
+    fn poll_navigation_bake(&mut self) {
+        let ready = self.ui.nav_bake.as_mut().is_some_and(|job| job.poll());
+        if !ready {
+            return;
+        }
+        let job = self.ui.nav_bake.take().expect("checked above");
+        match self.editor.finish_navigation_bake(job) {
+            Ok(summary) => {
+                for (agent, polygons, tiles) in &summary.agents {
+                    self.ui.log.push(format!(
+                        "[nav] {agent}: {polygons} polygons in {tiles} tiles"
+                    ));
+                }
+                self.ui.nav_overlay = true;
+                self.ui
+                    .notify(format!("Baked navigation in {:.0} ms", summary.millis));
+            }
+            Err(error) => self.ui.error(format!("navigation bake failed: {error}")),
+        }
+    }
+
     /// Bakes the scene's light probe volumes in the background.
     pub fn bake_lighting(&mut self) {
         if self.ui.bake.is_some() {
@@ -1089,6 +1154,7 @@ impl EditorApp {
     }
 
     fn poll_bake(&mut self) {
+        self.poll_navigation_bake();
         let Some(result) = self.ui.bake.as_mut().and_then(|job| job.poll().cloned()) else {
             return;
         };
@@ -1214,8 +1280,20 @@ impl EditorApp {
         let orthographic = self.editor.camera.render_orthographic();
         let editing = self.editor.is_editing();
         let physics_debug = self.ui.physics_debug;
+        // The navigation overlay: the path tester is the path between the first two selected
+        // entities, for the agent type chosen in the Show menu.
+        let nav_path = match self.editor.selected().as_slice() {
+            [a, b, ..] => self
+                .editor
+                .world_transform(*a)
+                .zip(self.editor.world_transform(*b))
+                .map(|(a, b)| (a.translation, b.translation)),
+            _ => None,
+        };
+        let nav_overlay = self.ui.nav_overlay;
+        let nav_agent = self.ui.nav_agent;
         let world = self.editor.world_mut();
-        if world.resource::<Renderer>().is_none() {
+        if ackee_engine::render::is_headless(world) {
             return;
         }
         // The game schedule streams terrain around game cameras while playing; the scene
@@ -1238,6 +1316,14 @@ impl EditorApp {
             },
             on_top: false,
         });
+        world.insert_resource(ackee_engine::navigation::NavDebugDraw {
+            enabled: nav_overlay,
+            agent: nav_agent,
+            path: nav_path,
+        });
+        if nav_overlay && editing {
+            ackee_engine::navigation::draw_navigation_debug(world);
+        }
         // Play mode's schedule draws them; while editing, bring physics up to date with the
         // scene (without simulating) and draw them here.
         if physics_debug && editing {
@@ -1260,10 +1346,17 @@ impl EditorApp {
         } else {
             Default::default()
         };
+        let (rooms_overlay, room_culling) = (self.ui.rooms_overlay, self.ui.room_culling);
         let world = self.editor.world_mut();
         let result = world.resource_scope::<Renderer, _>(|world, renderer| {
             if let Some([width, height]) = pixels {
                 renderer.resize(width, height);
+            }
+            // The rooms, green where the last frame reached them (ADR 0064).
+            renderer.set_room_culling(room_culling);
+            if rooms_overlay && !game_view {
+                let report = renderer.room_report();
+                renderer.draw_debug_lines(ackee_engine::render::rooms::debug_lines(world, &report));
             }
             renderer.set_hidden(hidden);
             renderer.set_orthographic(if game_view { None } else { orthographic });
@@ -1286,7 +1379,7 @@ impl EditorApp {
             let Some(world) = self.editor.play_client_world_mut(index) else {
                 continue;
             };
-            if world.resource::<Renderer>().is_none() {
+            if ackee_engine::render::is_headless(world) {
                 continue;
             }
             let result = world.resource_scope::<Renderer, _>(|world, renderer| {
@@ -1986,6 +2079,25 @@ impl EditorApp {
             {
                 self.bake_lighting();
             }
+            let baking_nav = self.ui.nav_bake.is_some();
+            let has_nav = self.editor.navigation_desc().is_some();
+            if ui
+                .add_enabled(
+                    has_nav && !baking_nav,
+                    egui::Button::new(if baking_nav {
+                        "Baking Navigation..."
+                    } else {
+                        "Bake Navigation"
+                    }),
+                )
+                .on_hover_text(
+                    "Bake the navigation meshes environment.navigation asks for, and write \
+                     <scene>.nav beside the scene",
+                )
+                .clicked()
+            {
+                self.bake_navigation();
+            }
             if ui
                 .add_enabled(!baking, egui::Button::new("Bake from Dynamic GI"))
                 .on_hover_text(
@@ -2247,6 +2359,10 @@ impl EditorApp {
                 Command::BuildModule => self.build_module(),
                 Command::PackageGame => self.package_game(),
                 Command::BakeLighting => self.bake_lighting(),
+                Command::BakeNavigation => self.bake_navigation(),
+                Command::ToggleNavigationOverlay => self.ui.nav_overlay = !self.ui.nav_overlay,
+                Command::ToggleRoomsOverlay => self.ui.rooms_overlay = !self.ui.rooms_overlay,
+                Command::FitRoomToChildren => self.fit_room_to_children(),
                 Command::BakeFromDynamicGi => self.bake_from_dynamic_gi(),
                 Command::ProjectSettings => self.ui.dialog = Some(Dialog::ProjectSettings),
                 Command::EditorPreferences => self.ui.dialog = Some(Dialog::Preferences),
@@ -2747,10 +2863,18 @@ impl EditorApp {
                 );
                 if let Some(renderer) = self.editor.world().resource::<Renderer>() {
                     let info = renderer.info();
+                    // The backend too (Phase 28c), since D3D12 and Vulkan now both run.
+                    let backend = ackee_engine::render::backend::backend_name(
+                        renderer.backend_outcome().active,
+                    );
                     let label = if info.ray_query {
-                        format!("{} · {} · RT", info.adapter_name, info.tier.name())
+                        format!(
+                            "{} · {backend} · {} · RT",
+                            info.adapter_name,
+                            info.tier.name()
+                        )
                     } else {
-                        format!("{} · {}", info.adapter_name, info.tier.name())
+                        format!("{} · {backend} · {}", info.adapter_name, info.tier.name())
                     };
                     ui.label(RichText::new(label).monospace().size(10.5))
                         .on_hover_text(if info.ray_query {

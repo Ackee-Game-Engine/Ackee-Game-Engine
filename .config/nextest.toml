@@ -1,0 +1,20 @@
+# cargo-nextest configuration (https://nexte.st). `cargo nextest run` runs every test in its own
+# process, so tests that share process-wide state (a test binary's one log capture, a loaded
+# game module's statics) can still run side by side. (Fogbound's test groups moved with it to
+# https://github.com/OppositeMusical/Fogbound, `.config/nextest.toml`.)
+
+[store]
+dir = "target/nextest"
+
+[profile.default]
+fail-fast = false
+# Long simulated runs are normal here; flag a test as slow after two minutes and stop it after
+# ten.
+slow-timeout = { period = "120s", terminate-after = 5 }
+
+# A test that fails once and then passes is reported as flaky rather than failed.
+[profile.default.junit]
+path = "junit.xml"
+
+[profile.flaky]
+retries = 2

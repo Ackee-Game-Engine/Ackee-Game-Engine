@@ -108,6 +108,119 @@ pub struct Cascade {
     pub texel: f32,
     /// World-space depth the projection covers.
     pub depth_range: f32,
+    /// Where the camera reads this cascade, for a perspective camera: see [`CascadeReceivers`].
+    pub receivers: Option<CascadeReceivers>,
+}
+
+/// Where the camera reads one cascade: the slice of its view whose surfaces (and air, for the
+/// fog) take their shadow from it -- the cascade's own depth range, and the last tenth of the
+/// one before it, which blends into this one -- as inward planes, pushed out by a margin that
+/// covers the shading's filter and its lift along the normal.
+///
+/// A caster's shadow falls away from the light, from the caster down to the lowest surface there
+/// is to fall on. A caster whose bounding sphere, swept that far along the light, stays outside
+/// the slice darkens no surface the cascade shades, and the cascade need not draw it: in a
+/// forest, the canopy over the camera falls on the ground round the camera and on nothing the
+/// far cascades are read for, which until now drew it at their own resolution anyway.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CascadeReceivers {
+    /// `dot(xyz, point) + w >= 0` inside, margin included.
+    pub planes: [Vec4; 6],
+}
+
+/// How far down a shadow can fall: the light's direction of travel and the lowest point of any
+/// surface in the camera's view. See [`CascadeReceivers`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowSweep {
+    pub direction: Vec3,
+    pub floor: f32,
+}
+
+/// The light has to be this far below the horizon (the sine of its elevation) for a shadow's
+/// length to be bounded by a floor; a lower light's shadows are not culled by their slice at
+/// all.
+pub const SWEEP_MIN_DESCENT: f32 = 0.05;
+
+impl ShadowSweep {
+    /// Where a caster's shadow ends: its bounding sphere's centre swept along the light to
+    /// where the sphere's top reaches the floor; `None` where the light is too near the
+    /// horizon for that to be anywhere.
+    pub fn end(&self, center: Vec3, radius: f32) -> Option<Vec3> {
+        let descent = -self.direction.y;
+        if descent < SWEEP_MIN_DESCENT || !self.floor.is_finite() {
+            return None;
+        }
+        let drop = (center.y + radius - self.floor).max(0.0);
+        Some(center + self.direction * (drop / descent))
+    }
+}
+
+impl CascadeReceivers {
+    /// The slice from view depth `near` to `far` of a camera whose view's corner directions are
+    /// `corners` (view space, at z = -1), pushed out by `margin` metres.
+    fn slice(
+        world_from_view: &Mat4,
+        corners: &[Vec3; 4],
+        (near, far): (f32, f32),
+        margin: f32,
+    ) -> Self {
+        let eye = world_from_view.transform_point3(Vec3::ZERO);
+        let forward = world_from_view.transform_vector3(Vec3::NEG_Z).normalize();
+        let at = |corner: Vec3, depth: f32| world_from_view.transform_point3(corner * depth);
+        let far_corners = corners.map(|c| at(c, far));
+        let middle = corners
+            .iter()
+            .map(|&c| at(c, 0.5 * (near + far)))
+            .sum::<Vec3>()
+            / 4.0;
+        let inward = |normal: Vec3, point: Vec3| {
+            let normal = if normal.dot(middle - point) < 0.0 {
+                -normal
+            } else {
+                normal
+            };
+            normal.extend(-normal.dot(point) + margin)
+        };
+        // The corners go (-1, -1), (1, -1), (-1, 1), (1, 1): the sides are 0-1, 1-3, 3-2, 2-0.
+        let side = |a: usize, b: usize| {
+            inward(
+                (far_corners[a] - eye)
+                    .cross(far_corners[b] - eye)
+                    .normalize(),
+                eye,
+            )
+        };
+        Self {
+            planes: [
+                inward(forward, eye + forward * near),
+                inward(-forward, eye + forward * far),
+                side(0, 1),
+                side(1, 3),
+                side(3, 2),
+                side(2, 0),
+            ],
+        }
+    }
+
+    /// Whether a caster's shadow can fall into the slice: its sphere (`center`, `radius`) swept
+    /// along `sweep` overlaps the inside of every plane. Conservative: a caster this keeps may
+    /// still miss the slice, and one it drops cannot reach it.
+    pub fn reached_by(&self, center: Vec3, radius: f32, sweep: &ShadowSweep) -> bool {
+        let Some(end) = sweep.end(center, radius) else {
+            return true;
+        };
+        self.planes.iter().all(|plane| {
+            let distance = |p: Vec3| plane.truncate().dot(p) + plane.w;
+            distance(center).max(distance(end)) >= -radius
+        })
+    }
+}
+
+/// The shading's reach beyond a cascade's slice, in metres: what the receiver test allows for
+/// on top of the slice -- a few texels for the filter and the lift along the normal, and a
+/// metre and a half for a soft shadow's widest blocker search.
+fn receiver_margin(texel: f32) -> f32 {
+    1.5 + 16.0 * texel
 }
 
 /// Where each of `count` cascades ends, from `near` out to `far`.
@@ -142,6 +255,9 @@ pub fn cascades(
         point / -point.z
     });
     let mut start = near;
+    // Where the camera reads each cascade from: the shading picks a cascade by view depth from
+    // 0, and blends the last tenth of each into the next.
+    let (mut read_from, mut shading_start) = (0.0f32, 0.0f32);
     cascade_splits(near, far, count)
         .into_iter()
         .map(|split| {
@@ -161,11 +277,20 @@ pub fn cascades(
             let radius = (radius * 16.0).ceil() / 16.0;
             let (view_proj, texel, depth_range) =
                 sphere_projection(center, radius, light_direction, settings.map_size());
+            let receivers = CascadeReceivers::slice(
+                world_from_view,
+                &corners,
+                (read_from.max(near), split),
+                receiver_margin(texel),
+            );
+            read_from = split - 0.1 * (split - shading_start);
+            shading_start = split;
             Cascade {
                 view_proj,
                 split,
                 texel,
                 depth_range,
+                receivers: Some(receivers),
             }
         })
         .collect()
@@ -186,6 +311,7 @@ pub fn orthographic_cascades(
             split: f32::MAX,
             texel,
             depth_range,
+            receivers: None,
         })
         .collect()
 }
@@ -391,6 +517,62 @@ mod tests {
         let clip = *view_proj * point.extend(1.0);
         let ndc = clip.truncate() / clip.w;
         ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0 && (0.0..=1.0).contains(&ndc.z)
+    }
+
+    /// A cascade's receivers take the casters whose shadow can fall into the slice the camera
+    /// reads it for, and only those: one in the slice, one above it whose shadow falls into
+    /// it, but not one beside the camera whose shadow ends long before the slice begins.
+    #[test]
+    fn a_cascade_takes_the_casters_whose_shadow_falls_into_its_slice() {
+        let projection = perspective(78f32.to_radians(), 16.0 / 9.0, 0.1, 450.0);
+        // At the origin, eye height 2 m, looking down -Z.
+        let camera = Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0));
+        // A high moon, its shadows falling north-east of what casts them.
+        let light = Vec3::new(0.3, -1.0, -0.2).normalize();
+        let settings = ShadowSettings {
+            distance: 160.0,
+            ..Default::default()
+        };
+        let cascades = cascades(&camera, &projection, 0.1, 450.0, light, 4, &settings);
+        let sweep = ShadowSweep {
+            direction: light,
+            floor: 0.0,
+        };
+        let last = cascades[3]
+            .receivers
+            .expect("a perspective camera's cascade has them");
+        let first = cascades[0].receivers.unwrap();
+        // A tree's crown 15 m up beside the camera: it shades the first cascade's ground and
+        // nothing past 60 m.
+        let crown = Vec3::new(2.0, 15.0, -3.0);
+        assert!(first.reached_by(crown, 4.0, &sweep));
+        assert!(!last.reached_by(crown, 4.0, &sweep));
+        // A crown far down the view is in the last slice.
+        assert!(last.reached_by(Vec3::new(0.0, 15.0, -120.0), 4.0, &sweep));
+        // One beside the slice's near end, high up, whose shadow falls back into it.
+        let tall = Vec3::new(0.0, 60.0, cascades[2].split * -0.9);
+        assert!(
+            last.reached_by(tall, 2.0, &sweep),
+            "its shadow falls 18 m on"
+        );
+        // A light at the horizon casts shadows with no end: nothing is left out.
+        let low = ShadowSweep {
+            direction: Vec3::new(1.0, -0.01, 0.0).normalize(),
+            floor: 0.0,
+        };
+        assert!(last.reached_by(crown, 4.0, &low));
+        // Nor where nothing in view is low enough to stop one.
+        let bottomless = ShadowSweep {
+            direction: light,
+            floor: f32::INFINITY,
+        };
+        assert!(last.reached_by(crown, 4.0, &bottomless));
+        // An orthographic camera has no slices.
+        assert!(
+            orthographic_cascades(Vec3::ZERO, light, 2, &settings)
+                .iter()
+                .all(|c| c.receivers.is_none())
+        );
     }
 
     #[test]

@@ -45,7 +45,7 @@ FixedUpdate
     interpolation [Transform, Parent, Interpolated]
     net input [InputMap, LocalView, ServerSession, ClientSession, TickInputReplay, Input]
   layer 1
-    scripts fixed [exclusive]
+    scripts fixed [exclusive; Renderer]
   layer 2
     animation fixed [Animator, FixedTime]
   layer 3
@@ -57,9 +57,12 @@ FixedUpdate
     physics [exclusive]
 ```
 
+(The real dump prints each type's full path; they are shortened here.)
+
 `interpolation` and `net input` share a layer because one touches components only and the other
 resources only, so neither can observe the other. `scripts fixed` is exclusive — gameplay can do
-anything — so it is a barrier, and everything after it is in a later layer.
+anything — so it is a barrier, and everything after it is in a later layer. It also says that it
+reaches the renderer; see below.
 
 Being declared is not the same as gaining concurrency. `animation fixed` and `terrain colliders`
 both declare, and still cannot pair: `ragdoll drive` sits between them and writes both the
@@ -101,6 +104,109 @@ order, so a command means the same thing at any thread count.
 
 `SystemWorld::with_resource_mut` hands out a declared resource *and* the rest of the view at
 once, for a system that has to hold one while it walks components.
+
+## Systems that reach the renderer
+
+The renderer is **guarded**: an app's schedule, and the game schedule, will not let a system
+touch it without saying so, because its drawing half is what a render thread takes while the
+next frame's systems run. A system that takes the whole world names the renderer when it is
+added:
+
+```rust
+use ackee_engine::render::Renderer;
+use ackee_engine::schedule::{Stage, system};
+
+app.add_system_to(
+    Stage::Update,
+    system(|world: &mut ackee_ecs::World| {
+        if let Some(renderer) = world.resource_mut::<Renderer>() {
+            renderer.set_environment_intensity(0.5);
+        }
+    })
+    .label("dim the sky")
+    .resource_mut::<Renderer>(),
+);
+```
+
+In a debug build, one that does not panics the first time it reaches for the renderer, naming
+itself — whether or not the world has a renderer at all, so the mistake shows up in a headless
+test rather than as a frame that quietly skipped its work. A declared system is held to its
+declaration the same way. `app.add_system` with a bare closure is fine for anything that leaves
+the renderer alone.
+
+Whether the world is drawn at all is a different question, and it needs no renderer:
+`ackee_engine::render::is_headless(world)` reads a marker that `insert_renderer` puts in beside
+the renderer and that stays while the renderer is busy elsewhere. Give a world its renderer with
+`ackee_engine::render::insert_renderer`, not `insert_resource`.
+
+## The render thread
+
+In a window the frame is drawn on a thread of its own, `ackee-render`, while the main thread
+simulates the next one (`[window] pipelined_rendering`, on by default; `--no-pipelined-rendering`
+on the player turns it off). Each frame the main thread reads the world into a packet while the
+frame before is still being drawn, takes the renderer's drawing half back from that draw, and
+hands both to the render thread, which records, submits and presents while the next frame's
+systems run. The drawing half travels with
+the packet, so there is only ever one frame in flight: **what you see is one frame older than
+the simulation** (two with frame generation), and the simulation never gets more than one frame
+ahead.
+
+Nothing changes for a system. Uploads, materials, settings and the rest of the renderer's API
+work as before, because the half that stays with the world keeps them and the next packet
+carries them. What only the drawing half knows — the render size and scale, dynamic
+resolution's scale, whether frame generation is available, the presents so far — reads back as
+the frame before the one being drawn left it: a frame staler than without the thread. A resize or
+a shader reload goes to the render thread with the next packet.
+
+Headless runs, `ackee render` captures, screenshots, parity, the editor and the tests draw on the
+thread that simulates, so every picture they make is the one they always made. A windowed replay
+runs pipelined too and still repeats itself: virtual geometry's pages are finished on the render
+thread after each draw, where the synchronous engine finished them on the main thread.
+
+With frame generation on, a third thread, `ackee-present`, presents both of a frame's images
+while the render thread draws the next frame: the generated frame as soon as the GPU has finished
+it, the real frame half the interval between generated frames after that. It goes by the GPU's own
+timestamps of when each image was finished, since an image is shown no sooner than that, and the
+render thread submits the next frame's work around those two copies so that neither waits behind
+it on the GPU's queue (ADR 0048, *On the GPU's times*).
+
+In a trace the render thread is a track of its own, and its scopes (`render thread`, the passes,
+`acquire`, `render submit`, `present`) are filed under the frame they drew, which the main
+thread has usually finished by then; so are the presenting thread's (`acquire`, `present`, a real
+frame's inside `frame generation present`, and `wait for the GPU`), and the render thread's `wait
+for the presenter`, where its own submit waited for a copy. The main thread's `wait for the render
+thread` is how long
+it waited for the draw before; where that is most of the frame, the render thread is the
+bottleneck, and where it is nothing, the simulation is.
+
+### Recording on the workers
+
+The render thread does not record the frame alone. The render graph's passes fall into
+**recording groups** — setup (skinning, cloth, the GPU cull, hair, virtual geometry, the light
+cull), the shadow views, the ray scene's builds, GI and fog, the pre-pass, the forward pass and
+its ink, what comes before the upscaler, and the output after it — and each group records into a
+command encoder of its own and finishes it on the worker pool, the render thread taking groups
+as well. wgpu validates the commands and writes them for the GPU when an encoder finishes, so
+that is most of what moves off the render thread. The upscaler, frame generation and the UI
+record on the render thread, in order, after the pool's groups.
+
+The command buffers go to the GPU in the order the groups were declared, in one submit, so the
+GPU runs the same commands in the same order however many threads recorded them. With
+`ACKEE_THREADS=1` the groups record one after another on the render thread, and every picture is
+byte-identical to the one the default thread count makes. An upscaler or a frame generator that
+submits the encoder it is handed (DLSS's) has everything before it submitted first, and it and
+the rest of the frame record into one encoder on the render thread, as the whole frame once did.
+
+Two walks over the scene go to the pool the same way: the shadow views' caster lists, a view a
+task, and extraction's walk over the static meshes (where each stands, its level of detail and
+whether the rooms keep it). Both use `tasks::par_chunks_here`, where the calling thread works
+through the chunks itself and free workers help, so a pool busy with the simulation's systems
+never holds the frame up; the results come back in order, and the rooms' memory of where each
+mesh stands is written back on the main thread, so both walks decide what one thread would.
+
+In a trace each group is a scope named `record <group>` (`record shadows`, `record forward`, …)
+on whichever thread recorded it, with its passes and `finish encoder` inside, filed under the
+frame being drawn like the render thread's own scopes.
 
 ## Walking a query in parallel
 

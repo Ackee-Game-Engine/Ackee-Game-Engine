@@ -39,9 +39,9 @@ jobs:
           df -h /
       - name: Install Rust ${{ matrix.toolchain }}
         run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component rustfmt,clippy
-      - name: Install software Vulkan (lavapipe), EGL with llvmpipe (GL) and ALSA headers (audio)
+      - name: Install software Vulkan (lavapipe), EGL with llvmpipe (GL), ALSA headers (audio) and libudev (gamepads)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri libasound2-dev libudev-dev
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.toolchain }}

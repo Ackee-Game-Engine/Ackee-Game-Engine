@@ -4,6 +4,7 @@
 
 #include <format>
 #include <string>
+#include <string_view>
 
 class ScoreManager : public ackee::Component {
     ACKEE_COMPONENT(ScoreManager)
@@ -35,7 +36,7 @@ public:
         if (won) {
             ui_text({screen.x * 0.5f, 120.0f}, 80.0f, "YOU WIN!", ackee::Color::white(), ackee::Align::Center);
         }
-        ui_text({screen.x - 24.0f, screen.y - 44.0f}, 22.0f, "WASD move   Space jump   Q/E camera   F5/F9 save/load",
+        ui_text({screen.x - 24.0f, screen.y - 44.0f}, 22.0f, controls_hint(),
                 ackee::Color::rgba(1.0f, 1.0f, 1.0f, 0.75f), ackee::Align::Right);
 
         if (action_pressed("Save")) {
@@ -43,6 +44,23 @@ public:
         }
         if (action_pressed("Load")) {
             load_game("quicksave");
+        }
+    }
+
+private:
+    // The controls, for whatever the player last touched: the keyboard, or a pad with its own
+    // family's button names.
+    [[nodiscard]] std::string_view controls_hint() const {
+        if (last_input_device() == ackee::InputDevice::KeyboardMouse) {
+            return "WASD move   Space jump   Q/E camera   F5/F9 save/load";
+        }
+        switch (pad_family().value_or(ackee::PadFamily::Generic)) {
+        case ackee::PadFamily::PlayStation:
+            return "Left stick move   Cross jump   Right stick camera   Options/Share save/load";
+        case ackee::PadFamily::Nintendo:
+            return "Left stick move   B jump   Right stick camera   +/- save/load";
+        default:
+            return "Left stick move   A jump   Right stick camera   Menu/View save/load";
         }
     }
 };

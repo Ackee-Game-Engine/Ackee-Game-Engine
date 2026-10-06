@@ -765,6 +765,92 @@ fn terrain_tiles_join_the_ray_scene_and_follow_their_edits() {
     );
 }
 
+/// Every terrain tile's grid shares one index run in the arena. A tile streaming out gives
+/// back its own vertices and nothing else: were it to free the shared run as well (once per
+/// tile), the next mesh uploaded would be placed over the indices the tiles still standing
+/// build and shade from.
+#[test]
+fn a_tile_streaming_out_leaves_the_shared_terrain_indices_alone() {
+    use ackee_render::{TerrainDesc, TerrainLayerLook, TerrainRenderer};
+    use ackee_terrain::{TerrainAsset, TerrainLayer};
+
+    let Some(mut renderer) = traced_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    // Three 64 m tiles in a row, all within the ray distance of a camera over the middle one.
+    let asset = TerrainAsset::from_heights((3, 1), vec![TerrainLayer::new("ground")], |_, _| 13107);
+    let terrain = renderer.create_terrain(&TerrainDesc {
+        tiles: asset.manifest.tiles,
+        world_size: 192.0,
+        height_scale: 100.0,
+        layers: vec![TerrainLayerLook {
+            albedo: [0.6, 0.6, 0.6],
+            ..Default::default()
+        }],
+        height_blend: 0.2,
+        macro_variation: 0.0,
+        detail: 2.0,
+        slots: 4,
+    });
+    for x in 0..3 {
+        assert!(renderer.upload_terrain_tile(terrain, x, 0, asset.tile(x, 0)));
+    }
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 30.0, 0.0).looking_at(Vec3::new(0.0, 20.0, -20.0), Vec3::Y),
+        Camera {
+            far: 400.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.2, -1.0, -0.3), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(-96.0, 0.0, -32.0),
+        TerrainRenderer { terrain },
+    ));
+    renderer.set_post_settings(traced(true));
+    renderer.render_world(&world).unwrap();
+    assert_eq!(
+        renderer.stats().ray_terrain_tiles,
+        3,
+        "every tile is in reach"
+    );
+    let written = renderer
+        .read_ray_terrain_indices()
+        .expect("a traced frame with terrain writes the shared run");
+    assert_eq!(written.len(), 64 * 64 * 6);
+    // The grid's first quad, as the ray scene lays it out.
+    assert_eq!(&written[..6], &[0, 65, 66, 0, 66, 1]);
+
+    // Two tiles stream out; the frame gives their grids back.
+    assert!(renderer.remove_terrain_tile(terrain, 0, 0));
+    assert!(renderer.remove_terrain_tile(terrain, 2, 0));
+    renderer.render_world(&world).unwrap();
+    assert_eq!(
+        renderer.stats().ray_terrain_tiles,
+        1,
+        "the middle tile stays"
+    );
+
+    // A mesh uploaded now is placed at the next frame. Its indices must go somewhere free.
+    let _sphere = renderer.upload_mesh(&MeshData::sphere(1.0, 64, 48));
+    renderer.render_world(&world).unwrap();
+    let after = renderer
+        .read_ray_terrain_indices()
+        .expect("the middle tile keeps the run");
+    let overwritten = written.iter().zip(&after).filter(|(a, b)| a != b).count();
+    assert_eq!(
+        overwritten,
+        0,
+        "the tile still standing builds from the same indices, but {overwritten} of {} were \
+         written over",
+        written.len()
+    );
+}
+
 /// Under a sky of one colour there is nothing for a ray to find that the prefiltered
 /// environment does not already say, so the traced frame has to settle on the frame without it.
 /// That is the fallback chain's own consistency check: if the trace and the environment

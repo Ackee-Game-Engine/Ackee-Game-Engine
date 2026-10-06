@@ -19,6 +19,7 @@ use ackee_engine::scene::format::{
 use ackee_engine::scene::format::{
     AtmosphereDesc, DecalDesc, DiscLightDesc, FogVolumeDesc, RectLightDesc, ReflectionProbeDesc,
 };
+use ackee_engine::scene::format::{PortalDesc, ReverbZoneDesc, RoomDesc};
 use ackee_engine::scene::volume::{RenderProfile, RenderVolumeDesc, VolumeShapeDesc};
 use egui::{Color32, RichText, Ui};
 
@@ -361,6 +362,56 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                 );
                 optional(
                     ui,
+                    "Reverb Zone",
+                    &mut desc.reverb_zone,
+                    !inherited(|t| t.reverb_zone.is_some()),
+                    |ui, zone| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.reverb_zone.as_ref()));
+                        reflected_ui(ui, "reverb zone", zone, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Room",
+                    &mut desc.room,
+                    !inherited(|t| t.room.is_some()),
+                    |ui, room| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.room.as_ref()));
+                        reflected_ui(ui, "room", room, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Portal",
+                    &mut desc.portal,
+                    !inherited(|t| t.portal.is_some()),
+                    |ui, portal| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.portal.as_ref()));
+                        reflected_ui(ui, "portal", portal, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Nav Link",
+                    &mut desc.nav_link,
+                    !inherited(|t| t.nav_link.is_some()),
+                    |ui, link| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.nav_link.as_ref()));
+                        reflected_ui(ui, "nav link", link, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Nav Area",
+                    &mut desc.nav_area,
+                    !inherited(|t| t.nav_area.is_some()),
+                    |ui, area| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.nav_area.as_ref()));
+                        reflected_ui(ui, "nav area", area, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
                     "Animator",
                     &mut desc.animator,
                     !inherited(|t| t.animator.is_some()),
@@ -591,6 +642,7 @@ fn component_icon(title: &str) -> (Icon, Color32) {
         "Sprite" => (Icon::Image, Color32::from_rgb(0xF0, 0x96, 0x6E)),
         "Particles" => (Icon::Particles, Color32::from_rgb(0xFF, 0x96, 0x3C)),
         "Wind Zone" => (Icon::Wind, theme::BLUE),
+        "Reverb Zone" => (Icon::Sound, Color32::from_rgb(0x78, 0xC8, 0xB4)),
         _ => (Icon::Box, theme::TEXT_SECONDARY),
     }
 }
@@ -2777,7 +2829,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 28] = [
+        let engine: [(&str, bool, AddComponent); 33] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2853,6 +2905,21 @@ fn add_component_menu(
             }),
             ("Wind Zone", desc.wind_zone.is_some(), |d| {
                 d.wind_zone = Some(WindZoneDesc::default())
+            }),
+            ("Reverb Zone", desc.reverb_zone.is_some(), |d| {
+                d.reverb_zone = Some(ReverbZoneDesc::default())
+            }),
+            ("Room", desc.room.is_some(), |d| {
+                d.room = Some(RoomDesc::default())
+            }),
+            ("Portal", desc.portal.is_some(), |d| {
+                d.portal = Some(PortalDesc::default())
+            }),
+            ("Nav Link", desc.nav_link.is_some(), |d| {
+                d.nav_link = Some(ackee_engine::scene::navigation::NavLinkDesc::default())
+            }),
+            ("Nav Area", desc.nav_area.is_some(), |d| {
+                d.nav_area = Some(ackee_engine::scene::navigation::NavAreaDesc::default())
             }),
             ("Animator", desc.animator.is_some(), |d| {
                 d.animator = Some(AnimatorDesc::default())

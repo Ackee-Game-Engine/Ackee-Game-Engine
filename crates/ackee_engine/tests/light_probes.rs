@@ -70,7 +70,7 @@ fn baked_probes_light_the_scene() {
     std::fs::write(&level, LEVEL).unwrap();
 
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     load_scene_file(&mut world, &level).unwrap();
     assert!(
         !world.resource::<Renderer>().unwrap().has_light_probes(),

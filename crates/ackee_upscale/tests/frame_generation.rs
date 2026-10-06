@@ -243,8 +243,13 @@ fn gpu() -> Option<Gpu> {
     };
     let wanted = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
     let features = adapter.features() & wanted;
-    // The limits the engine's device asks for, so the passes are held to the same budget.
-    let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+    // The limits the engine's device asks for, so the passes are held to the same budget: the
+    // downlevel defaults at the adapter's resolution, with eight storage buffers a stage where
+    // the adapter has them (the renderer's `request_device`; three passes bind five).
+    let mut limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+    limits.max_storage_buffers_per_shader_stage = limits
+        .max_storage_buffers_per_shader_stage
+        .max(adapter.limits().max_storage_buffers_per_shader_stage.min(8));
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("frame generation test"),
         required_features: features,
@@ -1206,6 +1211,100 @@ fn sizes_and_formats_reallocate_and_every_pipeline_validates() {
 
     let error = pollster::block_on(scope.pop());
     assert!(error.is_none(), "validation error: {error:?}");
+}
+
+/// A 4K output with a maximum render size of 1.5x: 5760x3240, also the size of the window that
+/// panicked on its first generated frame (`--window-size 3840x2160` on a display scaled to
+/// 150%). The game vector field's X and Y are 74.6 MB each; one buffer of both was 149.3 MB, over
+/// the 128 MiB binding limit the engine's device has.
+#[test]
+fn a_4k_output_with_a_1_5x_maximum_render_size_binds_within_the_limits() {
+    let Some(gpu) = gpu() else { return };
+    let renderer = SceneRenderer::new(&gpu.device);
+    let display = [3840, 2160];
+    let pool = [5760, 3240];
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut fg = Fsr3FrameGeneration::new(&gpu.device);
+    let output = output_texture(&gpu.device, display, wgpu::TextureFormat::Rgba8Unorm);
+    // At the pool's size, then inside it at the output's.
+    for render in [pool, display] {
+        let frame = Frame::pooled(&gpu.device, display, render, pool);
+        for index in 0..3 {
+            step(
+                &gpu,
+                &renderer,
+                &frame,
+                moving_disk,
+                index as f32,
+                index == 0,
+                &mut [Generator {
+                    fg: &mut fg,
+                    output: &output,
+                    ui: None,
+                }],
+            );
+        }
+    }
+    let generated = read(&gpu, &output, display);
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "validation error: {error:?}");
+    assert!(
+        generated.raw.chunks(4).any(|pixel| pixel[..3] != [0, 0, 0]),
+        "the generated frame is black"
+    );
+    println!("{fg:?}");
+}
+
+/// Past the device's limits (an 8K output with a maximum render size of 1.5x, 11520x6480, whose
+/// render-sized buffers would be 298.6 MB each), the frame fails with the reason before anything
+/// is made: no validation error, no panic.
+#[test]
+fn a_frame_past_the_binding_limit_fails_with_a_reason() {
+    let Some(gpu) = gpu() else { return };
+    let display = [7680, 4320];
+    let pool = [11520, 6480];
+    let limits = gpu.device.limits();
+    if limits.max_texture_dimension_2d < pool[0] {
+        println!(
+            "skipping: the device's textures stop at {}",
+            limits.max_texture_dimension_2d
+        );
+        return;
+    }
+    if limits.max_storage_buffer_binding_size >= 4 * u64::from(pool[0] * pool[1]) {
+        println!("skipping: the device binds the buffers this size takes");
+        return;
+    }
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    // Nothing is drawn: the generator refuses the frame before it reads a texel.
+    let frame = Frame::pooled(&gpu.device, display, display, pool);
+    let output = output_texture(&gpu.device, display, wgpu::TextureFormat::Rgba8Unorm);
+    let mut fg = Fsr3FrameGeneration::new(&gpu.device);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let inputs = InterpolationInputs {
+        current: &frame.current,
+        depth: &frame.depth,
+        motion: &frame.motion,
+        ui: None,
+        output: &output,
+        render_size: frame.render_size,
+        output_size: frame.display_size,
+        jitter: [0.0; 2],
+        near: NEAR,
+        far: FAR,
+        vertical_fov: VERTICAL_FOV,
+        reset: true,
+        delta_seconds: 1.0 / 60.0,
+        transfer_function: TransferFunction::Srgb,
+    };
+    let error = fg
+        .record(&gpu.device, &gpu.queue, &mut encoder, &inputs)
+        .expect_err("past the binding limit");
+    println!("{error}");
+    assert!(error.to_string().contains("game vector field"), "{error}");
+    gpu.queue.submit([encoder.finish()]);
+    let validation = pollster::block_on(scope.pop());
+    assert!(validation.is_none(), "validation error: {validation:?}");
 }
 
 /// The GPU cost at the sizes the engine runs, measured with timestamp queries where the device

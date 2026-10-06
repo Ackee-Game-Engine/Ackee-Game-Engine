@@ -26,13 +26,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use ackee_core::Handle;
 use ackee_core::math::{Mat4, Vec3};
-use ackee_core::{Handle, Pool};
 use ackee_ecs::Entity;
 use bytemuck::{Pod, Zeroable};
 
 use crate::geometry::{ARENA_VERTEX_STRIDE, ArenaRange, GeometryArena};
 use crate::renderer::{GpuMesh, GpuTexture, Material, MaterialTexture};
+use crate::shared_pool::PoolSnapshot;
 
 /// Textures the bindless table is laid out for before a scene asks for more. A material has
 /// five maps, so this is 819 materials with maps all their own, which is what every scene the
@@ -255,7 +256,7 @@ impl MaterialTable {
     /// a removed texture left, since an array entry that nothing binds may not be sampled.
     pub fn texture_views<'a>(
         &self,
-        textures: &'a Pool<GpuTexture>,
+        textures: &'a PoolSnapshot<GpuTexture>,
         fallback: &'a wgpu::TextureView,
     ) -> Vec<&'a wgpu::TextureView> {
         let mut views = vec![fallback; self.texture_slots as usize];
@@ -279,8 +280,8 @@ impl MaterialTable {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        materials: &Pool<Material>,
-        textures: &Pool<GpuTexture>,
+        materials: &PoolSnapshot<Material>,
+        textures: &PoolSnapshot<GpuTexture>,
     ) -> bool {
         let material_slots = slot_count(materials);
         // One past them is the ground's.
@@ -344,7 +345,7 @@ impl MaterialTable {
 
 /// Slots the pool spans, which is one past the highest live index (not the live count: a
 /// handle's index is its place in the table).
-fn slot_count<T>(pool: &Pool<T>) -> u32 {
+fn slot_count<T>(pool: &PoolSnapshot<T>) -> u32 {
     pool.iter()
         .map(|(handle, _): (Handle<T>, &T)| handle.index() + 1)
         .max()
@@ -385,6 +386,40 @@ impl RayObject {
     pub const MASKED: u32 = 1;
     /// A back face counts, shaded with its normal flipped.
     pub const DOUBLE_SIDED: u32 = 2;
+    /// A virtual model traced through its cluster BLAS (RTX Mega Geometry): a hit's geometry
+    /// index is its cluster's row in `ray_clusters`, `index_offset` is where the model's
+    /// materials start in that table and `vertex_offset` how many there are.
+    pub const CLUSTERS: u32 = 4;
+}
+
+/// A TLAS instance as Vulkan reads it (`VkAccelerationStructureInstanceKHR`), for the ray
+/// scene's TLAS when RTX Mega Geometry builds it: the same bytes wgpu-hal writes for a
+/// [`wgpu::TlasInstance`] (custom index and mask, no flags), naming the BLAS by its address.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, PartialEq)]
+pub(crate) struct RawTlasInstance {
+    pub transform: [f32; 12],
+    pub custom_index_and_mask: u32,
+    pub sbt_offset_and_flags: u32,
+    pub blas_address: u64,
+}
+
+/// A virtual model traced through its cluster BLAS this frame (RTX Mega Geometry,
+/// [`crate::mega_geometry`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RayClusterInstance {
+    pub blas_address: u64,
+    /// The model's materials in the cluster table: where they start and how many.
+    pub materials_base: u32,
+    pub materials_count: u32,
+    /// The entity's material, which the object's flags come from.
+    pub material: Handle<Material>,
+    pub model: Mat4,
+    pub previous_model: Mat4,
+    pub masked: bool,
+    pub double_sided: bool,
+    /// Where it is in the world, for ranking it when the TLAS is full.
+    pub centre: Vec3,
 }
 
 /// One mesh in this frame's ray scene, as the renderer hands it over.
@@ -519,9 +554,12 @@ struct MeshBlas {
 /// TLAS with a warning ([`nearest_instances`]). The TLAS is rebuilt every frame, so well
 /// before this the budget that bites is frame time, which `docs/perf.md` measures.
 pub(crate) fn ray_instance_limit(limits: &wgpu::Limits) -> u32 {
+    // The WebGPU-class binding, whatever larger one the device was given for the geometry
+    // arena (ADR 0065), so a scene's TLAS budget is the one it always had.
     let binding = limits
         .max_storage_buffer_binding_size
-        .min(limits.max_buffer_size);
+        .min(limits.max_buffer_size)
+        .min(crate::renderer::CLASSIC_STORAGE_BINDING);
     let objects = u32::try_from(binding / size_of::<RayObject>() as u64).unwrap_or(u32::MAX);
     limits.max_tlas_instance_count.min(objects).max(1)
 }
@@ -590,9 +628,9 @@ pub(crate) struct RayBuild {
 
 /// What a frame hands the ray scene.
 pub(crate) struct RayFrame<'a> {
-    pub meshes: &'a Pool<GpuMesh>,
-    pub materials: &'a Pool<Material>,
-    pub textures: &'a Pool<GpuTexture>,
+    pub meshes: &'a PoolSnapshot<GpuMesh>,
+    pub materials: &'a PoolSnapshot<Material>,
+    pub textures: &'a PoolSnapshot<GpuTexture>,
     /// Whether a material or texture has changed since the table was last written.
     pub table_stale: bool,
     /// Static meshes and foliage, in the renderer's own sorted order.
@@ -606,6 +644,12 @@ pub(crate) struct RayFrame<'a> {
     pub camera: Vec3,
     /// This frame's number, for ageing what is no longer used.
     pub frame: u64,
+    /// Virtual models traced through their cluster BLAS (RTX Mega Geometry); empty otherwise.
+    pub clusters: &'a [RayClusterInstance],
+    /// Where RTX Mega Geometry builds this frame's TLAS: an ordinary BLAS's address. The TLAS's
+    /// instances are then laid out as raw instances ([`RayScene::take_raw_instances`]) rather
+    /// than written into the `wgpu::Tlas`, and [`RayScene::record`] leaves the TLAS out.
+    pub raw_address: Option<&'a dyn Fn(&wgpu::Blas) -> u64>,
 }
 
 /// The arena, the table and the acceleration structures over them.
@@ -648,6 +692,15 @@ pub(crate) struct RayScene {
     /// Whether more instances than the budget were offered; logged once.
     warned: bool,
     frame: u64,
+    /// Whether the scene's layout has RTX Mega Geometry's two bindings (the page buffer and the
+    /// cluster table), and the small buffer a frame without them binds in their place.
+    clusters: bool,
+    cluster_fallback: Option<wgpu::Buffer>,
+    /// This frame's TLAS as raw instances, and the BLAS they name, where RTX Mega Geometry
+    /// builds it.
+    raw: bool,
+    raw_instances: Vec<RawTlasInstance>,
+    raw_structures: Vec<wgpu::Blas>,
 }
 
 /// The ray scene's own compute pipeline: filling a terrain tile's grid. Characters are posed by
@@ -660,17 +713,32 @@ struct RaySceneCompute {
 }
 
 impl RayScene {
+    /// `clusters` gives the scene layout RTX Mega Geometry's bindings, where the device has it
+    /// ([`crate::RenderCaps::mega_geometry`]); every other device's layout is as it was.
     pub fn new(
         device: &wgpu::Device,
         shaders: &RaySceneShaders<'_>,
         terrain_layout: &wgpu::BindGroupLayout,
         cache: Option<&wgpu::PipelineCache>,
+        clusters: bool,
     ) -> Self {
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let params_stride = (size_of::<[u32; 8]>() as u64).div_ceil(alignment) * alignment;
         let materials = MaterialTable::new(device);
         Self {
-            scene_layout: scene_layout(device, materials.texture_capacity()),
+            clusters,
+            cluster_fallback: clusters.then(|| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ackee ray clusters (none)"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            }),
+            raw: false,
+            raw_instances: Vec::new(),
+            raw_structures: Vec::new(),
+            scene_layout: scene_layout(device, materials.texture_capacity(), clusters),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("ackee ray sampler"),
                 address_mode_u: wgpu::AddressMode::Repeat,
@@ -732,45 +800,74 @@ impl RayScene {
         arena: &GeometryArena,
         textures: &[&wgpu::TextureView],
         parameters: &wgpu::Buffer,
+        clusters: Option<(&wgpu::Buffer, &wgpu::Buffer)>,
     ) -> wgpu::BindGroup {
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: arena.vertex_buffer().as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: arena.index_buffer().as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: self.objects.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: self.materials.buffer().as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureViewArray(textures),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: self.tlas.as_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: parameters.as_entire_binding(),
+            },
+        ];
+        // RTX Mega Geometry's page buffer and cluster table, or the placeholder where this
+        // frame traces without them.
+        if let Some(fallback) = self.cluster_fallback.as_ref() {
+            let (pages, table) = clusters.unwrap_or((fallback, fallback));
+            entries.push(wgpu::BindGroupEntry {
+                binding: 8,
+                resource: pages.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 9,
+                resource: table.as_entire_binding(),
+            });
+        }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee ray scene"),
             layout: &self.scene_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: arena.vertex_buffer().as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: arena.index_buffer().as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.objects.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: self.materials.buffer().as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureViewArray(textures),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: self.tlas.as_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: parameters.as_entire_binding(),
-                },
-            ],
+            entries: &entries,
         })
+    }
+
+    /// The TLAS every pass that traces binds, which RTX Mega Geometry builds into.
+    pub fn tlas(&self) -> &wgpu::Tlas {
+        &self.tlas
+    }
+
+    /// This frame's TLAS as raw instances and the BLAS they name, where the frame was
+    /// prepared with [`RayFrame::raw_address`].
+    pub fn take_raw_instances(&mut self) -> (Vec<RawTlasInstance>, Vec<wgpu::Blas>) {
+        (
+            std::mem::take(&mut self.raw_instances),
+            std::mem::take(&mut self.raw_structures),
+        )
     }
 
     pub fn materials(&self) -> &MaterialTable {
@@ -793,6 +890,13 @@ impl RayScene {
     /// Narrows [`Self::instance_limit`] for a test; `None` gives the device's back.
     pub fn force_instance_limit(&mut self, limit: Option<u32>) {
         self.forced_instance_limit = limit;
+    }
+
+    /// The index run every terrain tile's grid shares, once the first tile has been met. Read
+    /// back by a test only, which the web has no way to run.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn terrain_indices(&self) -> Option<ArenaRange> {
+        self.terrain_indices
     }
 
     /// Forgets every BLAS, so the next frame builds them again. Called when the arena moves or
@@ -823,7 +927,8 @@ impl RayScene {
                 .materials
                 .upload(device, queue, frame.materials, frame.textures);
         if layout_changed {
-            self.scene_layout = scene_layout(device, self.materials.texture_capacity());
+            self.scene_layout =
+                scene_layout(device, self.materials.texture_capacity(), self.clusters);
         }
         self.frame = frame.frame;
         self.pending.clear();
@@ -851,7 +956,11 @@ impl RayScene {
         for instance in frame.instances {
             if let std::collections::hash_map::Entry::Vacant(slot) = self.blas.entry(instance.mesh)
             {
-                let Some(range) = frame.meshes.get(instance.mesh).and_then(GpuMesh::arena) else {
+                let range = match frame.meshes.contains(instance.mesh) {
+                    true => arena.placement(instance.mesh).vertices,
+                    false => None,
+                };
+                let Some(range) = range else {
                     continue;
                 };
                 slot.insert(MeshBlas {
@@ -869,7 +978,7 @@ impl RayScene {
             }
             let mesh = &self.blas[&instance.mesh];
             placements.push(Placement {
-                blas: mesh.blas.clone(),
+                blas: PlacementBlas::Wgpu(mesh.blas.clone()),
                 vertex_offset: mesh.range.vertex_offset,
                 index_offset: mesh.range.index_offset,
                 material: instance.material.index(),
@@ -878,21 +987,37 @@ impl RayScene {
                 masked: instance.masked,
                 double_sided: instance.double_sided,
                 centre: centre_of(frame.meshes.get(instance.mesh), &instance.model),
+                clusters: false,
+            });
+        }
+        // Virtual models traced through their clusters, where the proxies went before.
+        for cluster in frame.clusters {
+            placements.push(Placement {
+                blas: PlacementBlas::Address(cluster.blas_address),
+                vertex_offset: cluster.materials_count,
+                index_offset: cluster.materials_base,
+                material: cluster.material.index(),
+                model: cluster.model,
+                previous_model: cluster.previous_model,
+                masked: cluster.masked,
+                double_sided: cluster.double_sided,
+                centre: cluster.centre,
+                clusters: true,
             });
         }
         for skinned in frame.skinned {
             let Some(posed) = self.skinned.get(&(skinned.entity, skinned.part)) else {
                 continue;
             };
-            let Some(source) = frame
-                .meshes
-                .get(skinned.instance.mesh)
-                .and_then(GpuMesh::arena)
-            else {
+            let source = match frame.meshes.contains(skinned.instance.mesh) {
+                true => arena.placement(skinned.instance.mesh).vertices,
+                false => None,
+            };
+            let Some(source) = source else {
                 continue;
             };
             placements.push(Placement {
-                blas: posed.blas.clone(),
+                blas: PlacementBlas::Wgpu(posed.blas.clone()),
                 vertex_offset: posed.vertices.vertex_offset,
                 // The indices are the source mesh's: skinning moves vertices and never
                 // re-topologises.
@@ -908,6 +1033,7 @@ impl RayScene {
                     frame.meshes.get(skinned.instance.mesh),
                     &skinned.instance.model,
                 ),
+                clusters: false,
             });
         }
         let terrain_indices = self.terrain_indices;
@@ -916,7 +1042,7 @@ impl RayScene {
                 continue;
             };
             placements.push(Placement {
-                blas: grid.blas.clone(),
+                blas: PlacementBlas::Wgpu(grid.blas.clone()),
                 vertex_offset: grid.vertices.vertex_offset,
                 index_offset: indices.index_offset,
                 material: self.materials.terrain_slot(),
@@ -927,6 +1053,7 @@ impl RayScene {
                 double_sided: false,
                 centre: tile.origin
                     + Vec3::new(1.0, 0.0, 1.0) * (tile.cell * (TERRAIN_SAMPLES - 1) as f32 * 0.5),
+                clusters: false,
             });
         }
 
@@ -964,17 +1091,16 @@ impl RayScene {
         }
 
         let mut objects = Vec::with_capacity(placements.len());
-        let slots = self
-            .tlas
-            .get_mut_slice(0..self.tlas_capacity as usize)
-            .expect("the capacity is the TLAS's own");
-        for (index, placement) in placements.iter().enumerate() {
+        for placement in &placements {
             let mut flags = 0;
             if placement.masked {
                 flags |= RayObject::MASKED;
             }
             if placement.double_sided {
                 flags |= RayObject::DOUBLE_SIDED;
+            }
+            if placement.clusters {
+                flags |= RayObject::CLUSTERS;
             }
             objects.push(RayObject {
                 vertex_offset: placement.vertex_offset,
@@ -983,16 +1109,49 @@ impl RayScene {
                 flags,
                 previous_model: placement.previous_model.to_cols_array_2d(),
             });
-            slots[index] = Some(wgpu::TlasInstance::new(
-                &placement.blas,
-                row_major_3x4(&placement.model),
-                u32::try_from(index).expect("clamped to the budget"),
-                0xff,
-            ));
         }
-        // Instances past this frame's are cleared, or last frame's would still be traced.
-        for slot in &mut slots[objects.len()..] {
-            *slot = None;
+        self.raw = frame.raw_address.is_some();
+        self.raw_instances.clear();
+        self.raw_structures.clear();
+        if let Some(address) = frame.raw_address {
+            // RTX Mega Geometry builds the TLAS: the same instances, naming each BLAS by its
+            // address, and the BLAS held until the frame is done.
+            for (index, placement) in placements.iter().enumerate() {
+                let blas_address = match &placement.blas {
+                    PlacementBlas::Wgpu(blas) => {
+                        self.raw_structures.push(blas.clone());
+                        address(blas)
+                    }
+                    PlacementBlas::Address(address) => *address,
+                };
+                let index = u32::try_from(index).expect("clamped to the budget");
+                self.raw_instances.push(RawTlasInstance {
+                    transform: row_major_3x4(&placement.model),
+                    custom_index_and_mask: (index & 0x00ff_ffff) | (0xff << 24),
+                    sbt_offset_and_flags: 0,
+                    blas_address,
+                });
+            }
+        } else {
+            let slots = self
+                .tlas
+                .get_mut_slice(0..self.tlas_capacity as usize)
+                .expect("the capacity is the TLAS's own");
+            for (index, placement) in placements.iter().enumerate() {
+                let PlacementBlas::Wgpu(blas) = &placement.blas else {
+                    unreachable!("cluster BLAS are only offered to a raw TLAS");
+                };
+                slots[index] = Some(wgpu::TlasInstance::new(
+                    blas,
+                    row_major_3x4(&placement.model),
+                    u32::try_from(index).expect("clamped to the budget"),
+                    0xff,
+                ));
+            }
+            // Instances past this frame's are cleared, or last frame's would still be traced.
+            for slot in &mut slots[objects.len()..] {
+                *slot = None;
+            }
         }
         if !objects.is_empty() {
             queue.write_buffer(&self.objects, 0, bytemuck::cast_slice(&objects));
@@ -1093,8 +1252,15 @@ impl RayScene {
                 .get(&tile.key)
                 .is_none_or(|grid| grid.version != tile.version);
             if stale {
+                // A grid's range carries the index run every tile shares, which is not the
+                // grid's to give back: only its vertices were reserved.
                 if let Some(grid) = self.terrain.remove(&tile.key) {
-                    arena.remove(grid.vertices);
+                    arena.remove_reserved(grid.vertices);
+                }
+                // A tile the arena has no room for is left out of the ray scene, as a mesh
+                // past the arena's ceiling is (ADR 0065).
+                if !arena.fits_vertices(RAY_TERRAIN_VERTICES) {
+                    continue;
                 }
                 let indices = self.terrain_indices.expect("written above");
                 let range = arena.reserve(
@@ -1182,7 +1348,7 @@ impl RayScene {
             .collect();
         for key in stale {
             let grid = self.terrain.remove(&key).expect("listed above");
-            arena.remove(grid.vertices);
+            arena.remove_reserved(grid.vertices);
         }
     }
 
@@ -1235,7 +1401,12 @@ impl RayScene {
                 &grid.vertices,
             ));
         }
-        encoder.build_acceleration_structures(entries.iter(), [&self.tlas]);
+        if self.raw {
+            // RTX Mega Geometry builds the TLAS in its own encoder, after these.
+            encoder.build_acceleration_structures(entries.iter(), []);
+        } else {
+            encoder.build_acceleration_structures(entries.iter(), [&self.tlas]);
+        }
     }
 
     /// One structure's geometry, read out of the arena.
@@ -1261,9 +1432,15 @@ impl RayScene {
     }
 }
 
+/// What a TLAS instance names: a BLAS wgpu made, or a cluster BLAS by its address.
+enum PlacementBlas {
+    Wgpu(wgpu::Blas),
+    Address(u64),
+}
+
 /// One thing in the frame's TLAS, whatever it came from.
 struct Placement {
-    blas: wgpu::Blas,
+    blas: PlacementBlas,
     vertex_offset: u32,
     index_offset: u32,
     /// The material's entry in the table, which for the ground is the table's own.
@@ -1274,6 +1451,8 @@ struct Placement {
     double_sided: bool,
     /// Where it is in the world, for ranking it against the camera when the TLAS is full.
     centre: Vec3,
+    /// A virtual model's cluster BLAS (RTX Mega Geometry).
+    clusters: bool,
 }
 
 /// The world-space centre of a mesh's bounds under `model`, or the model's origin where the
@@ -1350,8 +1529,13 @@ impl RaySceneCompute {
     }
 }
 
-/// The layout every pass that traces binds as group 1. Must match `common/ray_scene.wgsl`.
-fn scene_layout(device: &wgpu::Device, texture_capacity: u32) -> wgpu::BindGroupLayout {
+/// The layout every pass that traces binds as group 1. Must match `common/ray_scene.wgsl`,
+/// which declares bindings 8 and 9 under `MEGA_GEOMETRY` as `clusters` adds them here.
+fn scene_layout(
+    device: &wgpu::Device,
+    texture_capacity: u32,
+    clusters: bool,
+) -> wgpu::BindGroupLayout {
     let compute = wgpu::ShaderStages::COMPUTE;
     let storage = |binding| wgpu::BindGroupLayoutEntry {
         binding,
@@ -1363,42 +1547,49 @@ fn scene_layout(device: &wgpu::Device, texture_capacity: u32) -> wgpu::BindGroup
         },
         count: None,
     };
+    let mut entries = vec![
+        storage(0),
+        storage(1),
+        storage(2),
+        storage(3),
+        wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            visibility: compute,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: std::num::NonZeroU32::new(texture_capacity),
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 5,
+            visibility: compute,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: compute,
+            ty: wgpu::BindingType::AccelerationStructure {
+                vertex_return: false,
+            },
+            count: None,
+        },
+        // The global material parameters, the same buffer the rasterized materials bind --
+        // as storage here, because a bind group may not hold both a binding array (the
+        // bindless textures above) and a uniform buffer.
+        storage(7),
+    ];
+    if clusters {
+        // RTX Mega Geometry: the resident page buffer a cluster hit reads its vertices from,
+        // and the cluster table its geometry index names.
+        entries.push(storage(8));
+        entries.push(storage(9));
+    }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("ackee ray scene layout"),
-        entries: &[
-            storage(0),
-            storage(1),
-            storage(2),
-            storage(3),
-            wgpu::BindGroupLayoutEntry {
-                binding: 4,
-                visibility: compute,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: std::num::NonZeroU32::new(texture_capacity),
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 5,
-                visibility: compute,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 6,
-                visibility: compute,
-                ty: wgpu::BindingType::AccelerationStructure {
-                    vertex_return: false,
-                },
-                count: None,
-            },
-            // The global material parameters, the same buffer the rasterized materials bind --
-            // as storage here, because a bind group may not hold both a binding array (the
-            // bindless textures above) and a uniform buffer.
-            storage(7),
-        ],
+        entries: &entries,
     })
 }
 

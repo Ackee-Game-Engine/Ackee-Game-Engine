@@ -113,6 +113,9 @@ struct RasterOut {
     // of one statue share every cluster index and differ only here, and the resolve needs the
     // model matrix.
     @location(1) @interpolate(flat) instance: u32,
+    // The instance's appearance coverage (common/appearance.wgsl), the frame's dither phase in
+    // its offset: zero without an override. Only the dithered raster pipeline reads it.
+    @location(2) @interpolate(flat) coverage: vec2<f32>,
 };
 
 // A triangle the cluster has not got: three corners at one point, so it covers no pixels. The
@@ -149,11 +152,25 @@ fn vs_vg_raster(
     out.clip_position = frame.view_proj * object.model * vec4<f32>(v.position, 1.0);
     out.id = vg_pack_id(pair.y, triangle);
     out.instance = pair.x;
+    out.coverage = vg_object_coverage(object) + vec2<f32>(0.0, f32(frame.debug.y));
     return out;
 }
 
 @fragment
 fn fs_vg_raster(in: RasterOut) -> @location(0) vec2<u32> {
+    return vec2<u32>(in.id, in.instance);
+}
+
+// The same, for a frame with a virtual model under an appearance override's opacity: the
+// visibility buffer keeps the cells the override keeps, so the resolve, the pre-pass and the
+// outline all see the dither as the vertex path draws it. A pipeline of its own because a
+// discard costs every model in the pass its early depth test.
+@fragment
+fn fs_vg_raster_dithered(in: RasterOut) -> @location(0) vec2<u32> {
+    if in.coverage.x > 0.0
+        && !coverage_keeps(ordered_dither(in.clip_position.xy), 1.0, in.coverage, 0.0) {
+        discard;
+    }
     return vec2<u32>(in.id, in.instance);
 }
 
@@ -286,6 +303,8 @@ fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     // index, which is stable for as long as the asset is loaded.
     out.meshlet = index;
     out.fade = 1.0;
+    // The override's tint; its dither is already in the visibility buffer.
+    out.appearance = vg_object_appearance(object);
 
     // Which way the triangle faces on screen, which is what `front_facing` would have been.
     //
@@ -423,7 +442,8 @@ fn fs_vg_motion(@builtin(position) position: vec4<f32>) -> VgMotionTargets {
         // eye's cornea scatters nothing and the rest of the eyeball does.
         material_subsurface_code_at(uv),
     );
-    out.scatter = vec4<f32>(material_scatter_albedo(uv, uv1), 1.0);
+    // The alpha marks a dithered surface's opacity for the outline, as the vertex path's does.
+    out.scatter = vec4<f32>(material_scatter_albedo(uv, uv1), 1.0 - vg_object_coverage(object).x);
     return out;
 }
 
@@ -443,6 +463,11 @@ fn vs_vg_shadow(
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) slot: u32,
 ) -> @builtin(position) vec4<f32> {
+    return vg_shadow_position(vertex, slot);
+}
+
+// Where a caster's vertex lands in the cascade, for both shadow entry points.
+fn vg_shadow_position(vertex: u32, slot: u32) -> vec4<f32> {
     if slot >= vg_raster.bin.y {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
@@ -457,4 +482,34 @@ fn vs_vg_shadow(
     let v = vg_vertex(base, cluster, corners[vertex % 3u]);
     let object = vg_objects[vg_instances[pair.x].data.x];
     return vg_raster.view_proj * object.model * vec4<f32>(v.position, 1.0);
+}
+
+// A cascade's depth for a frame with a virtual model under an appearance override's opacity:
+// the same, with the coverage handed on to a fragment stage that keeps the override's share
+// of the map's texels (a still pattern: the light's uniform is this pass's own).
+struct VgShadowOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) @interpolate(flat) coverage: vec2<f32>,
+};
+
+@vertex
+fn vs_vg_shadow_dithered(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) slot: u32,
+) -> VgShadowOut {
+    var out: VgShadowOut;
+    out.clip_position = vg_shadow_position(vertex, slot);
+    if slot < vg_raster.bin.y {
+        let pair = vg_lists[vg_raster.bin.x + slot];
+        out.coverage = vg_object_coverage(vg_objects[vg_instances[pair.x].data.x]);
+    }
+    return out;
+}
+
+@fragment
+fn fs_vg_shadow_dithered(in: VgShadowOut) {
+    if in.coverage.x > 0.0
+        && !coverage_keeps(ordered_dither(in.clip_position.xy), 1.0, in.coverage, 0.0) {
+        discard;
+    }
 }

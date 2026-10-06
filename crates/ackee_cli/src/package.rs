@@ -11,6 +11,8 @@
 //!   game.toml              how the player starts the game
 //!   dxcompiler.dll         Windows only, when this installation has them: the shader
 //!   dxil.dll               compiler D3D12 needs to trace rays (see [`dxc`])
+//!   D3D12/D3D12Core.dll    Windows only, when this installation has it: the Agility SDK's
+//!   D3D12/AGILITY-LICENSE.txt  D3D12 runtime and its licence (see [`agility`])
 //!   ackee_ngx.dll          Windows only, when this installation has them: the DLSS shim
 //!   nvngx_dlss.dll         and NVIDIA's Super Resolution and DLAA library, with
 //!   nvngx_dlssd.dll        Ray Reconstruction's and
@@ -105,6 +107,8 @@ pub struct Packaged {
     pub dxc: Vec<PathBuf>,
     /// The DLSS libraries copied in beside the player, if any (see [`dlss`]).
     pub dlss: Vec<PathBuf>,
+    /// The Agility SDK's runtime and licence copied into `D3D12\`, if any (see [`agility`]).
+    pub agility: Vec<PathBuf>,
 }
 
 /// Builds, cooks and assembles the game in `out`, which must be empty or a previous package.
@@ -182,6 +186,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
     };
 
     let dxc = dxc(out)?;
+    let agility = agility(out)?;
     let dlss = dlss(out)?;
     let graphs = copy_graph_modules(project, out)?;
 
@@ -206,6 +211,8 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             close_on_escape: window.close_on_escape,
             frame_generation: window.frame_generation,
             dynamic_resolution: window.dynamic_resolution,
+            pipelined_rendering: window.pipelined_rendering,
+            backend: window.backend,
         },
         physics: LauncherPhysics {
             layers: project.manifest.physics.layers.clone(),
@@ -224,6 +231,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         report,
         dxc,
         dlss,
+        agility,
     })
 }
 
@@ -267,6 +275,38 @@ fn dxc(out: &Path) -> Result<Vec<PathBuf>, String> {
     let notice = libraries[0].with_file_name(DXC_NOTICE);
     if notice.is_file() {
         let to = out.join(DXC_NOTICE);
+        copy(&notice, &to)?;
+        copied.push(to);
+    }
+    Ok(copied)
+}
+
+/// The licence `scripts/fetch-agility.ps1` copies beside the Agility SDK's runtime, from the
+/// NuGet package it came out of.
+const AGILITY_NOTICE: &str = "AGILITY-LICENSE.txt";
+
+/// Copies the Agility SDK's `D3D12Core.dll` into the package's `D3D12\`, with its licence, so
+/// the game runs on that D3D12 runtime rather than the system's where Windows allows it
+/// (Phase 28b).
+///
+/// It comes from the `Microsoft.Direct3D.D3D12` NuGet package, whose licence (the "Microsoft
+/// Software License Terms for Microsoft DirectX") lets the files on its distributable list ship
+/// inside an application of significant functionality of its own, on the conditions the
+/// roadmap's "Before a public release" lists. The debug layer beside it on a developer's
+/// machine is not on that list and is never copied. An installation without it packages a
+/// game without it, which runs on the system runtime.
+fn agility(out: &Path) -> Result<Vec<PathBuf>, String> {
+    let Some(runtime) = crate::paths::agility_runtime() else {
+        return Ok(Vec::new());
+    };
+    let dir = out.join("D3D12");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
+    let to = dir.join("D3D12Core.dll");
+    copy(&runtime, &to)?;
+    let mut copied = vec![to];
+    let notice = runtime.with_file_name(AGILITY_NOTICE);
+    if notice.is_file() {
+        let to = dir.join(AGILITY_NOTICE);
         copy(&notice, &to)?;
         copied.push(to);
     }
@@ -491,8 +531,13 @@ pub fn summary(report: &CookReport, pack: &Path) -> String {
         0 => String::new(),
         n => format!(", {n} sky-exposure map{}", if n == 1 { "" } else { "s" }),
     };
+    // And baked navigation, named only for a game that has any.
+    let navigation = match report.count(CookKind::Navigation) {
+        0 => String::new(),
+        n => format!(", {n} navigation mesh{}", if n == 1 { "" } else { "es" }),
+    };
     format!(
-        "{} files ({}, {}, {}{characters}{exposure}{meshlets}{clusters}): {} -> {} in {}",
+        "{} files ({}, {}, {}{characters}{exposure}{navigation}{meshlets}{clusters}): {} -> {} in {}",
         report.files.len(),
         count(CookKind::Model, "model"),
         count(CookKind::Texture, "texture"),

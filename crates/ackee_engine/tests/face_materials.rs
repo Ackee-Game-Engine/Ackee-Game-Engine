@@ -112,7 +112,7 @@ fn world_with(dir: &Path, scene: &str, renderer: Option<Renderer>) -> World {
     let file = SceneFile::parse(scene, &dir.join("level.ron")).unwrap();
     let mut world = World::new();
     if let Some(renderer) = renderer {
-        world.insert_resource(renderer);
+        ackee_engine::render::insert_renderer(&mut world, renderer);
     }
     spawn_scene(&mut world, &file, dir).unwrap();
     world
@@ -228,7 +228,7 @@ fn an_eye_takes_the_iris_in_the_emissive_slot_and_the_teeth_take_neither() {
         desc.subsurface.unwrap().scattering_distance,
         [1.1, 0.75, 0.55]
     );
-    world.remove_resource::<Renderer>();
+    ackee_engine::render::remove_renderer(&mut world);
 
     // Teeth read only the first four slots, and the tearline blends.
     for (file, kind, template) in [

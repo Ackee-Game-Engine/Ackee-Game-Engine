@@ -9,8 +9,8 @@ use ackee_core::math::Vec3;
 use ackee_ecs::World;
 use ackee_render::decals::DecalDesc;
 use ackee_render::{
-    Camera, Decal, DirectionalLight, Exposure, LodLevel, MaterialDesc, MeshLods, MeshRenderer,
-    PostSettings, RenderError, Renderer, TextureOptions, Tier,
+    Camera, Decal, DirectionalLight, Exposure, LodLevel, MaterialDesc, MeshLods, MeshPart,
+    MeshParts, MeshRenderer, PostSettings, RenderError, Renderer, TextureOptions, Tier,
 };
 use ackee_scene::Transform;
 
@@ -96,6 +96,7 @@ fn a_model_takes_the_level_its_size_on_screen_asks_for() {
             },
         ],
         fade_band: 0.1,
+        level_parts: Vec::new(),
     };
     // Filling the screen: the finest level, whole.
     assert_eq!(lods.select(0.9), (0, 1.0));
@@ -162,6 +163,7 @@ fn both_levels_are_on_screen_during_the_crossover() {
                     },
                 ],
                 fade_band: band,
+                level_parts: Vec::new(),
             },
         ));
         let image = render(renderer, &world);
@@ -190,6 +192,129 @@ fn both_levels_are_on_screen_during_the_crossover() {
     assert!(
         reds > 0 && blues > 0,
         "both levels during the fade: {reds} {blues}"
+    );
+}
+
+/// A model whose levels carry their own further primitives: a tree's trunk and its crown,
+/// coarser together, and a far level that is one shell. Near, the crown is the fine one; far,
+/// the far level's own crown; furthest, no crown at all -- the shell alone. And a model whose
+/// levels carry none keeps its crown at every distance, as models always did.
+#[test]
+fn each_level_draws_its_own_further_primitives() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let ball = |renderer: &mut Renderer, y: f32| {
+        let mut mesh = MeshData::sphere(0.5, 16, 8);
+        for p in &mut mesh.positions {
+            p[1] += y;
+        }
+        renderer.upload_mesh(&mesh)
+    };
+    let trunk = ball(&mut renderer, -0.5);
+    let crown = ball(&mut renderer, 0.5);
+    let flat = |renderer: &mut Renderer, colour: [f32; 3]| {
+        renderer.create_material(MaterialDesc {
+            template: ackee_render::MaterialTemplate::Unlit,
+            base_color: [colour[0], colour[1], colour[2], 1.0],
+            ..Default::default()
+        })
+    };
+    let brown = flat(&mut renderer, [0.6, 0.3, 0.0]);
+    let green = flat(&mut renderer, [0.0, 0.8, 0.0]);
+    let teal = flat(&mut renderer, [0.0, 0.5, 0.8]);
+    let grey = flat(&mut renderer, [0.5, 0.5, 0.5]);
+    let lods = |level_parts: Vec<Vec<MeshPart>>| MeshLods {
+        levels: vec![
+            LodLevel {
+                mesh: trunk,
+                material: None,
+                screen_size: 0.4,
+            },
+            LodLevel {
+                mesh: trunk,
+                material: None,
+                screen_size: 0.15,
+            },
+            LodLevel {
+                mesh: trunk,
+                material: Some(grey),
+                screen_size: 0.0,
+            },
+        ],
+        fade_band: 0.0,
+        level_parts,
+    };
+    // What a frame has in it: the crown's colours and the shell's.
+    let seen = |renderer: &mut Renderer, screen_size: f32, lods: MeshLods| {
+        // The trunk's box is a unit cube's half, so its bounding sphere is root three over two
+        // across, and the lens's Y scale is root three: the size on screen is 1.5 / distance.
+        let distance = 1.5 / screen_size;
+        let mut world = scene(distance);
+        world.spawn_bundle((
+            Transform::default(),
+            MeshRenderer {
+                mesh: trunk,
+                material: brown,
+            },
+            MeshParts {
+                parts: vec![MeshPart {
+                    mesh: crown,
+                    material: green,
+                }],
+            },
+            lods,
+        ));
+        let image = render(renderer, &world);
+        let count = |test: &dyn Fn(&[u8; 4]) -> bool| {
+            image
+                .rgba8
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| test(p))
+                .count()
+        };
+        (
+            count(&|p| p[1] > 150 && p[0] < 30 && p[2] < 30),
+            count(&|p| p[2] > 150 && p[1] > 80 && p[0] < 30),
+            count(&|p| p[0] > 100 && p[0].abs_diff(p[1]) < 8 && p[1].abs_diff(p[2]) < 8),
+        )
+    };
+    let own = || {
+        vec![
+            vec![MeshPart {
+                mesh: crown,
+                material: green,
+            }],
+            vec![MeshPart {
+                mesh: crown,
+                material: teal,
+            }],
+            Vec::new(),
+        ]
+    };
+    let (green_px, teal_px, _) = seen(&mut renderer, 0.8, lods(own()));
+    assert!(
+        green_px > 0 && teal_px == 0,
+        "near: the fine crown ({green_px}, {teal_px})"
+    );
+    let (green_px, teal_px, _) = seen(&mut renderer, 0.25, lods(own()));
+    assert!(
+        teal_px > 0 && green_px == 0,
+        "middle: the level's own crown ({green_px}, {teal_px})"
+    );
+    let (green_px, teal_px, grey_px) = seen(&mut renderer, 0.1, lods(own()));
+    assert!(
+        green_px == 0 && teal_px == 0 && grey_px > 0,
+        "far: the shell alone, in the level's own material ({green_px}, {teal_px}, {grey_px})"
+    );
+    // Without level parts the entity's crown draws at every distance.
+    let (green_px, teal_px, _) = seen(&mut renderer, 0.1, lods(Vec::new()));
+    assert!(
+        green_px > 0 && teal_px == 0,
+        "the old rule: the crown always ({green_px}, {teal_px})"
     );
 }
 

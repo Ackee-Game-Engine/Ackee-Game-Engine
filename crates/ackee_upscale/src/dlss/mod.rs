@@ -66,6 +66,16 @@
 //! extra queue submission a frame and changes nothing else: queue writes staged before the
 //! call land before it, as they would have.
 //!
+//! # The model: Transformer or CNN
+//!
+//! [`Dlss::set_model`] chooses the network Super Resolution runs through NGX's render presets:
+//! NGX's default ([`DlssModel::Auto`]), the Transformer model or the older CNN model, which
+//! NVIDIA has deprecated but still ships. The preset is read when the feature is created, so a
+//! new model recreates the feature the way a new quality mode does: one frame with its history
+//! reset. NGX cannot be asked which preset a feature runs, so a CNN request is checked by the
+//! video memory NGX reports, and [`Dlss::active_model`] says what came of it. The [`model`]
+//! module has the presets and why they were chosen.
+//!
 //! # Ray Reconstruction
 //!
 //! [`DlssRayReconstruction`] (milestone 22f) denoises and upscales noisy ray-traced lighting in
@@ -87,6 +97,7 @@
 mod dlssg;
 #[cfg(windows)]
 mod dlssg_native;
+pub mod model;
 mod ray_reconstruction;
 #[cfg(windows)]
 mod rr_native;
@@ -98,6 +109,7 @@ mod vulkan;
 use crate::{Quality, UpscaleError, UpscaleInputs, Upscaler};
 
 pub use dlssg::{DlssFrameGeneration, FrameGenerationCamera};
+pub use model::DlssModel;
 pub use ray_reconstruction::{
     DlssRayReconstruction, NormalRoughness, RayReconstructionGuides, RayReconstructionMatrices,
     SKY_DIFFUSE_ALBEDO, SKY_HIT_DISTANCE, SPECULAR_ALBEDO_WGSL,
@@ -281,6 +293,76 @@ impl Dlss {
         #[cfg(not(windows))]
         {
             let _ = quality;
+            match self.inner {}
+        }
+    }
+
+    /// The Super Resolution model asked for ([`DlssModel::Auto`] by default).
+    pub fn model(&self) -> DlssModel {
+        #[cfg(windows)]
+        {
+            self.inner.model
+        }
+        #[cfg(not(windows))]
+        {
+            match self.inner {}
+        }
+    }
+
+    /// Chooses the Super Resolution model; the feature is recreated on the next frame if the
+    /// preset it asks for in the mode drawing changes, which resets its history for that frame.
+    pub fn set_model(&mut self, model: DlssModel) {
+        #[cfg(windows)]
+        {
+            self.inner.model = model;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = model;
+            match self.inner {}
+        }
+    }
+
+    /// The model the live feature runs: [`DlssModel::Transformer`] or [`DlssModel::Cnn`], never
+    /// `Auto`; `None` before the first frame. It is [`DlssModel::Transformer`] for a CNN request
+    /// NGX did not take -- a DLSS library without the CNN presets, a driver-side override, or a
+    /// shim older than interface 5 -- which is what a menu shows as "CNN isn't available".
+    /// NGX's default presets in the SDK Ackee builds against are all Transformer ones, so
+    /// [`DlssModel::Auto`] reads as the Transformer model.
+    pub fn active_model(&self) -> Option<DlssModel> {
+        #[cfg(windows)]
+        {
+            self.inner.active().map(|(model, _)| model)
+        }
+        #[cfg(not(windows))]
+        {
+            match self.inner {}
+        }
+    }
+
+    /// The Super Resolution render preset the live feature was created with (a
+    /// [`model::preset`] value; 0 is NGX's default), or `None` before the first frame.
+    pub fn active_preset(&self) -> Option<u32> {
+        #[cfg(windows)]
+        {
+            self.inner.active().map(|(_, preset)| preset)
+        }
+        #[cfg(not(windows))]
+        {
+            match self.inner {}
+        }
+    }
+
+    /// The video memory NGX's DLSS Super Resolution library holds in this process, in bytes:
+    /// every live feature's. `None` where the shim (older than interface 5) or the library
+    /// cannot say.
+    pub fn vram_bytes(&self) -> Option<u64> {
+        #[cfg(windows)]
+        {
+            self.inner.vram_bytes()
+        }
+        #[cfg(not(windows))]
+        {
             match self.inner {}
         }
     }

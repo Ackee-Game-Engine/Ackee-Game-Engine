@@ -17,6 +17,8 @@
 //! vsync = true
 //! hdr = "off"
 //! frame_generation = true   # only while on
+//! pipelined_rendering = false   # only while off
+//! backend = "dx12"          # only where not "auto"
 //!
 //! [window.dynamic_resolution]   # only while on, or off with numbers of its own
 //! budget_ms = 16.6
@@ -131,6 +133,14 @@ pub struct LauncherWindow {
         skip_serializing_if = "crate::DynamicResolutionSetting::is_default"
     )]
     pub dynamic_resolution: crate::DynamicResolutionSetting,
+    /// Draw on a render thread (`[window] pipelined_rendering`, Phase 23); left out of the file
+    /// while on, the default.
+    #[serde(default = "crate::launcher::on", skip_serializing_if = "crate::launcher::is_on")]
+    pub pipelined_rendering: bool,
+    /// The GPU backend the window renders with (`[window] backend`, Phase 28c); left out of the
+    /// file while `auto`.
+    #[serde(default, skip_serializing_if = "crate::GraphicsBackend::is_auto")]
+    pub backend: crate::GraphicsBackend,
 }
 
 impl Default for LauncherWindow {
@@ -144,8 +154,19 @@ impl Default for LauncherWindow {
             close_on_escape: true,
             frame_generation: false,
             dynamic_resolution: crate::DynamicResolutionSetting::default(),
+            pipelined_rendering: true,
+            backend: crate::GraphicsBackend::Auto,
         }
     }
+}
+
+/// What `[window] pipelined_rendering` is where a file leaves it out.
+fn on() -> bool {
+    true
+}
+
+fn is_on(value: &bool) -> bool {
+    *value
 }
 
 impl LauncherConfig {
@@ -337,6 +358,15 @@ mod tests {
         let text = generating.to_toml();
         assert!(text.contains("frame_generation = true"), "{text}");
         assert_eq!(LauncherConfig::parse(&text).unwrap(), generating);
+
+        // The render thread is left out while on, the default, and read back where off.
+        assert!(config.window.pipelined_rendering);
+        assert!(!config.to_toml().contains("pipelined_rendering"));
+        let mut synchronous = config.clone();
+        synchronous.window.pipelined_rendering = false;
+        let text = synchronous.to_toml();
+        assert!(text.contains("pipelined_rendering = false"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), synchronous);
 
         // Dynamic resolution likewise, with its numbers written as they were given.
         assert!(!config.to_toml().contains("dynamic_resolution"));

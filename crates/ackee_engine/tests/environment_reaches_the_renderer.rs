@@ -61,7 +61,7 @@ fn a_scenes_fog_reaches_the_renderer() {
         return;
     };
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
 
     load(
         &mut world,
@@ -84,7 +84,7 @@ fn a_scenes_shadow_settings_reach_the_renderer() {
         return;
     };
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
 
     load(
         &mut world,
@@ -109,4 +109,100 @@ fn a_scenes_shadow_settings_reach_the_renderer() {
         !plain.soft && !plain.contact,
         "soft and contact shadows ship off",
     );
+}
+
+#[test]
+fn a_scenes_toon_shading_and_outlines_reach_the_renderer() {
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let mut world = World::new();
+    ackee_engine::render::insert_renderer(&mut world, renderer);
+
+    load(
+        &mut world,
+        "toon: Some((bands: 4, shadow_floor: 0.4, rim: 0.5)),          outline: Some((thickness: 2.5, color: (0.1, 0.05, 0.02), fade_end: 90.0))",
+    );
+    let renderer = world.resource::<Renderer>().expect("a renderer");
+    let toon = renderer
+        .toon()
+        .expect("the scene's toon shading, on the renderer");
+    assert_eq!(toon.bands, 4);
+    assert_eq!(toon.shadow_floor, 0.4);
+    assert_eq!(toon.rim, 0.5);
+    assert_eq!(
+        toon.shadow_tint,
+        [0.55, 0.6, 0.8],
+        "the rest are the defaults"
+    );
+    let outline = renderer
+        .outline()
+        .expect("the scene's outlines, on the renderer");
+    assert_eq!(outline.thickness, 2.5);
+    assert_eq!(outline.color, [0.1, 0.05, 0.02]);
+    assert_eq!(outline.fade_end, 90.0);
+
+    // The player's switch has the last word, and turning it back on gives back the scene's.
+    world.insert_resource(ackee_engine::scene::GraphicsOverrides(
+        [("toon".to_owned(), 0.0), ("outline".to_owned(), 0.0)].into(),
+    ));
+    ackee_engine::render_volumes::update_render_volumes(&mut world);
+    let renderer = world.resource::<Renderer>().expect("a renderer");
+    assert!(renderer.toon().is_none() && renderer.outline().is_none());
+    world.insert_resource(ackee_engine::scene::GraphicsOverrides(
+        [("toon".to_owned(), 1.0), ("outline".to_owned(), 1.0)].into(),
+    ));
+    ackee_engine::render_volumes::update_render_volumes(&mut world);
+    let renderer = world.resource::<Renderer>().expect("a renderer");
+    assert_eq!(
+        renderer.toon().map(|t| t.bands),
+        Some(4),
+        "the scene's, not the defaults"
+    );
+    assert_eq!(renderer.outline().map(|o| o.thickness), Some(2.5));
+    world.remove_resource::<ackee_engine::scene::GraphicsOverrides>();
+
+    // And a scene that says nothing has neither: the physical shading, and no outline pass.
+    load(&mut world, "exposure: 1.0");
+    let plain = world.resource::<Renderer>().expect("a renderer");
+    assert!(plain.toon().is_none(), "no toon section, no toon shading");
+    assert!(plain.outline().is_none(), "no outline section, no outlines");
+}
+
+/// The weather's `fog_density` is added over the scene's fog on its way to the renderer, which
+/// is what the weather chapter promises and what a fog wave raising it relies on. Without a
+/// `fog` section the rest of the fog is the section's defaults; with one, it is the section's.
+#[test]
+fn the_weathers_fog_density_is_added_to_the_scenes_on_the_renderer() {
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let mut world = World::new();
+    ackee_engine::render::insert_renderer(&mut world, renderer);
+
+    load(&mut world, "weather: Some((fog_density: 0.03))");
+    let fog = world.resource::<Renderer>().expect("a renderer").fog();
+    assert_eq!(fog.density, 0.03, "no fog section: the weather's alone");
+    let defaults = ackee_engine::scene::format::FogDesc::default();
+    assert_eq!(fog.height, defaults.height, "and the section's defaults");
+    assert_eq!(fog.falloff, defaults.falloff);
+    assert_eq!(fog.albedo, defaults.albedo);
+    assert_eq!(fog.anisotropy, defaults.anisotropy);
+
+    load(
+        &mut world,
+        "fog: (density: 0.045, height: 1.2, falloff: 0.22, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55),          weather: Some((fog_density: 0.03))",
+    );
+    let fog = world.resource::<Renderer>().expect("a renderer").fog();
+    assert_eq!(fog.density, 0.045 + 0.03, "the two, summed");
+    assert_eq!(fog.height, 1.2, "in the scene's fog's shape");
+    assert_eq!(fog.albedo, [1.0, 0.94, 0.86]);
+
+    // And a weather with no fog of its own leaves the scene's exactly as it was.
+    load(
+        &mut world,
+        "fog: (density: 0.045, height: 1.2, falloff: 0.22, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55),          weather: Some(())",
+    );
+    let fog = world.resource::<Renderer>().expect("a renderer").fog();
+    assert_eq!(fog.density.to_bits(), 0.045f32.to_bits());
 }

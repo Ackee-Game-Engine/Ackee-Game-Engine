@@ -7,7 +7,7 @@
 //!
 //! **One volume, and two keyframes mixed into it.** A scene whose baked light follows the clock
 //! has a volume per hour ([`ackee_engine::probe_keyframes`]), and what the GPU gets is the pair
-//! the hour falls between, lerped per probe on the way in ([`LightProbesGpu::set_blend`]). The
+//! the hour falls between, lerped per probe on the way in ([`LightProbesGpu::blended`]). The
 //! mix is here, on the CPU, rather than in the shader with both volumes bound, because the
 //! Downlevel tier has no sampled texture left to bind a second one with
 //! (`tests/binding_budget.rs`) -- and because a keyframe is kilobytes, so lerping one costs
@@ -39,16 +39,20 @@ impl LightProbesGpu {
         self.min[3] > 0.0
     }
 
-    pub fn set(
-        &mut self,
+    /// One volume, uploaded; `None` is no volume at all, as [`Self::new`] makes.
+    pub fn uploaded(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         volume: Option<&ProbeVolumeData>,
-    ) {
-        self.set_blend(device, queue, volume, volume, 0.0);
+    ) -> Self {
+        Self::blended(device, queue, volume, volume, 0.0)
     }
 
-    /// Two volumes mixed per probe, `t` of the way from `a` to `b`.
+    /// Two volumes mixed per probe, `t` of the way from `a` to `b`, and uploaded.
+    ///
+    /// Made whole rather than written over the one a frame binds: the assets half makes it
+    /// and the frame takes it by message (Phase 23, step 3), so a new volume is a new texture
+    /// and never a write into the one a frame in flight is reading.
     ///
     /// The mix is done here, on the CPU, on the way into the one texture the GPU holds --
     /// rather than by binding both and mixing in the shader, which would cost the Downlevel
@@ -61,25 +65,20 @@ impl LightProbesGpu {
     ///
     /// `t` of exactly zero writes `a`'s own texels bit for bit -- `x + (y - x) * 0` is `x` for
     /// every finite `x` -- which is what makes a blend at the start of a segment the same
-    /// upload [`Self::set`] would have made.
+    /// upload [`Self::uploaded`] would have made.
     ///
     /// Two volumes of different shapes cannot be mixed probe by probe, and `b` is ignored
     /// where the counts disagree: a bake that changed the volume's extent mid-day is a bake
     /// to redo, not a frame to invent.
-    pub fn set_blend(
-        &mut self,
+    pub fn blended(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         a: Option<&ProbeVolumeData>,
         b: Option<&ProbeVolumeData>,
         t: f32,
-    ) {
+    ) -> Self {
         let Some(volume) = a else {
-            self.view = placeholder(device, queue);
-            self.min = [0.0; 4];
-            self.cell = [1.0, 1.0, 1.0, 0.0];
-            self.counts = [2, 2, 2, 0];
-            return;
+            return Self::new(device, queue);
         };
         let t = t.clamp(0.0, 1.0);
         let other = b.filter(|other| other.counts == volume.counts && t > 0.0);
@@ -114,12 +113,15 @@ impl LightProbesGpu {
                 }
             }
         }
-        self.view = upload(device, queue, [nx, ny, nz * 4], &data);
+        let view = upload(device, queue, [nx, ny, nz * 4], &data);
         let [x, y, z] = volume.min;
         let cell = volume.cell_size();
-        self.min = [x, y, z, 1.0];
-        self.cell = [cell.x, cell.y, cell.z, 0.0];
-        self.counts = [nx, ny, nz, 0];
+        Self {
+            view,
+            min: [x, y, z, 1.0],
+            cell: [cell.x, cell.y, cell.z, 0.0],
+            counts: [nx, ny, nz, 0],
+        }
     }
 }
 

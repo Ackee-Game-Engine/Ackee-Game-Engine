@@ -30,6 +30,11 @@ dynamic_resolution = false # or true, or { budget_ms = 16.6, min = 0.5, max = 1.
                            # GPU time a frame, in the windowed player outside a replay only;
                            # true takes those defaults, and a table turns it on unless it says
                            # enabled = false
+backend = "auto"           # or "vulkan" or "dx12" ("d3d12" too): the GPU backend the windowed
+                           # player renders with. auto is Vulkan on Windows (ADR 0066) and wgpu's
+                           # choice elsewhere; a device that will not come up falls back to the
+                           # other, then GL. A player's choice from the game's options (backend by
+                           # name) overrides it from the next start; WGPU_BACKEND overrides both.
 
 [engine]
 threads = 8                # engine worker threads; omitted, available parallelism minus one.
@@ -119,6 +124,7 @@ width = 1280
 height = 720
 vsync = true
 frame_generation = true               # copied from ackee.toml, only while on
+backend = "dx12"                      # copied from ackee.toml, only where it is not auto
 
 [physics.layers]                      # copied from ackee.toml, when the project has layers
 names = ["ship", "rock"]

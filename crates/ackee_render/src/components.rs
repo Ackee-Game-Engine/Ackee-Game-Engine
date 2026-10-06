@@ -158,6 +158,16 @@ pub struct MeshLods {
     /// How wide the crossover is, as a fraction of the threshold. A tenth is a few frames of
     /// walking; zero snaps.
     pub fade_band: f32,
+    /// The model's further primitives at each level, each with its material: one list per
+    /// entry of `levels`, the first of which is usually the entity's own [`MeshParts`]. A
+    /// level drawing a tree as its bark and its leaves draws the coarser bark and the coarser
+    /// leaves together, and a level that merged them into one shell has an empty list.
+    ///
+    /// Empty (the default) keeps the rule every model had before levels had parts: the
+    /// entity's [`MeshParts`] draw at every level, because a second primitive was taken for
+    /// another part of the object rather than a coarser version of one. A list whose length
+    /// is not the number of levels is taken as empty.
+    pub level_parts: Vec<Vec<MeshPart>>,
 }
 
 impl Component for MeshLods {}
@@ -167,6 +177,7 @@ impl Default for MeshLods {
         Self {
             levels: Vec::new(),
             fade_band: 0.1,
+            level_parts: Vec::new(),
         }
     }
 }
@@ -279,6 +290,10 @@ pub struct DirectionalLight {
     /// This light is the moon: turned from the same clock, faded at the same horizon, and
     /// preferred over the renderer's old guess at which light the atmosphere should draw a
     /// moon disc for.
+    ///
+    /// In a scene with no `sun`, a moon with shadows is the main light: it takes the cascades
+    /// and shades as the key, and the atmosphere still draws the night sky around it (no sun,
+    /// the stars out, the moon's own disc and scattering) rather than a day lit from it.
     pub moon: bool,
 }
 
@@ -378,6 +393,11 @@ pub struct SpotLight {
     /// [`Renderer::photometric_profile`](crate::Renderer::photometric_profile) gave it.
     /// `None` is the plain cone with a soft edge.
     pub profile: Option<u32>,
+    /// How much of its light the fog scatters, as a multiplier on its shaft (ADR 0061): 1 is
+    /// the air's own answer, less is a subtler shaft, 0 none. What it lights is lit the same
+    /// whatever this is, so a flashlight can light a tunnel without the fog in front of it
+    /// outshining the tunnel.
+    pub volumetric: f32,
 }
 
 impl Component for SpotLight {}
@@ -394,6 +414,7 @@ impl Default for SpotLight {
             temperature: crate::grading::NEUTRAL_TEMPERATURE,
             radius: 0.0,
             profile: None,
+            volumetric: 1.0,
         }
     }
 }

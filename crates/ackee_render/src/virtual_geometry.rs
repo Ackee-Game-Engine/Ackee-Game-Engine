@@ -272,6 +272,15 @@ struct Resident {
     used: u64,
 }
 
+/// A page written into, or taken out of, the resident buffer, as the log RTX Mega Geometry
+/// reads keeps it ([`VirtualGeometryRenderer::take_page_log`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum PageEvent {
+    Loaded(PageId, u32),
+    Evicted(PageId, u32),
+}
+
 /// What one [`PageStreamer::update`] changed.
 #[derive(Debug, Default)]
 pub(crate) struct PageUpdate {
@@ -389,6 +398,14 @@ impl PageStreamer {
     /// Where a page is in the resident buffer, or `None`.
     pub fn slot_of(&self, page: PageId) -> Option<u32> {
         self.resident.get(&page).map(|resident| resident.slot)
+    }
+
+    /// Every resident page and its slot, in page order.
+    pub fn resident_pages(&self) -> Vec<(PageId, u32)> {
+        self.resident
+            .iter()
+            .map(|(page, resident)| (*page, resident.slot))
+            .collect()
     }
 
     /// The pages that load with an asset and are never evicted.
@@ -592,7 +609,7 @@ pub(crate) struct VirtualBuffers<'a> {
 }
 
 /// Where an asset landed in the resident arrays.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InsertedAsset {
     pub asset: u32,
     pub cluster_offset: u32,
@@ -604,6 +621,43 @@ pub(crate) struct InsertedAsset {
     /// Its roots, in the child array.
     pub root_offset: u32,
     pub root_count: u32,
+}
+
+/// How far the resident arrays reach, which is where the next asset's descriptors go.
+///
+/// Placing an asset is arithmetic on its header: every array is appended to and nothing is
+/// reclaimed ([`VirtualGeometryRenderer::insert`]). So the assets half keeps one of these and
+/// hands an upload its placement at once, and the frame half's streamer, told of the upload
+/// by message, puts the asset exactly there (Phase 23, step 3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct VirtualPlacer {
+    assets: u32,
+    pages: u32,
+    clusters: u32,
+    groups: u32,
+    children: u32,
+}
+
+impl VirtualPlacer {
+    /// Where an asset with this header goes: the arrays' ends, which then move past it.
+    pub fn place(&mut self, header: &GeometryHeader) -> InsertedAsset {
+        let placed = InsertedAsset {
+            asset: self.assets,
+            cluster_offset: self.clusters,
+            group_offset: self.groups,
+            group_count: header.groups.len() as u32,
+            page_offset: self.pages,
+            // The roots ride behind the groups' children in the one array.
+            root_offset: self.children + header.group_children.len() as u32,
+            root_count: header.roots.len() as u32,
+        };
+        self.assets += 1;
+        self.pages += header.pages.len() as u32;
+        self.clusters += header.clusters.len() as u32;
+        self.groups += header.groups.len() as u32;
+        self.children += (header.group_children.len() + header.roots.len()) as u32;
+        placed
+    }
 }
 
 /// Reads one page through the VFS and checks it is the length the header said.
@@ -885,6 +939,12 @@ pub(crate) struct VirtualGeometryRenderer {
     /// Bumped whenever a buffer is reallocated: every bind group made against the old one is
     /// stale.
     generation: u64,
+    /// Whether the page buffer is made with `BLAS_INPUT`, which gives it the device address
+    /// RTX Mega Geometry's CLAS builds read pages through ([`Self::enable_cluster_input`]).
+    cluster_input: bool,
+    /// The pages written in and taken out since the log was last taken, where RTX Mega
+    /// Geometry keeps one; `None` everywhere else, so nothing is kept for nobody.
+    page_log: Option<Vec<PageEvent>>,
 }
 
 impl VirtualGeometryRenderer {
@@ -894,7 +954,13 @@ impl VirtualGeometryRenderer {
         // wgpu refuses a binding past its limit rather than splitting it. The budget is lowered
         // here instead of failing later, and `budget` reports what it came to, so the profiler
         // and `docs/perf.md` say what is true of the machine they ran on.
-        let device_pages = (device.limits().max_storage_buffer_binding_size / PAGE_BYTES) as u32;
+        // The WebGPU-class binding, whatever larger one the device was given for the geometry
+        // arena (ADR 0065): the pool, and so what streams, stays what it was.
+        let binding = device
+            .limits()
+            .max_storage_buffer_binding_size
+            .min(crate::renderer::CLASSIC_STORAGE_BINDING);
+        let device_pages = (binding / PAGE_BYTES) as u32;
         streamer.cap_budget(device_pages);
         let slots = streamer.slot_target(MIN_SLOTS, device_pages);
         streamer.set_slots(slots);
@@ -923,7 +989,40 @@ impl VirtualGeometryRenderer {
             asset_pages: Vec::new(),
             device_pages,
             generation: 0,
+            cluster_input: false,
+            page_log: None,
         }
+    }
+
+    /// Makes the page buffer an acceleration-structure build input (`BLAS_INPUT`, which is
+    /// what gives it a device address), keeping what it holds, and starts the page log RTX Mega
+    /// Geometry builds its CLAS from. Its layout does not change.
+    pub fn enable_cluster_input(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.cluster_input {
+            return;
+        }
+        self.cluster_input = true;
+        self.page_log = Some(Vec::new());
+        let slots = self.streamer.slots();
+        let input = page_storage(device, PAGE_BYTES * u64::from(slots), true);
+        copy(device, queue, &self.pages, &input);
+        self.pages = input;
+        self.generation += 1;
+    }
+
+    /// The pages written in and taken out since the last call, in the order they were.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn take_page_log(&mut self) -> Vec<PageEvent> {
+        self.page_log
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Every resident page and its slot.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn resident_pages(&self) -> Vec<(PageId, u32)> {
+        self.streamer.resident_pages()
     }
 
     /// Takes new streaming settings, lowered again to what the device will bind. The buffer
@@ -1110,6 +1209,20 @@ impl VirtualGeometryRenderer {
             );
             self.write_table(queue, *page, *slot);
         }
+        if let Some(log) = self.page_log.as_mut() {
+            log.extend(
+                changed
+                    .evicted
+                    .iter()
+                    .map(|&(page, slot)| PageEvent::Evicted(page, slot)),
+            );
+            log.extend(
+                changed
+                    .loaded
+                    .iter()
+                    .map(|(page, slot, _)| PageEvent::Loaded(*page, *slot)),
+            );
+        }
     }
 
     fn write_table(&self, queue: &wgpu::Queue, (asset, page): PageId, slot: u32) {
@@ -1119,7 +1232,7 @@ impl VirtualGeometryRenderer {
 
     /// Grows the resident page buffer, keeping the slots that are filled.
     fn grow_pages(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slots: u32) {
-        let bigger = storage(device, "ackee cluster pages", PAGE_BYTES * u64::from(slots));
+        let bigger = page_storage(device, PAGE_BYTES * u64::from(slots), self.cluster_input);
         copy(device, queue, &self.pages, &bigger);
         self.pages = bigger;
         self.streamer.set_slots(slots);
@@ -1209,6 +1322,22 @@ fn grow(
     *buffer = bigger;
     *capacity = bigger_capacity;
     true
+}
+
+/// The resident page buffer: storage, plus `BLAS_INPUT` where RTX Mega Geometry builds CLAS
+/// from it.
+fn page_storage(device: &wgpu::Device, size: u64, cluster_input: bool) -> wgpu::Buffer {
+    let mut usage =
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+    if cluster_input {
+        usage |= wgpu::BufferUsages::BLAS_INPUT;
+    }
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee cluster pages"),
+        size: size.max(4),
+        usage,
+        mapped_at_creation: false,
+    })
 }
 
 fn storage(device: &wgpu::Device, label: &'static str, size: u64) -> wgpu::Buffer {

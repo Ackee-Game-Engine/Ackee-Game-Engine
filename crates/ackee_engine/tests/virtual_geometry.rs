@@ -311,7 +311,7 @@ fn the_gallery_cooks_and_draws() {
     let mounted = scratch.join("mounted");
     vfs::mount(&mounted, vfs::Pack::open(&pack).unwrap());
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     let text = vfs::read_to_string(mounted.join("level.ron")).unwrap();
     let file = SceneFile::parse(&text, &mounted.join("level.ron")).unwrap();
     spawn_scene(&mut world, &file, &mounted).unwrap();
@@ -382,7 +382,7 @@ fn an_uncooked_model_builds_its_dag_at_load() {
     );
 
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     // The scene the cook tests use, with a camera in front of it: the traversal is per view,
     // so a scene nobody looks at selects nothing.
     let file = SceneFile::parse(LEVEL, &assets.join("level.ron")).unwrap();

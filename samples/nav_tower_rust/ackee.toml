@@ -1,0 +1,10 @@
+[project]
+name = "nav_tower_rust"
+language = "rust"
+
+[game]
+scene = "../nav_tower_assets/level.ron"
+input = "../nav_tower_assets/input.ron"
+
+[window]
+title = "Ackee Tower (Rust)"

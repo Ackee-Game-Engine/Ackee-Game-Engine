@@ -220,6 +220,8 @@ impl Behaviour for Pickup {
             let score = ctx.global("score") + f64::from(self.value);
             ctx.set_global("score", score);
             ctx.play_sound("sounds/pickup.wav", 0.8);
+            // A short, light buzz on a pad; nothing on a keyboard, in a replay or headless.
+            ctx.rumble(Pad::PLAYER, 0.25, 0.6, 0.12);
             let at = ctx.transform().translation;
             let sparkle = Transform {
                 translation: at,
@@ -298,7 +300,7 @@ impl Behaviour for ScoreManager {
         ctx.ui_text(
             Vec2::new(screen.x - 24.0, screen.y - 44.0),
             22.0,
-            "WASD move   Space jump   Q/E camera   F5/F9 save/load",
+            controls_hint(ctx),
             Color::rgba(1.0, 1.0, 1.0, 0.75),
             Align::Right,
         );
@@ -309,6 +311,23 @@ impl Behaviour for ScoreManager {
         if ctx.action_pressed("Load") {
             ctx.load_game("quicksave");
         }
+    }
+}
+
+/// The controls, for whatever the player last touched: the keyboard, or a pad with its own
+/// family's button names.
+fn controls_hint(ctx: &Context<'_>) -> &'static str {
+    match ctx.last_input_device() {
+        InputDevice::KeyboardMouse => "WASD move   Space jump   Q/E camera   F5/F9 save/load",
+        InputDevice::Gamepad => match ctx.pad_family(Pad::PLAYER) {
+            Some(PadFamily::PlayStation) => {
+                "Left stick move   Cross jump   Right stick camera   Options/Share save/load"
+            }
+            Some(PadFamily::Nintendo) => {
+                "Left stick move   B jump   Right stick camera   +/- save/load"
+            }
+            _ => "Left stick move   A jump   Right stick camera   Menu/View save/load",
+        },
     }
 }
 

@@ -78,6 +78,12 @@ const SURFACE_TEETH: u32 = 3u;
 const SURFACE_TEARLINE: u32 = 4u;
 const SURFACE_EYE_OCCLUSION: u32 = 5u;
 
+// Whether this material is a first-person view model (MaterialDesc::view_model in
+// renderer.rs): its depth is squeezed towards the near plane, and it takes no decals.
+fn material_is_view_model() -> bool {
+    return material.alpha.y > 0.5;
+}
+
 // A number rather than a bit pattern, for the reason the layer flags are.
 fn surface_kind() -> u32 {
     return u32(material.character.x + 0.5);

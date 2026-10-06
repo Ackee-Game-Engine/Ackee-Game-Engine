@@ -149,6 +149,13 @@ pub struct CharacterAsset {
     pub model: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lods: Vec<CharacterLod>,
+    /// Every level is the whole character: each level's model carries all of its primitives
+    /// (a boss's hide, its antlers and its lanterns), and each level draws its own, dressed
+    /// by `materials` as the model is. Off, a level replaces the model's first primitive only
+    /// and its further primitives draw at full detail at every level, as before levels had
+    /// parts; a level whose primitives do not match the model's is then skipped.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lod_primitives: bool,
     /// A `*.ragdoll.ron`; `None` generates one from the skeleton when a ragdoll is asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ragdoll: Option<String>,
@@ -588,6 +595,7 @@ mod tests {
                     screen_height: 0.1,
                 },
             ],
+            lod_primitives: true,
             ragdoll: Some("models/hero.ragdoll.ron".into()),
             animations: vec!["animations/locomotion.glb".into()],
             animation_graph: Some("hero.animgraph.ron".into()),

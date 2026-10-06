@@ -8,8 +8,12 @@
 //!              [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute]
 //!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
 //!              [--frame-generation | --no-frame-generation]   (the window only)
+//!              [--backend auto|vulkan|dx12]   (the window only: its GPU backend)
+//!              [--frame-rate-limit FPS]   (the window only: rendered frames a second, 0 for none)
 //!              [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]
 //!                                      (the window only, and not while replaying)
+//!              [--pipelined-rendering | --no-pipelined-rendering]
+//!                                      (the window only: draw on a render thread; on by default)
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
@@ -57,7 +61,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--keep-open-on-escape] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -90,6 +94,9 @@ struct Args {
     /// Time every headless frame, leaving this many warm-up frames out of the summary.
     frame_times: Option<u64>,
     vsync: bool,
+    /// `--frame-rate-limit`: frames a second the window starts held to (0, the default, for
+    /// none). The game can change it with `frame_rate_limit` by name.
+    frame_rate_limit: f32,
     /// `[window] hdr` from the project, or `--hdr` on the command line.
     hdr: bool,
     /// `--frame-generation` or `--no-frame-generation`; otherwise `game.toml`'s `[window]
@@ -99,6 +106,12 @@ struct Args {
     /// `Some(None)`); otherwise `game.toml`'s `[window] dynamic_resolution`, and off without
     /// one.
     dynamic_resolution: Option<Option<DynamicResolutionConfig>>,
+    /// `--pipelined-rendering` or `--no-pipelined-rendering`; otherwise `game.toml`'s `[window]
+    /// pipelined_rendering`, and on without one (Phase 23).
+    pipelined_rendering: Option<bool>,
+    /// `--backend`; otherwise `game.toml`'s `[window] backend`, and `auto` without one. A
+    /// player's choice saved from the game's options overrides either (Phase 28c).
+    backend: Option<ackee_engine::render::backend::BackendChoice>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
@@ -202,6 +215,10 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--no-vsync" => args.vsync = false,
+            "--frame-rate-limit" => {
+                let text = value("--frame-rate-limit")?;
+                args.frame_rate_limit = parse_frame_rate_limit(&text)?;
+            }
             "--hdr" => args.hdr = true,
             "--frame-generation" => args.frame_generation = Some(true),
             "--no-frame-generation" => args.frame_generation = Some(false),
@@ -211,6 +228,16 @@ fn parse_args() -> Result<Args, String> {
                 )?)?));
             }
             "--no-dynamic-resolution" => args.dynamic_resolution = Some(None),
+            "--pipelined-rendering" => args.pipelined_rendering = Some(true),
+            "--no-pipelined-rendering" => args.pipelined_rendering = Some(false),
+            "--backend" => {
+                let text = value("--backend")?;
+                args.backend = Some(
+                    ackee_engine::render::backend::BackendChoice::parse(&text).ok_or_else(
+                        || format!("--backend expects auto, vulkan or dx12, got `{text}`"),
+                    )?,
+                );
+            }
             // A game with a pause menu of its own wants the key.
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
@@ -318,6 +345,12 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     args.hdr = config.window.hdr;
     args.frame_generation
         .get_or_insert(config.window.frame_generation);
+    args.pipelined_rendering
+        .get_or_insert(config.window.pipelined_rendering);
+    if args.backend.is_none() {
+        args.backend =
+            ackee_engine::render::backend::BackendChoice::parse(config.window.backend.name());
+    }
     let dynamic = config.window.dynamic_resolution;
     args.dynamic_resolution
         .get_or_insert(dynamic.enabled.then_some(DynamicResolutionConfig {
@@ -486,10 +519,25 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         width,
         height,
         vsync: args.vsync,
+        frame_rate_limit: args.frame_rate_limit,
         hdr: args.hdr,
         frame_generation: args.frame_generation.unwrap_or(false),
         dynamic_resolution: args.dynamic_resolution.flatten(),
+        pipelined_rendering: args
+            .pipelined_rendering
+            .unwrap_or(defaults.pipelined_rendering),
         ..defaults
+    }
+}
+
+/// `--frame-rate-limit FPS`: 0 for none, or a rate the `frame_rate_limit` name would take.
+fn parse_frame_rate_limit(text: &str) -> Result<f32, String> {
+    let (low, high) = ackee_engine::frame_pacing::FRAME_RATE_LIMIT_RANGE;
+    match text.trim().parse::<f32>() {
+        Ok(fps) if fps == 0.0 || (low..=high).contains(&fps) => Ok(fps),
+        _ => Err(format!(
+            "--frame-rate-limit expects frames a second from {low} to {high}, or 0 for none, got `{text}`"
+        )),
     }
 }
 
@@ -560,6 +608,73 @@ fn report_presents(world: &mut World) {
         ),
         None => println!("presented {presented} frames ({generated} generated)"),
     }
+    // Where frames were generated, how evenly the real frames sat between them: each real frame's
+    // time after its generated frame, as a share of the time to the next generated frame. Once
+    // as presented, and once as the GPU finished the images, where it timed them: an image
+    // reaches the display no earlier than both.
+    if let Some(pacing) = frame_generation_pacing(timed, |present| Some(present.at)) {
+        println!("frame generation pacing: {pacing}");
+    }
+    if let Some(pacing) = frame_generation_pacing(timed, |present| present.ready) {
+        println!("frame generation pacing on the GPU: {pacing}");
+    }
+    // What the last frame drew, and the GPU memory the renderer's allocations hold (the
+    // engine's own count; the driver's adds its own and the swapchain).
+    let stats = renderer.stats();
+    println!(
+        "last frame: {} meshes in view ({} culled on the CPU), {} forward draws, {} shadow \
+         casters in {} draws over {} cascades, {} meshlets ({} culled, {} occluded), {} local \
+         lights, {} terrain nodes ({} in shadows), foliage {} candidates ({} in shadows), {} \
+         skinned draws, {} particles; GPU-driven {} (mesh shaders {}), forward pass over the \
+         pre-pass depth {}",
+        stats.visible,
+        stats.culled,
+        stats.forward_draws,
+        stats.shadow_casters,
+        stats.shadow_draws,
+        stats.shadow_cascades,
+        stats.meshlets,
+        stats.meshlets_culled,
+        stats.meshlets_occluded,
+        stats.local_lights,
+        stats.terrain_nodes,
+        stats.terrain_shadow_nodes,
+        stats.foliage_candidates,
+        stats.foliage_shadow_instances,
+        stats.skinned_draws,
+        stats.particles,
+        stats.gpu_driven,
+        stats.mesh_shader_draws,
+        stats.depth_reused,
+    );
+    if let Some(report) = renderer.device().generate_allocator_report() {
+        println!(
+            "GPU memory allocated by the renderer: {:.2} GiB in {} blocks ({:.2} GiB reserved)",
+            report.total_allocated_bytes as f64 / (1u64 << 30) as f64,
+            report.blocks.len(),
+            report.total_reserved_bytes as f64 / (1u64 << 30) as f64,
+        );
+    }
+    // Whether virtual models traced their full-detail clusters (RTX Mega Geometry), where the
+    // GPU could, and what the clusters held at the end.
+    if renderer.caps().mega_geometry {
+        let mega = renderer.stats().mega_geometry;
+        println!(
+            "RTX Mega Geometry: {} ({} models through their clusters, {} through their proxies; \
+             {} CLAS in {:.1} MiB, {} cluster BLAS in {:.1} MiB)",
+            match (renderer.mega_geometry(), mega.active) {
+                (false, _) => "switched off",
+                (true, true) => "tracing",
+                (true, false) => "on, nothing traced in the last frame",
+            },
+            mega.clustered_instances,
+            mega.proxy_instances,
+            mega.clas,
+            mega.clas_bytes as f64 / (1024.0 * 1024.0),
+            mega.blas,
+            mega.blas_bytes as f64 / (1024.0 * 1024.0),
+        );
+    }
     // And where dynamic resolution ran, where it left the scale and what it measured.
     if let Some(timing) = renderer.dynamic_resolution_timing() {
         let (render, output) = (renderer.render_size(), renderer.size());
@@ -579,6 +694,50 @@ fn report_presents(world: &mut World) {
             timing.name(),
         );
     }
+}
+
+/// How evenly a run's presents (oldest first) were paced where generated and real frames
+/// alternate, by the time `at` gives each (when it was presented, or when the GPU finished it):
+/// the median share of the generated-to-generated interval at which the real frame came (half is
+/// even), how many real frames were within a tenth of half, and how many presents alternated as
+/// generated, real, generated.
+fn frame_generation_pacing(
+    presents: &[ackee_engine::render::PresentRecord],
+    at: impl Fn(&ackee_engine::render::PresentRecord) -> Option<std::time::Duration>,
+) -> Option<String> {
+    let mut shares = Vec::new();
+    for triple in presents.windows(3) {
+        if let [g, r, next] = triple
+            && g.generated
+            && !r.generated
+            && next.generated
+            && let (Some(g), Some(r), Some(next)) = (at(g), at(r), at(next))
+            && next > g
+        {
+            let (g, r, next) = (g.as_secs_f64(), r.as_secs_f64(), next.as_secs_f64());
+            shares.push((r - g) / (next - g));
+        }
+    }
+    if shares.is_empty() {
+        return None;
+    }
+    let alternating = presents
+        .windows(2)
+        .filter(|pair| pair[0].generated != pair[1].generated)
+        .count();
+    let within = shares
+        .iter()
+        .filter(|share| (**share - 0.5).abs() <= 0.05)
+        .count();
+    shares.sort_by(f64::total_cmp);
+    Some(format!(
+        "real frames at {:.1}% of the generated interval (median), \
+         {:.1}% of them within 10% of half, {:.1}% of presents alternating, over {} intervals",
+        shares[shares.len() / 2] * 100.0,
+        within as f64 * 100.0 / shares.len() as f64,
+        alternating as f64 * 100.0 / (presents.len() - 1).max(1) as f64,
+        shares.len()
+    ))
 }
 
 /// F3 turns physics debug drawing on and off.
@@ -902,6 +1061,27 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // is made for it. Screenshots and captures above are made as every headless
             // renderer is, the same with or without the DLSS libraries beside the player.
             ackee_engine::render::allow_dlss(true);
+            // Likewise RTX Mega Geometry: where the driver has the cluster extensions, virtual
+            // models trace their full-detail clusters rather than their proxies (the graphics
+            // setting `mega_geometry` turns it off). A headless run never asks, so screenshots
+            // and parity are made on the device every machine makes.
+            ackee_engine::render::mega_geometry::allow_mega_geometry(true);
+            // The GPU backend the window renders with (Phase 28c): the player's own choice from
+            // the game's options where it made one, then `--backend` or `game.toml`, then auto.
+            // `WGPU_BACKEND` still overrides all three inside the renderer.
+            let saved = app
+                .world()
+                .resource::<ackee_engine::scene::PlayerSettings>()
+                .and_then(|settings| {
+                    settings
+                        .values
+                        .get(ackee_engine::render::backend::BACKEND_SETTING)
+                        .copied()
+                })
+                .and_then(ackee_engine::render::backend::BackendChoice::from_index);
+            ackee_engine::render::backend::prefer_backend(
+                saved.or(args.backend).unwrap_or_default(),
+            );
             // NVIDIA's driver keeps its DLSS settings per game under this id, so a game names
             // its own; one without keeps the id Ackee was built with, shared by every such game.
             match &args.dlss_project_id {

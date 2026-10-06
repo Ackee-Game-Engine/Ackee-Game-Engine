@@ -114,6 +114,9 @@ thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
     /// Scopes opened with [`begin`] and not yet closed with [`end`].
     static MANUAL: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
+    /// The frame this thread's scopes are filed under, where it is not the frame in progress
+    /// ([`file_thread_under`]).
+    static FILED_UNDER: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 fn epoch() -> Instant {
@@ -256,6 +259,24 @@ pub fn name_thread(name: impl Into<Cow<'static, str>>) {
     state().thread_names.insert(id, name.into());
 }
 
+/// Files the calling thread's scopes under frame `index` rather than the frame in progress, or
+/// (`None`) under the frame in progress again.
+///
+/// For a thread that works on a frame after the main thread has moved on to the next one: the
+/// render thread draws frame N while the main thread records N + 1 (Phase 23), so its scopes
+/// belong to N, which may already be stored by the time they finish. A scope whose frame is no
+/// longer stored is dropped, as a late GPU timing is ([`record_gpu_scopes`]).
+pub fn file_thread_under(index: Option<u64>) {
+    FILED_UNDER.with(|filed| filed.set(index));
+}
+
+/// The frame the calling thread's scopes are filed under ([`file_thread_under`]), or `None`
+/// for the frame in progress. A thread handing work to others passes this on, so that what a
+/// worker records for it lands in the same frame (the render thread's recording groups).
+pub fn filed_under() -> Option<u64> {
+    FILED_UNDER.with(Cell::get)
+}
+
 /// Thread names given with [`name_thread`], by id, lowest first.
 pub fn thread_names() -> Vec<(u64, String)> {
     state()
@@ -320,15 +341,35 @@ impl Drop for Scope {
         };
         DEPTH.with(|d| d.set(depth));
         let duration = start.elapsed();
+        let record = ScopeRecord {
+            name,
+            thread: THREAD_ID.with(|id| *id),
+            start: start.duration_since(epoch()),
+            duration,
+            depth,
+        };
         let mut state = state();
-        if let Some(frame) = &mut state.current {
-            frame.scopes.push(ScopeRecord {
-                name,
-                thread: THREAD_ID.with(|id| *id),
-                start: start.duration_since(epoch()),
-                duration,
-                depth,
-            });
+        match FILED_UNDER.with(Cell::get) {
+            None => {
+                if let Some(frame) = &mut state.current {
+                    frame.scopes.push(record);
+                }
+            }
+            Some(index) => {
+                let state = &mut *state;
+                let scopes = match state.current.as_mut().filter(|f| f.index == index) {
+                    Some(frame) => Some(&mut frame.scopes),
+                    None => state
+                        .frames
+                        .iter_mut()
+                        .rev()
+                        .find(|f| f.index == index)
+                        .map(|frame| &mut frame.scopes),
+                };
+                if let Some(scopes) = scopes {
+                    scopes.push(record);
+                }
+            }
         }
     }
 }
@@ -540,6 +581,58 @@ mod tests {
         assert!(json.contains("\"name\":\"say \\\"hi\\\"\""));
         assert!(json.contains("\"ts\":1100,\"dur\":200"));
         assert_eq!(json.matches("\"ph\":\"X\"").count(), 2);
+    }
+
+    /// A thread working on a frame the main thread has finished files its scopes under that
+    /// frame, on its own track: the render thread drawing frame N while N + 1 is recorded.
+    #[test]
+    fn a_thread_files_its_scopes_under_the_frame_it_works_on() {
+        let _lock = exclusive();
+        set_enabled(true);
+        clear();
+        begin_frame(1);
+        let (start, finish) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+        let (go, started) = start;
+        let (done, finished) = finish;
+        let worker = std::thread::spawn(move || {
+            name_thread("render");
+            file_thread_under(Some(1));
+            assert_eq!(
+                filed_under(),
+                Some(1),
+                "what a thread hands on to its workers"
+            );
+            started.recv().unwrap();
+            {
+                let _draw = scope("draw");
+            }
+            file_thread_under(None);
+            done.send(thread_id()).unwrap();
+        });
+        end_frame();
+        begin_frame(2);
+        {
+            let _update = scope("update");
+        }
+        go.send(()).unwrap();
+        let render = finished.recv().unwrap();
+        worker.join().unwrap();
+        end_frame();
+        let frames = frames();
+        set_enabled(false);
+
+        let one = frames.iter().find(|f| f.index == 1).unwrap();
+        let two = frames.iter().find(|f| f.index == 2).unwrap();
+        assert_eq!(
+            one.scopes.len(),
+            1,
+            "the draw is frame 1's, stored before it ended"
+        );
+        assert_eq!(one.scopes[0].name, "draw");
+        assert_eq!(one.scopes[0].thread, render);
+        assert_eq!(two.scopes.len(), 1);
+        assert_eq!(two.scopes[0].name, "update");
+        assert_ne!(two.scopes[0].thread, render);
     }
 
     #[test]

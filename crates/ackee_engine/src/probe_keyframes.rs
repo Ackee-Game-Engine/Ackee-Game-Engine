@@ -153,7 +153,7 @@ impl ProbeKeyframes {
 /// visible and survivable, and refusing to light the scene at all would not be.
 pub fn load_probe_keyframes(world: &mut World, asset_root: &Path, desc: &LightProbesDesc) {
     let hours = desc.keyframe_hours();
-    if hours.is_empty() || world.resource::<Renderer>().is_none() {
+    if hours.is_empty() || ackee_render::is_headless(world) {
         return;
     }
     let mut frames = Vec::with_capacity(hours.len());
@@ -222,7 +222,7 @@ pub fn reload_probe_keyframes(world: &mut World) {
 /// the frame's sun was turned to. Without a [`Weather`] the hour is [`DEFAULT_HOUR`], which
 /// settles on one keyframe on the first frame and never moves again.
 pub fn update_probe_keyframes(world: &mut World) {
-    if world.resource::<ProbeKeyframes>().is_none() || world.resource::<Renderer>().is_none() {
+    if world.resource::<ProbeKeyframes>().is_none() || ackee_render::is_headless(world) {
         return;
     }
     let hours = world

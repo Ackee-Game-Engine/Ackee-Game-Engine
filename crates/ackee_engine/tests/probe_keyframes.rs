@@ -120,7 +120,7 @@ fn a_keyframed_volume_loads_every_hour_and_follows_the_clock() {
 
     // Unbaked: the scene loads, warns, and lights nothing.
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     load_scene_file(&mut world, &level).unwrap();
     assert!(
         world.resource::<ProbeKeyframes>().is_none(),
@@ -207,7 +207,7 @@ fn without_weather_the_clock_stands_at_noon() {
 
     ackee_bake::bake_scene_file(&level).unwrap();
     let mut world = World::new();
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     load_scene_file(&mut world, &level).unwrap();
 
     assert!(world.resource::<Weather>().is_none(), "no clock");

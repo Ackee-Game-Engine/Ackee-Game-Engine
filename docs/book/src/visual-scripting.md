@@ -198,6 +198,7 @@ functions; an `entity` pin left empty means the graph's own entity.
 | `time_of_day`, `set_time_of_day` | Local solar time in hours, 0 to 24. The clock cuts rather than easing |
 | `sun_direction` | A unit vector towards the sun; its `y` is negative below the horizon, which is how to tell night from day |
 | `sound_play_loop`, `sound_set_volume`, `sound_stop` | Starts a looping sound and hands back its handle; changes its volume; stops it with a fade |
+| `sound_set_reverb`, `sound_clear_reverb` | Takes a bus (0 master, 1 ambience, 2 effects, 3 music) from the reverb zones and eases its reverb to new settings; hands it back (ABI 1.19, [Audio](audio.md#reverb)) |
 
 The three weather setters and `set_time_of_day` are **authority only**: on a client they fail
 with an error on the node, because the server owns the weather (see

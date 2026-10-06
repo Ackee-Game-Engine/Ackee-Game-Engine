@@ -491,6 +491,85 @@ fn distance_turns_a_surface_the_colour_of_the_air_in_front_of_it() {
     );
 }
 
+/// The air in front of a floor seen from above holds only air, whatever the camera's altitude.
+///
+/// A scene that leaves the altitude at zero stands its camera on the planet's surface, and a ray
+/// tipped below the horizon meets that surface at a distance of zero give or take a few metres
+/// of rounding, differently in each texel of the aerial-perspective table. The table used to
+/// stop the ray there and light it with the planet's ground, so the sunlit planet showed through
+/// half its texels onto every floor under them and not the other half: blotches the size of a
+/// texel on a large plain floor, which showed wherever the floor was dark (under a roof, down a
+/// mine).
+/// A black floor with no ambient light, under a camera at sea level and in a mine forty metres
+/// below it, is black in every pixel.
+#[test]
+fn a_floor_seen_from_above_takes_nothing_of_the_planets_ground() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != ackee_render::Tier::Full {
+        eprintln!("skipping: aerial perspective needs the Full tier");
+        return;
+    }
+    renderer.set_atmosphere(Some(AtmosphereSettings::default()));
+    let floor = renderer.upload_mesh(&MeshData::plane(400.0, 1.0));
+    // Black metal: no diffuse and a reflectance of zero, so the floor itself sends nothing and
+    // every pixel of it is the air in front.
+    let black = renderer.create_material(MaterialDesc {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        roughness: 1.0,
+        metallic: 1.0,
+        ..Default::default()
+    });
+    for height in [0.0f32, -40.0] {
+        let mut world = World::new();
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, height + 2.0, 0.0)
+                .looking_to(Vec3::new(0.0, -0.6, -1.0), Vec3::Y),
+            Camera {
+                fov_y_radians: 70f32.to_radians(),
+                near: 0.1,
+                far: 500.0,
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(-sun_at(35.0), Vec3::Y),
+            DirectionalLight {
+                color: [1.0; 3],
+                intensity: 1.0,
+                ambient: [0.0; 3],
+                shadows: false,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, height, 0.0),
+            MeshRenderer {
+                mesh: floor,
+                material: black,
+            },
+        ));
+        let image = render(&mut renderer, &world);
+        // The bottom quarter of the frame is floor two to three metres off, and the air over
+        // that distance adds a trace. The planet's sunlit ground was 63 of 255 in some texels
+        // of it and nothing in the ones beside them.
+        let mut brightest = 0u8;
+        for y in SIZE * 3 / 4..SIZE {
+            for x in 0..SIZE {
+                let pixel = image.pixel(x, y);
+                brightest = brightest.max(pixel[0]).max(pixel[1]).max(pixel[2]);
+            }
+        }
+        assert!(
+            brightest <= 6,
+            "a black floor {height} m from sea level shows {brightest} of the planet's ground"
+        );
+    }
+}
+
 #[test]
 fn turning_the_sky_off_gives_back_the_frame_it_had() {
     let _guard = gpu_lock();

@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use ackee_platform::Input;
+use ackee_platform::{GamepadBackend, Input};
 use ackee_render::{RenderError, Renderer};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -20,106 +20,9 @@ use winit::window::{Window, WindowId};
 
 use crate::app::{App, AppExit};
 use crate::error::EngineError;
+use crate::frame_pacing::FramePacer;
 
 type RendererFuture = Pin<Box<dyn Future<Output = Result<Renderer, RenderError>>>>;
-
-/// Presents the real frame a generating frame leaves waiting (Phase 22, frame generation),
-/// paced after the generated frame the renderer presented before it.
-///
-/// Each rendered frame presents twice: the generated frame, halfway between the last real
-/// frame and this one, and then this one. The real frame is therefore shown one generated frame
-/// late, which is the latency frame generation costs by design.
-///
-/// **With vsync** (FIFO) the swapchain paces the two: each present takes a refresh of its own,
-/// so the real frame is handed over at once and the display spaces them.
-///
-/// **Without vsync** a present is shown as soon as it is made, so the real frame is held until
-/// half of the smoothed production time has passed since the generated frame went out. The
-/// production time is the time from one real present to the next generated one -- what a
-/// frame costs to simulate and draw -- smoothed exponentially (1/8 of each new frame). It
-/// leaves out the wait itself: smoothing the whole real-to-real interval, wait included, would
-/// feed the wait back into itself and settle at a wait as long as the frame, halving the frame
-/// rate. The wait is capped at 25 ms, and a gap over 250 ms (a load, a window being dragged) is
-/// not taken as a frame's cost. The main thread sleeps to within a millisecond of the deadline
-/// and spins the rest.
-///
-/// This is simple and bounded, not ideal: the wait is spent on the main thread, so a frame
-/// that takes `p` to produce is shown for `p / 2` generated and `p` real, and the real frame
-/// rate drops to `1 / (1.5 p)` while `2 / (1.5 p)` frames reach the screen. Pacing evenly at the
-/// full rate needs the wait to overlap the next frame's work, which is the render thread's to
-/// give (Phase 23); with vsync the display does it already.
-#[derive(Debug)]
-pub(crate) struct FramePacer {
-    vsync: bool,
-    /// The smoothed production time, in seconds, once one has been measured.
-    production: Option<f64>,
-}
-
-impl FramePacer {
-    /// How much of each new production time the smoothed one takes.
-    const SMOOTHING: f64 = 0.125;
-    /// The longest the real frame is held.
-    const MAX_WAIT: std::time::Duration = std::time::Duration::from_millis(25);
-    /// A gap longer than this is not a frame's cost.
-    const MAX_PRODUCTION: std::time::Duration = std::time::Duration::from_millis(250);
-
-    pub(crate) fn new(vsync: bool) -> Self {
-        Self {
-            vsync,
-            production: None,
-        }
-    }
-
-    /// Presents the renderer's waiting real frame, if it has one, after the pacing above.
-    pub(crate) fn present_real_frame(
-        &mut self,
-        renderer: &mut Renderer,
-    ) -> Result<(), RenderError> {
-        if !renderer.has_pending_present() {
-            return Ok(());
-        }
-        ackee_core::profile_scope!("frame generation present");
-        if !self.vsync {
-            let mut recent = renderer.present_history().rev();
-            if let Some(generated) = recent.next().filter(|present| present.generated) {
-                if let Some(production) = recent
-                    .find(|present| !present.generated)
-                    .and_then(|real| generated.at.checked_sub(real.at))
-                    .filter(|production| *production <= Self::MAX_PRODUCTION)
-                {
-                    let seconds = production.as_secs_f64();
-                    self.production = Some(match self.production {
-                        Some(smoothed) => smoothed + (seconds - smoothed) * Self::SMOOTHING,
-                        None => seconds,
-                    });
-                }
-                if let Some(smoothed) = self.production {
-                    let wait =
-                        std::time::Duration::from_secs_f64(smoothed * 0.5).min(Self::MAX_WAIT);
-                    wait_until(generated.at + wait);
-                }
-            }
-        }
-        renderer.present_pending()?;
-        Ok(())
-    }
-}
-
-/// Waits until `deadline` on the profiler's clock: a sleep to within a millisecond of it, which
-/// the system's timer may overshoot by about that, and a spin for the rest.
-fn wait_until(deadline: std::time::Duration) {
-    const SPIN: std::time::Duration = std::time::Duration::from_millis(1);
-    loop {
-        let Some(left) = deadline.checked_sub(ackee_core::profile::now()) else {
-            return;
-        };
-        if left > SPIN {
-            std::thread::sleep(left - SPIN);
-        } else {
-            std::hint::spin_loop();
-        }
-    }
-}
 
 /// Hands a window's `[window] dynamic_resolution` to its renderer: on with the budget and
 /// bounds where it is set, off otherwise. The renderer acts on it only where it presents
@@ -138,6 +41,37 @@ pub(crate) fn apply_dynamic_resolution(
     renderer.set_dynamic_resolution(window.dynamic_resolution.is_some());
 }
 
+/// Whether a recording plays the game's input ([`crate::game::InputReplay`], or netplay's
+/// [`crate::netplay::TickInputReplay`]).
+fn replaying(world: &ackee_ecs::World) -> bool {
+    world.resource::<crate::game::InputReplay>().is_some()
+        || world
+            .resource::<crate::netplay::TickInputReplay>()
+            .is_some()
+}
+
+/// Whether one of the window's events goes into the game's input. A live game takes all of
+/// them. A replay takes only the window's size and scale, which the recorded cursor is put into
+/// pixels with: its keys, buttons and cursor are the recording's, which presses and releases
+/// them as events, so a key the window let go of -- every key, when the window loses focus to
+/// another -- would stay up until the recording next presses it, and the game would play
+/// differently from the recording.
+fn feeds_input(event: &WindowEvent, replaying: bool) -> bool {
+    !replaying
+        || matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+        )
+}
+
+/// The refresh rate of the display `window` is on, in hertz; 0 where the platform does not say.
+fn refresh_rate(window: &Window) -> f32 {
+    window
+        .current_monitor()
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .map_or(0.0, |millihertz| millihertz as f32 / 1000.0)
+}
+
 struct Runner {
     app: App,
     /// Set once the renderer exists and startup has run.
@@ -146,6 +80,8 @@ struct Runner {
     pending: Option<(Arc<Window>, RendererFuture)>,
     error: Option<EngineError>,
     shown_status: String,
+    /// The machine's gamepads, read at the start of every frame.
+    pads: GamepadBackend,
 }
 
 pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
@@ -156,10 +92,20 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         pending: None,
         error: None,
         shown_status: String::new(),
+        pads: GamepadBackend::new(),
     };
     event_loop
         .run_app(&mut runner)
         .map_err(EngineError::EventLoop)?;
+    // The render thread stops before the shutdown systems run: they read what only the frame
+    // half knows (the presents, dynamic resolution's timings), which stopping it gives back,
+    // with the last frame drawn and presented.
+    if let Some(renderer) = runner.app.world.resource_mut::<Renderer>()
+        && let Err(error) = renderer.set_pipelined(false)
+    {
+        ackee_core::log::error!(%error, "the last frame failed");
+        runner.error.get_or_insert(error.into());
+    }
     runner.app.run_shutdown();
     runner.error.map_or(Ok(()), Err)
 }
@@ -169,6 +115,16 @@ impl Runner {
         ackee_core::log::error!(%error, "stopping");
         self.error = Some(error);
         event_loop.exit();
+    }
+
+    /// Tells the renderer the refresh rate of the display the window is on now.
+    fn note_refresh_rate(&mut self) {
+        if let Some(window) = &self.window {
+            let hz = refresh_rate(window);
+            if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
+                renderer.set_display_refresh_rate(hz);
+            }
+        }
     }
 
     /// Polls the renderer being created; once it's ready, starts the app.
@@ -202,8 +158,16 @@ impl Runner {
         // on how fast this GPU was.
         apply_dynamic_resolution(&mut renderer, &self.app.window);
         renderer.hold_dynamic_resolution(self.app.fixed_delta.is_some());
-        self.app.pacer = Some(FramePacer::new(self.app.window.vsync));
-        self.app.world.insert_resource(renderer);
+        // The frame rate limit is the window's to keep, from the first frame (ADR 0058); V-Sync
+        // was given to the surface when it was made.
+        renderer.set_frame_rate_limit(self.app.window.frame_rate_limit);
+        renderer.set_display_refresh_rate(refresh_rate(&window));
+        // The render thread (Phase 23): each frame is drawn while the next is simulated.
+        if let Err(e) = renderer.set_pipelined(self.app.window.pipelined_rendering) {
+            return self.fail(event_loop, e.into());
+        }
+        self.app.pacer = Some(FramePacer::default());
+        ackee_render::insert_renderer(&mut self.app.world, renderer);
         self.app.run_startup();
         window.request_redraw();
         self.window = Some(window);
@@ -225,6 +189,10 @@ impl ApplicationHandler for Runner {
             Err(e) => return self.fail(event_loop, EngineError::Window(e)),
         };
 
+        // A touchpad scrolls in pixels, which the input turns into lines at this scale.
+        if let Some(input) = self.app.world.resource_mut::<Input>() {
+            input.set_scale_factor(window.scale_factor() as f32);
+        }
         let size = window.inner_size();
         let vsync = self.app.window.vsync;
         let hdr = self.app.window.hdr;
@@ -246,8 +214,9 @@ impl ApplicationHandler for Runner {
         event: winit::event::DeviceEvent,
     ) {
         // Raw motion keeps arriving while a captured cursor is pinned to the window's edge,
-        // which is what a first-person camera turns with (ABI 1.12).
+        // which is what a first-person camera turns with (ABI 1.12). A replay has its own.
         if let winit::event::DeviceEvent::MouseMotion { delta } = event
+            && !replaying(&self.app.world)
             && let Some(input) = self.app.world.resource_mut::<Input>()
         {
             input.add_mouse_motion(ackee_core::math::Vec2::new(delta.0 as f32, delta.1 as f32));
@@ -255,19 +224,38 @@ impl ApplicationHandler for Runner {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let Some(input) = self.app.world.resource_mut::<Input>() {
+        let replaying = replaying(&self.app.world);
+        if feeds_input(&event, replaying)
+            && let Some(input) = self.app.world.resource_mut::<Input>()
+        {
             input.handle_window_event(&event);
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(focused) => self.pads.set_focused(focused),
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = self.app.world.resource_mut::<Renderer>() {
                     renderer.resize(size.width, size.height);
                 }
+                self.note_refresh_rate();
+            }
+            // A window dragged or snapped to another display takes that display's refresh.
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.note_refresh_rate();
             }
             WindowEvent::RedrawRequested => {
+                // Pads are read at the start of the frame, as the window's own events arrive
+                // before it. A replay plays its own recorded pads; the ones on the desk are
+                // not read into it.
+                if let Some(input) = self.app.world.resource_mut::<Input>() {
+                    self.pads.poll(input, !replaying);
+                }
                 if let Err(e) = self.app.frame() {
                     return self.fail(event_loop, e);
+                }
+                // The rumble gameplay asked for this frame.
+                if let Some(input) = self.app.world.resource_mut::<Input>() {
+                    self.pads.play_rumble(input);
                 }
                 if let (Some(window), Some(status)) = (
                     &self.window,
@@ -328,7 +316,11 @@ impl ApplicationHandler for Runner {
                         .is_some()
                 {
                     event_loop.exit();
+                    return;
                 }
+                // The frame rate limit, last of all: after the present and before the next
+                // frame reads its input (`frame_pacing.rs`).
+                self.app.limit_frame_rate();
             }
             _ => {}
         }
@@ -339,5 +331,40 @@ impl ApplicationHandler for Runner {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A replay's keys are the recording's: the window losing focus to another window (a test
+    /// running beside it) must not let go of the keys the recording holds down, and nothing the
+    /// window hears of its keyboard, mouse or cursor goes into it. Its size and scale do, for
+    /// the recorded cursor.
+    #[test]
+    fn a_replay_takes_only_the_windows_size_from_it() {
+        let resized = WindowEvent::Resized(winit::dpi::PhysicalSize::new(640, 360));
+        for event in [WindowEvent::Focused(false), WindowEvent::Focused(true)] {
+            assert!(!feeds_input(&event, true), "{event:?} went into a replay");
+            assert!(
+                feeds_input(&event, false),
+                "{event:?} left out of a live game"
+            );
+        }
+        assert!(feeds_input(&resized, true) && feeds_input(&resized, false));
+
+        let mut world = ackee_ecs::World::new();
+        assert!(!replaying(&world));
+        world.insert_resource(crate::game::InputReplay(Default::default()));
+        assert!(replaying(&world));
+
+        // What the filter keeps from happening: a focus loss lets go of a key held down.
+        let mut input = Input::default();
+        input.set_key(winit::keyboard::KeyCode::KeyW, true);
+        if feeds_input(&WindowEvent::Focused(false), replaying(&world)) {
+            input.handle_window_event(&WindowEvent::Focused(false));
+        }
+        assert!(input.key_down(winit::keyboard::KeyCode::KeyW));
     }
 }

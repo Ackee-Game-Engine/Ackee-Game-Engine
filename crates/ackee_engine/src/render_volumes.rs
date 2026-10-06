@@ -55,9 +55,10 @@ pub fn update_render_volumes(world: &mut World) {
 pub const GRAPHICS_ENV: &str = "ACKEE_GRAPHICS";
 
 /// The names [`GRAPHICS_ENV`] takes: the settings by name the blend's last layer knows
-/// ([`apply_overrides`]) and `render_scale`. `dynamic_gi` is not among them: by name it also
-/// switches the voxel clipmap, which only gameplay's own call does.
-pub const GRAPHICS_ENV_NAMES: [&str; 12] = [
+/// ([`apply_overrides`]), and `render_scale` and `dlss_model`, which go to the renderer.
+/// `dynamic_gi` is not among them: by name it also switches the voxel clipmap, which only
+/// gameplay's own call does.
+pub const GRAPHICS_ENV_NAMES: [&str; 15] = [
     "anti_aliasing",
     "upscaler_quality",
     "sharpness",
@@ -69,7 +70,10 @@ pub const GRAPHICS_ENV_NAMES: [&str; 12] = [
     "bloom",
     "tonemapping",
     "exposure",
+    "toon",
+    "outline",
     "render_scale",
+    "dlss_model",
 ];
 
 /// Reads [`GRAPHICS_ENV`]'s `name=value` pairs, comma-separated. An unknown name or a value
@@ -134,7 +138,7 @@ struct StartupGraphicsApplied;
 /// Lays `settings` into the world's [`ackee_scene::GraphicsOverrides`] the first time the
 /// world has a scene to blend, leaving any gameplay set first alone; returns the
 /// `render_scale` among them for the caller to hand the renderer after the blend. `None` on
-/// every later frame.
+/// every later frame. `dlss_model` goes straight to the renderer, as gameplay's does.
 fn lay_in_graphics(world: &mut World, settings: &[(String, f32)]) -> Option<f32> {
     if settings.is_empty()
         || world.resource::<StartupGraphicsApplied>().is_some()
@@ -150,11 +154,27 @@ fn lay_in_graphics(world: &mut World, settings: &[(String, f32)]) -> Option<f32>
         .resource_mut::<ackee_scene::GraphicsOverrides>()
         .expect("inserted above");
     let mut render_scale = None;
+    let mut dlss_model = None;
     for (name, value) in settings {
-        if name == "render_scale" {
-            render_scale = Some(*value);
-        } else {
-            overrides.0.entry(name.clone()).or_insert(*value);
+        match name.as_str() {
+            "render_scale" => render_scale = Some(*value),
+            "dlss_model" => dlss_model = Some(*value),
+            _ => {
+                overrides.0.entry(name.clone()).or_insert(*value);
+            }
+        }
+    }
+    if let Some(value) = dlss_model {
+        let model = (value >= 0.0 && value.fract() == 0.0)
+            .then(|| ackee_render::DlssModel::from_index(value as u32))
+            .flatten();
+        match (model, world.resource_mut::<Renderer>()) {
+            (Some(model), Some(renderer)) => renderer.set_dlss_model(model),
+            (None, _) => ackee_core::log::error!(
+                value,
+                "{GRAPHICS_ENV}: dlss_model is 0 (Auto), 1 (Transformer) or 2 (CNN)"
+            ),
+            (Some(_), None) => {}
         }
     }
     render_scale
@@ -165,7 +185,7 @@ fn lay_in_graphics(world: &mut World, settings: &[(String, f32)]) -> Option<f32>
 /// Gameplay has the last word on a parameter it drives: a script raising `wetness` while it
 /// rains beats a volume that had an opinion about it.
 fn apply_material_parameter_components(world: &mut World) {
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return;
     }
     let driven: Vec<(String, [f32; 4])> = world
@@ -233,6 +253,18 @@ pub fn blended_settings_at(world: &World, viewpoint: Option<Vec3>) -> Option<Act
             settings = blended;
             sources.extend(weather_sources);
         }
+        // Then the weather's own fog, *added* to whatever fog the scene, the volumes and the
+        // preset's look left in force. The field is the eased one, so a fog rolling in thickens
+        // over its transition rather than switching at the half-way mark the way a profile's
+        // whole `fog` does. It is a density and nothing else: the height, falloff, colour and
+        // anisotropy are that fog's -- the scene's section, or its defaults where it has none,
+        // or a preset's `fog` once that has taken over. Zero adds nothing, so a scene whose
+        // weather has no fog of its own is the frame it drew before this was read.
+        let fog = weather.fog_density();
+        if fog > 0.0 && fog.is_finite() {
+            settings.fog.density += fog;
+            sources.insert("fog_density", "Weather".to_owned());
+        }
         // And the sky flash, last of all and as a multiplier rather than a value. A bolt has
         // to be brighter than whatever the storm preset had already pulled the sky down to,
         // not brighter than a clear noon, and it lasts two ticks -- so it multiplies the
@@ -280,6 +312,15 @@ fn apply_overrides(
                         .or(base.ambient_occlusion)
                         .unwrap_or_default()
                 });
+            }
+            // Toon shading and outlines, the player's switch over the scene's look: back on is
+            // the blend's own settings, then the scene's, then the defaults.
+            "toon" => {
+                settings.toon = on.then(|| settings.toon.or(base.toon).unwrap_or_default());
+            }
+            "outline" => {
+                settings.outline =
+                    on.then(|| settings.outline.or(base.outline).unwrap_or_default());
             }
             "bloom" => settings.bloom_intensity = value.max(0.0),
             "tonemapping" => settings.tonemapping = on,
@@ -364,6 +405,8 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         renderer.set_environment_intensity(settings.sky_intensity);
         renderer.set_shadow_settings(crate::game::shadow_settings_from(&settings.shadows));
         renderer.set_fog(crate::game::fog_from(&settings.fog));
+        renderer.set_toon(settings.toon.as_ref().map(toon_from));
+        renderer.set_outline(settings.outline.as_ref().map(outline_from));
         let probes = ackee_render::ProbeSettings {
             enabled: settings.dynamic_gi,
             ..renderer.probe_settings()
@@ -383,6 +426,34 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         }
     }
     world.insert_resource(active);
+}
+
+/// The scene's toon shading, as the renderer takes it.
+pub(crate) fn toon_from(toon: &ackee_scene::format::ToonDesc) -> ackee_render::ToonSettings {
+    ackee_render::ToonSettings {
+        bands: toon.bands,
+        softness: toon.softness,
+        shadow_tint: toon.shadow_tint,
+        shadow_floor: toon.shadow_floor,
+        rim: toon.rim,
+        rim_color: toon.rim_color,
+        specular: toon.specular,
+        specular_size: toon.specular_size,
+    }
+}
+
+/// The scene's outlines, as the renderer takes them.
+pub(crate) fn outline_from(
+    outline: &ackee_scene::format::OutlineDesc,
+) -> ackee_render::OutlineSettings {
+    ackee_render::OutlineSettings {
+        thickness: outline.thickness,
+        color: outline.color,
+        depth_threshold: outline.depth_threshold,
+        normal_threshold: outline.normal_threshold,
+        fade_start: outline.fade_start,
+        fade_end: outline.fade_end,
+    }
 }
 
 #[cfg(test)]

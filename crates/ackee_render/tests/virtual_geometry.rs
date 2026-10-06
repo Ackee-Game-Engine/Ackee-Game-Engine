@@ -35,9 +35,23 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A renderer that streams on a schedule, as the engine's fixed-step runs do.
+///
+/// The traversal's counters and page requests come back through a readback the frame never
+/// waits for, so on its own a frame's [`Renderer::stats`] hold whichever earlier frame's copy
+/// has landed: three or four frames back when measured here, more on a busy GPU, and zeros
+/// until the first one lands. [`settle`] reads "nothing drawn coarse" as "the cut is
+/// finished", and a zero that only means "nothing has come back yet" — or a count left over
+/// from the camera's previous distance — ended it early, on whatever cut the root pages give.
+/// Deterministic streaming waits for each frame's readback before the next frame is laid
+/// out, so the counters are always the previous frame's, and a count read here is one the
+/// test can say which frame it came from.
 fn headless_renderer() -> Option<Renderer> {
     match pollster::block_on(Renderer::headless(WIDTH, HEIGHT)) {
-        Ok(renderer) => Some(renderer),
+        Ok(mut renderer) => {
+            renderer.set_deterministic_streaming(true);
+            Some(renderer)
+        }
         Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
             eprintln!("skipping GPU test: no adapter available ({e})");
             None
@@ -156,6 +170,10 @@ fn view(renderer: &Renderer, distance: f32) -> (Mat4, Mat4, Vec3, f32) {
 }
 
 /// Draws until the streamer has caught up, so the cut is the one the DAG can actually give.
+///
+/// The counters are the previous frame's ([`headless_renderer`] streams deterministically), so
+/// from the fourth frame on they describe this world and these settings rather than whatever
+/// was drawn before the call.
 fn settle(renderer: &mut Renderer, world: &World) -> u32 {
     for frame in 0..24 {
         renderer.render_world(world).unwrap();
@@ -267,7 +285,7 @@ fn a_missing_page_costs_detail_and_the_requests_settle() {
     };
     let world = world(&mut renderer, asset, 2.5);
     // The first frames have only the root pages, so the cut is coarse and asking. The counters
-    // come back a frame or two late, so the first frame with a count in it is the earliest
+    // come back a frame late, so the first frame with a count in it is the earliest
     // there is anything to read — and no page has streamed in by then, because the streamer is
     // never waited for here.
     let mut early = renderer.stats();

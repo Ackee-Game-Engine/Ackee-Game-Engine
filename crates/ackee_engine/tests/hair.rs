@@ -545,7 +545,7 @@ fn a_device_draws_the_shipped_bob_as_strands_on_the_head() {
     let file = SceneFile::parse(AWAY_AND_TURNED, &dir.join("level.ron")).unwrap();
     let mut world = World::new();
     world.insert_resource(FixedTime::default());
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_scene(&mut world, &file, &dir).unwrap();
     let hero = named(&world, "Hero");
     world
@@ -803,7 +803,7 @@ fn with_a_device_the_grooms_are_uploaded_and_stepped_once_a_tick() {
     .unwrap();
     let mut world = World::new();
     world.insert_resource(FixedTime::default());
-    world.insert_resource(renderer);
+    ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_scene(&mut world, &file, &dir).unwrap();
 
     let hero = named(&world, "Hero");

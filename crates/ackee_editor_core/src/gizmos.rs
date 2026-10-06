@@ -78,6 +78,20 @@ pub enum GizmoShape {
     MoonNow,
     /// The circle the two arcs rise over: the ground plane through the gizmo's centre.
     Horizon,
+    /// A `nav_link`: an arc from the entity to where the link lands.
+    NavLink,
+    /// A `nav_area` box.
+    NavArea,
+    /// A `reverb_zone`'s box or sphere.
+    ReverbZone,
+    /// Where a `reverb_zone` is at full strength: its face pulled in by the blend.
+    ReverbZoneInner,
+    /// A `room`'s box (ADR 0064).
+    Room,
+    /// An open `portal`'s opening, and the tick that says which way it faces.
+    Portal,
+    /// A shut `portal`: its opening crossed out.
+    PortalShut,
 }
 
 /// A world-space line.
@@ -259,6 +273,127 @@ pub fn render_volume_lines(transform: &Transform, volume: &RenderVolumeDesc) -> 
             }
         }
     }
+    lines
+}
+
+/// A `nav_link`'s arc from its entity to where it lands (`end`, in the entity's frame), with a
+/// cross at each end.
+pub fn nav_link_lines(
+    transform: &Transform,
+    link: &ackee_engine::scene::navigation::NavLinkDesc,
+) -> Vec<GizmoLine> {
+    let matrix = transform.matrix();
+    let start = transform.translation;
+    let end = matrix.transform_point3(Vec3::from(link.end));
+    let lift = (end - start).length() * 0.25 + 0.3;
+    let mid = (start + end) * 0.5 + Vec3::Y * lift;
+    let mut lines = Vec::new();
+    let mut previous = start;
+    for k in 1..=12 {
+        let t = k as f32 / 12.0;
+        let point = start.lerp(mid, t).lerp(mid.lerp(end, t), t);
+        lines.push(GizmoLine {
+            from: previous,
+            to: point,
+            shape: GizmoShape::NavLink,
+        });
+        previous = point;
+    }
+    for at in [start, end] {
+        let r = link.radius.max(0.05);
+        for axis in [Vec3::X, Vec3::Z] {
+            lines.push(GizmoLine {
+                from: at - axis * r,
+                to: at + axis * r,
+                shape: GizmoShape::NavLink,
+            });
+        }
+    }
+    lines
+}
+
+/// A `nav_area`'s box.
+pub fn nav_area_lines(
+    transform: &Transform,
+    area: &ackee_engine::scene::navigation::NavAreaDesc,
+) -> Vec<GizmoLine> {
+    box_lines(
+        &transform.matrix(),
+        Vec3::from(area.size).abs() * 0.5,
+        GizmoShape::NavArea,
+    )
+}
+
+/// A `reverb_zone`'s box or sphere, and inside it where the zone is heard at full strength.
+pub fn reverb_zone_lines(
+    transform: &Transform,
+    zone: &ackee_engine::scene::format::ReverbZoneDesc,
+) -> Vec<GizmoLine> {
+    use ackee_engine::scene::format::ReverbZoneShapeDesc;
+    let matrix = transform.matrix();
+    // The blend is metres in the world, whatever the entity's scale (as the engine measures
+    // it), so the inner shape is pulled in by the blend over the scale.
+    let blend = zone.blend.max(0.0);
+    let scale = transform.scale.abs().max(Vec3::splat(1e-6));
+    let mut lines = Vec::new();
+    match zone.shape {
+        ReverbZoneShapeDesc::Box => {
+            let half = Vec3::from(zone.half_extents).abs();
+            lines.extend(box_lines(&matrix, half, GizmoShape::ReverbZone));
+            let inner = half - Vec3::splat(blend) / scale;
+            if blend > 0.0 && inner.min_element() > 0.0 {
+                lines.extend(box_lines(&matrix, inner, GizmoShape::ReverbZoneInner));
+            }
+        }
+        ReverbZoneShapeDesc::Sphere => {
+            let radius = zone.radius.abs();
+            let inner = radius - blend * 3.0 / (scale.x + scale.y + scale.z);
+            lines.extend(sphere_lines(&matrix, radius, GizmoShape::ReverbZone));
+            if blend > 0.0 && inner > 0.0 {
+                lines.extend(sphere_lines(&matrix, inner, GizmoShape::ReverbZoneInner));
+            }
+        }
+    }
+    lines
+}
+
+/// A `room`'s box: its half extents about its offset, in the entity's frame.
+pub fn room_lines(
+    transform: &Transform,
+    room: &ackee_engine::scene::format::RoomDesc,
+) -> Vec<GizmoLine> {
+    let matrix = transform.matrix() * Mat4::from_translation(Vec3::from(room.offset));
+    box_lines(
+        &matrix,
+        Vec3::from(room.half_extents).abs(),
+        GizmoShape::Room,
+    )
+}
+
+/// A `portal`'s opening in the entity's X and Y, a tick along its +Z (the side it calls its
+/// front), and across it, when it is shut, a cross.
+pub fn portal_lines(
+    transform: &Transform,
+    portal: &ackee_engine::scene::format::PortalDesc,
+) -> Vec<GizmoLine> {
+    let matrix = transform.matrix();
+    let (w, h) = (portal.size[0].abs() * 0.5, portal.size[1].abs() * 0.5);
+    let shape = match portal.open {
+        true => GizmoShape::Portal,
+        false => GizmoShape::PortalShut,
+    };
+    let corners = [(-w, -h), (w, -h), (w, h), (-w, h)]
+        .map(|(x, y)| matrix.transform_point3(Vec3::new(x, y, 0.0)));
+    let mut lines: Vec<GizmoLine> = (0..4)
+        .map(|i| line(corners[i], corners[(i + 1) % 4], shape))
+        .collect();
+    if !portal.open {
+        lines.push(line(corners[0], corners[2], shape));
+        lines.push(line(corners[1], corners[3], shape));
+    }
+    let centre = matrix.transform_point3(Vec3::ZERO);
+    let front = transform.rotation * Vec3::Z;
+    lines.push(line(centre, centre + front * 0.4, shape));
     lines
 }
 
@@ -994,6 +1129,21 @@ impl Editor {
             }
             if let Some(joint) = &desc.joint {
                 lines.extend(joint_lines(&transform, joint));
+            }
+            if let Some(link) = &desc.nav_link {
+                lines.extend(nav_link_lines(&transform, link));
+            }
+            if let Some(area) = &desc.nav_area {
+                lines.extend(nav_area_lines(&transform, area));
+            }
+            if let Some(zone) = &desc.reverb_zone {
+                lines.extend(reverb_zone_lines(&transform, zone));
+            }
+            if let Some(room) = &desc.room {
+                lines.extend(room_lines(&transform, room));
+            }
+            if let Some(portal) = &desc.portal {
+                lines.extend(portal_lines(&transform, portal));
             }
         }
         lines

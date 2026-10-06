@@ -37,7 +37,7 @@
 // #include fi_common.wgsl
 // #include fi_vector_field.wgsl
 
-@group(0) @binding(1) var<storage, read> r_game_motion_vector_field: array<u32>;
+@group(0) @binding(1) var<storage, read> r_game_motion_vector_field_x: array<u32>;
 @group(0) @binding(2) var<storage, read> r_optical_flow_motion_vector_field: array<u32>;
 @group(0) @binding(3) var r_previous_interpolation_source: texture_2d<f32>;
 @group(0) @binding(4) var r_current_interpolation_source: texture_2d<f32>;
@@ -46,6 +46,7 @@
 @group(0) @binding(7) var<storage, read> r_counters: array<u32>;
 @group(0) @binding(8) var s_LinearClamp: sampler;
 @group(0) @binding(9) var rw_output: texture_storage_2d<FI_INTERMEDIATE_FORMAT, write>;
+@group(0) @binding(10) var<storage, read> r_game_motion_vector_field_y: array<u32>;
 
 fn LoadPreviousBackbuffer(iPxPos: vec2<i32>) -> vec3<f32> {
     if (InBounds(iPxPos, TextureSize(textureDimensions(r_previous_interpolation_source)))) {

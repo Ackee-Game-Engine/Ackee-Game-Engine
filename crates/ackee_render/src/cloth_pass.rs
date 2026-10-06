@@ -93,7 +93,7 @@ impl Default for SimUniform {
 /// Held by the [`GpuMesh`] and shared by every entity wearing it: two characters in one cape are
 /// two simulations over one topology, exactly as two heads in one bob are two simulations over
 /// one groom.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ClothMesh {
     pub topology: Arc<ClothTopology>,
     /// The mesh's vertices as they were uploaded, [`ARENA_VERTEX_FLOATS`] floats each. Kept
@@ -107,7 +107,7 @@ pub(crate) struct ClothMesh {
     gpu: Option<ClothMeshGpu>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ClothMeshGpu {
     topology: wgpu::Buffer,
     constraints: wgpu::Buffer,
@@ -343,7 +343,7 @@ impl ClothGpu {
         queue: &wgpu::Queue,
         inputs: &ClothFrameInputs,
         entries: &[ClothEntry<'_>],
-        meshes: &ackee_core::Pool<GpuMesh>,
+        meshes: &crate::shared_pool::PoolSnapshot<GpuMesh>,
         arena: &wgpu::Buffer,
         kept: &wgpu::Buffer,
     ) {

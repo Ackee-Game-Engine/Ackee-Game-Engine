@@ -4,7 +4,8 @@
 // ffx_frameinterpolation_setup_pass.hlsl from the AMD FidelityFX SDK v1.1.4. See
 // crates/ackee_upscale/LICENSES.md.
 //
-// Differences: the vector fields are storage buffers (X and Y interleaved), and the pass covers
+// Differences: the vector fields are storage buffers (the game field's X and Y two of them, Y
+// the last binding; the optical flow field's X and Y interleaved in one), and the pass covers
 // the whole of each surface rather than the render size, so an entry written at a larger render
 // size earlier cannot outlive it. The SDK's SPD counter is not kept: SPD's last workgroup is a
 // dispatch of its own here. The original notice:
@@ -35,10 +36,11 @@
 // #include fi_common.wgsl
 
 @group(0) @binding(1) var<storage, read> r_optical_flow_scd: array<u32>;
-@group(0) @binding(2) var<storage, read_write> rw_game_motion_vector_field: array<u32>;
+@group(0) @binding(2) var<storage, read_write> rw_game_motion_vector_field_x: array<u32>;
 @group(0) @binding(3) var<storage, read_write> rw_optical_flow_motion_vector_field: array<u32>;
 @group(0) @binding(4) var<storage, read_write> rw_counters: array<u32>;
 @group(0) @binding(5) var rw_disocclusion_mask: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(6) var<storage, read_write> rw_game_motion_vector_field_y: array<u32>;
 
 fn HasSceneChanged() -> bool {
     // Report that the scene is changed if the change was detected in any of the
@@ -62,9 +64,9 @@ fn cs_setup(@builtin(global_invocation_id) globalId: vec3<u32>) {
 
     // Reset resources
     if (InBounds(iPxPos, GetMaxRenderSize())) {
-        let index = 2u * MaxRenderIndex(iPxPos);
-        rw_game_motion_vector_field[index] = 0u;
-        rw_game_motion_vector_field[index + 1u] = 0u;
+        let index = MaxRenderIndex(iPxPos);
+        rw_game_motion_vector_field_x[index] = 0u;
+        rw_game_motion_vector_field_y[index] = 0u;
     }
 
     if (InBounds(iPxPos, vec2<i32>(cbFI.uOpticalFlowFieldSize))) {

@@ -254,6 +254,20 @@ Permission: `read`
 
 Returns: the entity's id, name, kind, prefab, local and world transforms, its description as the scene stores it, its children's ids and its components.
 
+### `scene.find`
+
+Lists the entities whose name contains some text, ignoring case.
+
+The rows are `scene.hierarchy`'s, in its order, so a level builder can find what it made without paging through the whole scene.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name_contains` | string | required | Text the name must contain; case is ignored |
+
+Returns: how many entities matched and one hierarchy row for each.
+
 ### `scene.history`
 
 What `scene.undo` and `scene.redo` would do, and whether the scene is dirty.
@@ -333,7 +347,7 @@ Permission: `edit`
 
 | Argument | Type | | Description |
 |---|---|---|---|
-| `preset` | Empty \| Cube \| Sphere \| Plane \| Capsule \| Physics Cube \| Directional Light \| Point Light \| Spot Light \| Camera \| Sprite \| 2D Camera \| Particle Emitter | required | Which entity to create |
+| `preset` | Empty \| Cube \| Sphere \| Plane \| Capsule \| Physics Cube \| Directional Light \| Point Light \| Spot Light \| Camera \| Sprite \| 2D Camera \| Particle Emitter \| Room \| Portal | required | Which entity to create |
 | `name` | string | optional | A name for it |
 | `position` | array<number> | optional | Where to put it, as [x, y, z] |
 
@@ -350,7 +364,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `parent` | int | required | The parent's scene id |
-| `preset` | Empty \| Cube \| Sphere \| Plane \| Capsule \| Physics Cube \| Directional Light \| Point Light \| Spot Light \| Camera \| Sprite \| 2D Camera \| Particle Emitter | required | Which entity to create |
+| `preset` | Empty \| Cube \| Sphere \| Plane \| Capsule \| Physics Cube \| Directional Light \| Point Light \| Spot Light \| Camera \| Sprite \| 2D Camera \| Particle Emitter \| Room \| Portal | required | Which entity to create |
 | `name` | string | optional | A name for it |
 | `position` | array<number> | optional | Where to put it, relative to the parent |
 
@@ -454,6 +468,40 @@ Permission: `edit`
 | `world` | bool | optional | Read the values as world space |
 
 Returns: the entity's local and world transforms afterwards.
+
+### `scene.set_section`
+
+Writes one engine section of an entity -- a mesh, a light, a collider, a body, fog, a decal -- as the inspector does.
+
+`value` has the shape `scene.entity` reports the section in under `description`, so a section read there can be changed and sent back. Enums are written the way serde writes them to JSON: a variant without data is its name (`"Cube"`, `"Fixed"`), one with data an object of one key (`{"Gltf": "models/rock.glb"}`, `{"Capsule": {"radius": 0.4, "half_height": 0.5}}`). Fields a section leaves out take their defaults. `null` removes the section; `value` must be passed, so leaving it out is an error rather than a removal. With `merge`, `value` is an object merged into the section as it stands (or into an empty one), object by object, so `{"intensity": 4000}` changes one field of a light; an enum given another variant is replaced rather than merged. On a prefab instance the change is stored as the instance's override, and a section the prefab defines cannot be removed from the instance. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The entity's scene id |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| room \| portal | required | Which section of the description |
+| `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
+| `merge` | bool | optional | Merge an object into the section rather than replace it |
+
+Returns: the entity's id, the section's name and its value afterwards (absent when the entity has none), and, on a prefab instance, whether the prefab defines the section.
+
+### `scene.make_prefab`
+
+Writes an entity and its children to a prefab file and, by default, turns the entity into an instance of it.
+
+The prefab is the scene format's: one entity, at the origin, with its children and no ids; the instance keeps the entity's place, transform and id. Writing the file and replacing the entity are one undo step, and undoing takes the file away again (or back to what it held). An existing file is written over only with `overwrite`, and then every instance of it in the scene shows the new contents. Entities the prefab defines are given ids when spawned, so a property that pointed at one of the entity's children stops resolving once it is replaced.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The entity's scene id |
+| `path` | path | required | The prefab to write under the asset root, such as `prefabs/lamp.ron` |
+| `replace` | bool | optional | Turn the entity into an instance of the prefab (the default) |
+| `overwrite` | bool | optional | Write over a file that is already there |
+
+Returns: the prefab's path, the entity's id and name, and whether it was replaced.
 
 ### `scene.add_component`
 
@@ -701,6 +749,102 @@ Permission: `edit`
 | `path` | path | required | The image, under the asset root |
 
 Returns: the path read and the terrain it went into.
+
+## `nav`
+
+### `nav.bake`
+
+Bakes the scene's navigation meshes and writes them beside the scene.
+
+Reads `environment.navigation` (agent types and bake settings), every static collider, the terrain and the `nav_area` and `nav_link` sections, exactly as the player does when it loads the scene, and writes `<scene>.nav`, which the player uses while the scene's colliders and settings still match it. The other `nav.*` tools answer from the latest bake. Nothing in the scene changes and nothing goes into the undo history.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+Takes no arguments.
+
+Returns: per agent type its polygons and tiles (a flying type has a grid: zero of each), the milliseconds it took, the file written, its size and its hash.
+
+### `nav.path`
+
+The path an agent type would walk between two points.
+
+Both ends are snapped to the mesh near them. A path that cannot reach its goal ends as near as it gets and is `partial`. A point where an off-mesh link starts names the link's kind and, for a `nav_link`, its entity; the next point is where the link lands. Bakes first if nothing is baked yet.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `agent` | string | required | The agent type's name |
+| `from` | array<number> | required | The start, as [x, y, z] |
+| `to` | array<number> | required | The goal, as [x, y, z] |
+
+Returns: `points` (each `at` [x, y, z], with `link` {kind, entity} where a link starts), `partial` and `length`, or nothing when the start is nowhere near the mesh.
+
+### `nav.query`
+
+The nearest point on the mesh, the floor height, a walk along the floor or a random point.
+
+`nearest` snaps `at` to the mesh within `extents` (half-sizes, 2 m by default). `height` is the floor under `at` nearest its height. `raycast` walks the floor from `at` towards `to` and reports the wall it meets. `random` is a reachable point within `radius` of `at`, the same for the same `seed`. Bakes first if nothing is baked yet.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `agent` | string | required | The agent type's name |
+| `query` | nearest \| height \| raycast \| random | required | What to ask |
+| `at` | array<number> | required | The point asked about, as [x, y, z] |
+| `to` | array<number> | optional | Where a raycast walks to |
+| `extents` | array<number> | optional | Half-sizes of the box `nearest` looks in |
+| `radius` | number | optional | How far `random` looks, in metres |
+| `seed` | int | optional | Which random point |
+
+Returns: `point` for nearest and random, `height` for height, and for raycast `hit`, with `point`, `normal` and `fraction` where it met a wall.
+
+## `rooms`
+
+### `rooms.layout`
+
+The scene's rooms, and which rooms each portal joins.
+
+Rooms and portals are the `room` and `portal` sections (`scene.set_section`). A portal joins the room its front (+Z) looks into within a metre and the room behind it; a side with no room is the outside (`null`). A portal with no room either side, or the same room on both, joins nothing and is listed in `unjoined`: it culls nothing, which is almost always a portal placed a little off its wall.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `rooms` (id, centre, half extents in world metres), `portals` (id, centre, open, front and back room ids, `null` for the outside) and `unjoined` ids.
+
+### `rooms.visit`
+
+The rooms a camera at a point, looking at another, would draw.
+
+Walks from the eye's room out through every open portal in view, as the renderer does each frame, and reports the rooms reached and the portals crossed. Everything in a room not reached is left out of that frame; the outside is always drawn.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `eye` | array<number> | required | Where the camera is, as [x, y, z] |
+| `target` | array<number> | required | What it looks at, as [x, y, z] |
+| `fov` | number | optional | Vertical field of view in degrees (60 by default) |
+| `aspect` | number | optional | Width over height (16:9 by default) |
+
+Returns: `camera_room` (null outside every room), `reached` room ids, `outside` (whether the walk reached the outside) and `crossed` portal ids.
+
+### `rooms.fit`
+
+Makes an entity's room the box around everything under it.
+
+Adds a `room` section to the entity, or replaces its box, so that it holds the entity's children: in the entity's frame, centred by its offset, pulled in by `inset` metres on every side (a group that holds its walls is fitted to their inner faces by their thickness). One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The group's scene id |
+| `inset` | number | optional | Metres to pull the box in by on every side (0 by default) |
+
+Returns: the room written: `half_extents` and `offset`.
 
 ## `code`
 
@@ -1593,7 +1737,7 @@ Permission: `read`
 
 Takes no arguments.
 
-Returns: the meshes drawn and culled, the draw calls, the shadow and light counts, the particles, and the terrain and foliage counts.
+Returns: the adapter, backend and tier; under `native`, the hardware's own tiers (D3D12's feature level, shader model, raytracing, variable-rate shading, mesh shader and sampler feedback tiers, or Vulkan's equivalents; descriptive only); the meshes drawn and culled, the draw calls, the shadow and light counts, the particles, and the terrain and foliage counts.
 
 ## `test`
 

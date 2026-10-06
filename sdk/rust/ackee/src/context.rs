@@ -431,11 +431,28 @@ impl<'a> Context<'a> {
     /// 1000; 16.6 by default); only the windowed player runs it, and not while it replays a
     /// recording. While it runs, `render_scale` reads the scale it chose.
     ///
+    /// `vsync` (0 or 1, on by default) waits for the display's refresh; off does not, and does not
+    /// tear where the GPU offers Mailbox. `vsync_mode` is the same as a mode: 0 off, 1 on,
+    /// 2 adaptive (a late frame is shown at once, torn), 3 tearing (the least latency).
+    /// `frame_rate_limit` holds the window to that many rendered frames a second (1 to 1000; 0,
+    /// the default, is none); with V-Sync on, a limit at or above the display's refresh is left to
+    /// V-Sync. All three take effect at once, are stored everywhere and only a window acts on
+    /// them. `present_mode` (1 FIFO, 2 FIFO relaxed, 3 Mailbox, 4 Immediate, 0 without a window),
+    /// `present_mode_available_fifo`, `_fifo_relaxed`, `_mailbox` and `_immediate`, and
+    /// `display_refresh_rate` (hertz, 0 where not known) are read-only.
+    ///
+    /// `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's default for
+    /// each quality mode, the default), 1 Transformer, 2 CNN; it takes effect from the next frame
+    /// while DLSS draws. `dlss_model_active` (read-only) is what runs: 1 Transformer, 2 CNN, 0
+    /// while DLSS does not draw; a CNN request reading 1 was not taken by the driver.
+    /// `ray_reconstruction_model_active` reads 1 while Ray Reconstruction, always a Transformer
+    /// model, draws.
+    ///
     /// `upscaler_available_fsr` (always 1), `upscaler_available_dlss`,
     /// `upscaler_available_ray_reconstruction` and `frame_generation_available` read 1 where that
     /// feature runs as itself here, and `dynamic_resolution_scale` reads the render scale in use
-    /// (the fixed one wherever the controller does not run); none of them can be written. An
-    /// unknown name reads 0.
+    /// (the fixed one wherever the controller does not run), and `tier` the rendering tier, 2
+    /// Full and 1 Downlevel; none of them can be written. An unknown name reads 0.
     pub fn graphics(&self, name: &str) -> f32 {
         // SAFETY: `name` is valid for its length.
         unsafe { (self.api().graphics_get)(self.raw.host, name.as_ptr().cast(), name.len()) }
@@ -557,6 +574,28 @@ impl<'a> Context<'a> {
     pub fn reload_scene(&mut self) {
         // SAFETY: no pointers.
         unsafe { (self.api().scene_reload)(self.raw.host) };
+    }
+
+    /// Replaces the scene with another scene file, at the end of the frame (ABI 1.16): a game
+    /// with more than one level going from one to the next. `path` is relative to the asset
+    /// directory, like every path in a scene.
+    ///
+    /// It is [`Context::reload_scene`] with a different file. Globals the new scene does not
+    /// name are carried over, which is how the level that is leaving tells the one that is
+    /// arriving what the player is carrying; and the file becomes the scene `reload_scene`
+    /// puts back, so "restart" restarts the level being played.
+    ///
+    /// False on a host older than ABI 1.16, which has no such call, and for an empty path. A
+    /// file that is missing or does not parse is only found out at the end of the frame: the
+    /// engine logs it and leaves the scene as it was.
+    pub fn load_scene(&mut self, path: &str) -> bool {
+        if self.api().abi_minor < ackee_script_api::ACKEE_SCENE_LOAD_MINOR {
+            return false;
+        }
+        // SAFETY: `path` is valid for its length.
+        unsafe {
+            (self.api().scene_load)(self.raw.host, path.as_ptr().cast(), path.len()) == ACKEE_OK
+        }
     }
 
     /// Spawns a prefab; its components are added at the end of this frame's script update.

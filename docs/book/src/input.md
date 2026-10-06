@@ -7,19 +7,21 @@ in `ackee.toml`:
 ```ron
 (
     actions: {
-        "Jump": [Key(Space)],
-        "Fire": [Key(KeyJ), Mouse(Left)],
+        "Jump": [Key(Space), PadButton(South)],
+        "Fire": [Key(KeyJ), Mouse(Left), PadAxis(axis: RightTrigger)],
+        "NextWeapon": [Key(KeyQ), MouseWheel(Down), PadButton(North)],
     },
     axes: {
-        "MoveRight": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)]),
-        "MoveForward": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)]),
+        "MoveRight": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)], analog: [(axis: LeftStickX)]),
+        "MoveForward": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)], analog: [(axis: LeftStickY)]),
     },
 )
 ```
 
 Key names follow the physical key layout: `KeyA` to `KeyZ`, `Digit0` to `Digit9`, `Space`,
 `Enter`, `Escape`, `ArrowUp`, `F1` to `F12`, and so on. Mouse buttons are `Left`, `Right` and
-`Middle`.
+`Middle`; `MouseWheel(Up)`, `Down`, `Left` and `Right` are the wheel turned that way this frame
+(pressed on every frame it turns, never held). Pad bindings are described [below](#gamepads).
 
 ```rust
 // Rust
@@ -57,6 +59,106 @@ menus and camera controls); the server's scripts read them through the same
 `key_down(Key::Space)`, `key_pressed(...)`, `mouse_down(MouseButton::Left)`,
 `mouse_pressed(...)` and `mouse_position()` read devices directly. The mouse position is in
 [UI units](ui.md): (0, 0) is the top-left corner and the screen is 720 units tall.
+`mouse_delta()` is the raw motion a first-person camera turns with, and `mouse_wheel()` (ABI
+1.17) how far the wheel turned this frame, in lines (notches): `y` positive for the wheel turned
+away from the player, `x` for a tilting wheel or a touchpad's sideways scroll. A touchpad's
+pixel-precise scrolling comes in fractions of a line (40 logical pixels a line), so a list that
+scrolls by `mouse_wheel().y * line_height` feels right with either.
+
+## Gamepads
+
+Pads are read through [gilrs](https://gitlab.com/gilrs-project/gilrs): on Windows through
+Windows.Gaming.Input, which sees Xbox pads, anything XInput and most other USB and Bluetooth pads;
+on Linux through evdev. Pads can come and go while the game runs; up to eight are tracked.
+
+Every pad has one layout, named by **position**:
+
+| Button | Xbox | PlayStation | Nintendo |
+|---|---|---|---|
+| `South` | A | Cross | B |
+| `East` | B | Circle | A |
+| `West` | X | Square | Y |
+| `North` | Y | Triangle | X |
+| `LeftBumper`, `RightBumper` | LB, RB | L1, R1 | L, R |
+| `LeftTrigger`, `RightTrigger` | LT, RT | L2, R2 | ZL, ZR |
+| `Select`, `Start` | View, Menu | Share or Create, Options | -, + |
+| `LeftStick`, `RightStick` (clicks) | LS, RS | L3, R3 | LS, RS |
+| `DPadUp`, `DPadDown`, `DPadLeft`, `DPadRight` | d-pad | d-pad | d-pad |
+
+The axes are `LeftStickX`, `LeftStickY`, `RightStickX`, `RightStickY` (from -1 to 1, **up and
+right positive**) and `LeftTrigger`, `RightTrigger` (0 to 1).
+
+### In the input map
+
+- `PadButton(South)` binds a button.
+- `PadAxis(axis: RightTrigger)` binds an axis pushed past a threshold one way, as a button: a
+  trigger, or a stick direction (`PadAxis(axis: LeftStickY, direction: Negative, threshold:
+  0.7)`). The threshold defaults to 0.5 and the direction to `Positive`. It is pressed on the
+  frame the axis crosses it.
+- An axis's `analog` list adds pad axes to its keys: `analog: [(axis: LeftStickX)]`, with
+  `scale: -1.0` to invert one. The keys give -1, 0 or 1, the sticks their value; the sum is
+  clamped, so both move the player at full speed and a half-pushed stick walks.
+
+Pad bindings read **the player's pad**: whichever pad was used last. Maps written before pads
+load unchanged.
+
+### Reading pads directly
+
+A game with its own rebindable controls, or its own look curve, reads the pad itself (ABI 1.17):
+
+```rust
+// Rust
+use ackee::prelude::*;
+let walk = ctx.pad_stick(Pad::PLAYER, PadStick::Left); // radial deadzone, no curve
+let look = ctx.pad_stick(Pad::PLAYER, PadStick::Right);
+let firing = ctx.pad_axis(Pad::PLAYER, PadAxis::RightTrigger) > 0.5;
+if ctx.pad_pressed(Pad::PLAYER, PadButton::South) { /* jump */ }
+ctx.rumble(Pad::PLAYER, 0.8, 0.3, 0.15); // heavy motor, light motor, seconds
+```
+
+```cpp
+// C++
+const ackee::Vec2 look = pad_stick(ackee::PadStick::Right);
+if (pad_pressed(ackee::PadButton::South)) { /* jump */ }
+rumble(0.8f, 0.3f, 0.15f);
+```
+
+`Pad::PLAYER` (`ackee::Pad::player()`, the default in C++) is the pad used last; `Pad::slot(n)`
+names slots 0 to 7 for local multiplayer. A pad that is not there reads as nothing held.
+
+- **Deadzones.** Sticks have a radial deadzone of 0.15, rescaled so that the value starts from
+  zero just past it and reaches 1 at full deflection with its direction kept; triggers have a
+  small deadzone of their own, and count as buttons (`PadButton::RightTrigger`) past 0.3.
+  `set_pad_deadzones(stick, trigger)` changes both, for an options menu.
+- **No curve.** `pad_stick` is linear past the deadzone. Look sensitivity, a response curve,
+  turn acceleration and aim assist are the game's: the engine imposes none.
+- **Rumble** replaces what the pad was doing (zeroes stop it). It is output: a pad without
+  motors, a replay and a headless run accept it and feel nothing.
+
+### Prompts
+
+`last_input_device()` says whether the player last touched the keyboard and mouse or a pad (a
+real mouse movement counts, a bumped desk does not), and `pad_family()` whose labels the pad
+carries: Xbox, PlayStation, Nintendo, or generic, from the device's vendor and name.
+`binding_names("Jump", InputDevice::Gamepad)` gives the names of an action's bindings on a
+device (`Space`, `MouseLeft`, `MouseWheelUp`, `PadSouth`, `PadRightTrigger`, `PadLeftStickUp`,
+`PadLeftStick`) for a game to turn into its glyphs.
+
+### Steam
+
+Through Steam, with **Steam Input** on (Steam's default for PlayStation, Switch and generic
+pads), Steam hands the game every controller, PlayStation, Switch Pro, Steam Controller and
+Steam Deck included, as an **Xbox pad** through XInput, and the engine reports it as the Xbox
+family, which is what Steam's own overlay assumes. A player who turns Steam Input off for the
+game gets their pad as itself, and the engine recognises its family where it can. Native Steam
+Input (action sets, and glyphs from Steam) needs the Steamworks SDK and is not part of the
+engine.
+
+### Focus and replays
+
+Pads are not read while the window is in the background (what they held is released, as keys
+are), nor while a recorded replay plays, so a pad on the desk cannot change a replay. In the
+editor a pad reaches the game while it plays and its view has focus, as the keyboard does.
 
 ## Recording and replaying
 
@@ -68,9 +170,9 @@ target/debug/ackee run my_game --record session.ron
 target/debug/ackee run my_game --replay session.ron
 ```
 
-A recording lists key events by frame number, and what the mouse did: where the cursor
-went, how far the mouse itself moved (which is what `mouse_delta` reads while the cursor is
-captured), and its buttons.
+A recording lists key events by frame number, what the mouse did (where the cursor went,
+how far the mouse itself moved, which is what `mouse_delta` reads while the cursor is captured,
+its buttons and its wheel) and what each pad did.
 
 ```ron
 (
@@ -82,10 +184,33 @@ captured), and its buttons.
         (frame: 22, input: Button(button: Left, down: true)),
         (frame: 24, input: Button(button: Left, down: false)),
         (frame: 200, input: Motion(dx: -150.0, dy: 20.0)),
+        (frame: 240, input: Wheel(dx: 0.0, dy: -1.0)),
         (frame: 320, input: Leave),
     ],
 )
 ```
+
+A recording with a pad in it is format version 2:
+
+```ron
+(
+    version: 2,
+    events: [],
+    pads: [
+        (frame: 0, pad: 0, input: Connected(family: Xbox, rumble: true)),
+        (frame: 0, pad: 0, input: Axis(axis: LeftStickY, value: 1.0)),
+        (frame: 45, pad: 0, input: Button(button: South, down: true)),
+        (frame: 47, pad: 0, input: Button(button: South, down: false)),
+        (frame: 90, pad: 0, input: Axis(axis: RightTrigger, value: 0.8)),
+    ],
+)
+```
+
+Pads are recorded by slot as they arrive and go, with each button press and release and each
+axis's raw value when it changes; the deadzones are applied as the recording plays, through the
+same code as live input. Triggers are recorded as axes. A file without `version` is version 1
+and has no pads; one from a newer engine is refused. Tests inject pads the same way, or through
+`Input::connect_pad`, `set_pad_button` and `set_pad_axis`.
 
 A cursor position is in [UI units](ui.md) - 720 tall, (0, 0) at the top left - which is
 what gameplay reads and what a menu is laid out in, so a recording made in one window plays

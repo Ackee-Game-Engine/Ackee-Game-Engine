@@ -8,6 +8,7 @@ pub mod character;
 pub mod format;
 pub mod hierarchy;
 pub mod ids;
+pub mod navigation;
 pub mod reflected;
 pub mod texture_settings;
 pub mod ui;
@@ -73,6 +74,10 @@ pub struct EngineRequests {
     /// Put the startup scene back as it was (ABI 1.13). A load, if one was asked for in the
     /// same frame, comes after it and wins.
     pub reload: bool,
+    /// Replace the scene with this file, relative to the asset directory (ABI 1.16). It
+    /// becomes the scene a later `reload` puts back. It comes after a `reload` asked for in
+    /// the same frame and before a `load`.
+    pub load_scene: Option<String>,
     /// Loops, fades and bus volumes, in the order they were asked for.
     ///
     /// One-shots stay in `sounds`, which is older than this and is what the game report's
@@ -116,6 +121,19 @@ pub enum AudioRequest {
     Stop { handle: u32, seconds: f32 },
     /// Set a bus's volume.
     BusVolume { bus: u8, volume: f32 },
+    /// Send a bus's reverb towards new settings over a time, overriding whatever the scene's
+    /// reverb zones give it until [`AudioRequest::ClearBusReverb`] (ABI 1.19).
+    BusReverb {
+        bus: u8,
+        mix: f32,
+        feedback: f32,
+        damping: f32,
+        pre_delay: f32,
+        seconds: f32,
+    },
+    /// Hand a bus's reverb back to the scene's reverb zones, easing to what they give it over
+    /// a time.
+    ClearBusReverb { bus: u8, seconds: f32 },
 }
 
 /// Numbers a game keeps between runs, apart from any save (ABI 1.13): its options.

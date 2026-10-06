@@ -50,13 +50,19 @@
 //!   `STORAGE_BINDING` are written directly; any other format among `current`'s (WebGPU cannot
 //!   store `Bgra8Unorm`, `Rgb10a2Unorm` or the sRGB formats without a feature) needs
 //!   `RENDER_ATTACHMENT` and is filled by a draw from an internal texture.
+//! - The device binds at least five storage buffers to a compute stage (WebGPU's default, and
+//!   the engine's Full tier, bind eight; wgpu's downlevel defaults four), and every internal
+//!   buffer fits its `max_storage_buffer_binding_size` (wgpu's 128 MiB default, which Ackee
+//!   requests): under 128 MiB, a maximum render size up to 33,554,432 texels (8K) and a display
+//!   size up to about 50 million. A frame past that fails with the reason, before anything is
+//!   made (see `frame_generation/resources.rs`).
 //!
 //! # Where the port differs from the HLSL, and why
 //!
 //! - **Formats and atomics**: see `frame_generation/resources.rs`. WebGPU has no texture atomics,
-//!   no 8- or 16-bit integer storage formats and binds at most four storage textures and four
-//!   storage buffers to a pass, so the vector fields, depths, luma, vectors, scene change state
-//!   and the inpainting pyramid are storage buffers; values the SDK keeps in 16-bit float formats
+//!   no 8- or 16-bit integer storage formats and binds at most four storage textures to a pass,
+//!   so the vector fields, depths, luma, vectors, scene change state and the inpainting pyramid
+//!   are storage buffers, at most five to a pass; values the SDK keeps in 16-bit float formats
 //!   are rounded to half precision with bit arithmetic.
 //! - **The output is not read and written in place**: the interpolation writes an intermediate
 //!   (`Rgba8Unorm` for 8-bit outputs, as the SDK's output would hold it; `Rgba16Float`, rounded to
@@ -94,7 +100,7 @@ use constants::{
     OPTICAL_FLOW_CONSTANTS_SIZE, OPTICAL_FLOW_LEVELS, OpticalFlowContext, SCD_HISTOGRAM_SIZE,
     Transfer, UNIFORM_SLOT,
 };
-use pipelines::{Blit, Pipelines, STORAGE_FORMATS};
+use pipelines::{Blit, MAX_STORAGE_BUFFERS, Pipelines, STORAGE_FORMATS};
 use resources::Resources;
 use wgpu::util::DeviceExt;
 
@@ -264,6 +270,9 @@ impl std::fmt::Debug for Fsr3FrameGeneration {
 
 impl Fsr3FrameGeneration {
     /// Creates the pipelines. The internal resources are allocated on the first frame.
+    ///
+    /// The device must bind at least five storage buffers to a compute stage (see the module
+    /// documentation): on one that binds fewer, the pipelines raise a validation error here.
     pub fn new(device: &wgpu::Device) -> Self {
         let pipelines = Pipelines::new(device);
         let blit = Blit::new(device);
@@ -308,6 +317,19 @@ fn check(condition: bool, what: &str) -> Result<(), UpscaleError> {
             "fsr3 frame generation: {what}"
         )))
     }
+}
+
+/// Whether a device with `limits` runs the passes and binds every buffer for `layout`; why not
+/// otherwise.
+fn check_device(layout: &Layout, limits: &wgpu::Limits) -> Result<(), String> {
+    if limits.max_storage_buffers_per_shader_stage < MAX_STORAGE_BUFFERS {
+        return Err(format!(
+            "the device binds {} storage buffers to a shader stage, and the passes bind \
+             {MAX_STORAGE_BUFFERS}",
+            limits.max_storage_buffers_per_shader_stage
+        ));
+    }
+    resources::check_limits(layout, limits)
 }
 
 fn fits(size: [u32; 2], texture: &wgpu::Texture) -> bool {
@@ -449,18 +471,29 @@ impl FrameGenerator for Fsr3FrameGeneration {
         };
         let state = match &mut self.state {
             Some(state) if state.key == key => state,
-            state => state.insert(State {
-                key,
-                resources: Resources::new(
-                    device,
-                    Layout::new(key.display_size, key.max_render_size),
-                    key.current_format,
-                    key.intermediate_format,
-                    key.staging,
-                ),
-                frame_interpolation: FrameInterpolationContext::default(),
-                optical_flow: OpticalFlowContext::default(),
-            }),
+            state => {
+                let layout = Layout::new(key.display_size, key.max_render_size);
+                // Sizes the device cannot bind fail the frame here, before anything is made,
+                // rather than as a validation error.
+                if let Err(why) = check_device(&layout, &device.limits()) {
+                    *state = None;
+                    return Err(UpscaleError::Unavailable(format!(
+                        "fsr3 frame generation: {why}"
+                    )));
+                }
+                state.insert(State {
+                    key,
+                    resources: Resources::new(
+                        device,
+                        layout,
+                        key.current_format,
+                        key.intermediate_format,
+                        key.staging,
+                    ),
+                    frame_interpolation: FrameInterpolationContext::default(),
+                    optical_flow: OpticalFlowContext::default(),
+                })
+            }
         };
 
         let params = FrameParams {
@@ -730,10 +763,11 @@ impl FrameGenerator for Fsr3FrameGeneration {
             &[
                 fi.clone(),
                 r.scd.as_entire_binding(),
-                r.game_motion_vector_field.as_entire_binding(),
+                r.game_motion_vector_field[0].as_entire_binding(),
                 r.optical_flow_motion_vector_field.as_entire_binding(),
                 r.counters.as_entire_binding(),
                 View(&r.disocclusion_mask.view),
+                r.game_motion_vector_field[1].as_entire_binding(),
             ],
         );
         dispatch(
@@ -772,7 +806,8 @@ impl FrameGenerator for Fsr3FrameGeneration {
                     View(previous),
                     View(&current),
                     sampler.clone(),
-                    r.game_motion_vector_field.as_entire_binding(),
+                    r.game_motion_vector_field[0].as_entire_binding(),
+                    r.game_motion_vector_field[1].as_entire_binding(),
                 ],
             );
             dispatch(
@@ -795,8 +830,9 @@ impl FrameGenerator for Fsr3FrameGeneration {
                 &[
                     fi.clone(),
                     spd(0),
-                    r.game_motion_vector_field.as_entire_binding(),
+                    r.game_motion_vector_field[0].as_entire_binding(),
                     r.inpainting_pyramid.as_entire_binding(),
+                    r.game_motion_vector_field[1].as_entire_binding(),
                 ],
             );
             dispatch(
@@ -843,12 +879,13 @@ impl FrameGenerator for Fsr3FrameGeneration {
                 device,
                 &[
                     fi.clone(),
-                    r.game_motion_vector_field.as_entire_binding(),
+                    r.game_motion_vector_field[0].as_entire_binding(),
                     r.reconstructed_depth_previous_frame.as_entire_binding(),
                     View(&r.dilated_depth.view),
                     r.reconstructed_depth_interpolated_frame.as_entire_binding(),
                     r.inpainting_pyramid.as_entire_binding(),
                     View(&r.disocclusion_mask.view),
+                    r.game_motion_vector_field[1].as_entire_binding(),
                 ],
             );
             dispatch(
@@ -865,7 +902,7 @@ impl FrameGenerator for Fsr3FrameGeneration {
             device,
             &[
                 fi.clone(),
-                r.game_motion_vector_field.as_entire_binding(),
+                r.game_motion_vector_field[0].as_entire_binding(),
                 r.optical_flow_motion_vector_field.as_entire_binding(),
                 View(previous),
                 View(&current),
@@ -874,6 +911,7 @@ impl FrameGenerator for Fsr3FrameGeneration {
                 r.counters.as_entire_binding(),
                 sampler.clone(),
                 View(&r.interpolated.view),
+                r.game_motion_vector_field[1].as_entire_binding(),
             ],
         );
         dispatch(

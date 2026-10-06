@@ -123,7 +123,8 @@ as it is everywhere else.
   the top. Click one to place it in front of the camera, or drag it into the scene view to put
   it on the surface under the cursor. Besides the primitives, lights and cameras there are rect
   and disc lights, a sky atmosphere, a fog volume, a decal, a post process volume, light probe
-  and reflection probe volumes, a wind zone, trigger boxes and spheres and a blocking volume.
+  and reflection probe volumes, a wind zone, a reverb zone, a room and a portal, trigger boxes
+  and spheres and a blocking volume.
 - **Hierarchy:** the scene as a tree, with a filter and an icon for what each entity is
   (light, camera, mesh, physics body, script, sprite, particles). Create entities from presets (Empty, Cube,
   Sphere, Plane, Capsule, Physics Cube, Directional Light, Point Light, Spot Light, Camera,
@@ -140,10 +141,15 @@ as it is everywhere else.
   - Children that a prefab defines are shown greyed out under the instance. They belong to the
     prefab, so they can't be edited, moved or deleted on their own; children you add to an
     instance are saved on the instance.
+  - Right-click > Make Prefab writes the entity and its children to `prefabs/<name>.ron`
+    (numbered if that file exists) and turns the entity into an instance of it, in place. It
+    is one undo step, and undoing it takes the file away again.
 - **Inspector:** edits every engine component (transform, mesh, material, camera, directional,
   point, spot, rect and disc light, light probes, reflection probe, sky atmosphere, fog volume,
   decal, terrain, streaming source, rigid body, collider, joint, character controller,
-  replicated, sprite, 2D camera, particles, wind zone, animator, ragdoll, character, socket) and
+  replicated, sprite, 2D camera, particles, wind zone, reverb zone, room, portal, animator,
+  ragdoll, character,
+  socket) and
   gameplay
   component properties. Each component is a card that folds away, with its icon, a language
   tag on gameplay components (Rust in the mark's orange, C++ in its blue) and a menu at its
@@ -473,6 +479,22 @@ is below the horizon, which is the half of the day that body is down.
 local wind, written in the entity's own frame, that adds to the weather's wind or replaces it
 inside its edge falloff — a fan, a vent, or the shelter of a barn.
 
+**Reverb zones** are another (**Add component > Reverb Zone**, or **Place Actors > Volumes >
+Reverb Zone**): a box or a sphere with a preset (tunnel, station, stope, chapel, cavern, or its
+own numbers), a blend distance and a priority, drawn as its shape with a fainter one inside where
+it is heard in full ([Audio](audio.md#reverb-zones)).
+
+**Rooms and portals** (**Place Actors > Volumes > Room** and **Portal**, or **Add component**)
+divide an interior for room and portal culling ([3D rendering](rendering.md#rooms-and-portals)).
+A room draws as a green box; a portal as its opening with a short tick on the side it calls its
+front, blue while open and crossed out in red while shut. **Show > Rooms** draws every room and
+portal at once, the rooms the last frame reached in green and the others grey, and the portals
+the view went through in cyan: fly the camera through a building and watch what it draws.
+**Show > Room Culling** turns the scene view's culling off, to see every room at once. **Fit
+Room to Children** (the command palette, Ctrl+K) gives the selected group a room that holds
+everything under it, which is how a level already divided into groups -- the ones a game
+switches off with the visibility switch -- becomes rooms.
+
 ## Upscaling
 
 The **Upscaling** card in Scene Settings is the scene's `anti_aliasing`, `upscaler_quality` and
@@ -596,6 +618,12 @@ See [Networking](networking.md) for what the worlds exchange.
   hot-reloads the module when it finishes.
 - **Project > Bake Lighting** bakes the scene's light probe volumes as the scene is now, saved
   or not, and shows the result right away ([Baked lighting](rendering.md#baked-lighting)).
+- **Project > Bake Navigation** bakes the navigation meshes the scene's
+  `environment.navigation` asks for, in the background, writes `<scene>.nav` beside the scene and
+  turns on **Show > Navigation**: polygons tinted by area, links as arcs, and, with two entities
+  selected, the path between them for the agent type chosen under it — the path tester
+  ([Navigation](navigation.md)). `nav_link` and `nav_area` entities have gizmos, and the Add
+  Component menu has both.
 - **Project > Package Game** runs `ackee package`
   ([Cooking and packaging](packaging.md)).
 - **Project > Project Settings** edits `ackee.toml`'s startup scene, input map, window

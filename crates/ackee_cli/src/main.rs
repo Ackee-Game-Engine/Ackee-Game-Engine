@@ -17,13 +17,14 @@
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
 //! ackee parity [name...] [--samples dir] [--out dir]
-//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
+//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
 //! ackee mcp --attach [project-dir]
 //! ```
 
 mod builder;
 mod face;
 mod mcp;
+mod nav;
 mod package;
 mod parity;
 mod paths;
@@ -117,6 +118,13 @@ USAGE:
     ackee bake [project-dir] [--scene level.ron]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
+    ackee nav bake [project-dir] [--scene level.ron]
+        Bake the navigation of the startup scene (or --scene, relative to the project) for
+        every agent type its environment.navigation names, and write <scene>.nav beside it:
+        the file the player loads while the scene still matches it.
+    ackee nav info [project-dir] [--scene level.ron]
+        What <scene>.nav holds (agent types, polygons, tiles, links) and whether it is still
+        current for the scene as it is now.
     ackee cook [project-dir] [--out game.ackpak]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
@@ -133,6 +141,7 @@ USAGE:
         with the same input and check that screenshots and reports are identical, for
         dynamic and (where the table says so) packaged builds.
     ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
+              [--module built-module]...
         Serve the Model Context Protocol on stdin and stdout, so an assistant (Claude
         Code, Claude Desktop, Cursor) can work on the project: read and edit scenes and
         assets, write gameplay, build it, run replays and read logs. --allow replaces the
@@ -170,6 +179,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "facecap" => face::cmd_facecap(rest, USAGE),
         "lipsync" => face::cmd_lipsync(rest, USAGE),
         "bake" => cmd_bake(rest),
+        "nav" => cmd_nav(rest),
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
         "parity" => cmd_parity(rest),
@@ -344,6 +354,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if window.frame_generation {
         command.arg("--frame-generation");
     }
+    if !window.pipelined_rendering {
+        command.arg("--no-pipelined-rendering");
+    }
     let dynamic = window.dynamic_resolution;
     if dynamic.enabled {
         command.args([
@@ -353,6 +366,10 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     if !window.close_on_escape {
         command.arg("--keep-open-on-escape");
+    }
+    // The GPU backend the window renders with (Phase 28c), where the project names one.
+    if !window.backend.is_auto() {
+        command.args(["--backend", window.backend.name()]);
     }
     if project.manifest.physics.deterministic {
         command.arg("--require-deterministic");
@@ -492,10 +509,10 @@ fn run_server(
 }
 
 fn cmd_mcp(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--attach"], &["--scene", "--allow"])?;
+    let parsed = parse(args, &["--attach"], &["--scene", "--allow", "--module"])?;
     let dir = parsed.project_dir()?;
     if parsed.has("--attach") {
-        for option in ["--scene", "--allow"] {
+        for option in ["--scene", "--allow", "--module"] {
             if parsed.value(option).is_some() {
                 return Err(format!(
                     "{option} belongs to the editor or player, not --attach"
@@ -504,7 +521,21 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
         }
         return mcp::attach(&dir);
     }
-    mcp::run(&dir, parsed.value("--scene"), parsed.value("--allow"))
+    // `--module` (repeatable) loads a built gameplay module into the headless session, so its
+    // components are reflected: `scene.add_component` gets their properties and
+    // `scene.set_property` can write them. Pass a copy when builds may replace the file.
+    let modules: Vec<PathBuf> = parsed
+        .options
+        .iter()
+        .filter(|(name, _)| name == "--module")
+        .filter_map(|(_, value)| value.as_deref().map(PathBuf::from))
+        .collect();
+    mcp::run(
+        &dir,
+        parsed.value("--scene"),
+        parsed.value("--allow"),
+        modules,
+    )
 }
 
 /// `ackee render`: the player, headless, keeping every frame.
@@ -849,6 +880,31 @@ fn cmd_bake(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_nav(args: &[String]) -> Result<(), String> {
+    let Some((action, rest)) = args.split_first() else {
+        return Err(format!(
+            "`ackee nav` needs `bake` or `info`
+
+{USAGE}"
+        ));
+    };
+    let parsed = parse(rest, &[], &["--scene"])?;
+    let dir = parsed.project_dir()?;
+    let scene = match parsed.value("--scene") {
+        Some(scene) => dir.join(scene),
+        None => {
+            let project = Project::load(&dir)?;
+            project.scene_path().ok_or_else(|| {
+                format!(
+                    "`{}` has no [game] scene; pass --scene",
+                    project.manifest_path().display()
+                )
+            })?
+        }
+    };
+    nav::cmd_nav(scene, action)
+}
+
 fn cmd_cook(args: &[String]) -> Result<(), String> {
     let parsed = parse(args, &[], &["--out"])?;
     let project = Project::load(&parsed.project_dir()?)?;
@@ -899,6 +955,11 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
              rays on D3D12 and its reflections will use the screen-space path. \
              `scripts/fetch-dxc.ps1` copies them from the Windows SDK."
         );
+    }
+    // The Agility SDK is optional equipment: worth a line when it travels, since it ships
+    // Microsoft's runtime and licence with the game, and nothing when it does not.
+    if !packaged.agility.is_empty() {
+        println!(r"  with the Agility SDK's D3D12 runtime (D3D12\D3D12Core.dll)");
     }
     // DLSS is a choice the game makes at run time, and FSR stands in wherever it is missing, so
     // its absence is not worth a note; its presence is worth a line, since it ships NVIDIA's

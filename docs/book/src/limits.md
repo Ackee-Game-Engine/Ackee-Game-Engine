@@ -43,6 +43,8 @@ needs more.
 | <a id="cascades"></a>Shadow cascades on the main light | 4 | 2 | frame | Fixed. | `ackee_render::shadows::FULL_CASCADES` |
 | <a id="shadow-distance"></a>How far the main light's shadows reach | 80 m | 80 m | frame | Nothing past it is shadowed by the cascades. | `ackee_render::shadows::SHADOW_DISTANCE` |
 | <a id="local-shadows"></a>Spot and point lights that cast shadows | 8 | 2 | frame | The nearest shadowed lights get shadow layers; the rest light without shadows. | `ackee_render::shadows::FULL_LOCAL_SHADOWS` |
+| <a id="fog-beams"></a>Spot lights whose shafts are drawn in fog | 4,096 | — | frame | Every spot light the frame shades whose cone the camera can see with fog along it, each drawn per pixel only in the 32-pixel tiles its cone reaches. Downlevel draws none: its fog is analytic height fog. | ADR 0061; `ackee_render::fog::MAX_FOG_BEAMS` |
+| <a id="fog-beams-per-tile"></a>Shafts one 32-pixel tile of the screen lists | the device's (max_storage_buffer_binding_size over the tiles, up to 4,096) | — | tile | All 4,096 under a 128 MiB binding up to 3840 x 2160 (8,191 tiles). Past it the brightest at the camera are kept, a light the viewer carries first; the rest draw no shaft in that tile. | ADR 0061; `ackee_render::fog::beams_per_tile` |
 
 ## Scene
 

@@ -79,6 +79,14 @@ struct Frame {
     // The cloud shadow map's window: x and y the (-X, -Z) corner in world space, z how wide
     // it is in metres, w 1 while the deck throws a shadow at all.
     cloud_shadow: vec4<f32>,
+    // Toon shading (toon.rs): x how many bands the light is cut into (0: toon shading is
+    // off), y how soft a band's edge is, z how much of the light the darkest band keeps, w how
+    // bright the rim is
+    toon: vec4<f32>,
+    // rgb: the tint of the side a light does not reach, w: how bright the one highlight is
+    toon_shadow: vec4<f32>,
+    // rgb: the rim's colour, w: how large the highlight is
+    toon_rim: vec4<f32>,
 };
 
 // A point, spot or area light.
@@ -796,10 +804,11 @@ fn pcss_local(light: LocalLight, layer: u32, clip: vec4<f32>, axis_depth: f32) -
 #endif
 
 // 0 = fully shadowed, 1 = lit, in one cascade of the main light's shadow. The sample point moves
-// out along the normal by a texel or so, and slope-scaled depth bias covers the rest.
-fn cascade_shadow(cascade: u32, world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32) -> f32 {
+// out along the normal by `lift` texels of this cascade, and slope-scaled depth bias covers the
+// rest.
+fn cascade_shadow(cascade: u32, world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, lift: f32) -> f32 {
     let params = frame.cascade_params[cascade];
-    let clip = frame.cascade_view_proj[cascade] * vec4<f32>(world_position + normal * params.y * 1.5, 1.0);
+    let clip = frame.cascade_view_proj[cascade] * vec4<f32>(world_position + normal * params.y * lift, 1.0);
     let bias = params.y * (1.0 + 2.0 * (1.0 - n_dot_l)) / params.z;
 #ifdef TIER_FULL
     if frame.soft_shadows.x > 0.0 {
@@ -855,10 +864,19 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, dep
     return cascade_factor(world_position, normal, n_dot_l, depth) * cloud_shadow(world_position);
 }
 
+// How many texels of its cascade a surface is looked up away from itself, along its normal.
+const CASCADE_LIFT: f32 = 1.5;
+
 // What the main light's shadow cascades leave of it at `depth` along the view: the cascade
 // that depth falls in, blended into the next over the last tenth of it, fading out past the
 // last one.
 fn cascade_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, depth: f32) -> f32 {
+    return lifted_cascade_factor(world_position, normal, n_dot_l, depth, CASCADE_LIFT);
+}
+
+// The same, looked up `lift` texels out along the normal -- of whichever cascade is read, so
+// that the blend into the next one moves as far out in that one's texels.
+fn lifted_cascade_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, depth: f32, lift: f32) -> f32 {
     let count = u32(frame.shadow_params.y);
     if frame.shadow_params.x < 0.5 || count == 0u {
         return 1.0;
@@ -867,7 +885,7 @@ fn cascade_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, de
     if cascade == count {
         return 1.0;
     }
-    var shadow = cascade_shadow(cascade, world_position, normal, n_dot_l);
+    var shadow = cascade_shadow(cascade, world_position, normal, n_dot_l, lift);
     let end = frame.cascade_params[cascade].x;
     var start = 0.0;
     if cascade > 0u {
@@ -878,7 +896,7 @@ fn cascade_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, de
     if t > 0.0 {
         var next = 1.0;
         if cascade + 1u < count {
-            next = cascade_shadow(cascade + 1u, world_position, normal, n_dot_l);
+            next = cascade_shadow(cascade + 1u, world_position, normal, n_dot_l, lift);
         }
         shadow = mix(shadow, next, t);
     }
@@ -1810,4 +1828,260 @@ fn probe_ambient(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: ve
     let occluded = clamp(luminance(probes.rgb) / max(luminance(sky_irradiance), 1e-4), 0.0, 1.0);
     let specular_occlusion = mix(1.0, occluded, probes.a);
     return irradiance * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) + specular * specular_occlusion;
+}
+
+// ----- toon shading ------------------------------------------------------------------------
+//
+// The painterly cel look (toon.rs, docs/adr/0053): the direct light cut into soft-edged bands,
+// the side a light does not reach tinted rather than black, the sky's light left as it is, a
+// rim at the silhouette and one hard highlight. Scene-wide, from the frame uniform; a scene
+// without it has `frame.toon.x` at zero and never reaches any of this.
+
+// Whether this frame is toon shaded.
+fn toon_on() -> bool {
+    return frame.toon.x > 0.5;
+}
+
+// How much of a light a surface shows after the bands, 0 to 1, from how much of it arrives:
+// n.l times whatever shadowed it. The first edge sits just past the terminator, where a
+// painter puts the core shadow; the others are spread evenly up to where the light is full.
+fn toon_band(lit: f32) -> f32 {
+    let steps = max(floor(frame.toon.x + 0.5), 2.0) - 1.0;
+    // A little softness always, so an edge is a line a pixel wide rather than a stair.
+    let half_width = max(frame.toon.y, 0.004) * 0.5;
+    var level = 0.0;
+    for (var i = 0.0; i < steps; i += 1.0) {
+        let edge = 0.1 + i * 0.75 / steps;
+        level += smoothstep(edge - half_width, edge + half_width, lit);
+    }
+    return level / steps;
+}
+
+// How many texels of its cascade a toon surface looks its main light's shadow up away from
+// itself, along its normal: more than the physical shading's `CASCADE_LIFT`, because a band has
+// a hard edge where a lobe would have hidden the map's last doubts under a falling n.l.
+const TOON_SHADOW_LIFT: f32 = 3.5;
+
+// Everything between the main light and a toon surface (`main_light_shadow`), with the
+// cascades looked up `TOON_SHADOW_LIFT` texels out.
+fn toon_main_light_shadow(
+    clip_position: vec4<f32>,
+    world_position: vec3<f32>,
+    normal: vec3<f32>,
+    n_dot_l: f32,
+    depth: f32,
+) -> vec3<f32> {
+    let shadow = toon_shadow_factor(world_position, normal, n_dot_l, depth) * contact_shadow(clip_position);
+    return vec3<f32>(shadow) * shadow_tint(world_position, depth);
+}
+
+// The cascades and the clouds for a toon surface (`shadow_factor`), for the terrain, which has
+// no contact march or coloured casters to add.
+fn toon_shadow_factor(world_position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, depth: f32) -> f32 {
+    return lifted_cascade_factor(world_position, normal, n_dot_l, depth, TOON_SHADOW_LIFT)
+        * cloud_shadow(world_position);
+}
+
+// How far the normal a surface is shaded with leans from the triangle it is drawn on: the
+// distance between the two unit vectors, which is about the angle between them. A floor or a
+// box's face leans nowhere; a smooth-shaded sphere leans by up to half the angle between two
+// of its facets, and a low-poly one by more. Takes screen derivatives, so it is called where
+// the control flow is uniform.
+fn toon_facet_lean(world_position: vec3<f32>, geometry_normal: vec3<f32>) -> f32 {
+    return toon_lean(cross(dpdx(world_position), dpdy(world_position)), geometry_normal);
+}
+
+// The same from `face`, the cross product of the position's screen derivatives, for a caller
+// that took them already.
+//
+// A lean past 60 degrees is not a mesh's but the derivatives': virtual geometry is shaded in
+// a full-screen pass, where the pixels of a 2x2 block can come from different triangles or
+// objects, and across a silhouette their difference points anywhere. Nothing is known there,
+// and a pixel is better believed like its neighbours than lit in a ring round the object.
+fn toon_lean(face: vec3<f32>, geometry_normal: vec3<f32>) -> f32 {
+    let length_squared = dot(face, face);
+    if length_squared <= 1e-30 {
+        return 0.0;
+    }
+    let unit = face * inverseSqrt(length_squared);
+    let lean = length(select(-unit, unit, dot(unit, geometry_normal) >= 0.0) - geometry_normal);
+    return select(lean, 0.0, lean > 1.0);
+}
+
+// How far a light's shadow at a toon surface is to be believed, 0 to 1.
+//
+// A shadow map sees triangles, and a smooth-shaded surface is drawn with a normal that turns
+// across each of them. Near its terminator a facet can already face away from the light while
+// the normal it is shaded with still faces it: the map then puts it in shadow -- rightly, for
+// the facet -- and a banded light draws that shadow facet by facet along the core shadow, a
+// stair a lobe fading with n.l would have hidden. The facet is certain to face the light once
+// the geometry's n.l is past the lean between that normal and the facet, so the shadow is let
+// go of below that and believed fully a little past it. What the terminator loses this way is
+// in the darkest band anyway. A flat receiver -- a street under a low sun, a wall in raking
+// light -- leans nowhere, and takes the shadows cast on it at any n.l the sun reaches.
+fn toon_shadow_trust(geometry_normal: vec3<f32>, l: vec3<f32>, lean: f32) -> f32 {
+    return smoothstep(lean, lean + 0.1, dot(geometry_normal, l));
+}
+
+// One light on a toon surface, in the units `light_contribution` returns (the caller's PI
+// turns them into radiance).
+//
+// `radiance` is the light at the surface without its shadow, and `visibility` is the shadow,
+// 0 to 1, as far as it is believed (`toon_shadow_trust`): the two are kept apart because the
+// shadow is a step like the bands and the falloff is not. `l_spec` is where the highlight is
+// taken from, which differs from `l` only for a bulb with a radius. `fill` scales the shadow
+// floor: the sun and the other directional lights fill the side they miss with a tinted
+// fraction of themselves, which is the painted shadow; a lamp does not, or it would glow
+// through the wall it is behind.
+//
+// `lamp` says which highlight: the painted disc for the sun and the sky's other lights, and for
+// a lamp the physical lobe of its bulb -- `lobe_roughness` widened by the bulb and `spread` the
+// energy that widening costs (`punctual_geometry`). The disc is the size of the sun's
+// highlight whatever lights it, about fifteen degrees across in reflection, and under a lamp a
+// few metres up that is not a glint but a lit disc on the ground a metre wide: on a wet street
+// at night, the brightest thing in the lamp's pool and nothing like the lamp. A bulb's own
+// reflection is a small bright image that a rough surface spreads thin, which is the lobe.
+fn toon_light(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    l_spec: vec3<f32>,
+    radiance: vec3<f32>,
+    visibility: f32,
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    fill: f32,
+    lamp: bool,
+    lobe_roughness: f32,
+    spread: f32,
+) -> vec3<f32> {
+    let n_dot_l = clamp(dot(n, l), 0.0, 1.0);
+    // The shadow is a step of its own rather than banded with the n.l, and its filtered edge
+    // is sharpened into a line as soft as the bands': the middle of the penumbra, four times
+    // `softness` wide -- 0.3 to 0.7 at the default -- so a hard toon look has hard shadows.
+    let half_step = clamp(frame.toon.y * 4.0, 0.016, 0.5);
+    let shadowed = smoothstep(0.5 - half_step, 0.5 + half_step, clamp(visibility, 0.0, 1.0));
+    let band = toon_band(n_dot_l) * shadowed;
+    let shade = mix(frame.toon_shadow.rgb * (frame.toon.z * fill), vec3<f32>(1.0), band);
+    // A metal has no diffuse to band, and in a painting it is its colour all the same: it
+    // takes the bands at a little over half its albedo, and its reflections come on top.
+    let diffuse = albedo * (1.0 - 0.4 * metallic) * shade / PI;
+    if lamp {
+        let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+        let lobe = light_contribution(n, v, l_spec, vec3<f32>(spread), vec3<f32>(0.0), 1.0, lobe_roughness, f0);
+        return diffuse * radiance + lobe * shadowed * radiance;
+    }
+    // The highlight: a disc where the half vector is within the highlight's size of the
+    // normal, a little larger on a rougher surface, and brighter the smoother the surface is --
+    // squared, so that a painted plank has next to none and wet stone or metal has one.
+    let h = normalize(l_spec + v);
+    let size = frame.toon_rim.w * (1.0 + roughness);
+    let reach = 0.5 * size * size;
+    let n_dot_h = dot(n, h);
+    let spot = smoothstep(1.0 - reach * 1.3, 1.0 - reach * 0.7, n_dot_h);
+    let gloss = clamp(1.0 - roughness, 0.0, 1.0);
+    let colour = mix(vec3<f32>(1.0), albedo, metallic);
+    let highlight = colour * (spot * gloss * gloss * frame.toon_shadow.w * band / PI);
+    return (diffuse + highlight) * radiance;
+}
+
+// Every light on a toon surface: the main light with `main_shadow` (what reaches it past the
+// cascades, the clouds, the contact march and any coloured caster), the other directional
+// lights, and the clustered lamps. Rects and discs keep their physical shading: a shape of
+// light has no one direction to band. `geometry_normal` and its `lean` (`toon_facet_lean`)
+// say how far each shadow is believed.
+fn toon_direct(
+    clip_position: vec4<f32>,
+    position: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    main_shadow: vec3<f32>,
+    geometry_normal: vec3<f32>,
+    lean: f32,
+) -> vec3<f32> {
+    let l = normalize(-frame.light_direction.xyz);
+    // A coloured shadow is banded by its strongest channel and keeps its colour. A full one has
+    // no colour to keep, and the tinted fill on its unlit side is the sun's own.
+    let visible = max(main_shadow.r, max(main_shadow.g, main_shadow.b));
+    let tint = select(vec3<f32>(1.0), main_shadow / max(visible, 1e-4), visible > 0.01);
+    let believed = mix(1.0, visible, toon_shadow_trust(geometry_normal, l, lean));
+    var direct = toon_light(n, v, l, l, frame.light_color.rgb * tint, believed, albedo, metallic, roughness, 1.0, false, roughness, 1.0);
+    for (var i = 0u; i < frame.light_counts.x; i++) {
+        let d = normalize(-frame.extra_directions[i].xyz);
+        direct += toon_light(n, v, d, d, frame.extra_colors[i].rgb, 1.0, albedo, metallic, roughness, 1.0, false, roughness, 1.0);
+    }
+    if frame.light_counts.y > 0u {
+        let range = cluster_range(cluster_of(clip_position, position));
+        for (var i = 0u; i < range.y; i++) {
+            let light = local_light(cluster_light(range.x + i));
+            if light_kind(light) >= LIGHT_RECT {
+                let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+                direct += area_light_contribution(light, position, n, v, albedo, metallic, roughness, f0);
+                continue;
+            }
+            let geometry = punctual_geometry(light, position, n, v, roughness);
+            // The attenuation is the falloff -- the inverse square windowed to the range, and
+            // the cone -- times the shadow. The falloff stays smooth; the shadow is taken back
+            // out of it to be stepped like the bands.
+            let to_light = light.position_range.xyz - position;
+            let distance_squared = max(dot(to_light, to_light), 1e-4);
+            let range = light.position_range.w;
+            let ratio = distance_squared / (range * range);
+            let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+            var falloff = window * window / distance_squared;
+            if light_kind(light) == LIGHT_SPOT {
+                let cone = clamp(dot(-geometry.l, light.direction.xyz) * light.spot.x + light.spot.y, 0.0, 1.0);
+                falloff *= cone * cone;
+            }
+            if falloff <= 0.0 {
+                continue;
+            }
+            let shadow = geometry.attenuation / falloff;
+            direct += toon_light(
+                n,
+                v,
+                geometry.l,
+                geometry.l_spec,
+                light.color.rgb * falloff,
+                mix(1.0, shadow, toon_shadow_trust(geometry_normal, geometry.l, lean)),
+                albedo,
+                metallic,
+                roughness,
+                0.0,
+                true,
+                geometry.widened,
+                geometry.spread,
+            );
+        }
+    }
+    return direct;
+}
+
+// The rim: a thin band of warm light along the silhouette, stronger on the side the main light
+// is on and in the light than in shadow. `curvature` is how fast the geometry's normal turns
+// across a pixel -- a flat floor seen edge on has a grazing view as much as a sphere's edge
+// does, and only the sphere has a silhouette there.
+fn toon_rim(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    curvature: f32,
+    visibility: f32,
+    albedo: vec3<f32>,
+) -> vec3<f32> {
+    if frame.toon.w <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let l = normalize(-frame.light_direction.xyz);
+    let grazing = 1.0 - clamp(dot(n, v), 0.0, 1.0);
+    let soft = max(frame.toon.y, 0.02);
+    let edge = smoothstep(0.62 - soft, 0.62 + soft, grazing);
+    let lit_side = mix(0.25, 1.0, smoothstep(-0.3, 0.5, dot(n, l)));
+    let shaded = mix(0.4, 1.0, clamp(visibility, 0.0, 1.0));
+    let curved = smoothstep(0.0015, 0.008, curvature);
+    let colour = frame.toon_rim.rgb * mix(albedo, vec3<f32>(1.0), 0.5);
+    return colour * frame.light_color.rgb * (frame.toon.w * edge * lit_side * shaded * curved);
 }

@@ -68,3 +68,81 @@ pub fn sampled_textures(group: Group) -> u32 {
 pub fn vertex_sampled_textures(group: Group) -> u32 {
     textures_in(group, wgpu::ShaderStages::VERTEX)
 }
+
+/// Mean structural similarity of two frames' luminance over 8×8 windows: the measure the
+/// repository uses between tiers (the villa's Downlevel frame against its Full one) and between
+/// backends (Phase 28a), where byte parity is not promised. 1 is identical.
+///
+/// # Panics
+///
+/// When the frames differ in size.
+pub fn ssim(a: &ackee_asset::ImageData, b: &ackee_asset::ImageData) -> f64 {
+    assert_eq!(
+        (a.width, a.height),
+        (b.width, b.height),
+        "the frames are the same size"
+    );
+    let luma = |image: &ackee_asset::ImageData, x: u32, y: u32| {
+        let p = image.pixel(x, y);
+        0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2])
+    };
+    let (c1, c2) = ((0.01 * 255.0f64).powi(2), (0.03 * 255.0f64).powi(2));
+    let mut total = 0.0;
+    let mut windows = 0u32;
+    for wy in (0..a.height.saturating_sub(8)).step_by(8) {
+        for wx in (0..a.width.saturating_sub(8)).step_by(8) {
+            let (mut ma, mut mb, mut va, mut vb, mut cov) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for y in wy..wy + 8 {
+                for x in wx..wx + 8 {
+                    ma += luma(a, x, y);
+                    mb += luma(b, x, y);
+                }
+            }
+            ma /= 64.0;
+            mb /= 64.0;
+            for y in wy..wy + 8 {
+                for x in wx..wx + 8 {
+                    let (da, db) = (luma(a, x, y) - ma, luma(b, x, y) - mb);
+                    va += da * da;
+                    vb += db * db;
+                    cov += da * db;
+                }
+            }
+            let (va, vb, cov) = (va / 63.0, vb / 63.0, cov / 63.0);
+            total += ((2.0 * ma * mb + c1) * (2.0 * cov + c2))
+                / ((ma * ma + mb * mb + c1) * (va + vb + c2));
+            windows += 1;
+        }
+    }
+    if windows == 0 {
+        return 1.0;
+    }
+    total / f64::from(windows)
+}
+
+/// The mean absolute difference between two frames, in 8-bit levels per colour channel (alpha
+/// left out), as `tests/meshlets_d3d12.rs` measures D3D12 against Vulkan.
+///
+/// # Panics
+///
+/// When the frames differ in size.
+pub fn mean_error(a: &ackee_asset::ImageData, b: &ackee_asset::ImageData) -> f64 {
+    assert_eq!(a.rgba8.len(), b.rgba8.len(), "the frames are the same size");
+    let pixels = a.rgba8.len() / 4;
+    if pixels == 0 {
+        return 0.0;
+    }
+    let total: u64 = a
+        .rgba8
+        .chunks(4)
+        .zip(b.rgba8.chunks(4))
+        .map(|(x, y)| {
+            x[..3]
+                .iter()
+                .zip(&y[..3])
+                .map(|(p, q)| u64::from(p.abs_diff(*q)))
+                .sum::<u64>()
+        })
+        .sum();
+    total as f64 / (pixels * 3) as f64
+}

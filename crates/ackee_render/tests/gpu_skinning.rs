@@ -555,6 +555,7 @@ fn a_skinned_model_switches_level_by_screen_height() {
     let coarse = renderer.upload_mesh(&coarse_model.primitives[0].mesh);
 
     let lods = MeshLods {
+        level_parts: Vec::new(),
         levels: vec![
             LodLevel {
                 mesh: fine.renderer.mesh,
@@ -600,6 +601,93 @@ fn a_skinned_model_switches_level_by_screen_height() {
         "the coarse level should be on screen at twelve metres ({} px)",
         green(&far)
     );
+}
+
+/// A skinned model whose levels carry their own further primitives draws each level's own:
+/// near, the figure's parts; far, the coarse level's parts in a colour of their own, and none
+/// of the fine ones.
+#[test]
+fn a_skinned_level_draws_its_own_further_primitives() {
+    let _lock = gpu_lock();
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let fine = upload_human(&mut renderer, 16);
+    let coarse_model = test_human(TestHumanOptions {
+        segments: 4,
+        ..Default::default()
+    });
+    // Pure colours: a channel at 0.2 is 124 once it is sRGB, and every part of the fine
+    // figure has two of those.
+    let body = renderer.create_material(flat([0.0, 0.9, 0.0]));
+    let blue = renderer.create_material(flat([0.0, 0.0, 1.0]));
+    let coarse = renderer.upload_mesh(&coarse_model.primitives[0].mesh);
+    let coarse_parts: Vec<MeshPart> = coarse_model.primitives[1..]
+        .iter()
+        .map(|primitive| MeshPart {
+            mesh: renderer.upload_mesh(&primitive.mesh),
+            material: blue,
+        })
+        .collect();
+    let lods = MeshLods {
+        levels: vec![
+            LodLevel {
+                mesh: fine.renderer.mesh,
+                material: None,
+                screen_size: 0.4,
+            },
+            LodLevel {
+                mesh: coarse,
+                material: Some(body),
+                screen_size: 0.0,
+            },
+        ],
+        fade_band: 0.0,
+        level_parts: vec![fine.parts.parts.clone(), coarse_parts],
+    };
+    let at = |renderer: &mut Renderer, distance: f32| {
+        let mut world = World::new();
+        spawn_camera(
+            &mut world,
+            Vec3::new(0.0, 1.0, -distance),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        world.spawn_bundle((
+            Transform::default(),
+            fine.renderer.clone(),
+            fine.parts.clone(),
+            lods.clone(),
+        ));
+        render(renderer, &world)
+    };
+    let count = |image: &ImageData, test: &dyn Fn(&[u8; 4]) -> bool| {
+        image
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| test(p))
+            .count()
+    };
+    let blue_px = |p: &[u8; 4]| p[2] > 200 && p[0] < 30 && p[1] < 30;
+    let green_px = |p: &[u8; 4]| p[1] > 200 && p[0] < 30 && p[2] < 30;
+    // The fine figure's colours: anything lit that is neither the coarse body nor its parts.
+    let fine_px = |p: &[u8; 4]| {
+        let lit = u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) > 60;
+        lit && !blue_px(p) && !green_px(p)
+    };
+    let near = at(&mut renderer, 1.6);
+    assert_eq!(count(&near, &blue_px), 0, "near: the fine parts");
+    assert!(count(&near, &fine_px) > 0, "near: the fine parts are drawn");
+    let far = at(&mut renderer, 12.0);
+    assert!(
+        count(&far, &blue_px) > 0 && count(&far, &green_px) > 0,
+        "far: the coarse level and its own parts ({} blue, {} green, {} other)",
+        count(&far, &blue_px),
+        count(&far, &green_px),
+        count(&far, &fine_px)
+    );
+    assert_eq!(count(&far, &fine_px), 0, "far: none of the fine parts");
 }
 
 /// A morphing mesh with no skeleton at all is posed too.

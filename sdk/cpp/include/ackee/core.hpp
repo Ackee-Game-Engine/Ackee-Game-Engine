@@ -223,6 +223,68 @@ struct TerrainLayer {
     std::string name;
 };
 
+/// An agent type of the scene's navigation (ABI 1.18), looked up by name with `nav_agent`.
+class NavAgent {
+public:
+    constexpr NavAgent() noexcept = default;
+    constexpr explicit NavAgent(std::int32_t index) noexcept : index_(index) {}
+    [[nodiscard]] constexpr std::int32_t raw() const noexcept { return index_; }
+    friend constexpr bool operator==(NavAgent a, NavAgent b) noexcept { return a.index_ == b.index_; }
+
+private:
+    std::int32_t index_ = -1;
+};
+
+/// What an off-mesh link is (ABI 1.18).
+enum class NavLinkKind : std::uint32_t {
+    Jump = ACKEE_NAV_LINK_JUMP,
+    Drop = ACKEE_NAV_LINK_DROP,
+    Ladder = ACKEE_NAV_LINK_LADDER,
+    Lift = ACKEE_NAV_LINK_LIFT,
+    Climb = ACKEE_NAV_LINK_CLIMB,
+    Custom = ACKEE_NAV_LINK_CUSTOM,
+};
+
+/// An off-mesh link a path takes: its kind, and the entity whose `nav_link` it is (none for a
+/// link the bake generated from a ledge).
+struct NavLink {
+    NavLinkKind kind = NavLinkKind::Jump;
+    std::optional<Entity> entity;
+};
+
+/// One corner of a path. A point with a link is where the link starts; the next point is
+/// where it lands.
+struct NavPoint {
+    Vec3 position;
+    std::optional<NavLink> link;
+};
+
+/// A path: its corners, whether it stops short of the goal, and the navigation version it was
+/// found at (for `nav_path_stale`).
+struct NavPath {
+    std::vector<NavPoint> points;
+    bool partial = false;
+    std::uint64_t version = 0;
+
+    /// The path's length along its corners.
+    [[nodiscard]] float length() const noexcept {
+        float total = 0.0f;
+        for (std::size_t i = 1; i < points.size(); ++i) {
+            total += (points[i].position - points[i - 1].position).length();
+        }
+        return total;
+    }
+};
+
+/// Where a walk along the floor met a wall.
+struct NavHit {
+    Vec3 point;
+    /// In the floor's plane, facing back along the walk.
+    Vec3 normal;
+    /// How far along, 0 to 1.
+    float fraction = 0.0f;
+};
+
 /// Result of `Component::ragdoll_state`.
 struct RagdollState {
     RagdollMode mode;
@@ -450,6 +512,52 @@ struct Sound {
 
     friend bool operator==(const Sound&, const Sound&) = default;
 };
+
+/// A mixer bus (ABI 1.19), for `Component::set_bus_reverb`.
+enum class Bus : std::uint32_t {
+    /// The master, which carries the other three.
+    Master = ACKEE_BUS_MASTER,
+    /// The ambience beds.
+    Ambience = ACKEE_BUS_AMBIENCE,
+    /// One-shots and loops, unless another bus is named.
+    Sfx = ACKEE_BUS_SFX,
+    /// The music.
+    Music = ACKEE_BUS_MUSIC,
+};
+
+/// A bus's reverb (ABI 1.19): how much, how long it rings, how dull its tail is and how late it
+/// starts. The presets are the engine's own, number for number.
+struct Reverb {
+    /// Dry to wet, 0 to 1, at equal power. 0 is no reverb.
+    float mix = 0.0f;
+    /// The decay, 0 to 0.98: 0.55 rings about 0.35 s, 0.88 about 1.7 s.
+    float feedback = 0.5f;
+    /// How much faster the highs die, 0 to 1.
+    float damping = 0.5f;
+    /// Seconds before the reverb starts, 0 to 0.25.
+    float pre_delay = 0.0f;
+
+    /// No reverb.
+    static constexpr Reverb off() { return {0.0f, 0.5f, 0.5f, 0.0f}; }
+    /// A drift or a corridor: close walls, short and dull.
+    static constexpr Reverb tunnel() { return {0.25f, 0.55f, 0.6f, 0.008f}; }
+    /// A timbered room: a lift station, a landing.
+    static constexpr Reverb station() { return {0.2f, 0.45f, 0.5f, 0.012f}; }
+    /// A big room of rock: a stope, a hall.
+    static constexpr Reverb stope() { return {0.35f, 0.75f, 0.4f, 0.025f}; }
+    /// A small stone room with a high roof.
+    static constexpr Reverb chapel() { return {0.4f, 0.85f, 0.5f, 0.02f}; }
+    /// Far walls and a long, bright tail.
+    static constexpr Reverb cavern() { return {0.45f, 0.88f, 0.3f, 0.045f}; }
+
+    friend bool operator==(const Reverb&, const Reverb&) = default;
+};
+
+/// The reverb presets in the engine's order (and a scene's `preset` numbering): tunnel, station,
+/// stope, chapel, cavern.
+inline constexpr std::array<Reverb, 5> reverb_presets{Reverb::tunnel(), Reverb::station(),
+                                                      Reverb::stope(), Reverb::chapel(),
+                                                      Reverb::cavern()};
 
 /// A named moment a clip passed over: the clip it belongs to and the moment's own name.
 ///
@@ -862,11 +970,18 @@ protected:
     /// 1000; 16.6 by default); only the windowed player runs it, and not while it replays a
     /// recording. While it runs, `render_scale` reads the scale it chose.
     ///
+    /// `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's default for
+    /// each quality mode, the default), 1 Transformer, 2 CNN; it takes effect from the next frame
+    /// while DLSS draws. `dlss_model_active` (read-only) is what runs: 1 Transformer, 2 CNN, 0
+    /// while DLSS does not draw; a CNN request reading 1 was not taken by the driver.
+    /// `ray_reconstruction_model_active` reads 1 while Ray Reconstruction, always a Transformer
+    /// model, draws.
+    ///
     /// `upscaler_available_fsr` (always 1), `upscaler_available_dlss`,
     /// `upscaler_available_ray_reconstruction` and `frame_generation_available` read 1 where that
     /// feature runs as itself here, and `dynamic_resolution_scale` reads the render scale in use
-    /// (the fixed one wherever the controller does not run); none of them can be written. An
-    /// unknown name reads 0.
+    /// (the fixed one wherever the controller does not run), and `tier` the rendering tier, 2
+    /// Full and 1 Downlevel; none of them can be written. An unknown name reads 0.
     [[nodiscard]] float graphics(std::string_view name) const {
         return api().graphics_get(context().host, name.data(), name.size());
     }
@@ -947,6 +1062,334 @@ protected:
     /// keep their values, which is how to tell the fresh scene why it was reloaded: set one
     /// before calling this and read it in `on_begin_play`.
     void reload_scene() { api().scene_reload(context().host); }
+
+    /// Replaces the scene with another scene file, at the end of the frame (ABI 1.16): a game
+    /// with more than one level going from one to the next. `path` is relative to the asset
+    /// directory. Globals the new scene does not name are carried over, and the file becomes
+    /// the scene `reload_scene` puts back. False on a host older than ABI 1.16, which has no
+    /// such call in its table, and for an empty path.
+    bool load_scene(std::string_view path) {
+        if (api().abi_minor < ACKEE_SCENE_LOAD_MINOR) {
+            return false;
+        }
+        return api().scene_load(context().host, path.data(), path.size()) == ACKEE_OK;
+    }
+
+    // ----- ABI 1.18: navigation -----------------------------------------------------------------
+    //
+    // A scene with an `environment.navigation` section has a mesh for each agent type it names
+    // (a grid for a flying one). On a host older than 1.18, or in a scene without navigation,
+    // every call answers "nothing found".
+
+    [[nodiscard]] bool has_navigation() const {
+        return api().abi_minor >= ACKEE_NAVIGATION_MINOR;
+    }
+    /// The scene's agent type called `name`.
+    [[nodiscard]] std::optional<NavAgent> nav_agent(std::string_view name) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const std::int32_t index = api().nav_agent(context().host, name.data(), name.size());
+        if (index < 0) {
+            return std::nullopt;
+        }
+        return NavAgent{index};
+    }
+    /// A path for `agent` from `from` to `to`, each snapped to the mesh nearby. Nothing when
+    /// there is none at all; a path that cannot reach `to` ends as near as it gets and says it
+    /// is `partial`.
+    [[nodiscard]] std::optional<NavPath> nav_path(NavAgent agent, Vec3 from, Vec3 to) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const std::uint64_t version = nav_version();
+        const AckeeVec3 a{from.x, from.y, from.z};
+        const AckeeVec3 b{to.x, to.y, to.z};
+        std::vector<AckeeNavPoint> buffer(32);
+        for (;;) {
+            std::uint32_t count = 0;
+            const std::uint32_t status =
+                api().nav_find_path(context().host, agent.raw(), &a, &b, buffer.data(),
+                                    static_cast<std::uint32_t>(buffer.size()), &count);
+            if (status == ACKEE_NAV_PATH_NONE) {
+                return std::nullopt;
+            }
+            if (count > buffer.size()) {
+                buffer.resize(count);
+                continue;
+            }
+            NavPath path;
+            path.partial = status == ACKEE_NAV_PATH_PARTIAL;
+            path.version = version;
+            path.points.reserve(count);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const AckeeNavPoint& raw = buffer[i];
+                NavPoint point{Vec3{raw.position.x, raw.position.y, raw.position.z}, std::nullopt};
+                if ((raw.flags & ACKEE_NAV_POINT_LINK) != 0) {
+                    NavLink link;
+                    link.kind = static_cast<NavLinkKind>((raw.flags >> ACKEE_NAV_LINK_KIND_SHIFT) & 0xffu);
+                    if (raw.link.index != 0 || raw.link.generation != 0) {
+                        link.entity = Entity{raw.link};
+                    }
+                    point.link = link;
+                }
+                path.points.push_back(point);
+            }
+            return path;
+        }
+    }
+    /// The point on `agent`'s mesh nearest `point` within the box of half-size `extents`.
+    [[nodiscard]] std::optional<Vec3> nav_nearest(NavAgent agent, Vec3 point, Vec3 extents) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 p{point.x, point.y, point.z};
+        const AckeeVec3 e{extents.x, extents.y, extents.z};
+        AckeeVec3 out{};
+        if (!api().nav_nearest_point(context().host, agent.raw(), &p, &e, &out)) {
+            return std::nullopt;
+        }
+        return Vec3{out.x, out.y, out.z};
+    }
+    /// A random point reachable from `center` within about `radius` of it, from `seed`: the
+    /// same seed gives the same point.
+    [[nodiscard]] std::optional<Vec3> nav_random_point(NavAgent agent, Vec3 center, float radius,
+                                                       std::uint64_t seed) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 c{center.x, center.y, center.z};
+        AckeeVec3 out{};
+        if (!api().nav_random_point(context().host, agent.raw(), &c, radius, seed, &out)) {
+            return std::nullopt;
+        }
+        return Vec3{out.x, out.y, out.z};
+    }
+    /// Walks the floor from `from` towards `to`: the wall it meets first, or nothing when the
+    /// way is clear.
+    [[nodiscard]] std::optional<NavHit> nav_raycast(NavAgent agent, Vec3 from, Vec3 to) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 a{from.x, from.y, from.z};
+        const AckeeVec3 b{to.x, to.y, to.z};
+        AckeeNavHit out{};
+        if (!api().nav_raycast(context().host, agent.raw(), &a, &b, &out)) {
+            return std::nullopt;
+        }
+        return NavHit{Vec3{out.point.x, out.point.y, out.point.z},
+                      Vec3{out.normal.x, out.normal.y, out.normal.z}, out.fraction};
+    }
+    /// The height of `agent`'s floor under `point`, nearest its own height.
+    [[nodiscard]] std::optional<float> nav_height(NavAgent agent, Vec3 point) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 p{point.x, point.y, point.z};
+        float out = 0.0f;
+        if (!api().nav_height(context().host, agent.raw(), &p, &out)) {
+            return std::nullopt;
+        }
+        return out;
+    }
+    /// The id of the area called `name` (`walkable`, `water`, ...).
+    [[nodiscard]] std::optional<std::uint8_t> nav_area(std::string_view name) const {
+        if (!has_navigation()) {
+            return std::nullopt;
+        }
+        const std::int32_t id = api().nav_area(context().host, name.data(), name.size());
+        if (id < 0 || id > 255) {
+            return std::nullopt;
+        }
+        return static_cast<std::uint8_t>(id);
+    }
+    /// Sets what a metre of `area` costs `agent`; no cost keeps it out of the area altogether.
+    bool nav_set_area_cost(NavAgent agent, std::uint8_t area, std::optional<float> cost) {
+        return has_navigation() &&
+               api().nav_set_area_cost(context().host, agent.raw(), area, cost.value_or(-1.0f)) ==
+                   ACKEE_OK;
+    }
+    /// Switches the link on `link`'s `nav_link` section on or off (a lift whose car has left).
+    bool nav_set_link_enabled(Entity link, bool enabled) {
+        return has_navigation() &&
+               api().nav_set_link_enabled(context().host, link.raw(), enabled) == ACKEE_OK;
+    }
+    /// Asks for the navigation in the box to be rebuilt from the scene as it is now (a gate
+    /// despawned). Served after this frame's despawns, before the next frame.
+    bool nav_rebuild(Vec3 min, Vec3 max) {
+        if (!has_navigation()) {
+            return false;
+        }
+        const AckeeVec3 a{min.x, min.y, min.z};
+        const AckeeVec3 b{max.x, max.y, max.z};
+        return api().nav_rebuild(context().host, &a, &b) == ACKEE_OK;
+    }
+    /// The navigation's version: it goes up with every rebuild served.
+    [[nodiscard]] std::uint64_t nav_version() const {
+        return has_navigation() ? api().nav_version(context().host) : 0;
+    }
+    /// Whether `agent`'s navigation under `path` was rebuilt since it was found.
+    [[nodiscard]] bool nav_path_stale(NavAgent agent, const NavPath& path) const {
+        if (!has_navigation() || path.points.empty()) {
+            return false;
+        }
+        std::vector<AckeeNavPoint> raw(path.points.size());
+        for (std::size_t i = 0; i < raw.size(); ++i) {
+            const Vec3 p = path.points[i].position;
+            raw[i].position = AckeeVec3{p.x, p.y, p.z};
+        }
+        return api().nav_path_stale(context().host, agent.raw(), raw.data(),
+                                    static_cast<std::uint32_t>(raw.size()), path.version);
+    }
+
+    // ----- ABI 1.19: reverb on a bus ----------------------------------------------------------
+    //
+    // Every bus carries a reverb, off until something turns it up. A scene's `reverb_zone`s drive
+    // the ambience and effects buses from where the active camera stands; `set_bus_reverb` takes
+    // a bus from the zones and `clear_bus_reverb` gives it back. Both apply at the end of the
+    // frame and are recorded in the game report. On a host older than 1.19 both do nothing and
+    // answer false.
+
+    [[nodiscard]] bool has_bus_reverb() const { return api().abi_minor >= ACKEE_REVERB_MINOR; }
+    /// Sends `bus`'s reverb towards `reverb`, linearly over `seconds` (zero for at once), and
+    /// keeps the scene's reverb zones off the bus until `clear_bus_reverb`. `Reverb::off()`
+    /// silences it and still holds the bus. Out-of-range numbers are clamped.
+    bool set_bus_reverb(Bus bus, Reverb reverb, float seconds = 0.0f) {
+        if (!has_bus_reverb()) {
+            return false;
+        }
+        return api().sound_set_reverb(context().host, static_cast<std::uint32_t>(bus), reverb.mix,
+                                      reverb.feedback, reverb.damping, reverb.pre_delay,
+                                      seconds) == ACKEE_OK;
+    }
+    /// Hands `bus`'s reverb back to the scene's reverb zones, easing over `seconds` to what they
+    /// give it (nothing, for the master and music buses, which no zone drives).
+    bool clear_bus_reverb(Bus bus, float seconds = 0.0f) {
+        if (!has_bus_reverb()) {
+            return false;
+        }
+        return api().sound_clear_reverb(context().host, static_cast<std::uint32_t>(bus), seconds) ==
+               ACKEE_OK;
+    }
+
+    // ----- ABI 1.17: gamepads -----------------------------------------------------------------
+    //
+    // Every pad is read through one layout, named by position (`PadButton::South` is A on an
+    // Xbox pad, cross on a PlayStation one). On a host older than 1.17 every call answers as if
+    // no pad were connected, since its table has none of them.
+
+    [[nodiscard]] bool has_pads() const { return api().abi_minor >= ACKEE_GAMEPAD_MINOR; }
+    /// How many pads are connected.
+    [[nodiscard]] std::uint32_t pad_count() const {
+        return has_pads() ? api().pad_count(context().host) : 0;
+    }
+    /// Is the pad connected? For `Pad::player()`: is there a pad at all.
+    [[nodiscard]] bool pad_connected(Pad pad = Pad::player()) const {
+        return has_pads() && api().pad_connected(context().host, pad.raw());
+    }
+    /// Is the button held?
+    [[nodiscard]] bool pad_down(PadButton button, Pad pad = Pad::player()) const {
+        return has_pads() &&
+               api().pad_button_down(context().host, pad.raw(), static_cast<std::uint32_t>(button));
+    }
+    /// Was the button pressed this frame? A tap between two frames still counts.
+    [[nodiscard]] bool pad_pressed(PadButton button, Pad pad = Pad::player()) const {
+        return has_pads() && api().pad_button_pressed(context().host, pad.raw(),
+                                                      static_cast<std::uint32_t>(button));
+    }
+    /// Was the button released this frame?
+    [[nodiscard]] bool pad_released(PadButton button, Pad pad = Pad::player()) const {
+        return has_pads() && api().pad_button_released(context().host, pad.raw(),
+                                                       static_cast<std::uint32_t>(button));
+    }
+    /// An axis with the deadzones applied (zero without a pad).
+    [[nodiscard]] float pad_axis(PadAxis axis, Pad pad = Pad::player()) const {
+        return has_pads()
+                   ? api().pad_axis(context().host, pad.raw(), static_cast<std::uint32_t>(axis))
+                   : 0.0f;
+    }
+    /// A stick as a vector: the radial deadzone applied, length 0 to 1, up and right positive,
+    /// and no response curve, so that a game shapes its own look and aim.
+    [[nodiscard]] Vec2 pad_stick(PadStick stick, Pad pad = Pad::player()) const {
+        AckeeVec2 out{};
+        if (has_pads()) {
+            api().pad_stick(context().host, pad.raw(), static_cast<std::uint32_t>(stick), &out);
+        }
+        return Vec2{out.x, out.y};
+    }
+    /// Whose labels the pad's buttons carry; nothing without a pad.
+    [[nodiscard]] std::optional<PadFamily> pad_family(Pad pad = Pad::player()) const {
+        if (!has_pads()) {
+            return std::nullopt;
+        }
+        const std::uint32_t family = api().pad_family(context().host, pad.raw());
+        if (family < ACKEE_PAD_FAMILY_GENERIC || family > ACKEE_PAD_FAMILY_NINTENDO) {
+            return std::nullopt;
+        }
+        return static_cast<PadFamily>(family);
+    }
+    /// Rumbles the pad: the heavy, low-frequency motor and the light, high-frequency one from
+    /// 0 to 1 for `seconds`. Replaces what it was doing; zeroes stop it. False when there is no
+    /// such pad. A pad without motors, a replay and a headless run accept it and feel nothing.
+    bool rumble(float strong, float weak, float seconds, Pad pad = Pad::player()) {
+        return has_pads() && api().pad_rumble(context().host, pad.raw(), strong, weak, seconds);
+    }
+    /// Sets the deadzones every pad is read with: the sticks' radial deadzone (default 0.15)
+    /// and how far a trigger is pulled to count as a button (default 0.3).
+    void set_pad_deadzones(float stick_deadzone, float trigger_threshold) {
+        if (has_pads()) {
+            api().pad_set_deadzones(context().host, stick_deadzone, trigger_threshold);
+        }
+    }
+    /// What the player last touched, for switching button prompts.
+    [[nodiscard]] InputDevice last_input_device() const {
+        if (!has_pads()) {
+            return InputDevice::KeyboardMouse;
+        }
+        return api().last_input_device(context().host) == ACKEE_INPUT_DEVICE_GAMEPAD
+                   ? InputDevice::Gamepad
+                   : InputDevice::KeyboardMouse;
+    }
+    /// How far the mouse wheel turned this frame, in lines (notches): `y` positive for the wheel
+    /// turned away from the player, `x` positive for right. A touchpad's pixel scrolling comes as
+    /// fractions of a line. Zero on a host older than 1.17.
+    [[nodiscard]] Vec2 mouse_wheel() const {
+        AckeeVec2 out{};
+        if (has_pads()) {
+            api().mouse_wheel(context().host, &out);
+        }
+        return Vec2{out.x, out.y};
+    }
+    /// The names of what the project's input map binds an action or axis to on a device, in the
+    /// map's order, for button prompts: key codes (`Space`, `KeyE`), mouse buttons
+    /// (`MouseLeft`), pad buttons (`PadSouth`), pad axis directions (`PadRightTrigger`,
+    /// `PadLeftStickUp`) and sticks (`PadLeftStick`).
+    [[nodiscard]] std::vector<std::string> binding_names(std::string_view name,
+                                                         InputDevice device) const {
+        std::vector<std::string> names;
+        if (!has_pads()) {
+            return names;
+        }
+        for (std::uint32_t index = 0;; ++index) {
+            std::string text(64, '\0');
+            std::size_t length =
+                api().input_binding_name(context().host, name.data(), name.size(),
+                                         static_cast<std::uint32_t>(device), index, text.data(),
+                                         text.size());
+            if (length == 0) {
+                break;
+            }
+            if (length > text.size()) {
+                text.resize(length);
+                length = api().input_binding_name(context().host, name.data(), name.size(),
+                                                  static_cast<std::uint32_t>(device), index,
+                                                  text.data(), text.size());
+            }
+            text.resize(length);
+            names.push_back(std::move(text));
+        }
+        return names;
+    }
 
     // ----- ABI 1.14: characters ---------------------------------------------------------------
     //

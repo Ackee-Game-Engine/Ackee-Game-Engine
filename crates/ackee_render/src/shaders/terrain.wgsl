@@ -302,12 +302,33 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     let n_dot_l = max(dot(geometry_normal, l), 0.0);
     let view_depth = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
     let f0 = weathered_f0(mix(vec3<f32>(0.04), albedo, metallic), weather);
-    var direct = light_contribution(n, v, l, frame.light_color.rgb, albedo, metallic, roughness, f0)
-        * shadow_factor(position, geometry_normal, n_dot_l, view_depth);
-    for (var i = 0u; i < frame.light_counts.x; i++) {
-        direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo, metallic, roughness, f0);
+    var direct: vec3<f32>;
+    if toon_on() {
+        // The scene's toon shading, as the meshes on the ground take it (`toon_direct` in
+        // common/lighting.wgsl), with the shadow looked up and believed the way theirs is. The
+        // lean is between the height field's normal and the triangle of it that was drawn.
+        let lean = toon_lean(cross(dx, dy), geometry_normal);
+        let shadow = toon_shadow_factor(position, geometry_normal, n_dot_l, view_depth);
+        direct = toon_direct(
+            in.clip_position,
+            position,
+            n,
+            v,
+            albedo,
+            metallic,
+            roughness,
+            vec3<f32>(shadow),
+            geometry_normal,
+            lean,
+        );
+    } else {
+        direct = light_contribution(n, v, l, frame.light_color.rgb, albedo, metallic, roughness, f0)
+            * shadow_factor(position, geometry_normal, n_dot_l, view_depth);
+        for (var i = 0u; i < frame.light_counts.x; i++) {
+            direct += light_contribution(n, v, normalize(-frame.extra_directions[i].xyz), frame.extra_colors[i].rgb, albedo, metallic, roughness, f0);
+        }
     }
-    if frame.light_counts.y > 0u {
+    if frame.light_counts.y > 0u && !toon_on() {
         let range = cluster_range(cluster_of(in.clip_position, position));
         for (var i = 0u; i < range.y; i++) {
             let light = local_light(cluster_light(range.x + i));

@@ -36,8 +36,11 @@ fn loads_module_and_runs_lifecycle() {
         [
             "probe_rust.Actor",
             "probe_rust.Despawner",
+            "probe_rust.Gamer",
             "probe_rust.Inventory",
+            "probe_rust.Mixer",
             "probe_rust.Mover",
+            "probe_rust.Navigator",
             "probe_rust.Netter",
             "probe_rust.Parallel",
             "probe_rust.Probe",
@@ -192,6 +195,42 @@ fn weather_from_gameplay_code() {
     host.unload_all(&mut world);
 }
 
+/// ABI 1.17: gamepads from Rust gameplay code. The C++ half is `cpp_pads_from_gameplay_code`,
+/// and both go through `common::check_pads`.
+#[test]
+fn pads_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_pads(&mut host, &mut world, "probe_rust.Gamer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.19: reverb on a bus from Rust gameplay code. The C++ half is
+/// `cpp_bus_reverb_from_gameplay_code`, and both go through `common::check_reverb`.
+#[test]
+fn bus_reverb_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_reverb(&mut host, &mut world, "probe_rust.Mixer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.18: navigation from Rust gameplay code. The C++ half is
+/// `cpp_navigation_from_gameplay_code`, and both go through `common::check_navigation`.
+#[test]
+fn navigation_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_navigation(&mut host, &mut world, "probe_rust.Navigator");
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn properties_can_be_set_and_are_type_checked() {
     let path = common::probe_rust("a");
@@ -340,8 +379,11 @@ fn hot_reload_swaps_code_and_preserves_properties() {
         [
             "probe_rust.Actor",
             "probe_rust.Added",
+            "probe_rust.Gamer",
             "probe_rust.Inventory",
+            "probe_rust.Mixer",
             "probe_rust.Mover",
+            "probe_rust.Navigator",
             "probe_rust.Netter",
             "probe_rust.Parallel",
             "probe_rust.Probe",

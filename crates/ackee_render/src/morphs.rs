@@ -190,7 +190,7 @@ pub(crate) fn plan_morph_table(
 }
 
 /// A mesh's blendshapes as the vertex path reads them.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct VertexMorphs {
     pub view: wgpu::TextureView,
     /// One word a vertex, bound as its own vertex buffer at slot 1 or 2.

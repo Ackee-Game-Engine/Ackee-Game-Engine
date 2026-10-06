@@ -464,6 +464,14 @@ impl RayReflections {
         self.previous_view_proj = None;
     }
 
+    /// Forgets the accumulated reflections but not the camera: after a frame Ray Reconstruction
+    /// denoised, which left the denoiser's history where it was but traced from a camera the
+    /// next frame's reflection motion is measured against. Forgetting the camera too would
+    /// hand every frame of Ray Reconstruction a motion of zero.
+    pub fn forget_denoised_history(&mut self) {
+        self.history_valid = false;
+    }
+
     /// Writes this frame's parameters and steps the frame counter the Halton points follow.
     pub fn prepare(&mut self, queue: &wgpu::Queue, frame: ReflectionFrame) {
         let Some(targets) = self.targets.as_ref() else {

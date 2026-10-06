@@ -62,7 +62,8 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 | `ctx.quit()` | `quit()` | Closes the game at the end of the frame (ABI 1.12) |
 | `ctx.setting(name)` / `ctx.set_setting(name, v)` / `ctx.clear_setting(name)` | `setting(name)` / `set_setting(name, v)` / `clear_setting(name)` | Player settings: numbers kept between runs, apart from any save (ABI 1.13) |
 | `ctx.reload_scene()` | `reload_scene()` | Puts the startup scene back as its file has it, at the end of the frame (ABI 1.13) |
-| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`; and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `frame_generation_available` and `dynamic_resolution_scale` (ABI 1.11) |
+| `ctx.load_scene(path)` | `load_scene(path)` | Replaces the scene with another scene file, at the end of the frame, and makes it the one `reload_scene` puts back (ABI 1.16) |
+| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `dlss_model`, `toon`, `outline`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`, `room_culling`, `mega_geometry` (RTX Mega Geometry, on by default where the GPU has it), `vsync`, `vsync_mode`, `frame_rate_limit`, `backend` (from the next start); and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `dlss_model_active`, `ray_reconstruction_model_active`, `frame_generation_available`, `dynamic_resolution_scale`, `present_mode`, `present_mode_available_fifo` (and `_fifo_relaxed`, `_mailbox`, `_immediate`), `display_refresh_rate`, `tier` (2 Full, 1 Downlevel; 0 on a host that predates it), `rooms_reached` (the rooms the last frame reached, 0 where it did not cull), `mega_geometry_available`, `mega_geometry_active` (whether the last frame traced virtual models through their clusters), `backend_active`, `backend_fell_back`, `backend_available_vulkan` and `backend_available_dx12` (ABI 1.11) |
 | `ctx.resolution()` / `ctx.set_resolution(w, h)` | `resolution()` / `set_resolution(w, h)` | The window, in physical pixels; a change applies at the end of the frame (ABI 1.11) |
 | `ctx.set_status(text)` | `set_status(text)` | Status line (shown in the window title) |
 | `ctx.elapsed()` | `elapsed()` | Seconds since the game started |
@@ -107,6 +108,16 @@ read it in `on_begin_play`. Player settings and graphics settings are not part o
 and are untouched. If a save and a reload are asked for in the same frame the save is of
 the scene as it was; if a load is, the load comes last and wins.
 
+**`load_scene`** is the same thing with a different file, for a game with more than one
+level: `ctx.load_scene("level_02.ron")`, a path relative to the asset directory. The globals
+the new file does not name are carried over exactly as a reload carries them, which is how
+the level that is leaving tells the one that is arriving what the player is carrying and how
+they did; and the file becomes the scene `reload_scene` puts back, so a restart restarts the
+level being played and not the one the game started on. A file that is missing or does not
+parse is found out at the end of the frame, when it is read: the engine logs it and leaves
+the scene as it was. A save holds its scene whole, so loading one brings back the level it
+was made in without any of this.
+
 A graphics setting is not written to the renderer. The renderer's settings belong to the blend
 of the scene's `environment` and the [render volumes](rendering.md) the camera is inside, which
 is worked out every frame; what `set_graphics` sets is that blend's last layer, so the player's
@@ -141,7 +152,66 @@ until dynamic resolution is turned off.
 See [Upscaling and frame generation](upscaling.md#from-gameplay) for an options menu written
 with them in both languages.
 
+### V-Sync and the frame rate limit
+
+`vsync`, `vsync_mode` and `frame_rate_limit` are written to the renderer too, read back as
+written on any machine, and acted on only by a window. They take effect at once, in a menu or in
+the middle of a fight, without the window being made again. None of them changes what the game
+computes: a replay steps its fixed delta whatever the display does.
+
+| Name | Values |
+|---|---|
+| `vsync` | 1 on, 0 off. On waits for each refresh (FIFO). Off does not wait and does not tear where the GPU can avoid it (Mailbox, and Immediate where there is no Mailbox). Reads 1 for `vsync_mode` 1 and 2. Starts as `[window] vsync` or `--no-vsync` |
+| `vsync_mode` | 0 off (Mailbox, Immediate), 1 on (FIFO, the default), 2 adaptive (FIFO relaxed: a frame that misses a refresh is shown at once, torn), 3 tearing (Immediate, Mailbox): the least latency. Each falls back to the next mode the surface has, and to FIFO |
+| `frame_rate_limit` | Frames a second, 1 to 1000, or 0 for no limit (the default; `--frame-rate-limit` for the first frame). It counts **rendered** frames: with frame generation on, twice as many are presented. With V-Sync on and a limit at or above the display's refresh, V-Sync governs; below it, the limit does |
+| `present_mode` | Read-only: the present mode in use, 1 FIFO, 2 FIFO relaxed, 3 Mailbox, 4 Immediate; 0 without a window |
+| `present_mode_available_fifo`, `_fifo_relaxed`, `_mailbox`, `_immediate` | Read-only: 1 where the window's surface offers that present mode |
+| `display_refresh_rate` | Read-only: the refresh rate of the display the window is on, in hertz; 0 where it is not known (headless, or a platform that does not say) |
+
+The limiter waits after a frame is presented and before the next one reads its input, so it
+adds no latency beyond the frame's own work, and it holds its rate to within a few hundredths of
+a millisecond on Windows. See [ADR 0058](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0058-frame-pacing.md)
+for how, and what it does with frame generation.
+
+### The GPU backend
+
+Which API the window renders with — Vulkan or Direct3D 12 on Windows — is a setting by name too,
+and **the one that needs a restart**: a renderer cannot move to another backend while it runs,
+so `backend` is the choice for the *next* start. It is kept with the player's settings
+(`player_settings.ron`, under `ackee.backend`) the moment it is set, and the player reads it
+before it opens the window. An options menu says so ("takes effect when the game restarts") and
+reads `backend_active` to show what is running now. The same numbers need no new ABI: they go
+through `graphics` and `set_graphics` like every other name.
+
+| Name | Values |
+|---|---|
+| `backend` | The backend for the next start: 0 auto (Vulkan on Windows, the default measured in [ADR 0066](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md)), 1 Vulkan, 2 Direct3D 12. NaN hands the choice back to `[window] backend`. Reads the saved choice, or what this run was started with |
+| `backend_active` | Read-only: what this run renders on, 1 Vulkan, 2 Direct3D 12, 3 GL, 4 Metal, 5 WebGPU |
+| `backend_fell_back` | Read-only: 1 where the backend asked for did not come up and the window fell back to another (the log says why) |
+| `backend_available_vulkan`, `backend_available_dx12` | Read-only: 1 where this machine has a GPU on that backend. The one running is known at once; the other is asked once, the first time a menu reads it, which takes a moment |
+
+`WGPU_BACKEND` in the environment overrides every choice, as it always has. Only the window
+takes the setting: `--screenshot`, `--simulate`, parity runs and the editor keep rendering on
+what `WGPU_BACKEND` and wgpu's defaults give them.
+
 See [Input](input.md).
+
+## Navigation
+
+A scene with an `environment.navigation` section has a navigation mesh for each agent type it
+names (ABI 1.18; see [Navigation](navigation.md)).
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.nav_agent("hollow")` | `nav_agent("hollow")` | An agent type by name, once |
+| `ctx.nav_path(agent, from, to)` | `nav_path(agent, from, to)` | A `NavPath`: corners, the links they take, `partial` when the goal is cut off |
+| `ctx.nav_nearest(agent, p, extents)` / `ctx.nav_height(agent, p)` | `nav_nearest(agent, p, extents)` / `nav_height(agent, p)` | The nearest point on the mesh, the floor's height |
+| `ctx.nav_random_point(agent, centre, radius, seed)` | `nav_random_point(agent, centre, radius, seed)` | Reachable, and the same for the same seed |
+| `ctx.nav_raycast(agent, from, to)` | `nav_raycast(agent, from, to)` | The wall a walk along the floor meets |
+| `ctx.nav_area("water")` / `ctx.nav_set_area_cost(agent, area, Some(4.0))` | `nav_area("water")` / `nav_set_area_cost(agent, area, 4.0f)` | Costs per agent; no cost keeps it out |
+| `ctx.nav_set_link_enabled(e, false)` | `nav_set_link_enabled(e, false)` | A `nav_link` switched off (a lift that has left) |
+| `ctx.nav_rebuild(min, max)` | `nav_rebuild(min, max)` | Rebuild a box after a gate opens, before the next frame |
+| `ctx.nav_version()` / `ctx.nav_path_stale(agent, &path)` | `nav_version()` / `nav_path_stale(agent, path)` | Whether a path crossed a rebuilt tile |
 
 ## Physics
 
@@ -247,6 +317,7 @@ either way each is offered exactly once. See [Clip events](animation-graphs.md#c
 | Rust | C++ |
 |---|---|
 | `ctx.play_sound("sounds/jump.wav", volume)` | `play_sound("sounds/jump.wav", volume)` |
+| `ctx.set_bus_reverb(Bus::Sfx, Reverb::CAVERN, 0.5)` / `ctx.clear_bus_reverb(Bus::Sfx, 0.5)` (ABI 1.19) | `set_bus_reverb(ackee::Bus::Sfx, ackee::Reverb::cavern(), 0.5f)` / `clear_bus_reverb(...)` |
 | `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
 | `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
 | `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |

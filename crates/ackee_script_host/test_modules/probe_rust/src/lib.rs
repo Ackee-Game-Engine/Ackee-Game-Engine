@@ -1063,7 +1063,7 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman
+        Actor, Weatherman, Gamer, Navigator, Mixer
     ]
 );
 
@@ -1072,9 +1072,174 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman
+        Weatherman, Gamer, Navigator, Mixer
     ]
 );
+
+/// Every ABI 1.19 bus reverb call from gameplay code. `CppMixer` in the C++ probe does exactly
+/// the same, so the two post the same requests.
+#[derive(Component, Debug, Default)]
+pub struct Mixer {
+    /// What the last `reverb` or `preset` answered.
+    #[property]
+    set_ok: bool,
+    /// What the last `clear` answered.
+    #[property]
+    clear_ok: bool,
+}
+
+#[ackee::functions]
+impl Mixer {
+    #[function]
+    #[allow(clippy::too_many_arguments)]
+    fn reverb(
+        &mut self,
+        ctx: &mut Context<'_>,
+        bus: i32,
+        mix: f32,
+        feedback: f32,
+        damping: f32,
+        pre_delay: f32,
+        seconds: f32,
+    ) {
+        self.set_ok = match bus_of(bus) {
+            Some(bus) => ctx.set_bus_reverb(
+                bus,
+                ackee::Reverb::new(mix, feedback, damping, pre_delay),
+                seconds,
+            ),
+            None => false,
+        };
+    }
+
+    #[function]
+    fn preset(&mut self, ctx: &mut Context<'_>, bus: i32, preset: i32, seconds: f32) {
+        let reverb = ackee::Reverb::PRESETS.get(preset as usize).copied();
+        self.set_ok = match (bus_of(bus), reverb) {
+            (Some(bus), Some(reverb)) => ctx.set_bus_reverb(bus, reverb, seconds),
+            _ => false,
+        };
+    }
+
+    #[function]
+    fn clear(&mut self, ctx: &mut Context<'_>, bus: i32, seconds: f32) {
+        self.clear_ok = bus_of(bus).is_some_and(|bus| ctx.clear_bus_reverb(bus, seconds));
+    }
+}
+
+/// The SDK's bus for a number, as a game that stores one would map it.
+fn bus_of(bus: i32) -> Option<ackee::Bus> {
+    Some(match bus {
+        0 => ackee::Bus::Master,
+        1 => ackee::Bus::Ambience,
+        2 => ackee::Bus::Sfx,
+        3 => ackee::Bus::Music,
+        _ => return None,
+    })
+}
+
+impl Behaviour for Mixer {}
+
+/// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
+/// exactly the same, in the same order, so the two report the same numbers on the same mesh.
+#[derive(Component, Debug, Default)]
+pub struct Navigator {
+    /// What `navigate` found.
+    #[property]
+    agent: i32,
+    #[property]
+    found: bool,
+    #[property]
+    partial: bool,
+    #[property]
+    points: i32,
+    #[property]
+    length: f32,
+    #[property]
+    link_kind: i32,
+    #[property]
+    link_index: i32,
+    #[property]
+    height: f32,
+    #[property]
+    wall: f32,
+    #[property]
+    random_x: f32,
+    #[property]
+    random_z: f32,
+    #[property]
+    water: i32,
+    #[property]
+    stale: bool,
+    path: Option<ackee::NavPath>,
+}
+
+#[ackee::functions]
+impl Navigator {
+    #[function]
+    #[allow(clippy::too_many_arguments)]
+    fn navigate(
+        &mut self,
+        ctx: &mut Context<'_>,
+        fx: f32,
+        fy: f32,
+        fz: f32,
+        tx: f32,
+        ty: f32,
+        tz: f32,
+    ) {
+        let (from, to) = (Vec3::new(fx, fy, fz), Vec3::new(tx, ty, tz));
+        let Some(agent) = ctx.nav_agent("human") else {
+            self.agent = -1;
+            return;
+        };
+        self.agent = agent.index() as i32;
+        self.path = ctx.nav_path(agent, from, to);
+        self.found = self.path.is_some();
+        let path = self.path.clone().unwrap_or_default();
+        self.partial = path.partial;
+        self.points = path.points.len() as i32;
+        self.length = path.length();
+        let link = path.points.iter().find_map(|p| p.link);
+        self.link_kind = link.map_or(-1, |(kind, _)| kind as i32);
+        self.link_index = link.and_then(|(_, e)| e).map_or(-1, |e| e.index() as i32);
+        self.height = ctx.nav_height(agent, to).unwrap_or(-100.0);
+        self.wall = ctx
+            .nav_raycast(agent, from, to)
+            .map_or(-1.0, |hit| hit.fraction);
+        let random = ctx
+            .nav_random_point(agent, from, 4.0, 7)
+            .unwrap_or(Vec3::ZERO);
+        (self.random_x, self.random_z) = (random.x, random.z);
+        self.water = ctx.nav_area("water").map_or(-1, i32::from);
+    }
+
+    #[function]
+    #[allow(clippy::too_many_arguments)]
+    fn rebuild(
+        &mut self,
+        ctx: &mut Context<'_>,
+        ax: f32,
+        ay: f32,
+        az: f32,
+        bx: f32,
+        by: f32,
+        bz: f32,
+    ) {
+        ctx.nav_rebuild(Vec3::new(ax, ay, az), Vec3::new(bx, by, bz));
+    }
+
+    #[function]
+    fn check_stale(&mut self, ctx: &mut Context<'_>) {
+        let agent = ctx.nav_agent("human");
+        self.stale = match (agent, &self.path) {
+            (Some(agent), Some(path)) => ctx.nav_path_stale(agent, path),
+            _ => false,
+        };
+    }
+}
+
+impl Behaviour for Navigator {}
 
 /// Every ABI 1.15 weather, clock and looping-sound call from gameplay code. `CppWeather` in the
 /// C++ probe does exactly the same, in the same order, so the two report the same numbers about
@@ -1194,3 +1359,95 @@ impl Weatherman {
 }
 
 impl Behaviour for Weatherman {}
+
+/// Every ABI 1.17 gamepad call from gameplay code. `CppGamer` in the C++ probe does exactly the
+/// same, in the same order, so the two report the same pad the same way.
+#[derive(Component, Debug, Default)]
+pub struct Gamer {
+    #[property]
+    count: i32,
+    #[property]
+    connected: bool,
+    /// Slot 2 by number, and slot 5, which is empty.
+    #[property]
+    slot2: bool,
+    #[property]
+    slot5: bool,
+    #[property]
+    south_down: bool,
+    #[property]
+    north_pressed: bool,
+    #[property]
+    east_released: bool,
+    #[property]
+    trigger_down: bool,
+    #[property]
+    trigger: f32,
+    #[property]
+    stick_x: f32,
+    #[property]
+    stick_y: f32,
+    #[property]
+    look_x: f32,
+    /// `ACKEE_PAD_FAMILY_*`.
+    #[property]
+    family: i32,
+    #[property]
+    on_pad: bool,
+    /// The input map's names for "Jump" on each device, and how many "Move" has on the pad.
+    #[property]
+    jump_pad: bool,
+    #[property]
+    jump_keys: bool,
+    #[property]
+    move_pad: i32,
+    #[property]
+    rumbled: bool,
+    #[property]
+    rumbled_nothing: bool,
+    /// The wheel this frame.
+    #[property]
+    wheel_y: f32,
+}
+
+#[ackee::functions]
+impl Gamer {
+    /// Reads the player's pad and one by its slot.
+    #[function]
+    fn read(&mut self, ctx: &mut Context<'_>) {
+        self.count = ctx.pad_count() as i32;
+        self.connected = ctx.pad_connected(Pad::PLAYER);
+        self.slot2 = ctx.pad_connected(Pad::slot(2));
+        self.slot5 = ctx.pad_connected(Pad::slot(5));
+        self.south_down = ctx.pad_down(Pad::PLAYER, PadButton::South);
+        self.north_pressed = ctx.pad_pressed(Pad::PLAYER, PadButton::North);
+        self.east_released = ctx.pad_released(Pad::slot(2), PadButton::East);
+        self.trigger_down = ctx.pad_down(Pad::PLAYER, PadButton::RightTrigger);
+        self.trigger = ctx.pad_axis(Pad::PLAYER, PadAxis::RightTrigger);
+        let stick = ctx.pad_stick(Pad::PLAYER, PadStick::Left);
+        (self.stick_x, self.stick_y) = (stick.x, stick.y);
+        self.look_x = ctx.pad_axis(Pad::PLAYER, PadAxis::RightX);
+        self.family = match ctx.pad_family(Pad::PLAYER) {
+            None => 0,
+            Some(PadFamily::Generic) => 1,
+            Some(PadFamily::Xbox) => 2,
+            Some(PadFamily::PlayStation) => 3,
+            Some(PadFamily::Nintendo) => 4,
+        };
+        self.on_pad = ctx.last_input_device() == InputDevice::Gamepad;
+        self.jump_pad = ctx.binding_names("Jump", InputDevice::Gamepad) == ["PadSouth"];
+        self.jump_keys = ctx.binding_names("Jump", InputDevice::KeyboardMouse) == ["Space"];
+        self.move_pad = ctx.binding_names("Move", InputDevice::Gamepad).len() as i32;
+        self.wheel_y = ctx.mouse_wheel().y;
+    }
+
+    /// Rumbles the player's pad and one that is not there, and widens the deadzones.
+    #[function]
+    fn shake(&mut self, ctx: &mut Context<'_>) {
+        self.rumbled = ctx.rumble(Pad::PLAYER, 0.75, 0.25, 0.2);
+        self.rumbled_nothing = ctx.rumble(Pad::slot(5), 1.0, 1.0, 1.0);
+        ctx.set_pad_deadzones(0.2, 0.4);
+    }
+}
+
+impl Behaviour for Gamer {}

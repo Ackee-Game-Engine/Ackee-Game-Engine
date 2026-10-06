@@ -260,6 +260,59 @@ fn shadows_darken_the_floor_under_an_occluder() {
     );
 }
 
+/// The draw reads the asset pools from its packet's snapshots (Phase 23), and on one thread it
+/// has let go of them before anything is uploaded again: uploads, replacements and removals
+/// between frames copy no pool, and what was uploaded is drawn the next frame.
+#[test]
+fn uploads_between_frames_copy_no_pool_on_one_thread() {
+    let Some(mut renderer) = headless_renderer(64, 64) else {
+        return;
+    };
+    render_cube(&mut renderer, |world, cube| {
+        world.spawn_bundle((Transform::default(), cube));
+    });
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(3.0, 3.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Camera::default(),
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.5, -1.0, -0.8), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    for frame in 0..4 {
+        // What a level streaming in does between frames.
+        let mesh = renderer.upload_mesh(&ackee_asset::MeshData::cube(1.0));
+        let texture = renderer.upload_texture(&ackee_asset::ImageData {
+            width: 1,
+            height: 1,
+            rgba8: vec![255, 0, 0, 255],
+        });
+        let material = renderer.create_material(MaterialDesc {
+            base_color_texture: Some(texture.into()),
+            ..Default::default()
+        });
+        assert!(renderer.replace_mesh(mesh, &ackee_asset::MeshData::cube(1.0)));
+        if frame == 3 {
+            world.spawn_bundle((Transform::default(), MeshRenderer { mesh, material }));
+        }
+        renderer.render_world(&world).unwrap();
+    }
+    assert_eq!(
+        renderer.pool_snapshot_copies(),
+        0,
+        "the draw let go of its snapshots before the next upload"
+    );
+    // The red cube uploaded just before the last frame is in the middle of it.
+    let last = renderer.read_pixels().unwrap();
+    let [r, g, b, _] = last.pixel(32, 32);
+    assert!(
+        r > g.saturating_add(40) && r > b.saturating_add(40),
+        "the frame drew the mesh uploaded before it: {:?}",
+        [r, g, b]
+    );
+}
+
 #[test]
 fn replacing_a_texture_updates_materials_that_use_it() {
     use ackee_asset::{ImageData, MeshData};

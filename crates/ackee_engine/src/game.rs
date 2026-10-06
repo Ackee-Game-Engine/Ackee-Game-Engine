@@ -126,7 +126,8 @@ impl Plugin for GamePlugin {
                     reload_changed_scene(world);
                 })
                 .label(labels::SCENE_RELOAD)
-                .after(labels::RENDER_ASSET_RELOAD),
+                .after(labels::RENDER_ASSET_RELOAD)
+                .resource_mut::<Renderer>(),
             );
         }
     }
@@ -205,6 +206,9 @@ pub mod labels {
     pub const AUDIO_DELAYED: &str = "audio delayed";
     /// Fixed update, after the delayed sounds: starts, fades and stops the ambience beds.
     pub const AMBIENCE: &str = "ambience";
+    /// Fixed update, after the ambience: blends the reverb zones at the listener into the
+    /// `sfx` and `ambience` buses' reverb.
+    pub const REVERB_ZONES: &str = "reverb zones";
     /// Update: gameplay `on_begin_play` / `on_tick` callbacks (and module hot reload).
     pub const SCRIPTS: &str = "scripts";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
@@ -229,8 +233,15 @@ pub mod labels {
     pub const PROBE_KEYFRAMES: &str = "probe keyframes";
     /// Post-update: writes the weather's global material parameters to the renderer.
     pub const SURFACE_PARAMETERS: &str = "surface parameters";
+    /// Post-update, before transforms: rebuilds the navigation tiles gameplay asked for this
+    /// frame, after its despawns (see [`crate::navigation`]).
+    pub const NAVIGATION: &str = "navigation";
     /// Post-update: recomputes `GlobalTransform` of entities in hierarchies.
     pub const TRANSFORMS: &str = "transforms";
+    /// Post-update: queues the physics debug lines with the renderer, while they are on.
+    pub const PHYSICS_DEBUG: &str = "physics debug";
+    /// Post-update, after [`NAVIGATION`]: queues the navigation mesh's debug lines.
+    pub const NAVIGATION_DEBUG: &str = "navigation debug";
     /// Post-update, after transforms: blends the render volumes the camera is inside.
     pub const RENDER_VOLUMES: &str = "render volumes";
     /// Pre-update: reads the network (a server admits clients, a client applies snapshots).
@@ -262,18 +273,28 @@ pub mod labels {
 /// exactly one physics step followed by the scripts, as in earlier versions.
 pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     use labels::*;
+    // The renderer's frame half is what a render thread takes (Phase 23), so an exclusive
+    // system that reaches the renderer says so: in a debug build one that does not panics with
+    // its name. Asking whether the world is drawn at all is `ackee_render::is_headless`, which
+    // needs no renderer.
+    schedule.guard_resource::<Renderer>();
     schedule.add_system(
         Stage::PostUpdate,
         system(|world: &mut World| {
             draw_physics_debug(world);
-        }),
+        })
+        .label(PHYSICS_DEBUG)
+        .resource_mut::<Renderer>(),
     );
     schedule
         .add_system(
             Stage::PreUpdate,
+            // Spawns and despawns replicated entities, which upload and release their meshes
+            // and materials.
             system(crate::netplay::net_receive)
                 .label(NET_RECEIVE)
-                .before(INPUT_REPLAY),
+                .before(INPUT_REPLAY)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::PreUpdate,
@@ -284,7 +305,10 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::PreUpdate,
-            system(apply_input_replay).label(INPUT_REPLAY),
+            // A recorded cursor is put back into the pixels of what is drawn.
+            system(apply_input_replay)
+                .label(INPUT_REPLAY)
+                .resource::<Renderer>(),
         )
         .add_system(
             Stage::PreUpdate,
@@ -299,13 +323,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::PreUpdate,
             system(crate::terrain_streaming::stream_terrain)
                 .label(TERRAIN_STREAMING)
-                .after(PHYSICS_FRAME),
+                .after(PHYSICS_FRAME)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::PreUpdate,
             system(crate::terrain_foliage::update_terrain_foliage)
                 .label(TERRAIN_FOLIAGE)
-                .after(TERRAIN_STREAMING),
+                .after(TERRAIN_STREAMING)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -348,7 +374,9 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                     });
                 }
             })
-            .label(SCRIPTS_FIXED),
+            .label(SCRIPTS_FIXED)
+            // Gameplay may do anything, the renderer included.
+            .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -408,7 +436,8 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::weather::update_weather_events)
                 .label(WEATHER_EVENTS)
                 .after(WEATHER)
-                .before(ANIMATION_FIXED),
+                .before(ANIMATION_FIXED)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -418,7 +447,8 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::lightning::update_lightning)
                 .label(LIGHTNING)
                 .after(WEATHER_EVENTS)
-                .before(ANIMATION_FIXED),
+                .before(ANIMATION_FIXED)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -505,14 +535,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::FixedUpdate,
             system(crate::hair::update_hair)
                 .label(HAIR)
-                .after(RAGDOLL_READBACK),
+                .after(RAGDOLL_READBACK)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
             system(crate::cloth::update_cloth)
                 .label(CLOTH)
                 .after(HAIR)
-                .after(RAGDOLL_READBACK),
+                .after(RAGDOLL_READBACK)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -531,6 +563,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .after(AUDIO_DELAYED),
         )
         .add_system(
+            Stage::FixedUpdate,
+            system(crate::reverb_zones::update_reverb_zones)
+                .label(REVERB_ZONES)
+                .after(AMBIENCE),
+        )
+        .add_system(
             Stage::Update,
             system(move |world: &mut World| {
                 if world.resource::<ScriptHost>().is_some() {
@@ -544,11 +582,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                     });
                 }
             })
-            .label(SCRIPTS),
+            .label(SCRIPTS)
+            .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::Update,
-            system(process_requests).label(ENGINE_REQUESTS),
+            // Prefab spawns, scene loads and despawns upload and release what they draw.
+            system(process_requests)
+                .label(ENGINE_REQUESTS)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::Update,
@@ -601,7 +643,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .label(SOCKETS)
             .after(ANIMATION),
         )
-        .add_system(Stage::Update, system(prepare_ui_images).label(UI_IMAGES))
+        .add_system(
+            Stage::Update,
+            system(prepare_ui_images)
+                .label(UI_IMAGES)
+                .resource_mut::<Renderer>(),
+        )
         .add_system(
             Stage::PostUpdate,
             parallel_system(
@@ -628,7 +675,9 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     if hot_reload {
         schedule.add_system(
             Stage::Update,
-            system(reload_changed_render_assets).label(RENDER_ASSET_RELOAD),
+            system(reload_changed_render_assets)
+                .label(RENDER_ASSET_RELOAD)
+                .resource_mut::<Renderer>(),
         );
     }
     schedule.add_system(
@@ -642,23 +691,43 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         system(crate::probe_keyframes::update_probe_keyframes)
             .label(PROBE_KEYFRAMES)
             .after(SUN_AND_MOON)
-            .before(TRANSFORMS),
+            .before(TRANSFORMS)
+            .resource_mut::<Renderer>(),
     );
     schedule.add_system(
         Stage::PostUpdate,
         system(crate::surface::feed_surface_parameters)
             .label(SURFACE_PARAMETERS)
-            .before(TRANSFORMS),
+            .before(TRANSFORMS)
+            .resource_mut::<Renderer>(),
     );
     schedule.add_system(
         Stage::PostUpdate,
-        system(ackee_scene::hierarchy::propagate_transforms).label(TRANSFORMS),
+        system(|world: &mut World| {
+            crate::navigation::serve_rebuilds(world);
+        })
+        .label(NAVIGATION)
+        .before(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(|world: &mut World| {
+            crate::navigation::draw_navigation_debug(world);
+        })
+        .label(NAVIGATION_DEBUG)
+        .after(NAVIGATION)
+        .resource_mut::<Renderer>(),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(ackee_scene::hierarchy::propagate_changed_transforms).label(TRANSFORMS),
     );
     schedule.add_system(
         Stage::PostUpdate,
         system(crate::render_volumes::update_render_volumes)
             .label(RENDER_VOLUMES)
-            .after(TRANSFORMS),
+            .after(TRANSFORMS)
+            .resource_mut::<Renderer>(),
     );
 }
 
@@ -681,7 +750,7 @@ pub fn draw_physics_debug(world: &mut World) -> usize {
     else {
         return 0;
     };
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return 0;
     }
     let Some(physics) = world.resource_mut::<Physics>() else {
@@ -810,6 +879,7 @@ impl GamePlugin {
         });
         world.insert_resource(crate::audio::DelayedSounds::default());
         world.insert_resource(crate::audio::Ambience::default());
+        world.insert_resource(crate::reverb_zones::BusReverbs::default());
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
         world.insert_resource(save_peeker(self.assets.clone()));
@@ -925,7 +995,7 @@ pub fn prepare_ui_images(world: &mut World) {
             _ => None,
         })
         .collect();
-    if paths.is_empty() || world.resource::<Renderer>().is_none() {
+    if paths.is_empty() || ackee_render::is_headless(world) {
         return;
     }
     let root = world
@@ -1094,9 +1164,25 @@ pub fn process_requests(world: &mut World) {
             Err(error) => ackee_core::log::error!(%error, "save failed"),
         }
     }
+    // Another scene file in this one's place (ABI 1.16), which from then on is the scene a
+    // reload puts back. A reload asked for in the same frame is of the scene that is leaving,
+    // and there is nothing left of that to put back: the new file is what is read, once.
+    let mut assets = assets;
+    let replaced = requests.load_scene.is_some();
+    if let Some(path) = &requests.load_scene {
+        let path = assets.root.join(path);
+        if path.is_file() {
+            assets.scene = path;
+            if let Some(kept) = world.resource_mut::<GameAssets>() {
+                kept.scene = assets.scene.clone();
+            }
+        } else {
+            ackee_core::log::error!(path = %path.display(), "cannot load scene: no such file");
+        }
+    }
     // The startup scene, as its file has it. After a save asked for in the same frame, which
     // is of the scene as it was, and before a load, which replaces it again.
-    if requests.reload {
+    if requests.reload || replaced {
         match SceneFile::load(&assets.scene) {
             Ok(scene) => {
                 // Clearing a scene clears its globals with it. The ones the scene file names
@@ -1126,6 +1212,13 @@ pub fn process_requests(world: &mut World) {
                 }
             }
             Err(error) => ackee_core::log::error!(%error, "reload failed"),
+        }
+        // The scene watcher knows the startup scene by the time its file was written, and a
+        // loaded scene is another file with another time: left alone, the watcher took the
+        // next mission for an edit and reloaded it cold half a second in, without the globals
+        // the game had left for it. What it watches now is the file that is loaded.
+        if let Some(watch) = world.resource_mut::<AssetWatch>() {
+            watch.scene_modified = modified(&assets.scene);
         }
     }
     if let Some(slot) = requests.load {
@@ -1160,6 +1253,8 @@ pub fn spawn_scene(
     let scene = scene
         .resolve_prefabs(asset_root)
         .map_err(|e| e.to_string())?;
+    restore_scalability(world);
+    refit_render_cache(world);
     if world.resource::<Globals>().is_none() {
         world.insert_resource(Globals::default());
     }
@@ -1168,6 +1263,7 @@ pub fn spawn_scene(
         .expect("inserted above")
         .0
         .extend(scene.globals.clone());
+    let navigation = scene.environment.navigation.clone();
     apply_environment_in(world, scene.environment, asset_root);
     // Reserve the scene's runtime ids first, so entities spawned before the ones that
     // carry them don't take them.
@@ -1192,6 +1288,12 @@ pub fn spawn_scene(
         })
         .collect();
     finish_entity_refs(world);
+    // Navigation last: it is collected from the colliders the entities just brought. The
+    // cooked file is the loaded scene's, when there is a loaded scene to name it.
+    let nav_file = world
+        .resource::<GameAssets>()
+        .map(|assets| crate::navigation::nav_file_for(&assets.scene));
+    crate::navigation::build_navigation(world, navigation.as_ref(), nav_file.as_deref());
     Ok(entities)
 }
 
@@ -1441,37 +1543,93 @@ pub(crate) fn grading_from(
 /// The renderer's post-processing settings for the scene-wide settings in force.
 /// A model's levels of detail, from the `lods` beside it. `None` where it has none, or where
 /// it has one level, which is the same thing said twice.
+///
+/// A level's `material` file dresses that level's mesh (each one a share of a cached render
+/// material, given back by [`despawn_entity`]). A model whose settings say `lod_primitives`
+/// has every level's further primitives too, each wearing its own glTF material, and the
+/// model's own `parts` (the entity's [`MeshParts`]) at the level that is the model itself.
 fn load_lods(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
     asset_root: &Path,
     model: &Path,
     base: ackee_core::Handle<ackee_render::GpuMesh>,
+    parts: &MeshParts,
+    skip_first: bool,
 ) -> Option<ackee_render::MeshLods> {
     let settings = ackee_scene::format::ModelSettings::load_for(model).ok()?;
     if settings.lods.len() < 2 || settings.virtual_geometry {
         return None;
     }
+    // Under `mesh_quality` the entity was loaded from the second level, which is then the
+    // first: its mesh is the entity's own, and so are its further primitives.
+    let skip = usize::from(skip_first);
+    if settings.lods.len() - skip < 2 {
+        return None;
+    }
     let mut levels = Vec::with_capacity(settings.lods.len());
-    for level in &settings.lods {
-        let mesh = match &level.model {
-            None => base,
-            Some(path) => {
-                let path = asset_root.join(path);
-                match cache.model_meshes.get(&path) {
-                    Some(handle) => *handle,
-                    None => {
-                        let data = load_model(cache, &path)?.primitives[0].mesh.clone();
-                        let handle = renderer.upload_mesh(&data);
-                        cache.model_meshes.insert(path, handle);
-                        handle
-                    }
-                }
-            }
+    let mut level_parts = Vec::new();
+    for (index, level) in settings.lods.iter().enumerate().skip(skip) {
+        let level_model = match index == skip && skip_first {
+            true => None,
+            false => level.model.as_ref().map(|path| asset_root.join(path)),
         };
+        let mesh = match &level_model {
+            None => base,
+            Some(path) => match cache.model_meshes.get(path) {
+                Some(handle) => *handle,
+                None => {
+                    let data = load_model(cache, path)?.primitives[0].mesh.clone();
+                    let handle = renderer.upload_mesh(&data);
+                    cache.model_meshes.insert(path.clone(), handle);
+                    handle
+                }
+            },
+        };
+        // A level's own material file, else -- where every level is the whole model -- the
+        // material its own file gives its first primitive, else the entity's.
+        let material = match (&level.material, settings.lod_primitives, &level_model) {
+            (Some(file), ..) => {
+                let scene = SceneMaterial {
+                    asset: Some(file.clone()),
+                    ..Default::default()
+                };
+                Some(shared_material(
+                    cache,
+                    renderer,
+                    asset_root,
+                    Some(&scene),
+                    Some(level_model.as_deref().unwrap_or(model)),
+                    ModelMaterial::First,
+                ))
+            }
+            (None, true, Some(path)) => Some(shared_material(
+                cache,
+                renderer,
+                asset_root,
+                None,
+                Some(path),
+                ModelMaterial::First,
+            )),
+            _ => None,
+        };
+        if settings.lod_primitives {
+            level_parts.push(match &level_model {
+                None => parts.parts.clone(),
+                Some(path) => {
+                    // The level's first primitive is the mesh above; its further ones go up
+                    // beside it, each wearing the level's own material for it.
+                    cache
+                        .primitive_meshes
+                        .entry(path.clone())
+                        .or_insert_with(|| vec![mesh]);
+                    mesh_parts(cache, renderer, asset_root, path, None).parts
+                }
+            });
+        }
         levels.push(ackee_render::LodLevel {
             mesh,
-            material: None,
+            material,
             screen_size: level.screen_size,
         });
     }
@@ -1481,6 +1639,7 @@ fn load_lods(
             0.0 => ackee_scene::format::DEFAULT_LOD_FADE,
             fade => fade,
         },
+        level_parts,
     })
 }
 
@@ -1501,7 +1660,9 @@ fn character_lods(
     renderer: &mut Renderer,
     asset_root: &Path,
     character: &Character,
+    parts: &MeshParts,
 ) -> Option<ackee_render::MeshLods> {
+    let whole = character.asset.lod_primitives;
     if character.asset.lods.is_empty() {
         return None;
     }
@@ -1514,13 +1675,15 @@ fn character_lods(
         screen_size: 1.0,
     }];
     let mut skipped = 0usize;
+    let mut level_parts = vec![parts.parts.clone()];
     for lod in &character.asset.lods {
         let path = asset_root.join(&lod.model);
         let Some(model) = load_model(cache, &path) else {
             skipped += 1;
             continue;
         };
-        if model.primitives.len() != base_primitives {
+        // A whole level brings its own further primitives, so it need not have the model's.
+        if !whole && model.primitives.len() != base_primitives {
             skipped += 1;
             continue;
         }
@@ -1534,9 +1697,31 @@ fn character_lods(
                 handle
             }
         };
+        // A whole level wears its own first primitive's material too, dressed by the
+        // character's materials as the model's is.
+        let mut material = None;
+        if whole {
+            // The level's first primitive is the mesh above; its further ones go up beside
+            // it, dressed by the character's materials as the model's are.
+            cache
+                .primitive_meshes
+                .entry(path.clone())
+                .or_insert_with(|| vec![mesh]);
+            level_parts.push(mesh_parts(cache, renderer, asset_root, &path, Some(character)).parts);
+            let scene = first_character_material(cache, &path, Some(character));
+            let slot = first_slot(cache, &path, Some(character));
+            material = Some(shared_material(
+                cache,
+                renderer,
+                asset_root,
+                scene.as_ref(),
+                Some(&path),
+                slot,
+            ));
+        }
         levels.push(ackee_render::LodLevel {
             mesh,
-            material: None,
+            material,
             screen_size: lod.screen_height,
         });
     }
@@ -1551,6 +1736,10 @@ fn character_lods(
     (levels.len() > 1).then_some(ackee_render::MeshLods {
         levels,
         fade_band: ackee_scene::format::DEFAULT_LOD_FADE,
+        level_parts: match whole {
+            true => level_parts,
+            false => Vec::new(),
+        },
     })
 }
 
@@ -1702,7 +1891,7 @@ pub struct LoadedSky(pub Option<String>);
 /// Loads the scene's sky into the renderer for the skybox and image-based lighting, or
 /// removes it.
 fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root: &Path) {
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return;
     }
     let loaded = world.resource::<LoadedSky>().and_then(|l| l.0.as_deref());
@@ -1752,7 +1941,7 @@ pub struct LoadedLightProbes {
 /// loaded). `force` loads it even when the same file is already loaded. A missing file leaves
 /// the scene without probes and logs a hint to bake.
 pub fn load_light_probes(world: &mut World, path: &Path, force: bool) {
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return;
     }
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -1813,6 +2002,141 @@ pub fn clear_scene(world: &mut World) {
     }
 }
 
+/// The scalability settings the player chose in an earlier run (`scalability.<name>` in
+/// `player_settings.ron`, written by the named graphics settings), given to the renderer before
+/// the first scene loads anything, so a 4 GB card's Low preset is in force from the title on.
+/// Once a run.
+fn restore_scalability(world: &mut World) {
+    #[derive(Debug, Clone, Copy)]
+    struct Restored;
+    if world.resource::<Restored>().is_some() {
+        return;
+    }
+    world.insert_resource(Restored);
+    let Some(values) = world
+        .resource::<ackee_scene::PlayerSettings>()
+        .map(|settings| settings.values.clone())
+    else {
+        return;
+    };
+    let Some(renderer) = world.resource_mut::<Renderer>() else {
+        return;
+    };
+    let mut scalability = renderer.scalability();
+    let mut any = false;
+    for (name, value) in values {
+        let Some(name) = name.strip_prefix(SCALABILITY_PREFIX) else {
+            continue;
+        };
+        let value = value as f32;
+        any = true;
+        match name {
+            "texture_quality" => scalability.texture_quality = value as u32,
+            "mesh_quality" => scalability.mesh_quality = value as u32,
+            "lod_bias" => scalability.lod_bias = value,
+            "foliage_density" => scalability.foliage_density = value,
+            "foliage_distance" => scalability.foliage_distance = value,
+            "shadow_resolution" => scalability.shadow_resolution = value as u32,
+            "shadow_distance" => scalability.shadow_distance = value,
+            "shadow_cascades" => scalability.shadow_cascades = value as u32,
+            "light_budget" => scalability.light_budget = value as u32,
+            "fog_beams" => scalability.fog_beams = value as u32,
+            "shadow_filter" => scalability.shadow_filter = value as u32,
+            _ => {}
+        }
+    }
+    if any {
+        renderer.set_scalability(scalability);
+    }
+}
+
+/// What a scalability setting is kept under in the player's settings.
+pub const SCALABILITY_PREFIX: &str = "scalability.";
+
+/// Lets go of what the cache holds under a `texture_quality` or `mesh_quality` other than the
+/// renderer's now ([`ackee_render::Scalability`], ADR 0071), so the scene about to load uploads
+/// its textures at the new size and its models from the levels the new setting keeps.
+///
+/// Textures nothing uses any more are freed; meshes are only forgotten, as the cache never
+/// frees a mesh (they stay resident until the game restarts). Called as a scene starts loading,
+/// which is when a game's graphics preset is promised to take hold.
+fn refit_render_cache(world: &mut World) {
+    let Some(quality) = world.resource::<Renderer>().map(|renderer| {
+        let scalability = renderer.scalability();
+        (scalability.texture_quality, scalability.mesh_quality)
+    }) else {
+        return;
+    };
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let cache = world
+        .resource_mut::<RenderAssetCache>()
+        .expect("inserted above");
+    let Some(before) = cache.loaded_quality.replace(quality) else {
+        return;
+    };
+    let mut evicted: Vec<Handle<GpuTexture>> = Vec::new();
+    if before.0 != quality.0 {
+        evicted.extend(cache.material_textures.drain().map(|(_, handle)| handle));
+        evicted.extend(cache.model_textures.drain().map(|(_, handle)| handle));
+        cache.content_textures.clear();
+    }
+    if before.1 != quality.1 {
+        cache.meshes.clear();
+        cache.model_meshes.clear();
+        cache.primitive_meshes.clear();
+    }
+    if evicted.is_empty() {
+        return;
+    }
+    let renderer = world.resource_mut::<Renderer>().expect("read above");
+    let in_use = renderer.textures_in_use();
+    evicted.sort_unstable_by_key(|handle| handle.to_bits());
+    evicted.dedup();
+    for texture in evicted {
+        if !in_use.contains(&texture) {
+            renderer.remove_texture(texture);
+        }
+    }
+}
+
+/// The level of detail a model is loaded from under the renderer's `mesh_quality`, where that
+/// is not the model itself: its second level, for a model with levels, at `mesh_quality` 2, or
+/// at 1 where its finest level is heavier than [`HEAVY_MESH_TRIANGLES`].
+///
+/// [`HEAVY_MESH_TRIANGLES`]: ackee_render::scalability::HEAVY_MESH_TRIANGLES
+fn quality_level(
+    cache: &mut RenderAssetCache,
+    asset_root: &Path,
+    mesh: &MeshDesc,
+    mesh_quality: u32,
+) -> Option<String> {
+    let MeshDesc::Gltf(path) = mesh else {
+        return None;
+    };
+    if mesh_quality == 0 {
+        return None;
+    }
+    let model = asset_root.join(path);
+    let settings = ackee_scene::format::ModelSettings::load_for(&model).ok()?;
+    if settings.lods.len() < 2 || settings.virtual_geometry {
+        return None;
+    }
+    let next = settings.lods[1].model.clone()?;
+    if mesh_quality == 1 {
+        let triangles: usize = load_model(cache, &model)?
+            .primitives
+            .iter()
+            .map(|primitive| primitive.mesh.indices.len() / 3)
+            .sum();
+        if triangles <= ackee_render::scalability::HEAVY_MESH_TRIANGLES {
+            return None;
+        }
+    }
+    Some(next)
+}
+
 /// Despawns an entity and its descendants (without running `on_end_play`) and frees their
 /// GPU materials.
 pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
@@ -1860,6 +2184,26 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         for material in parts {
             release_material(world, material);
         }
+        // So do levels of detail with a material file of their own, and the further
+        // primitives of levels that carry them (the first level's are the entity's parts,
+        // given back above).
+        let levels: Vec<Handle<Material>> = world
+            .get::<ackee_render::MeshLods>(member)
+            .map(|lods| {
+                let own = lods.levels.iter().filter_map(|level| level.material);
+                let parts = lods
+                    .level_parts
+                    .iter()
+                    .zip(&lods.levels)
+                    .zip(lod_is_model(&lods.levels))
+                    .filter(|(_, is_model)| !is_model)
+                    .flat_map(|((parts, _), _)| parts.iter().map(|part| part.material));
+                own.chain(parts).collect()
+            })
+            .unwrap_or_default();
+        for material in levels {
+            release_material(world, material);
+        }
         // A groom's buffers, with its last wearer. Hair rides on children of the character it
         // belongs to, and `with_descendants` above has those children in this list.
         if let Some(path) = world
@@ -1876,6 +2220,16 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         world.despawn(member);
     }
     true
+}
+
+/// Which levels of detail are the model itself rather than a file of their own: the levels
+/// whose mesh is the first level's, whose further primitives are the entity's own parts.
+fn lod_is_model(levels: &[ackee_render::LodLevel]) -> Vec<bool> {
+    let first = levels.first().map(|level| level.mesh);
+    levels
+        .iter()
+        .map(|level| Some(level.mesh) == first)
+        .collect()
 }
 
 /// Drops an entity's use of a material, freeing it with its last user. Materials the game
@@ -2006,6 +2360,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 temperature: light.temperature,
                 radius: light.radius,
                 profile,
+                volumetric: light.volumetric.max(0.0),
             },
         );
     }
@@ -2105,6 +2460,22 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(zone) = &desc.wind_zone {
         let _ = world.insert(entity, crate::wind::WindZone::from_desc(zone));
+    }
+    if let Some(link) = &desc.nav_link {
+        let _ = world.insert(entity, crate::navigation::NavLink(link.clone()));
+    }
+    if let Some(area) = &desc.nav_area {
+        let _ = world.insert(entity, crate::navigation::NavArea(area.clone()));
+    }
+    if let Some(zone) = &desc.reverb_zone {
+        let _ = world.insert(entity, crate::reverb_zones::ReverbZone::from_desc(zone));
+    }
+    // Rooms and portals, which the renderer culls with (ADR 0064).
+    if let Some(room) = &desc.room {
+        let _ = world.insert(entity, ackee_render::Room::from_desc(room));
+    }
+    if let Some(portal) = &desc.portal {
+        let _ = world.insert(entity, ackee_render::Portal::from_desc(portal));
     }
     if let Some(sky) = &desc.sky_atmosphere
         && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()
@@ -2414,7 +2785,7 @@ pub fn set_character_variant(world: &mut World, entity: Entity, name: &str) -> b
         world.insert_resource(cache);
         return false;
     };
-    if world.resource::<Renderer>().is_some() {
+    if !ackee_render::is_headless(world) {
         wear_variant_materials(world, &mut cache, entity, &character, &model, variant);
     }
     world.insert_resource(cache);
@@ -2635,6 +3006,10 @@ type SharedAnimation = (
     std::sync::Arc<Vec<ackee_asset::animation::AnimationClip>>,
 );
 
+/// Uploaded model images by a fingerprint of what they hold and their colour space: each upload
+/// with the file and image index it was first read from.
+type ContentTextures = HashMap<(u64, ColorSpace), Vec<((PathBuf, usize), Handle<GpuTexture>)>>;
+
 /// Uploaded meshes and textures, shared by entities that use the same asset.
 #[derive(Debug, Default)]
 struct RenderAssetCache {
@@ -2645,6 +3020,15 @@ struct RenderAssetCache {
     material_textures: HashMap<(PathBuf, ColorSpace), Handle<GpuTexture>>,
     /// Images embedded in glTF files that materials use: file, image index, color space.
     model_textures: HashMap<(PathBuf, usize, ColorSpace), Handle<GpuTexture>>,
+    /// The same textures by what they hold: a fingerprint of the image and its colour space,
+    /// and the uploads with that fingerprint by the file and image they were first read from.
+    /// Two models carrying the same picture -- a kit's shared atlas exported into every piece,
+    /// a level of detail beside its model -- share one GPU texture rather than one each.
+    content_textures: ContentTextures,
+    /// The renderer's `texture_quality` and `mesh_quality` when what is cached here was
+    /// loaded ([`ackee_render::Scalability`], ADR 0071). A scene loaded under others has what
+    /// they decide evicted first ([`refit_render_cache`]).
+    loaded_quality: Option<(u32, u32)>,
     /// GPU materials shared by the entities that use them, by [`material_key`].
     materials: HashMap<String, SharedMaterial>,
     /// Loaded `*.material.ron` files.
@@ -2836,7 +3220,15 @@ struct AssetWatch {
     scene_modified: Option<SystemTime>,
     /// Whether the renderer was pointed at the development shader directory.
     shaders_watched: bool,
+    /// The changed files a sweep on a thread of its own will hand back, while one runs.
+    sweep: Option<std::sync::Mutex<std::sync::mpsc::Receiver<Vec<PathBuf>>>>,
 }
+
+/// Up to this many watched files are looked at in the frame the check falls in; more are
+/// looked at on a thread of their own, and reloaded in the frame after it has finished. A big
+/// level watches thousands of files, and asking the file system about all of them took the
+/// frame 70 to 90 ms every half second on Windows (the Veilwood).
+const SWEEP_IN_FRAME: usize = 64;
 
 fn asset_watch(world: &mut World) -> (&mut AssetWatch, f32) {
     let now = world.resource::<Time>().map_or(0.0, Time::elapsed_secs);
@@ -2908,27 +3300,72 @@ pub fn reload_changed_scene(world: &mut World) -> bool {
 /// second.
 pub fn reload_changed_render_assets(world: &mut World) {
     let (watch, now) = asset_watch(world);
-    if now < watch.next_asset_check {
-        return;
+    // A sweep on its own thread hands back what changed once it is done.
+    let finished = match &watch.sweep {
+        Some(sweep) => match sweep.lock().map(|r| r.try_recv()) {
+            Err(_) => Some(Vec::new()),
+            Ok(Ok(changed)) => Some(changed),
+            Ok(Err(std::sync::mpsc::TryRecvError::Empty)) => return,
+            Ok(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(Vec::new()),
+        },
+        None => None,
+    };
+    if finished.is_some() {
+        watch.sweep = None;
+    } else {
+        if now < watch.next_asset_check {
+            return;
+        }
+        watch.next_asset_check = now + 0.5;
+        reload_changed_shaders(world);
     }
-    watch.next_asset_check = now + 0.5;
-    reload_changed_shaders(world);
 
     let (Some(mut cache), true) = (
         world.remove_resource::<RenderAssetCache>(),
-        world.resource::<Renderer>().is_some(),
+        !ackee_render::is_headless(world),
     ) else {
         return;
     };
-    let changed: Vec<PathBuf> = cache
-        .watched
-        .iter()
-        .filter(|(path, time)| {
-            let current = modified(path);
-            current.is_some() && current != **time
-        })
-        .map(|(path, _)| path.clone())
-        .collect();
+    let changed: Vec<PathBuf> = match finished {
+        Some(changed) => changed,
+        None if cache.watched.len() > SWEEP_IN_FRAME => {
+            let watched: Vec<(PathBuf, Option<SystemTime>)> = cache
+                .watched
+                .iter()
+                .map(|(path, time)| (path.clone(), *time))
+                .collect();
+            let (send, receive) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("ackee asset watch".into())
+                .spawn(move || {
+                    let changed = watched
+                        .into_iter()
+                        .filter(|(path, time)| {
+                            let current = modified(path);
+                            current.is_some() && current != *time
+                        })
+                        .map(|(path, _)| path)
+                        .collect();
+                    let _ = send.send(changed);
+                });
+            if spawned.is_ok()
+                && let Some(watch) = world.resource_mut::<AssetWatch>()
+            {
+                watch.sweep = Some(std::sync::Mutex::new(receive));
+            }
+            world.insert_resource(cache);
+            return;
+        }
+        None => cache
+            .watched
+            .iter()
+            .filter(|(path, time)| {
+                let current = modified(path);
+                current.is_some() && current != **time
+            })
+            .map(|(path, _)| path.clone())
+            .collect(),
+    };
     let renderer = world.resource_mut::<Renderer>().expect("checked above");
     let downlevel = renderer.caps().tier == ackee_render::Tier::Downlevel;
     for path in changed {
@@ -3032,6 +3469,20 @@ pub fn reload_changed_render_assets(world: &mut World) {
                         .iter()
                         .filter(|((file, ..), _)| *file == path)
                     {
+                        // A texture another model shares (the same picture in two files) is
+                        // left as it is: writing this file's new picture into it would change
+                        // the other model too. This file's models pick it up at the next load.
+                        let shared = cache
+                            .model_textures
+                            .iter()
+                            .any(|((file, ..), &other)| other == texture && *file != path);
+                        if shared {
+                            ackee_core::log::info!(
+                                path = %path.display(),
+                                "a texture this model shares with another is not reloaded in place",
+                            );
+                            continue;
+                        }
                         if let Some(image) = model.images.get(*image) {
                             renderer.replace_texture(texture, &image.image());
                         }
@@ -3191,7 +3642,7 @@ fn attach_terrain_renderer(
     manifest: &ackee_terrain::TerrainManifest,
     asset_root: &Path,
 ) {
-    if world.resource::<Renderer>().is_none() {
+    if ackee_render::is_headless(world) {
         return;
     }
     // Layer textures are named relative to the asset directory; one that doesn't load is
@@ -3317,8 +3768,8 @@ fn attach_mesh(
     asset_root: &Path,
     character: Option<&Character>,
 ) {
-    let mesh = mesh_desc;
-    if world.resource::<Renderer>().is_none() {
+    let mut mesh = mesh_desc;
+    if ackee_render::is_headless(world) {
         // Headless simulation: nothing to draw, but a skinned model's animator and ragdoll
         // still run, so replays and parity tests play out as they do on screen.
         attach_headless_animator(world, entity, mesh, desc, asset_root, character);
@@ -3331,6 +3782,16 @@ fn attach_mesh(
         .remove_resource::<RenderAssetCache>()
         .expect("inserted above");
     let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    // Under `mesh_quality` a model may be loaded from its second level: the entity draws
+    // that level as its own mesh and keeps the rest of the model's levels (ADR 0071).
+    let mesh_quality = renderer.scalability().mesh_quality;
+    let quality_desc =
+        quality_level(&mut cache, asset_root, mesh, mesh_quality).map(MeshDesc::Gltf);
+    let levels_of = mesh.model().map(|path| asset_root.join(path));
+    let skip_first = quality_desc.is_some();
+    if let Some(desc) = quality_desc.as_ref() {
+        mesh = desc;
+    }
 
     // A virtual model is a cluster DAG rather than a mesh, wherever the device can draw one.
     // Where it cannot — a Downlevel GPU, or a pack cooked before the model was made virtual —
@@ -3436,8 +3897,8 @@ fn attach_mesh(
         }
         match skinned {
             Some((skeleton, clips)) => {
-                let lods =
-                    character.and_then(|c| character_lods(&mut cache, renderer, asset_root, c));
+                let lods = character
+                    .and_then(|c| character_lods(&mut cache, renderer, asset_root, c, &parts));
                 let mut animator = new_animator(desc, skeleton, clips);
                 let joints = animator.update(0.0);
                 let _ = world.insert(
@@ -3469,9 +3930,11 @@ fn attach_mesh(
                 // next milestone's problem. The meshes are uploaded first, while the renderer
                 // is still borrowed, and inserted after -- the world cannot be touched until
                 // it is not.
-                let lods = model_path
-                    .as_deref()
-                    .and_then(|path| load_lods(&mut cache, renderer, asset_root, path, mesh));
+                let lods = levels_of.as_deref().and_then(|path| {
+                    load_lods(
+                        &mut cache, renderer, asset_root, path, mesh, &parts, skip_first,
+                    )
+                });
                 let _ = world.insert(entity, MeshRenderer { mesh, material });
                 if let Some(lods) = lods {
                     let _ = world.insert(entity, lods);
@@ -3688,6 +4151,7 @@ fn new_animator(
     }
     animator.speed = settings.speed;
     animator.playing = settings.playing;
+    animator.follow = settings.follow;
     animator
 }
 
@@ -4298,7 +4762,10 @@ fn build_material_desc(
             double_sided: m.double_sided,
             weather: m.weather,
             porosity: m.porosity,
+            toon: m.toon.unwrap_or(true),
             sway: m.sway,
+            cast_shadows: m.cast_shadows.unwrap_or(true),
+            view_model: m.view_model,
             base_color: m.base_color,
             metallic: m.metallic,
             roughness: m.roughness,
@@ -4674,11 +5141,40 @@ fn model_texture(
         Some(&handle) => handle,
         None => {
             let image = cache.models.get(path)?.images.get(reference.image)?;
-            let options = TextureOptions {
-                color_space,
-                mipmaps: true,
+            let fingerprint = (texture_fingerprint(image), color_space);
+            // The same picture already uploaded from another file (or another image of this
+            // one): compared in full, so a fingerprint that happens to match is never trusted.
+            let same = cache
+                .content_textures
+                .get(&fingerprint)
+                .and_then(|uploads| {
+                    uploads
+                        .iter()
+                        .find(|((file, index), _)| {
+                            cache
+                                .models
+                                .get(file)
+                                .and_then(|model| model.images.get(*index))
+                                == Some(image)
+                        })
+                        .map(|(_, handle)| *handle)
+                });
+            let handle = match same {
+                Some(handle) => handle,
+                None => {
+                    let options = TextureOptions {
+                        color_space,
+                        mipmaps: true,
+                    };
+                    let handle = renderer.upload_texture_data(image, options);
+                    cache
+                        .content_textures
+                        .entry(fingerprint)
+                        .or_default()
+                        .push(((path.to_owned(), reference.image), handle));
+                    handle
+                }
             };
-            let handle = renderer.upload_texture_data(image, options);
             cache.model_textures.insert(key, handle);
             handle
         }
@@ -4687,6 +5183,40 @@ fn model_texture(
         texture: handle,
         uv_set: reference.uv_set,
     })
+}
+
+/// A fingerprint of a texture's contents: its size, its encoding and every byte, folded eight
+/// at a time. Fast enough for a 4K atlas at load (a few milliseconds), and only ever a hint:
+/// two textures are shared after their contents compare equal, not before.
+fn texture_fingerprint(texture: &ackee_asset::TextureData) -> u64 {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut fold = |bytes: &[u8]| {
+        let (words, tail) = bytes.as_chunks::<8>();
+        for word in words {
+            hash = (hash ^ u64::from_le_bytes(*word)).wrapping_mul(PRIME);
+        }
+        for &byte in tail {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(PRIME);
+        }
+        hash = (hash ^ bytes.len() as u64).wrapping_mul(PRIME);
+    };
+    match texture {
+        ackee_asset::TextureData::Image(image) => {
+            fold(&image.width.to_le_bytes());
+            fold(&image.height.to_le_bytes());
+            fold(&image.rgba8);
+        }
+        ackee_asset::TextureData::Cooked(cooked) => {
+            fold(&cooked.width.to_le_bytes());
+            fold(&cooked.height.to_le_bytes());
+            fold(format!("{:?}", cooked.encoding).as_bytes());
+            for level in &cooked.levels {
+                fold(level);
+            }
+        }
+    }
+    hash
 }
 
 /// Loads (once) a model by path, preferring the **proxy** cooked beside a virtual one.

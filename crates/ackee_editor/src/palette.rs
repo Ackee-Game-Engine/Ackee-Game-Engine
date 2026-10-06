@@ -65,6 +65,10 @@ pub enum Command {
     BuildModule,
     PackageGame,
     BakeLighting,
+    BakeNavigation,
+    ToggleNavigationOverlay,
+    ToggleRoomsOverlay,
+    FitRoomToChildren,
     BakeFromDynamicGi,
     ProjectSettings,
     EditorPreferences,
@@ -90,7 +94,7 @@ pub(crate) fn command_names(command: Command) -> Option<(&'static str, &'static 
 }
 
 /// Every command: its name as typed, its default shortcut, and its icon.
-const COMMANDS: [(Command, &str, &str, Icon); 60] = [
+const COMMANDS: [(Command, &str, &str, Icon); 64] = [
     (Command::Save, "Save Scene", "Ctrl+S", Icon::File),
     (
         Command::SaveAs,
@@ -239,6 +243,30 @@ const COMMANDS: [(Command, &str, &str, Icon); 60] = [
     (Command::BuildModule, "Build Gameplay Module", "", Icon::Box),
     (Command::PackageGame, "Package Game", "", Icon::Box),
     (Command::BakeLighting, "Bake Lighting", "", Icon::Sun),
+    (
+        Command::BakeNavigation,
+        "Bake Navigation",
+        "",
+        Icon::Physics,
+    ),
+    (
+        Command::ToggleNavigationOverlay,
+        "Toggle Navigation Overlay",
+        "",
+        Icon::Physics,
+    ),
+    (
+        Command::ToggleRoomsOverlay,
+        "Toggle Rooms Overlay",
+        "",
+        Icon::Grid,
+    ),
+    (
+        Command::FitRoomToChildren,
+        "Fit Room to Children",
+        "",
+        Icon::Grid,
+    ),
     (
         Command::BakeFromDynamicGi,
         "Bake from Dynamic GI",

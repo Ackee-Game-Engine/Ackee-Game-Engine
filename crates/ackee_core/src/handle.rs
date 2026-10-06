@@ -101,6 +101,25 @@ impl<T> Default for Pool<T> {
     }
 }
 
+/// A copy with the same handles: every live value cloned into the slot it was in, and the
+/// same slots free, so a handle into the original is a handle into the copy.
+impl<T: Clone> Clone for Pool<T> {
+    fn clone(&self) -> Self {
+        Self {
+            slots: self
+                .slots
+                .iter()
+                .map(|slot| Slot {
+                    generation: slot.generation,
+                    value: slot.value.clone(),
+                })
+                .collect(),
+            free: self.free.clone(),
+            len: self.len,
+        }
+    }
+}
+
 impl<T> fmt::Debug for Pool<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Pool")
@@ -228,6 +247,21 @@ mod tests {
         let h = Handle::<u8>::from_raw_parts(7, 42);
         assert_eq!(Handle::<u8>::from_bits(h.to_bits()), h);
         assert_eq!(format!("{h:?}"), "Handle<u8>(7v42)");
+    }
+
+    #[test]
+    fn a_clone_keeps_the_handles() {
+        let mut pool = Pool::new();
+        let a = pool.insert(1);
+        let b = pool.insert(2);
+        pool.remove(a);
+        let mut copy = pool.clone();
+        assert_eq!(copy.get(b), Some(&2));
+        assert_eq!(copy.get(a), None);
+        // The copy hands out the slot the original freed, as the original would.
+        let c = copy.insert(3);
+        assert_eq!(c, pool.insert(3));
+        assert_eq!(copy.len(), pool.len());
     }
 
     #[test]

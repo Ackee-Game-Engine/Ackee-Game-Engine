@@ -12,7 +12,7 @@
 //   scheduling. Here the primaries are one dispatch (cs_primary) and the secondaries the next
 //   (cs_secondary), which is the SDK's arithmetic in one of the orders it allows, and the same
 //   order every time.
-// - The field is a storage buffer with X and Y interleaved, written with atomicMax as the SDK's
+// - The field is two storage buffers, X and Y, written with atomicMax as the SDK's
 //   InterlockedMax; there is no distortion field (an offset of zero, the SDK's default).
 // - normalize() of the zero vector (a pixel at the exact centre), a NaN that D3D's max with 0
 //   discards, is written as the zero vector.
@@ -49,7 +49,8 @@
 @group(0) @binding(3) var r_previous_interpolation_source: texture_2d<f32>;
 @group(0) @binding(4) var r_current_interpolation_source: texture_2d<f32>;
 @group(0) @binding(5) var s_LinearClamp: sampler;
-@group(0) @binding(6) var<storage, read_write> rw_game_motion_vector_field: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> rw_game_motion_vector_field_x: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read_write> rw_game_motion_vector_field_y: array<atomic<u32>>;
 
 fn LoadDilatedMotionVector(iPxPos: vec2<i32>) -> vec2<f32> {
     if (InBounds(iPxPos, TextureSize(textureDimensions(r_dilated_motion_vectors)))) {
@@ -74,15 +75,15 @@ fn SampleCurrentBackbuffer(fUv: vec2<f32>) -> vec3<f32> {
 }
 
 fn UpdateGameMotionVectorField(iPxPos: vec2<i32>, packedVector: vec2<u32>) {
-    let index = 2u * MaxRenderIndex(iPxPos);
-    atomicMax(&rw_game_motion_vector_field[index], packedVector.x);
-    atomicMax(&rw_game_motion_vector_field[index + 1u], packedVector.y);
+    let index = MaxRenderIndex(iPxPos);
+    atomicMax(&rw_game_motion_vector_field_x[index], packedVector.x);
+    atomicMax(&rw_game_motion_vector_field_y[index], packedVector.y);
 }
 
 fn UpdateGameMotionVectorFieldEx(iPxPos: vec2<i32>, packedVector: vec2<u32>) -> u32 {
-    let index = 2u * MaxRenderIndex(iPxPos);
-    let uPreviousValueX = atomicMax(&rw_game_motion_vector_field[index], packedVector.x);
-    let uPreviousValueY = atomicMax(&rw_game_motion_vector_field[index + 1u], packedVector.y);
+    let index = MaxRenderIndex(iPxPos);
+    let uPreviousValueX = atomicMax(&rw_game_motion_vector_field_x[index], packedVector.x);
+    let uPreviousValueY = atomicMax(&rw_game_motion_vector_field_y[index], packedVector.y);
 
     let uExistingVectorFieldEntry = max(uPreviousValueX, uPreviousValueY);
 

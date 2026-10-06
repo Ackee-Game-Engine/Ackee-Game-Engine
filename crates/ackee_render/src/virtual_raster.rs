@@ -21,8 +21,9 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::renderer::Material;
+use crate::shared_pool::PoolSnapshot;
+use ackee_core::Handle;
 use ackee_core::math::Mat4;
-use ackee_core::{Handle, Pool};
 
 /// The visibility buffer's format: the packed cluster and triangle, and the instance.
 pub(crate) const VISIBILITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
@@ -117,6 +118,14 @@ pub(crate) struct VirtualRasterer {
     resolve: wgpu::RenderPipeline,
     motion: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
+    /// The raster and shadow pipelines again with a fragment stage that discards by an
+    /// appearance override's dither ([`crate::Appearance`]), for a frame that has a virtual
+    /// model under one. A discard costs every model in the pass its early depth test, so the
+    /// frames without one keep the pipelines that have none.
+    raster_dithered: wgpu::RenderPipeline,
+    shadow_dithered: wgpu::RenderPipeline,
+    /// Whether this frame draws with them ([`VirtualRasterer::set_dithered`]).
+    dithered: bool,
     /// One entry per material bucket, bound with a dynamic offset. Entry 0 is the raster's,
     /// which shades nothing and only needs the bin.
     uniform: wgpu::Buffer,
@@ -206,45 +215,49 @@ impl VirtualRasterer {
                 ],
                 immediate_size: 0,
             });
-        let raster = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee virtual raster"),
-            layout: Some(&raster_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: shaders.module,
-                entry_point: Some("vs_vg_raster"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                // Back faces are dropped, as the forward path drops them: a pixel at the very
-                // edge of a silhouette is covered by the back of the surface as well as the
-                // front, and drawing it would put a rim around everything that the vertex path
-                // does not have. A two-sided material wants them, and will need a pipeline of
-                // its own for that, as the forward path has.
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: shaders.depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: shaders.module,
-                entry_point: Some("fs_vg_raster"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: VISIBILITY_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache,
-        });
+        let raster_with = |fragment: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee virtual raster"),
+                layout: Some(&raster_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: shaders.module,
+                    entry_point: Some("vs_vg_raster"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    // Back faces are dropped, as the forward path drops them: a pixel at the very
+                    // edge of a silhouette is covered by the back of the surface as well as the
+                    // front, and drawing it would put a rim around everything that the vertex path
+                    // does not have. A two-sided material wants them, and will need a pipeline of
+                    // its own for that, as the forward path has.
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: shaders.depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: shaders.module,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: VISIBILITY_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache,
+            })
+        };
+        let raster = raster_with("fs_vg_raster");
+        let raster_dithered = raster_with("fs_vg_raster_dithered");
         let resolve = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ackee virtual resolve"),
             layout: Some(&resolve_pipeline_layout),
@@ -315,39 +328,50 @@ impl VirtualRasterer {
             multiview_mask: None,
             cache,
         });
-        let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee virtual shadow"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("ackee virtual shadow"),
-                    bind_group_layouts: &[None, None, None, Some(&raster_layout)],
-                    immediate_size: 0,
-                }),
-            ),
-            vertex: wgpu::VertexState {
-                module: shaders.module,
-                entry_point: Some("vs_vg_shadow"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            // A caster is drawn from both sides: the far side of an object is what writes the
-            // depth that keeps light out of it.
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: shaders.shadow_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache,
+            bind_group_layouts: &[None, None, None, Some(&raster_layout)],
+            immediate_size: 0,
         });
+        let shadow_with = |dithered: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee virtual shadow"),
+                layout: Some(&shadow_layout),
+                vertex: wgpu::VertexState {
+                    module: shaders.module,
+                    entry_point: Some(match dithered {
+                        true => "vs_vg_shadow_dithered",
+                        false => "vs_vg_shadow",
+                    }),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                // A caster is drawn from both sides: the far side of an object is what writes the
+                // depth that keeps light out of it.
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: shaders.shadow_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: dithered.then(|| wgpu::FragmentState {
+                    module: shaders.module,
+                    entry_point: Some("fs_vg_shadow_dithered"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
+                multiview_mask: None,
+                cache,
+            })
+        };
+        let shadow = shadow_with(false);
+        let shadow_dithered = shadow_with(true);
         let empty = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("ackee empty visibility"),
@@ -385,6 +409,9 @@ impl VirtualRasterer {
             resolve,
             motion,
             shadow,
+            raster_dithered,
+            shadow_dithered,
+            dithered: false,
             raster_group: None,
             resolve_group: None,
             motion_group: None,
@@ -398,7 +425,27 @@ impl VirtualRasterer {
         shaders: &RasterShaders<'_>,
         cache: Option<&wgpu::PipelineCache>,
     ) {
+        let dithered = self.dithered;
         *self = Self::new(device, shaders, cache);
+        self.dithered = dithered;
+    }
+
+    /// Whether this frame has a virtual model under an appearance override's opacity, which
+    /// the raster and shadow passes then draw with the pipelines that dither.
+    pub fn set_dithered(&mut self, dithered: bool) {
+        self.dithered = dithered;
+    }
+
+    /// Whether the frame draws with the dithering pipelines.
+    pub fn dithered(&self) -> bool {
+        self.dithered
+    }
+
+    fn raster_pipeline(&self) -> &wgpu::RenderPipeline {
+        match self.dithered {
+            true => &self.raster_dithered,
+            false => &self.raster,
+        }
     }
 
     /// The visibility target, for the debug views that read it.
@@ -658,7 +705,7 @@ impl VirtualRasterer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.raster);
+        pass.set_pipeline(self.raster_pipeline());
         pass.set_bind_group(0, frame_group, &[]);
         for bin in 0..bins.min(BINS) {
             pass.set_bind_group(3, group, &[self.uniform_offset(bin)]);
@@ -673,7 +720,7 @@ impl VirtualRasterer {
         frame: &RasterFrame,
         frame_group: &wgpu::BindGroup,
         buckets: &[Handle<Material>],
-        materials: &Pool<Material>,
+        materials: &PoolSnapshot<Material>,
     ) {
         let Some(group) = self.resolve_group.as_ref() else {
             return;
@@ -706,7 +753,7 @@ impl VirtualRasterer {
         pass: &mut wgpu::RenderPass<'_>,
         frame: &RasterFrame,
         buckets: &[Handle<Material>],
-        materials: &Pool<Material>,
+        materials: &PoolSnapshot<Material>,
     ) {
         let Some(group) = self.motion_group.as_ref() else {
             return;
@@ -752,7 +799,10 @@ impl VirtualRasterer {
         if view >= self.views {
             return;
         }
-        pass.set_pipeline(&self.shadow);
+        pass.set_pipeline(match self.dithered {
+            true => &self.shadow_dithered,
+            false => &self.shadow,
+        });
         for bin in 0..BINS {
             let entry = view * BINS + bin;
             pass.set_bind_group(3, group, &[self.uniform_offset(entry)]);

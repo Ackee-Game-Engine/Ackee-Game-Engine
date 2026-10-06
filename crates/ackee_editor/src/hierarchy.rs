@@ -370,6 +370,18 @@ fn show_row(
                 ui.close();
             }
             if ui
+                .add_enabled(movable, egui::Button::new("Make Prefab"))
+                .on_hover_text(
+                    "Write it and its children to prefabs/ and make it an instance of the file",
+                )
+                .clicked()
+            {
+                let path = editor.prefab_path_for(row.entity);
+                let result = editor.make_prefab(row.entity, &path, true, false);
+                state.report(result);
+                ui.close();
+            }
+            if ui
                 .add_enabled(movable, egui::Button::new("Delete"))
                 .clicked()
             {

@@ -20,13 +20,15 @@
  *  - A context is single-threaded: NGX is not thread safe, so calls on one context (and its
  *    features) must not overlap.
  *
- * Interface version 4. Version 1 had DLSS Super Resolution and DLAA; version 2 adds DLSS Ray
+ * Interface version 5. Version 1 had DLSS Super Resolution and DLAA; version 2 adds DLSS Ray
  * Reconstruction (NGX's "DLSSD" feature, nvngx_dlssd.dll); version 3 adds DLSS Frame Generation
  * (NGX's "DLSSG" feature, nvngx_dlssg.dll); version 4 adds ackee_ngx_set_project_id, so each
- * game identifies itself to NGX. Each version changes nothing of the ones before it, so a caller
- * written for an earlier version works unchanged against a later DLL. A caller that wants Ray
- * Reconstruction checks ackee_ngx_version() >= 2, one that wants Frame Generation checks
- * ackee_ngx_version() >= 3, and one that names its project checks ackee_ngx_version() >= 4,
+ * game identifies itself to NGX; version 5 adds Super Resolution render presets (the model:
+ * Transformer or CNN) and NGX's DLSS memory statistic. Each version changes nothing of the ones
+ * before it, so a caller written for an earlier version works unchanged against a later DLL. A
+ * caller that wants Ray Reconstruction checks ackee_ngx_version() >= 2, one that wants Frame
+ * Generation checks ackee_ngx_version() >= 3, one that names its project checks
+ * ackee_ngx_version() >= 4, and one that chooses a preset checks ackee_ngx_version() >= 5,
  * before looking the newer functions up. ackee_ngx_version()
  * returns 0 when the DLL was built without the SDK, in which case every other function returns
  * ACKEE_NGX_UNAVAILABLE.
@@ -44,7 +46,7 @@ extern "C" {
 #endif
 
 /* The interface version this header describes. */
-#define ACKEE_NGX_INTERFACE_VERSION 4u
+#define ACKEE_NGX_INTERFACE_VERSION 5u
 
 /* What a call returned. */
 typedef int32_t AckeeNgxStatus;
@@ -479,6 +481,54 @@ AckeeNgxStatus ackee_ngx_vulkan_evaluate_fg(void *context, void *command_buffer,
 /* Releases a Frame Generation feature. The caller makes sure no command buffer using it is
  * still in flight. */
 void ackee_ngx_vulkan_release_fg(void *context, void *feature);
+
+/* ---- Super Resolution presets (interface version 5) --------------------------------------
+ *
+ * NGX's Super Resolution render presets choose the network a feature runs, per quality mode. A
+ * preset is a hint read when the feature is created, so choosing another means creating the
+ * feature again. The values are NVSDK_NGX_DLSS_Hint_Render_Preset's in the SDK this shim is
+ * built against (310.6 and later), where presets A to D are gone:
+ *
+ *   E, F  the CNN model, both marked deprecated by NVIDIA; F is meant for DLAA and Ultra
+ *         Performance, E for the other modes
+ *   J, K  the Transformer model; K is NGX's default for DLAA, Quality and Balanced
+ *   L, M  the second-generation Transformer model; L is NGX's default for Ultra Performance
+ *         and M for Performance
+ *
+ * 0 is NGX's default for the mode, which NVIDIA may change with a new DLSS library. NGX has no
+ * query for the preset a feature was created with: a preset the loaded library does not know,
+ * or one a driver-side override replaces, is not an error, and the feature quietly runs another
+ * model. ackee_ngx_dlss_vram is what can tell the models apart afterwards: the CNN model
+ * allocates about two thirds of what the Transformer model does at the same sizes. */
+
+#define ACKEE_NGX_PRESET_DEFAULT 0u
+#define ACKEE_NGX_PRESET_E 5u
+#define ACKEE_NGX_PRESET_F 6u
+#define ACKEE_NGX_PRESET_J 10u
+#define ACKEE_NGX_PRESET_K 11u
+#define ACKEE_NGX_PRESET_L 12u
+#define ACKEE_NGX_PRESET_M 13u
+
+/* ackee_ngx_d3d12_create_dlss with the Super Resolution render preset for desc->quality set to
+ * `preset` (one of ACKEE_NGX_PRESET_*, or another NVSDK_NGX_DLSS_Hint_Render_Preset value up to
+ * 15). The interface-1 function is this one with ACKEE_NGX_PRESET_DEFAULT. */
+AckeeNgxStatus ackee_ngx_d3d12_create_dlss_preset(void *context, const AckeeNgxDlssCreate *desc,
+                                                  uint32_t preset, void **out_feature, char *err,
+                                                  size_t err_len);
+
+/* ackee_ngx_vulkan_create_dlss with the Super Resolution render preset, as for D3D12. */
+AckeeNgxStatus ackee_ngx_vulkan_create_dlss_preset(void *context, void *command_buffer,
+                                                   const AckeeNgxDlssCreate *desc,
+                                                   uint32_t preset, void **out_feature,
+                                                   char *err, size_t err_len);
+
+/* The video memory NGX's DLSS Super Resolution library has allocated, in bytes, from its
+ * statistics callback (NGX_DLSS_GET_STATS). It is the whole process's: every live Super
+ * Resolution feature on every context. Features are released with their memory
+ * (FreeMemOnReleaseFeature), so after a release and a creation it is the new feature's.
+ * ACKEE_NGX_UNAVAILABLE when the library has no statistics callback. */
+AckeeNgxStatus ackee_ngx_dlss_vram(void *context, uint64_t *out_bytes, char *err,
+                                   size_t err_len);
 
 #ifdef __cplusplus
 }

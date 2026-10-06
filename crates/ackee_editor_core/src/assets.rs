@@ -206,7 +206,8 @@ pub fn classify_ron(text: &str) -> AssetKind {
         AssetKind::Scene
     } else if has("actions") || has("axes") {
         AssetKind::InputMap
-    } else if has("events") {
+    } else if has("events") || has("pads") {
+        // A recording that is only a pad's may leave out the keyboard's events.
         AssetKind::InputRecording
     } else if [
         "name",
@@ -283,6 +284,10 @@ mod tests {
         );
         assert_eq!(classify_ron("(actions: {}, axes: {})"), AssetKind::InputMap);
         assert_eq!(classify_ron("(events: [])"), AssetKind::InputRecording);
+        assert_eq!(
+            classify_ron("(version: 2, pads: [])"),
+            AssetKind::InputRecording
+        );
         assert_eq!(
             classify_ron("(particles: Some((burst: 10)))"),
             AssetKind::Prefab

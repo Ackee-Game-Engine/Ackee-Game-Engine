@@ -25,7 +25,7 @@
 //! | [`NormalRoughness::Octahedral`] | `Rgba8Unorm` | The pre-pass's target as it is today: rg the octahedral **world-space** shading normal (`common/octahedral.wgsl`), b the perceptual roughness | anything (depth 1 marks the sky) |
 //! | or [`NormalRoughness::WorldSpace`] | `Rgba16Float` | xyz the unit **world-space** shading normal, w the perceptual roughness | `(0, 0, 0, 0)` |
 //! | [`RayReconstructionGuides::specular_hit_distance`] (optional) | `R16Float` or `R32Float` | The world-space distance in metres from the shaded point to where its reflection ray hit, for the same ray whose radiance is in the colour | [`SKY_HIT_DISTANCE`] (and on a miss) |
-//! | [`RayReconstructionGuides::specular_motion`] (optional) | `Rg16Float` | Motion of the *reflected* geometry, in [`UpscaleInputs::motion`]'s convention | zero |
+//! | [`RayReconstructionGuides::specular_motion`] (optional) | `Rg16Float` or `Rg32Float` | Motion of the *reflected* geometry, in [`UpscaleInputs::motion`]'s convention and scale (NGX scales it as it scales the motion) | zero |
 //!
 //! "Perceptual roughness" is the material's roughness parameter (glTF's `roughnessFactor`
 //! times its texture), not `alpha = roughness²`. The normal is the shading normal after normal

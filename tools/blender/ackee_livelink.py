@@ -318,7 +318,7 @@ class ACKEE_OT_live_link_send(Operator):  # pragma: no cover - Blender only
 
 
 class ACKEE_PT_live_link(Panel):  # pragma: no cover - Blender only
-    bl_label = "Ackee Live Link"
+    bl_label = "Send to Ackee Editor"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Ackee"

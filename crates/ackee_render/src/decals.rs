@@ -8,7 +8,10 @@
 //! properties the way a deferred renderer would: by the time anything could be drawn over a
 //! wall, the wall is already lit. So the decals come the other way round -- the forward shader
 //! walks the decals near each fragment, and the ones whose box contains it change its base
-//! colour, roughness, metallic and normal before the lighting sees any of it.
+//! colour, roughness, metallic and normal before the lighting sees any of it. The terrain's
+//! shader (`shaders/terrain.wgsl`) runs the same loop over the ground its layers have made,
+//! with a tangent frame built from the ground's normal, since a height field has no vertex
+//! tangents (Phase 35f).
 //!
 //! "Near" is the cluster grid's. A decal is binned into the clusters its bounding sphere
 //! touches by the same compute pass, and the same test, that bins a point light

@@ -4,7 +4,7 @@
 - **Date:** 2026-09-15
 
 ## Context
-Phase 10 makes Blueprint-style graphs a third gameplay language. Before there is a node
+Phase 10 makes visual scripting graphs a third gameplay language. Before there is a node
 registry, a compiler or an editor, the file format has to be settled, because everything
 after it reads and writes it:
 - **Merges.** Graphs live in the same repositories as code. Unreal's binary Blueprints can't

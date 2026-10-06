@@ -1,4 +1,5 @@
-//! What MakeHuman's files add up to: a [`HumanBase`] and the [`HumanPack`] around it.
+//! What MakeHuman's files add up to: a [`HumanBase`] and the
+//! [`HumanPack`](crate::HumanPack) around it.
 //!
 //! # The figure the sliders move away from
 //!

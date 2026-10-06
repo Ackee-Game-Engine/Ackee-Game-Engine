@@ -3,16 +3,22 @@
 #![allow(dead_code)]
 
 mod characters;
+mod front_of_house;
 mod inventory;
 mod pads;
+mod timekeeper;
 mod weather;
 
 #[allow(unused_imports)]
-pub use characters::check_character;
+pub use characters::{FeetRun, check_character, check_feet};
+#[allow(unused_imports)]
+pub use front_of_house::{FrontOfHouse, check_front_of_house};
 #[allow(unused_imports)]
 pub use inventory::inventory_transcript;
 #[allow(unused_imports)]
 pub use pads::check_pads;
+#[allow(unused_imports)]
+pub use timekeeper::{Timekeeping, check_timekeeper};
 #[allow(unused_imports)]
 pub use weather::check_weather;
 
@@ -81,6 +87,72 @@ pub fn probe_abi_1_1() -> PathBuf {
         target_dir
             .join("debug")
             .join(library_file_name("probe_abi_1_1"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.21 probe module and returns its path.
+pub fn probe_abi_1_21() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_21");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_21", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_21 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_21"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.22 probe module and returns its path.
+pub fn probe_abi_1_22() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_22");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_22", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_22 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_22"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.23 probe module and returns its path.
+pub fn probe_abi_1_23() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_23");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_23", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_23 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_23"))
     })
     .clone()
 }
@@ -558,6 +630,12 @@ pub fn probe_cpp_bin() -> Option<PathBuf> {
         let root = workspace_root();
         let source = root.join("crates/ackee_script_host/test_modules/probe_cpp");
         let build = root.join("target/ackee-test-modules/cpp");
+        // One build at a time across processes: under cargo-nextest every test is a process of
+        // its own, and two MSBuilds in one build directory trip over each other's files. The
+        // lock is held through configure and build; whoever waited finds the build up to date.
+        std::fs::create_dir_all(&build).unwrap();
+        let lock = std::fs::File::create(root.join("target/ackee-test-modules/cpp.lock")).unwrap();
+        lock.lock().unwrap();
         let configure = Command::new("cmake")
             .arg("-S")
             .arg(&source)
@@ -1051,6 +1129,211 @@ pub fn check_navigation(
     call(host, world, "check_stale", &[]);
     assert!(flag(get(host, world, "stale")));
     world.remove_resource::<NavWorld>();
+}
+
+/// ABI 1.21: the consent calls from a module (`Steward` in the Rust probe, `CppSteward` in the
+/// C++ one): nothing to record without player settings, then each answer read back from the
+/// settings and written into them, marked to be saved.
+pub fn check_consent(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_reflect::PropertyValue;
+    use ackee_scene::{PlayerSettings, Transform};
+
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(world, entity, type_name).unwrap();
+    let call = |host: &mut ackee_script_host::ScriptHost,
+                world: &mut ackee_ecs::World,
+                name: &str,
+                args: Vec<PropertyValue>| {
+        host.call_function(world, entity, type_name, name, &args)
+            .unwrap_or_else(|error| panic!("{type_name}.{name}: {error}"));
+    };
+    let int =
+        |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| match host
+            .get_property(world, entity, type_name, name)
+        {
+            Some(PropertyValue::I32(value)) => value,
+            other => panic!("{type_name}.{name}: {other:?} is not a number"),
+        };
+    let flag = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| {
+        matches!(
+            host.get_property(world, entity, type_name, name),
+            Some(PropertyValue::Bool(true))
+        )
+    };
+    use PropertyValue::Bool;
+
+    // No player settings: not asked, and an answer has nowhere to go.
+    call(host, world, "read", vec![]);
+    assert!(flag(host, world, "has"), "{type_name}");
+    assert_eq!(int(host, world, "crash"), -1, "{type_name}");
+    assert_eq!(int(host, world, "telemetry"), -1, "{type_name}");
+    call(host, world, "answer", vec![Bool(false), Bool(true)]);
+    assert!(!flag(host, world, "set_ok"), "{type_name}");
+
+    // Settings with telemetry refused: read back, then crash reports agreed to.
+    let mut settings = PlayerSettings::default();
+    settings.values.insert("privacy.telemetry".to_owned(), 0.0);
+    world.insert_resource(settings);
+    call(host, world, "read", vec![]);
+    assert_eq!(int(host, world, "crash"), -1, "{type_name}");
+    assert_eq!(int(host, world, "telemetry"), 0, "{type_name}");
+    call(host, world, "answer", vec![Bool(false), Bool(true)]);
+    assert!(flag(host, world, "set_ok"), "{type_name}");
+    let settings = world.resource::<PlayerSettings>().unwrap();
+    assert_eq!(
+        settings.values.get("privacy.crash_reports"),
+        Some(&1.0),
+        "{type_name}"
+    );
+    assert!(
+        settings.dirty,
+        "{type_name}: the answer is saved at the end of the frame"
+    );
+    call(host, world, "read", vec![]);
+    assert_eq!(int(host, world, "crash"), 1, "{type_name}");
+    // Crash reports are not set up in this process: none are waiting.
+    assert_eq!(int(host, world, "pending"), 0, "{type_name}");
+    world.remove_resource::<PlayerSettings>();
+}
+
+/// ABI 1.20: the window mode and monitor calls from a module (`Screener` in the Rust probe,
+/// `CppScreener` in the C++ one): nothing without a window, then the window and monitors as the
+/// runner left them, and each request left for the runner as asked, or refused.
+pub fn check_display(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_platform::display::{
+        DisplayInfo, DisplayMode, MonitorInfo, PendingWindowMode, WindowMode, WindowModeRequest,
+        WindowState,
+    };
+    use ackee_reflect::PropertyValue;
+    use ackee_scene::Transform;
+
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(world, entity, type_name).unwrap();
+    let call = |host: &mut ackee_script_host::ScriptHost,
+                world: &mut ackee_ecs::World,
+                name: &str,
+                args: Vec<PropertyValue>| {
+        host.call_function(world, entity, type_name, name, &args)
+            .unwrap_or_else(|error| panic!("{type_name}.{name}: {error}"));
+    };
+    let read = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| {
+        host.get_property(world, entity, type_name, name)
+    };
+    let int = |value: Option<PropertyValue>| match value {
+        Some(PropertyValue::I32(value)) => value,
+        other => panic!("{type_name}: {other:?} is not a number"),
+    };
+    let flag = |value: Option<PropertyValue>| matches!(value, Some(PropertyValue::Bool(true)));
+    use PropertyValue::{I32, String as Text};
+    let pending = |world: &ackee_ecs::World| {
+        world
+            .resource::<PendingWindowMode>()
+            .and_then(|pending| pending.0)
+    };
+
+    // No window: nothing to read, and a request goes nowhere.
+    call(host, world, "read", vec![Text("DELL U2720Q".into())]);
+    assert!(!flag(read(host, world, "has_window")), "{type_name}");
+    assert_eq!(int(read(host, world, "monitors")), 0, "{type_name}");
+    call(host, world, "ask", vec![I32(2), I32(-1), I32(0), I32(0)]);
+    assert!(!flag(read(host, world, "set_ok")), "{type_name}");
+    assert_eq!(pending(world), None, "{type_name}");
+
+    world.insert_resource(DisplayInfo {
+        monitors: vec![MonitorInfo {
+            name: "DELL U2720Q".into(),
+            position: (0, 0),
+            size: (2560, 1440),
+            refresh_millihertz: 144_000,
+            scale_factor: 1.25,
+            primary: true,
+            modes: vec![
+                DisplayMode::new(1920, 1080, 60_000),
+                DisplayMode::new(2560, 1440, 60_000),
+                DisplayMode::new(2560, 1440, 144_000),
+            ],
+        }],
+        window: WindowState {
+            mode: WindowMode::BorderlessFullscreen,
+            monitor: Some(0),
+            size: (2560, 1440),
+            refresh_millihertz: 144_000,
+        },
+    });
+    call(host, world, "read", vec![Text("DELL U2720Q".into())]);
+    assert!(flag(read(host, world, "has_window")), "{type_name}");
+    assert_eq!(int(read(host, world, "mode")), 2, "{type_name}");
+    assert_eq!(int(read(host, world, "monitor")), 0, "{type_name}");
+    assert_eq!(
+        (
+            int(read(host, world, "width")),
+            int(read(host, world, "height")),
+            int(read(host, world, "refresh")),
+        ),
+        (2560, 1440, 144_000),
+        "{type_name}"
+    );
+    assert_eq!(int(read(host, world, "monitors")), 1, "{type_name}");
+    assert!(flag(read(host, world, "name_ok")), "{type_name}: the name");
+    assert!(flag(read(host, world, "primary")), "{type_name}: the flags");
+    assert_eq!(int(read(host, world, "modes")), 3, "{type_name}");
+    assert_eq!(int(read(host, world, "fastest")), 144_000, "{type_name}");
+
+    call(
+        host,
+        world,
+        "ask",
+        vec![I32(1), I32(-1), I32(1600), I32(900)],
+    );
+    assert!(flag(read(host, world, "set_ok")), "{type_name}");
+    assert_eq!(
+        pending(world),
+        Some(WindowModeRequest {
+            mode: WindowMode::BorderlessWindow,
+            monitor: None,
+            size: Some((1600, 900)),
+            refresh_millihertz: None,
+        }),
+        "{type_name}"
+    );
+    call(
+        host,
+        world,
+        "fullscreen",
+        vec![I32(0), I32(1920), I32(1080), I32(60_000)],
+    );
+    assert!(flag(read(host, world, "set_ok")), "{type_name}");
+    assert_eq!(
+        pending(world),
+        Some(WindowModeRequest {
+            mode: WindowMode::ExclusiveFullscreen,
+            monitor: Some(0),
+            size: Some((1920, 1080)),
+            refresh_millihertz: Some(60_000),
+        }),
+        "{type_name}"
+    );
+    call(host, world, "ask", vec![I32(0), I32(-1), I32(0), I32(0)]);
+    assert_eq!(
+        pending(world),
+        Some(WindowModeRequest::new(WindowMode::Windowed)),
+        "{type_name}"
+    );
+    // A monitor not there, and a size with a side of zero, are refused.
+    world.insert_resource(PendingWindowMode(None));
+    call(host, world, "ask", vec![I32(3), I32(4), I32(0), I32(0)]);
+    assert!(!flag(read(host, world, "set_ok")), "{type_name}: monitor 4");
+    call(host, world, "ask", vec![I32(0), I32(-1), I32(1600), I32(0)]);
+    assert!(!flag(read(host, world, "set_ok")), "{type_name}: 1600 by 0");
+    assert_eq!(pending(world), None, "{type_name}");
 }
 
 /// ABI 1.19: the bus reverb calls from a module (`Mixer` in the Rust probe, `CppMixer` in the

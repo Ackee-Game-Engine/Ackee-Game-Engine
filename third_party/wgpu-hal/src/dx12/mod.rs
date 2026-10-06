@@ -84,6 +84,8 @@ mod dcomp;
 mod descriptor;
 mod device;
 mod device_creation;
+// Ackee: the DXC output cache (third_party/PATCHES.md).
+mod dxc_cache;
 mod instance;
 mod pipeline_desc;
 mod sampler;
@@ -113,6 +115,10 @@ use windows::{
 };
 
 use self::dcomp::DCompLib;
+// Ackee: the DXC output cache (third_party/PATCHES.md).
+pub use self::dxc_cache::{
+    dxc_cache_directory, set_dxc_cache_directory, set_dxc_cache_identity_salt, DxcCacheStats,
+};
 use crate::auxil::{
     self,
     dxgi::{
@@ -678,6 +684,9 @@ struct PrivateCapabilities {
     casting_fully_typed_format_supported: bool,
     suballocation_supported: bool,
     shader_model: naga::back::hlsl::ShaderModel,
+    // Ackee: ray queries are declared to allow opacity micromaps (Shader Model 6.9 and raytracing
+    // tier 1.2). See third_party/PATCHES.md.
+    ray_query_opacity_micromaps: bool,
     max_sampler_descriptor_heap_size: u32,
     unrestricted_buffer_texture_copy_pitch_supported: bool,
 }
@@ -781,6 +790,8 @@ pub struct Device {
     mem_allocator: Allocator,
     compiler_container: Arc<shader_compilation::CompilerContainer>,
     shader_cache: Mutex<ShaderCache>,
+    // Ackee: woken when a shader another thread was waiting for has been compiled (PATCHES.md 5).
+    shader_compiled: parking_lot::Condvar,
     counters: Arc<wgt::HalCounters>,
     limits: wgt::Limits,
 }
@@ -1001,6 +1012,32 @@ pub struct CommandEncoder {
     end_of_pass_timer_query: Option<(Direct3D12::ID3D12QueryHeap, u32)>,
 
     counters: Arc<wgt::HalCounters>,
+}
+
+// Ackee: engine change (cf. closed gfx-rs/wgpu#9613; no wgpu release has it). See
+// third_party/PATCHES.md.
+impl CommandEncoder {
+    /// Returns the raw `ID3D12GraphicsCommandList` this encoder is recording into, or `None`
+    /// when it is not recording (before `begin_encoding` or after `end_encoding`).
+    ///
+    /// This is the D3D12 counterpart of the Vulkan encoder's `raw_handle`: it lets commands
+    /// `wgpu-hal` cannot record (an NVIDIA NGX evaluation, say) go into a list wgpu submits.
+    ///
+    /// # Safety
+    ///
+    /// - The command list must not be closed, reset, released or otherwise ended manually:
+    ///   `wgpu-hal` closes it in `end_encoding` and recycles it.
+    /// - The list must not be used after this encoder ends or discards its encoding.
+    /// - Commands recorded into it are invisible to wgpu's resource tracking: they must leave
+    ///   every resource in the state wgpu left it in, and must be synchronized against wgpu's
+    ///   own uses of those resources. wgpu-core forbids mixing raw and wgpu commands in one
+    ///   encoder, so in practice the encoder holds raw commands only.
+    /// - State the raw commands set on the list (descriptor heaps, root signatures, pipeline
+    ///   state) is not known to `wgpu-hal`, which records nothing more into the list after
+    ///   them only because the encoder is raw-only.
+    pub unsafe fn raw_command_list(&self) -> Option<&Direct3D12::ID3D12GraphicsCommandList> {
+        self.list.as_ref()
+    }
 }
 
 unsafe impl Send for CommandEncoder {}
@@ -1328,6 +1365,10 @@ impl crate::DynShaderModule for ShaderModule {}
 pub struct ShaderCache {
     nr_of_shaders_compiled: u32,
     entries: HashMap<ShaderCacheKey, ShaderCacheValue>,
+    // Ackee: the shaders a thread is compiling right now, by the hash of their key, so a second
+    // thread asking for one waits for it rather than compiling it again (third_party/PATCHES.md,
+    // change 6).
+    compiling: alloc::collections::BTreeSet<u64>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -1412,6 +1453,28 @@ pub struct AccelerationStructure {
 }
 
 impl crate::DynAccelerationStructure for AccelerationStructure {}
+
+// Ackee: the engine's own change, no wgpu release has it. See third_party/PATCHES.md.
+impl AccelerationStructure {
+    /// Returns the `ID3D12Resource` the acceleration structure lives in; its GPU virtual address
+    /// is what a build names as its destination and a TLAS instance names a BLAS by.
+    ///
+    /// This allows recording acceleration-structure builds `wgpu-hal` doesn't support, such as a
+    /// BLAS over opacity micromaps (DXR 1.2). Pair it with
+    /// `CommandEncoder::mark_acceleration_structures_built` so that wgpu knows the structure has
+    /// been built.
+    ///
+    /// # Safety
+    ///
+    /// - The resource must not be released, or used after the acceleration structure is
+    ///   dropped.
+    /// - Any operation on it outside wgpu must be synchronized against wgpu's own reads and
+    ///   writes of it.
+    /// - A build recorded outside wgpu must not need more than the structure's allocated size.
+    pub unsafe fn raw_resource(&self) -> &Direct3D12::ID3D12Resource {
+        &self.resource
+    }
+}
 
 impl SwapChain {
     unsafe fn release_resources(mut self) -> Dxgi::IDXGISwapChain3 {

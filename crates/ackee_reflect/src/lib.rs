@@ -2,12 +2,16 @@
 //!
 //! A component type describes its reflected properties as a list of [`FieldDesc`]s
 //! (name, [`TypeDesc`], byte offset, [`FieldMeta`]). The engine reads and writes property
-//! values through them ([`read`], [`write`]): to keep values across hot reloads, for the
+//! values through them ([`read`], [`fn@write`]): to keep values across hot reloads, for the
 //! inspector, scenes and saves, and later for replication. Functions and events that
 //! modules and the engine expose are described by [`FunctionDesc`] and [`EventDesc`].
 //!
 //! Strings and dynamic arrays live in buffers from [`raw`], so the engine can write them
 //! into objects that module code owns.
+#![expect(
+    unsafe_code,
+    reason = "fields read and written through reflected offsets"
+)]
 
 use std::fmt;
 use std::sync::Arc;

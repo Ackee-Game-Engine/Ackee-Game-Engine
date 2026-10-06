@@ -34,10 +34,17 @@
 //!
 //! Panics inside callbacks are caught at the module boundary and reported to the
 //! engine log; they never unwind into the engine.
+#![expect(
+    unsafe_code,
+    reason = "the Rust side of the C ABI a module exports and calls"
+)]
 
 mod audio;
 mod characters;
 mod context;
+mod debug;
+mod display;
+pub mod ease;
 mod functions;
 mod hierarchy;
 mod key;
@@ -46,9 +53,13 @@ mod nav;
 mod net;
 mod pad;
 mod physics;
+mod privacy;
 mod ragdoll;
 mod reflect;
+mod sound;
 mod terrain;
+mod text;
+mod time;
 mod transform;
 mod weather;
 
@@ -56,8 +67,12 @@ use std::ffi::CStr;
 
 pub use ackee_macros::{Component, Enum, Struct, functions};
 pub use audio::{Bus, Reverb};
-pub use characters::{AnimationEvent, AnimationParameter, IntoAnimationParameter};
+pub use characters::{
+    AnimationEvent, AnimationParameter, FootFeatures, FootState, IntoAnimationParameter,
+};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
+pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
+pub use ease::Ease;
 pub use functions::OwnedValue;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
@@ -66,12 +81,16 @@ pub use nav::{NavAgent, NavHit, NavLinkKind, NavPath, NavPoint};
 pub use net::{NetMode, NetOwner};
 pub use pad::{InputDevice, Pad, PadAxis, PadButton, PadFamily, PadStick};
 pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
+pub use privacy::{Consent, Sharing};
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
 pub use reflect::{
     AArray, AString, ArgValue, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property,
     Value,
 };
+pub use sound::{Rolloff, Spatial};
 pub use terrain::TerrainLayer;
+pub use text::Font;
+pub use time::AssetState;
 pub use transform::Transform;
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
 
@@ -83,12 +102,14 @@ pub mod ffi {
 /// The types most modules need.
 pub mod prelude {
     pub use crate::{
-        AArray, AString, Align, AnimationParameter, AssetPath, Behaviour, Bus, CharacterMove,
-        Color, Component, Context, Entity, InputDevice, IntoAnimationParameter, JointAxis, Key,
-        LayerMask, LogLevel, Mat4, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
+        AArray, AString, Align, AnimationParameter, AssetPath, AssetState, Behaviour, Bus,
+        CharacterMove, Color, Component, Consent, Context, DisplayMode, Ease, Entity, Font,
+        FootFeatures, FootState, InputDevice, IntoAnimationParameter, JointAxis, Key, LayerMask,
+        LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
         NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat,
-        RagdollMode, RayHit, Rect, Reverb, Shape, ShapeHit, Sound, TerrainLayer, Transform, Value,
-        Vec2, Vec3, Vec4, Weather, WeatherEvent,
+        RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
+        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, Weather, WeatherEvent, WindowMode,
+        WindowState,
     };
 }
 

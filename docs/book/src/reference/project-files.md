@@ -35,6 +35,12 @@ backend = "auto"           # or "vulkan" or "dx12" ("d3d12" too): the GPU backen
                            # choice elsewhere; a device that will not come up falls back to the
                            # other, then GL. A player's choice from the game's options (backend by
                            # name) overrides it from the next start; WGPU_BACKEND overrides both.
+mode = "windowed"          # or "borderless_window" (no borders, at width x height, centred),
+                           # "borderless_fullscreen" (over the monitor at the desktop's display
+                           # mode) or "fullscreen" (exclusive: starts at the desktop's display
+                           # mode, which the game's options change). The windowed player only;
+                           # a game changes it while it runs with set_window_mode (ABI 1.20)
+monitor = 0                # the monitor it opens on, from 0; left out, the platform's choice
 
 [engine]
 threads = 8                # engine worker threads; omitted, available parallelism minus one.
@@ -57,6 +63,8 @@ max_clients = 16           # 1 to 1024
 compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGBA8 mips
 quantize_meshes = true     # snap character meshes onto the cooked format's 16-bit grids
 compress_animations = false # drop animation keys nobody can see; off by default, see below
+stream_textures = true     # split material textures of stream_min_size and up for streaming
+stream_min_size = 256      # texels on the larger side
 
 [demo]                     # projects without [game]: components for the demo cube
 components = ["Rotator"]
@@ -103,6 +111,62 @@ server never takes hold of a window unless the project says it may. `ackee mcp -
 `ackee edit --mcp --allow`) replaces it for one run. See
 [AI assistants](../assistants.md).
 
+### `[crash]`
+
+Where the game's crash reports go: a Sentry DSN, from sentry.io, a self-hosted Sentry or
+GlitchTip. Reports are sent on the next start, and only if the player agreed; without a DSN
+they stay on the player's disk. See [Logs and crash reports](../crash-reports.md).
+
+```toml
+[crash]
+dsn = "https://<public key>@o123456.ingest.sentry.io/7654321"
+```
+
+### `[telemetry]`
+
+Where the game's opt-in telemetry goes: an HTTPS endpoint of the game's own that takes a POSTed
+JSON batch. Sent on the next start, and only if the player agreed. See
+[Logs, crash reports and telemetry](../crash-reports.md#telemetry) for every field.
+
+```toml
+[telemetry]
+endpoint = "https://stats.example.com/ackee"
+```
+
+### `[privacy]`
+
+Who asks the player for consent to crash reports and telemetry: `"engine"` (the default), a
+first-launch dialog, or `"game"`, the game's own screens through the consent calls. See
+[Asking for consent](../crash-reports.md#asking-for-consent).
+
+```toml
+[privacy]
+prompt = "game"
+```
+
+### `[ui]`
+
+The in-game UI's fallback fonts: files relative to the asset directory that text falls back to,
+in order, for characters the font it asked for lacks, before Hack. See
+[Fonts, wrapping and measuring](../ui.md#fonts-wrapping-and-measuring).
+
+```toml
+[ui]
+fonts = ["fonts/NotoSansJP-Regular.otf", "fonts/NotoSansSC-Regular.otf"]
+```
+
+### `[debug]`
+
+Gameplay's debug lines (drawn unless `lines = false`) and the key that opens the player's
+performance overlay (`F10` unless named, `"none"` for no overlay). See
+[Profiling](../profiling.md#the-performance-overlay).
+
+```toml
+[debug]
+lines = false
+overlay_key = "Backquote"
+```
+
 ## `game.toml`
 
 Written by `ackee package` next to the player. The player reads it when started without
@@ -117,6 +181,9 @@ pack = "blaster_rust.ackpak"          # optional; relative to game.toml
 scene = "level.ron"                   # a name in the pack (or a file, without a pack)
 input = "input.ron"
 dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"  # the project's, when it has one
+crash_dsn = "https://<key>@o123456.ingest.sentry.io/7654321"  # the project's [crash] dsn
+telemetry_endpoint = "https://stats.example.com/ackee"  # the project's [telemetry] endpoint
+game_asks_consent = true              # [privacy] prompt = "game"; left out when the engine asks
 
 [window]
 title = "Ackee Blaster (Rust)"
@@ -125,6 +192,8 @@ height = 720
 vsync = true
 frame_generation = true               # copied from ackee.toml, only while on
 backend = "dx12"                      # copied from ackee.toml, only where it is not auto
+mode = "borderless_fullscreen"        # copied from ackee.toml, only where it is not windowed
+monitor = 1                           # copied from ackee.toml, only where it names one
 
 [physics.layers]                      # copied from ackee.toml, when the project has layers
 names = ["ship", "rock"]
@@ -133,6 +202,13 @@ ignore = [["rock", "rock"]]
 [net]                                 # copied from ackee.toml, when it isn't the defaults
 tick_rate = 30
 snapshot_rate = 15
+
+[ui]                                  # copied from ackee.toml, when it lists fonts
+fonts = ["fonts/NotoSansJP-Regular.otf"]
+
+[debug]                               # copied from ackee.toml, when it isn't the defaults
+lines = false
+overlay_key = "none"
 
 [[game.graphs]]                       # the project's graph modules, copied beside the pack
 name = "vault"

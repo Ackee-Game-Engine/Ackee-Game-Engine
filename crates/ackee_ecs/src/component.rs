@@ -105,6 +105,13 @@ impl Components {
         {
             return Ok(id);
         }
+        // Rows are addressed at `row * size`, so a size that is not a multiple of the
+        // alignment would misalign every row after the first. A Rust type's always is; a
+        // layout a module describes may not be.
+        let layout = descriptor.layout;
+        if !layout.size().is_multiple_of(layout.align()) {
+            return Err(EcsError::ComponentLayoutUnpadded(descriptor.name));
+        }
         if let Some(&id) = self.by_name.get(&descriptor.name) {
             let existing = &mut self.descriptors[id.0 as usize];
             // Re-registering a foreign component with an identical layout (e.g. after a

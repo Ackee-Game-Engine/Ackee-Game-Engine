@@ -35,6 +35,7 @@ fn loads_module_and_runs_lifecycle() {
         host.type_names(),
         [
             "probe_rust.Actor",
+            "probe_rust.Concierge",
             "probe_rust.Despawner",
             "probe_rust.Gamer",
             "probe_rust.Inventory",
@@ -46,8 +47,12 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.Screener",
+            "probe_rust.Steward",
+            "probe_rust.Strider",
             "probe_rust.Surveyor",
             "probe_rust.Thruster",
+            "probe_rust.Timekeeper",
             "probe_rust.Weatherman"
         ]
     );
@@ -119,6 +124,131 @@ fn frozen_abi_1_1_module_still_loads() {
     host.unload_all(&mut world);
 }
 
+/// A module built against ABI 1.21 — the last minor before Phase 31's — loads and runs under
+/// this host unchanged: its description (with the 1.3 extension pointer left null) is read as
+/// 1.21's, the table it is handed is at least as long as 1.21's, and the 1.21 calls are where
+/// 1.21 put them, because 1.22's were appended after them.
+#[test]
+fn frozen_abi_1_21_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_21())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_21");
+    let ty = "probe_abi_1_21.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("height"), Some(PropertyValue::F32(5.0)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("table_holds_1_21"), Some(PropertyValue::Bool(true)));
+    // Not asked yet (no player settings here), and no crash reports set up: the 1.21 calls
+    // answered from where 1.21 put them.
+    assert_eq!(get("consent"), Some(PropertyValue::I32(-1)));
+    assert_eq!(get("pending"), Some(PropertyValue::I32(0)));
+    assert_eq!(translation(&world, entity).y, 5.0);
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.22 — the last minor before Phase 32's — loads and runs under
+/// this host unchanged: its description is read as 1.22's, the table it is handed is at least as
+/// long as 1.22's, and the 1.22 calls are where 1.22 put them, because 1.23's were appended
+/// after them.
+#[test]
+fn frozen_abi_1_22_module_still_loads() {
+    let mut world = World::new();
+    world.insert_resource(ackee_scene::DebugLines::default());
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_22())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_22");
+    let ty = "probe_abi_1_22.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("height"), Some(PropertyValue::F32(5.0)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("table_holds_1_22"), Some(PropertyValue::Bool(true)));
+    // `input_key_label(W)` answered from where 1.22 put it (a US layout's "W"), and every tick's
+    // `debug_line` reached the frame's lines.
+    assert_eq!(get("label_length"), Some(PropertyValue::I32(1)));
+    assert_eq!(get("lines"), Some(PropertyValue::I32(3)));
+    let lines = &world.resource::<ackee_scene::DebugLines>().unwrap().lines;
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[2].from, [0.0, 5.0, 0.0]);
+    assert_eq!(lines[2].color, [1.0, 0.5, 0.0, 1.0]);
+    assert_eq!(translation(&world, entity).y, 5.0);
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.23 — the last minor before Phase 35's — loads and runs under
+/// this host unchanged: its description is read as 1.23's, the table it is handed is at least as
+/// long as 1.23's, and the 1.23 calls are where 1.23 put them, because 1.24's were appended
+/// after them.
+#[test]
+fn frozen_abi_1_23_module_still_loads() {
+    let mut world = World::new();
+    let mut time = ackee_core::Time::default();
+    assert!(time.set_scale(0.25));
+    time.set_paused(true);
+    world.insert_resource(time);
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_23())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_23");
+    let ty = "probe_abi_1_23.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("height"), Some(PropertyValue::F32(5.0)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("table_holds_1_23"), Some(PropertyValue::Bool(true)));
+    // `time_paused`, `time_scale` and `asset_state` answered from where 1.23 put them.
+    assert_eq!(get("paused"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("scale"), Some(PropertyValue::F32(0.25)));
+    assert_eq!(
+        get("state"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_ASSET_NONE as i32
+        ))
+    );
+    assert_eq!(translation(&world, entity).y, 5.0);
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn fixed_ticks_and_hierarchy() {
     let path = common::probe_rust("a");
@@ -182,6 +312,19 @@ fn characters_from_gameplay_code() {
     host.unload_all(&mut world);
 }
 
+/// ABI 1.24: foot locking, toe roll and stride warping switched per foot from Rust gameplay code,
+/// and what a foot is doing read back. The C++ half is `cpp_feet_from_gameplay_code`, which
+/// compares its run with this one.
+#[test]
+fn feet_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_feet(&mut host, &mut world, "probe_rust.Strider");
+    host.unload_all(&mut world);
+}
+
 /// ABI 1.15: the weather, the clock, the sun, this step's events and looping sounds, from Rust
 /// gameplay code. The C++ half is `cpp_weather_from_gameplay_code`, and both go through
 /// `common::check_weather`, so the two languages are held to exactly the same numbers.
@@ -204,6 +347,56 @@ fn pads_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_pads(&mut host, &mut world, "probe_rust.Gamer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.22: positional sounds, fonts and wrapped text, the clip, typed text, key labels, debug
+/// lines and the SDK's easing from Rust gameplay code. The C++ half is
+/// `cpp_front_of_house_from_gameplay_code`, which compares its run with this one.
+#[test]
+fn front_of_house_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_front_of_house(&mut host, &mut world, "probe_rust.Concierge");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.23: the pause, the time scale, the real frame time and preloading from Rust gameplay
+/// code. The C++ half is `cpp_timekeeping_from_gameplay_code`, which compares its run with this
+/// one.
+#[test]
+fn timekeeping_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_timekeeper(&mut host, &mut world, "probe_rust.Timekeeper");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.21: consent from Rust gameplay code. The C++ half is
+/// `cpp_consent_from_gameplay_code`, and both go through `common::check_consent`.
+#[test]
+fn consent_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_consent(&mut host, &mut world, "probe_rust.Steward");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.20: the window's mode and the monitors from Rust gameplay code. The C++ half is
+/// `cpp_display_modes_from_gameplay_code`, and both go through `common::check_display`.
+#[test]
+fn display_modes_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_display(&mut host, &mut world, "probe_rust.Screener");
     host.unload_all(&mut world);
 }
 
@@ -379,6 +572,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
         [
             "probe_rust.Actor",
             "probe_rust.Added",
+            "probe_rust.Concierge",
             "probe_rust.Gamer",
             "probe_rust.Inventory",
             "probe_rust.Mixer",
@@ -389,8 +583,12 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.Screener",
+            "probe_rust.Steward",
+            "probe_rust.Strider",
             "probe_rust.Surveyor",
             "probe_rust.Thruster",
+            "probe_rust.Timekeeper",
             "probe_rust.Weatherman"
         ]
     );

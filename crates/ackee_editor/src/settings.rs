@@ -690,13 +690,13 @@ const ANTI_ALIASING: [(AntiAliasingDesc, &str, &str); 5] = [
     ),
     (
         AntiAliasingDesc::Fsr,
-        "FSR",
+        "AMD FSR",
         "AMD FSR: drawn below the window's size and reconstructed at it. FSR 3.1 on the Full \
          tier; TAA with FSR 1 on WebGL2-class GPUs",
     ),
     (
         AntiAliasingDesc::Dlss,
-        "DLSS",
+        "NVIDIA DLSS",
         "NVIDIA DLSS in the player where the GPU and its libraries are there; FSR everywhere \
          else, the editor's viewport included",
     ),
@@ -990,14 +990,14 @@ fn machine_ui(ui: &mut egui::Ui, machine: &MachineUpscalers, frame_generation: O
     };
     row(
         ui,
-        "FSR",
+        "AMD FSR",
         Ok(machine.fsr),
         "Runs everywhere: the portable FSR 3.1 on any Full-tier GPU, TAA with FSR 1's spatial \
          upscale below it",
     );
     row(
         ui,
-        "DLSS",
+        "NVIDIA DLSS",
         machine.dlss.as_deref().map_err(String::as_str),
         "Runs in the windowed player only: the editor never loads NGX, and its viewport draws \
          DLSS with FSR. Where the player cannot run it, it draws with FSR too",
@@ -1058,7 +1058,7 @@ fn live_upscaling(renderer: &Renderer) -> LiveUpscaling {
     let mode = renderer.post_settings().anti_aliasing;
     let drawing = match renderer.active_upscaler() {
         Some("fsr3") => "FSR 3.1".to_owned(),
-        Some("dlss") => "DLSS".to_owned(),
+        Some("dlss") => "NVIDIA DLSS".to_owned(),
         Some("bilinear") => "a bilinear stretch (the upscaler failed; see the log)".to_owned(),
         Some(other) => other.to_owned(),
         None if renderer.spatial_upscaling() => "TAA, then FSR 1".to_owned(),

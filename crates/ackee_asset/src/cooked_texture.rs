@@ -497,11 +497,274 @@ fn choose_encoding(
     }
 }
 
-/// A texture as loaded: a decoded image, or a cooked texture from a pack.
+/// The largest a level of a streamed texture's **tail** is on either side: the levels a
+/// streamed texture always keeps, stored inline in its cooked file (Phase 28i, ADR 0068).
+///
+/// 128 texels a side is 16 KiB of BC7 for the whole tail, which is nothing beside the levels
+/// above it, and it is the floor a texture never streams below: a material always has
+/// *something* to sample, so a frame never draws a hole while a level is on its way.
+pub const STREAM_TAIL_SIZE: u32 = 128;
+
+/// The smallest texture whose top levels stream by default (`[cook] stream_min_size`): one
+/// whose larger side is at least this many texels. A smaller one has nothing above its tail.
+pub const DEFAULT_STREAM_MIN_SIZE: u32 = 256;
+
+/// Where a streamed texture's top levels are read from.
+#[derive(Clone)]
+pub enum MipSource {
+    /// Side entries of the mounted pack, one per level: `<base>.m<level>`
+    /// ([`StreamedTexture::level_name`]). A cooked texture's base is its own pack name, and an
+    /// image cooked into a model is `<model>.i<image>`.
+    Pack { base: std::sync::Arc<str> },
+    /// The levels already in memory, level 0 first: a texture cooked at load time, or one a
+    /// test made. Streaming one still saves the GPU memory; it costs the CPU's instead.
+    Memory(std::sync::Arc<[Vec<u8>]>),
+}
+
+impl std::fmt::Debug for MipSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pack { base } => f.debug_struct("Pack").field("base", base).finish(),
+            Self::Memory(levels) => f.debug_tuple("Memory").field(&levels.len()).finish(),
+        }
+    }
+}
+
+/// A cooked texture whose top levels are not loaded with it (Phase 28i, ADR 0068): the
+/// renderer reads them as the frames ask for them and lets them go when its texture budget
+/// needs the room.
+///
+/// The levels at most [`STREAM_TAIL_SIZE`] a side -- the **tail** -- are inline and always
+/// resident. The levels above it each have a side entry in the pack, read whole through the
+/// VFS, so a level is one read and nothing in a pack has to support a read of part of a file.
+/// The cooked file records each streamed level's size and content hash, which is what lets a
+/// texture be compared with another without reading either ([`PartialEq`] compares those and
+/// the tail, never the source), and a pack store two identical levels once.
+#[derive(Clone)]
+pub struct StreamedTexture {
+    pub width: u32,
+    pub height: u32,
+    pub encoding: TextureEncoding,
+    /// The content hash (`ackee_vfs::content_hash`) and the byte size of each streamed level,
+    /// level 0 first. Levels `0..streamed()` stream; the tail starts after them.
+    pub streamed_levels: Vec<(u64, u64)>,
+    /// The levels from `streamed()` down to 1×1, inline.
+    pub tail: Vec<Vec<u8>>,
+    pub source: MipSource,
+}
+
+impl std::fmt::Debug for StreamedTexture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamedTexture")
+            .field("size", &(self.width, self.height))
+            .field("encoding", &self.encoding)
+            .field("streamed", &self.streamed_levels.len())
+            .field("tail", &self.tail.len())
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
+impl PartialEq for StreamedTexture {
+    /// The same texture: the same size, encoding, tail and streamed levels by size and content
+    /// hash. Where the levels come from is not part of what the texture is.
+    fn eq(&self, other: &Self) -> bool {
+        (self.width, self.height, self.encoding) == (other.width, other.height, other.encoding)
+            && self.streamed_levels == other.streamed_levels
+            && self.tail == other.tail
+    }
+}
+
+impl StreamedTexture {
+    /// How many top levels of a `width` × `height` chain in `encoding` stream: every level
+    /// larger than [`STREAM_TAIL_SIZE`] on either side, for a texture at least `min_size` on
+    /// its larger side, and none otherwise. A block-compressed texture keeps whole blocks at
+    /// the top of its tail -- a GPU cannot create a BC texture whose first level is not -- so
+    /// a long thin one streams fewer levels, or none.
+    pub fn streamed_count(
+        width: u32,
+        height: u32,
+        encoding: TextureEncoding,
+        min_size: u32,
+    ) -> usize {
+        if width.max(height) < min_size.max(STREAM_TAIL_SIZE * 2) {
+            return 0;
+        }
+        let levels = crate::mip_level_count(width, height) as usize;
+        let mut streamed = (0..levels)
+            .take_while(|&level| {
+                let (w, h) = mip_size(width, height, level);
+                w.max(h) > STREAM_TAIL_SIZE
+            })
+            .count();
+        if encoding.is_block_compressed() {
+            while streamed > 0 {
+                let (w, h) = mip_size(width, height, streamed);
+                if w.is_multiple_of(4) && h.is_multiple_of(4) {
+                    break;
+                }
+                streamed -= 1;
+            }
+        }
+        streamed.min(levels - 1)
+    }
+
+    /// A cooked texture split for streaming, its top levels kept in memory, or `None` when
+    /// none of its levels would stream (see [`Self::streamed_count`]) or its chain is not
+    /// whole.
+    pub fn from_cooked(texture: &CookedTexture, min_size: u32) -> Option<Self> {
+        if texture.levels.len() != crate::mip_level_count(texture.width, texture.height) as usize {
+            return None;
+        }
+        let streamed =
+            Self::streamed_count(texture.width, texture.height, texture.encoding, min_size);
+        if streamed == 0 {
+            return None;
+        }
+        let levels: std::sync::Arc<[Vec<u8>]> = texture.levels[..streamed].to_vec().into();
+        Some(Self {
+            width: texture.width,
+            height: texture.height,
+            encoding: texture.encoding,
+            streamed_levels: levels
+                .iter()
+                .map(|level| (ackee_vfs::content_hash(level), level.len() as u64))
+                .collect(),
+            tail: texture.levels[streamed..].to_vec(),
+            source: MipSource::Memory(levels),
+        })
+    }
+
+    /// Levels that stream.
+    pub fn streamed(&self) -> usize {
+        self.streamed_levels.len()
+    }
+
+    /// Every level, streamed and tail.
+    pub fn level_count(&self) -> usize {
+        self.streamed() + self.tail.len()
+    }
+
+    /// The size of a mip level in texels.
+    pub fn level_size(&self, level: usize) -> (u32, u32) {
+        mip_size(self.width, self.height, level)
+    }
+
+    /// The pack name of a streamed level whose texture's side entries are named from `base`.
+    pub fn level_name(base: &str, level: usize) -> String {
+        format!("{base}.m{level}")
+    }
+
+    /// The same texture reading its streamed levels from the pack's side entries named from
+    /// `base`.
+    pub fn with_pack_base(mut self, base: &str) -> Self {
+        self.source = MipSource::Pack { base: base.into() };
+        self
+    }
+
+    /// A level's bytes: a tail level at once, a streamed one read from where the source says
+    /// (a pack read, which blocks: the renderer calls this on the VFS workers). The size and
+    /// content hash are checked against what the cook recorded.
+    pub fn read_level(&self, level: usize) -> Result<Vec<u8>, String> {
+        let streamed = self.streamed();
+        if level >= streamed {
+            return self
+                .tail
+                .get(level - streamed)
+                .cloned()
+                .ok_or_else(|| format!("the texture has no mip level {level}"));
+        }
+        let bytes = match &self.source {
+            MipSource::Memory(levels) => levels
+                .get(level)
+                .cloned()
+                .ok_or_else(|| format!("the texture has no mip level {level} in memory"))?,
+            MipSource::Pack { base } => {
+                let name = Self::level_name(base, level);
+                ackee_vfs::read(&name).map_err(|e| format!("cannot read `{name}`: {e}"))?
+            }
+        };
+        let (hash, size) = self.streamed_levels[level];
+        if bytes.len() as u64 != size || ackee_vfs::content_hash(&bytes) != hash {
+            return Err(format!(
+                "mip level {level} is not the level the texture was cooked with"
+            ));
+        }
+        Ok(bytes)
+    }
+
+    /// The whole texture, every streamed level read: what a renderer that does not stream
+    /// uploads, which is exactly the cooked texture the split was made from.
+    pub fn to_cooked(&self) -> Result<CookedTexture, String> {
+        let mut levels = Vec::with_capacity(self.level_count());
+        for level in 0..self.streamed() {
+            levels.push(self.read_level(level)?);
+        }
+        levels.extend(self.tail.iter().cloned());
+        let texture = CookedTexture {
+            width: self.width,
+            height: self.height,
+            encoding: self.encoding,
+            levels,
+        };
+        texture.validate()?;
+        Ok(texture)
+    }
+
+    /// The tail as a cooked texture of its own: what a renderer has before any streamed level
+    /// has arrived.
+    pub fn tail_texture(&self) -> CookedTexture {
+        let (width, height) = self.level_size(self.streamed());
+        CookedTexture {
+            width,
+            height,
+            encoding: self.encoding,
+            levels: self.tail.clone(),
+        }
+    }
+
+    /// Checks that the tail is complete and every level is sized for the encoding.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.width == 0 || self.height == 0 {
+            return Err("texture has no texels".into());
+        }
+        let expected = crate::mip_level_count(self.width, self.height) as usize;
+        if self.level_count() != expected || self.tail.is_empty() {
+            return Err(format!(
+                "streamed texture has {} mip levels, expected {expected}",
+                self.level_count()
+            ));
+        }
+        for (level, &(_, size)) in self.streamed_levels.iter().enumerate() {
+            let (width, height) = self.level_size(level);
+            if size != self.encoding.level_bytes(width, height) as u64 {
+                return Err(format!("streamed mip level {level} has the wrong size"));
+            }
+        }
+        let first = self.streamed();
+        for (i, level) in self.tail.iter().enumerate() {
+            let (width, height) = self.level_size(first + i);
+            if level.len() != self.encoding.level_bytes(width, height) {
+                return Err(format!("mip level {} has the wrong size", first + i));
+            }
+        }
+        let (width, height) = self.level_size(first);
+        if self.encoding.is_block_compressed()
+            && (!width.is_multiple_of(4) || !height.is_multiple_of(4))
+        {
+            return Err("a block-compressed tail does not start on whole blocks".into());
+        }
+        Ok(())
+    }
+}
+
+/// A texture as loaded: a decoded image, a cooked texture from a pack, or a cooked texture
+/// whose top levels stream (Phase 28i).
 #[derive(Debug, Clone, PartialEq)]
 pub enum TextureData {
     Image(ImageData),
     Cooked(CookedTexture),
+    Streamed(StreamedTexture),
 }
 
 impl TextureData {
@@ -509,6 +772,7 @@ impl TextureData {
         match self {
             Self::Image(image) => image.width,
             Self::Cooked(texture) => texture.width,
+            Self::Streamed(texture) => texture.width,
         }
     }
 
@@ -516,14 +780,33 @@ impl TextureData {
         match self {
             Self::Image(image) => image.height,
             Self::Cooked(texture) => texture.height,
+            Self::Streamed(texture) => texture.height,
         }
     }
 
-    /// The full-size image (decoded from a cooked texture's first level).
+    /// The full-size image (decoded from a cooked texture's first level). A streamed texture
+    /// reads its first level; if that read fails it gives the top of its tail, and says why.
     pub fn image(&self) -> Cow<'_, ImageData> {
         match self {
             Self::Image(image) => Cow::Borrowed(image),
             Self::Cooked(texture) => Cow::Owned(texture.decode_level(0)),
+            Self::Streamed(texture) => Cow::Owned(match texture.to_cooked() {
+                Ok(cooked) => cooked.decode_level(0),
+                Err(error) => {
+                    ackee_core::log::warn!(%error, "a streamed texture's top level is missing");
+                    texture.tail_texture().decode_level(0)
+                }
+            }),
+        }
+    }
+
+    /// The texture with every level in memory: a streamed one has its streamed levels read
+    /// (blocking), which is what a path that does not stream -- the Downlevel tier, terrain,
+    /// a renderer with no texture budget -- uploads. Anything else is returned as it is.
+    pub fn resolved(&self) -> Result<Cow<'_, TextureData>, String> {
+        match self {
+            Self::Streamed(texture) => Ok(Cow::Owned(Self::Cooked(texture.to_cooked()?))),
+            other => Ok(Cow::Borrowed(other)),
         }
     }
 }

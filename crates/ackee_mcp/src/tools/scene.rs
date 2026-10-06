@@ -1583,6 +1583,7 @@ fn environment_fields() -> Vec<String> {
             page_budget_mib: 256,
             max_pending_reads: 4,
             software_raster: false,
+            raster: ackee_engine::scene::format::VirtualRasterDesc::Vertex,
         },
         grading: GradingDesc {
             tonemapper: TonemapperDesc::AgX,

@@ -26,7 +26,7 @@ use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::format::{
     AntiAliasingDesc, CharacterDesc, EntityDesc, EnvironmentDesc, ExposureModeDesc, MeshDesc,
     PropertyLiteral, RagdollDesc, RagdollModeDesc, ReflectionModeDesc, ReflectionResolutionDesc,
-    SceneFile, TransformDesc,
+    SceneFile, TransformDesc, VirtualRasterDesc,
 };
 use ackee_scene::texture_settings::TextureSettings;
 use ackee_scene::ui::{UiCanvas, UiCommand};
@@ -111,11 +111,17 @@ impl Plugin for GamePlugin {
         // for a test that writes a scene of its own beside a set of assets it must not touch.
         let asset_root = self.assets.root.clone();
         app.add_startup_system(move |world| {
+            note_scene(&scene_path, &asset_root);
+            let started = std::time::Instant::now();
             let loaded = SceneFile::load(&scene_path)
                 .map_err(|e| e.to_string())
                 .and_then(|scene| spawn_scene(world, &scene, &asset_root));
-            if let Err(error) = loaded {
-                ackee_core::log::error!(%error, "failed to load the startup scene");
+            match loaded {
+                Ok(_) => ackee_report::telemetry_scene_loaded(
+                    &scene_label(&scene_path, &asset_root),
+                    started.elapsed(),
+                ),
+                Err(error) => ackee_core::log::error!(%error, "failed to load the startup scene"),
             }
         });
         add_game_systems(app.schedule_mut(), self.hot_reload);
@@ -211,6 +217,8 @@ pub mod labels {
     pub const REVERB_ZONES: &str = "reverb zones";
     /// Update: gameplay `on_begin_play` / `on_tick` callbacks (and module hot reload).
     pub const SCRIPTS: &str = "scripts";
+    /// Update: starts the preloads gameplay asked for and moves the running ones along.
+    pub const PRELOADS: &str = "preloads";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
     pub const ENGINE_REQUESTS: &str = "engine requests";
     /// Update: gives new scene entities their network ids.
@@ -240,6 +248,16 @@ pub mod labels {
     pub const TRANSFORMS: &str = "transforms";
     /// Post-update: queues the physics debug lines with the renderer, while they are on.
     pub const PHYSICS_DEBUG: &str = "physics debug";
+    /// Positional sounds: the listener on the camera and attached sounds on their entities,
+    /// after the transforms (Phase 31a).
+    pub const SPATIAL_AUDIO: &str = "spatial audio";
+    /// The performance overlay (Phase 31e), after everything gameplay drew.
+    pub const PERF_OVERLAY: &str = "performance overlay";
+    /// Post-update: attaches their opacity micromaps to the masked meshes loaded so far, where
+    /// the renderer traces with them (Phase 28h).
+    pub const OPACITY_MICROMAPS: &str = "opacity micromaps";
+    /// Post-update: the engine's consent prompt, over whatever the game drew (Phase 29e).
+    pub const PRIVACY_PROMPT: &str = "privacy prompt";
     /// Post-update, after [`NAVIGATION`]: queues the navigation mesh's debug lines.
     pub const NAVIGATION_DEBUG: &str = "navigation debug";
     /// Post-update, after transforms: blends the render volumes the camera is inside.
@@ -282,9 +300,35 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         Stage::PostUpdate,
         system(|world: &mut World| {
             draw_physics_debug(world);
+            draw_gameplay_debug(world);
         })
         .label(PHYSICS_DEBUG)
         .resource_mut::<Renderer>(),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::audio::update_spatial_audio)
+            .label(SPATIAL_AUDIO)
+            .after(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(|world: &mut World| {
+            attach_opacity_micromaps(world);
+        })
+        .label(OPACITY_MICROMAPS)
+        .resource_mut::<Renderer>(),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::privacy_prompt::privacy_prompt_system).label(PRIVACY_PROMPT),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::perf_overlay::perf_overlay_system)
+            .label(PERF_OVERLAY)
+            .after(PRIVACY_PROMPT)
+            .resource_mut::<Renderer>(),
     );
     schedule
         .add_system(
@@ -587,9 +631,19 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // The preloads gameplay asked for start on the I/O workers, and the ones running move
+            // along (Phase 32b): after the scripts that ask, before the requests that spawn.
+            system(crate::preload::update_preloads)
+                .label(PRELOADS)
+                .after(SCRIPTS)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
             // Prefab spawns, scene loads and despawns upload and release what they draw.
             system(process_requests)
                 .label(ENGINE_REQUESTS)
+                .after(PRELOADS)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -770,6 +824,45 @@ pub fn draw_physics_debug(world: &mut World) -> usize {
     count
 }
 
+/// Takes the frame's gameplay debug lines (ABI 1.22's `debug_line`) out of their queue: all of
+/// them, or none where `[debug] lines` is off. The queue is empty afterwards either way, so a
+/// line lasts one frame.
+pub fn take_gameplay_debug_lines(world: &mut World) -> Vec<ackee_render::DebugLine> {
+    let enabled = world
+        .resource::<ackee_scene::DebugLineSettings>()
+        .is_none_or(|settings| settings.enabled);
+    let Some(queue) = world.resource_mut::<ackee_scene::DebugLines>() else {
+        return Vec::new();
+    };
+    let lines = std::mem::take(&mut queue.lines);
+    if !enabled {
+        return Vec::new();
+    }
+    lines
+        .into_iter()
+        .map(|line| ackee_render::DebugLine {
+            from: Vec3::from_array(line.from),
+            to: Vec3::from_array(line.to),
+            color: line.color,
+            on_top: line.on_top,
+        })
+        .collect()
+}
+
+/// Queues this frame's gameplay debug lines with the renderer, beside the physics ones. Unlike
+/// those they are drawn in a headless run too: gameplay asked for them, and a run in either
+/// language draws the same ones. Returns how many.
+pub fn draw_gameplay_debug(world: &mut World) -> usize {
+    let lines = take_gameplay_debug_lines(world);
+    let count = lines.len();
+    if count > 0
+        && let Some(renderer) = world.resource_mut::<Renderer>()
+    {
+        renderer.draw_debug_lines(lines);
+    }
+    count
+}
+
 /// The component name physics events are published under.
 pub const PHYSICS_EVENTS: &str = "physics";
 
@@ -883,12 +976,31 @@ impl GamePlugin {
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
         world.insert_resource(save_peeker(self.assets.clone()));
-        world.insert_resource(load_player_settings(&self.assets));
+        let settings = load_player_settings(&self.assets);
+        apply_privacy(&settings);
+        world.insert_resource(settings);
         world.insert_resource(StatusText::default());
         world.insert_resource(SceneEnvironment::default());
         world.insert_resource(GameRandom(Rng::new(1)));
         world.insert_resource(UiCanvas::default());
         world.insert_resource(ackee_render::ui::UiTextures::default());
+        // Fonts gameplay loads are relative to the asset directory; the runner adds the
+        // project's fallback chain (`[ui] fonts`) after this.
+        if world.resource::<ackee_render::text::UiFonts>().is_none() {
+            world.insert_resource(ackee_render::text::UiFonts::new(self.assets.root.clone()));
+        } else if let Some(fonts) = world.resource_mut::<ackee_render::text::UiFonts>() {
+            fonts.set_root(self.assets.root.clone());
+        }
+        world.insert_resource(ackee_scene::DebugLines::default());
+        if world.resource::<ackee_scene::DebugLineSettings>().is_none() {
+            world.insert_resource(ackee_scene::DebugLineSettings::default());
+        }
+        if world.resource::<ackee_platform::KeyboardLayout>().is_none() {
+            world.insert_resource(ackee_platform::KeyboardLayout::default());
+        }
+        if world.resource::<ackee_platform::TextCapture>().is_none() {
+            world.insert_resource(ackee_platform::TextCapture::default());
+        }
         world.insert_resource(self.assets.clone());
         world.insert_resource(crate::engine_components::engine_components());
         let map = match &self.input_map {
@@ -1075,6 +1187,22 @@ fn load_player_settings(assets: &GameAssets) -> ackee_scene::PlayerSettings {
         .unwrap_or_default()
 }
 
+/// Tells the crash reporter what the player agreed to share (Phase 29c). The consent is kept
+/// in the player's settings, where a game's options screen sets it by name, so it is read
+/// when they load and again whenever gameplay changes them.
+fn apply_privacy(settings: &ackee_scene::PlayerSettings) {
+    let crash = settings
+        .values
+        .get(ackee_report::CRASH_CONSENT_SETTING)
+        .copied();
+    ackee_report::set_crash_consent(ackee_report::Consent::from_setting(crash));
+    let telemetry = settings
+        .values
+        .get(ackee_report::TELEMETRY_CONSENT_SETTING)
+        .copied();
+    ackee_report::set_telemetry_consent(ackee_report::Consent::from_setting(telemetry));
+}
+
 /// Writes the player settings if gameplay changed them this frame.
 fn save_player_settings(world: &mut World, assets: &GameAssets) {
     let Some(settings) = world
@@ -1084,6 +1212,7 @@ fn save_player_settings(world: &mut World, assets: &GameAssets) {
         return;
     };
     settings.dirty = false;
+    apply_privacy(settings);
     let text = settings.to_text();
     let path = player_settings_path(assets);
     let written = std::fs::create_dir_all(&assets.save_dir)
@@ -1118,6 +1247,9 @@ pub fn process_requests(world: &mut World) {
     // it: the one-shot lines, then the loop and bus lines.
     crate::audio::apply_requests(world, &assets.root, requests.audio);
     for prefab in requests.prefabs {
+        // A prefab still preloading is waited for rather than decoded a second time, so what
+        // this frame spawns never depends on how fast the disk was (Phase 32b).
+        crate::preload::wait_for(world, &prefab.path);
         let desc = EntityDesc {
             prefab: Some(prefab.path.clone()),
             transform: TransformDesc::from_transform(&prefab.transform),
@@ -1169,9 +1301,15 @@ pub fn process_requests(world: &mut World) {
     // and there is nothing left of that to put back: the new file is what is read, once.
     let mut assets = assets;
     let replaced = requests.load_scene.is_some();
+    // A scene change is a loading moment: whatever is preloading finishes first, so the scene
+    // that spawns finds in the cache everything that was asked for ahead of it.
+    if requests.reload || replaced || requests.load.is_some() {
+        crate::preload::finish_preloads(world);
+    }
     if let Some(path) = &requests.load_scene {
         let path = assets.root.join(path);
         if path.is_file() {
+            note_scene(&path, &assets.root);
             assets.scene = path;
             if let Some(kept) = world.resource_mut::<GameAssets>() {
                 kept.scene = assets.scene.clone();
@@ -1200,13 +1338,20 @@ pub fn process_requests(world: &mut World) {
                             .collect()
                     })
                     .unwrap_or_default();
+                let started = std::time::Instant::now();
                 clear_scene(world);
                 match spawn_scene(world, &scene, &assets.root) {
                     Ok(_) => {
-                        ackee_core::log::info!(path = %assets.scene.display(), "scene reloaded")
+                        ackee_core::log::info!(path = %assets.scene.display(), "scene reloaded");
+                        ackee_report::telemetry_scene_loaded(
+                            &scene_label(&assets.scene, &assets.root),
+                            started.elapsed(),
+                        );
                     }
                     Err(error) => ackee_core::log::error!(%error, "reload failed"),
                 }
+                free_unused_render_assets(world);
+                crate::preload::release_scene_preloads(world);
                 if let Some(globals) = world.resource_mut::<Globals>() {
                     globals.0.extend(carried);
                 }
@@ -1225,16 +1370,37 @@ pub fn process_requests(world: &mut World) {
         let path = assets.save_path(&slot);
         match SceneFile::load(&path) {
             Ok(scene) => {
+                let started = std::time::Instant::now();
                 clear_scene(world);
                 if let Err(error) = spawn_scene(world, &scene, &assets.root) {
                     ackee_core::log::error!(%error, "load failed");
                 } else {
                     ackee_core::log::info!(path = %path.display(), "game loaded");
+                    // A save lives in the player's save directory: named as one, not by path.
+                    ackee_report::telemetry_scene_loaded("(a saved game)", started.elapsed());
                 }
+                free_unused_render_assets(world);
+                crate::preload::release_scene_preloads(world);
             }
             Err(error) => ackee_core::log::error!(%error, "load failed"),
         }
     }
+}
+
+/// A scene as crash reports and telemetry name it: by its path in the assets, never the
+/// absolute path, which on a player's machine can name them.
+fn scene_label(scene: &Path, asset_root: &Path) -> String {
+    let shown = scene
+        .strip_prefix(asset_root)
+        .ok()
+        .or_else(|| scene.file_name().map(Path::new))
+        .unwrap_or(scene);
+    shown.to_string_lossy().replace('\\', "/")
+}
+
+/// Tells a crash report which scene is being played.
+fn note_scene(scene: &Path, asset_root: &Path) {
+    ackee_report::set_scene(Some(&scene_label(scene, asset_root)));
 }
 
 /// Loads a scene file (resolving prefabs relative to it) and spawns it.
@@ -1431,6 +1597,12 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         let virtual_geometry = ackee_render::VirtualSettings {
             error: environment.virtual_geometry.error,
             software_raster: environment.virtual_geometry.software_raster,
+            raster: match environment.virtual_geometry.raster {
+                VirtualRasterDesc::Auto => ackee_render::VirtualRasterPath::Auto,
+                VirtualRasterDesc::Vertex => ackee_render::VirtualRasterPath::Vertex,
+                VirtualRasterDesc::Mesh => ackee_render::VirtualRasterPath::Mesh,
+                VirtualRasterDesc::MeshAmplified => ackee_render::VirtualRasterPath::MeshAmplified,
+            },
             streaming: ackee_render::StreamingSettings {
                 // The budget is written in mebibytes, which is how a person thinks about
                 // memory; the streamer counts pages, which is how it spends it.
@@ -2042,8 +2214,19 @@ fn restore_scalability(world: &mut World) {
             "light_budget" => scalability.light_budget = value as u32,
             "fog_beams" => scalability.fog_beams = value as u32,
             "shadow_filter" => scalability.shadow_filter = value as u32,
+            "texture_budget_mb" => scalability.texture_budget_mb = value as u32,
             _ => {}
         }
+    }
+    // A texture budget handed to the run by name (`ACKEE_GRAPHICS`, a parity row's `graphics`)
+    // decides what the first scene uploads, so it is in force before that scene loads, as a
+    // player's own is (Phase 28i).
+    if let Some(&(_, value)) = crate::render_volumes::startup_graphics()
+        .iter()
+        .find(|(name, _)| name == "texture_budget_mb")
+    {
+        scalability.texture_budget_mb = value.max(0.0) as u32;
+        any = true;
     }
     if any {
         renderer.set_scalability(scalability);
@@ -2057,13 +2240,19 @@ pub const SCALABILITY_PREFIX: &str = "scalability.";
 /// renderer's now ([`ackee_render::Scalability`], ADR 0071), so the scene about to load uploads
 /// its textures at the new size and its models from the levels the new setting keeps.
 ///
-/// Textures nothing uses any more are freed; meshes are only forgotten, as the cache never
-/// frees a mesh (they stay resident until the game restarts). Called as a scene starts loading,
+/// Textures and meshes nothing uses any more are freed. Called as a scene starts loading,
 /// which is when a game's graphics preset is promised to take hold.
 fn refit_render_cache(world: &mut World) {
     let Some(quality) = world.resource::<Renderer>().map(|renderer| {
         let scalability = renderer.scalability();
-        (scalability.texture_quality, scalability.mesh_quality)
+        (
+            scalability.texture_quality,
+            scalability.mesh_quality,
+            // Whether textures stream (`texture_budget_mb`, Phase 28i): one uploaded whole
+            // stays whole and one that streams keeps streaming, so turning the budget on or
+            // off reloads them, as a new `texture_quality` does.
+            renderer.texture_streaming_active(),
+        )
     }) else {
         return;
     };
@@ -2077,19 +2266,22 @@ fn refit_render_cache(world: &mut World) {
         return;
     };
     let mut evicted: Vec<Handle<GpuTexture>> = Vec::new();
-    if before.0 != quality.0 {
+    if before.0 != quality.0 || before.2 != quality.2 {
         evicted.extend(cache.material_textures.drain().map(|(_, handle)| handle));
         evicted.extend(cache.model_textures.drain().map(|(_, handle)| handle));
         cache.content_textures.clear();
     }
+    let mut evicted_meshes: Vec<Handle<GpuMesh>> = Vec::new();
     if before.1 != quality.1 {
-        cache.meshes.clear();
-        cache.model_meshes.clear();
-        cache.primitive_meshes.clear();
+        evicted_meshes.extend(cache.meshes.drain().map(|(_, handle)| handle));
+        evicted_meshes.extend(cache.model_meshes.drain().map(|(_, handle)| handle));
+        evicted_meshes.extend(cache.primitive_meshes.drain().flat_map(|(_, parts)| parts));
     }
-    if evicted.is_empty() {
+    if evicted.is_empty() && evicted_meshes.is_empty() {
         return;
     }
+    let renderer = world.resource::<Renderer>().expect("read above");
+    let meshes_in_use = renderer.meshes_in_use(world);
     let renderer = world.resource_mut::<Renderer>().expect("read above");
     let in_use = renderer.textures_in_use();
     evicted.sort_unstable_by_key(|handle| handle.to_bits());
@@ -2099,6 +2291,101 @@ fn refit_render_cache(world: &mut World) {
             renderer.remove_texture(texture);
         }
     }
+    evicted_meshes.sort_unstable_by_key(|handle| handle.to_bits());
+    evicted_meshes.dedup();
+    for mesh in evicted_meshes {
+        if !meshes_in_use.contains(&mesh) {
+            renderer.remove_mesh(mesh);
+        }
+    }
+}
+
+/// Frees what the cache holds that nothing in the world draws any more: meshes no entity or
+/// foliage set uses, and material textures no live material names.
+///
+/// Called once a scene has replaced another -- a mission loaded, a save loaded, the scene hot
+/// reloaded -- after the new scene has spawned, so what both scenes use stays loaded and what
+/// only the old one used goes. Without it every mission a campaign played stayed in GPU
+/// memory until the game quit. Sprite and UI images, skeletons, virtual meshes and parsed
+/// files stay cached.
+pub fn free_unused_render_assets(world: &mut World) {
+    let Some(renderer) = world.resource::<Renderer>() else {
+        return;
+    };
+    if world.resource::<RenderAssetCache>().is_none() {
+        return;
+    }
+    let mut keep = renderer.meshes_in_use(world);
+    let textures_in_use = renderer.textures_in_use();
+    let cache = world
+        .resource_mut::<RenderAssetCache>()
+        .expect("checked above");
+    // A model's primitives stay or go together: one still drawn keeps the file's list, and
+    // with it every handle in the list, whichever other map names them too.
+    let kept_parts: Vec<Handle<GpuMesh>> = cache
+        .primitive_meshes
+        .values()
+        .filter(|parts| parts.iter().any(|mesh| keep.contains(mesh)))
+        .flatten()
+        .copied()
+        .collect();
+    keep.extend(kept_parts);
+    let mut meshes = Vec::new();
+    cache.primitive_meshes.retain(|_, parts| {
+        if parts.iter().any(|mesh| keep.contains(mesh)) {
+            return true;
+        }
+        meshes.extend(parts.iter().copied());
+        false
+    });
+    let mut unused_mesh = |mesh: &Handle<GpuMesh>| {
+        let unused = !keep.contains(mesh);
+        if unused {
+            meshes.push(*mesh);
+        }
+        unused
+    };
+    cache.meshes.retain(|_, mesh| !unused_mesh(mesh));
+    cache.model_meshes.retain(|_, mesh| !unused_mesh(mesh));
+    let mut textures = Vec::new();
+    let mut unused_texture = |texture: &Handle<GpuTexture>| {
+        let unused = !textures_in_use.contains(texture);
+        if unused {
+            textures.push(*texture);
+        }
+        unused
+    };
+    cache
+        .material_textures
+        .retain(|_, texture| !unused_texture(texture));
+    cache
+        .model_textures
+        .retain(|_, texture| !unused_texture(texture));
+    cache.content_textures.retain(|_, uploads| {
+        uploads.retain(|(_, texture)| textures_in_use.contains(texture));
+        !uploads.is_empty()
+    });
+    meshes.sort_unstable_by_key(|handle| handle.to_bits());
+    meshes.dedup();
+    textures.sort_unstable_by_key(|handle| handle.to_bits());
+    textures.dedup();
+    if meshes.is_empty() && textures.is_empty() {
+        return;
+    }
+    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    let freed_meshes = meshes
+        .into_iter()
+        .filter(|&mesh| renderer.remove_mesh(mesh))
+        .count();
+    let freed_textures = textures
+        .into_iter()
+        .filter(|&texture| renderer.remove_texture(texture))
+        .count();
+    ackee_core::log::info!(
+        meshes = freed_meshes,
+        textures = freed_textures,
+        "freed what the last scene alone used"
+    );
 }
 
 /// The level of detail a model is loaded from under the renderer's `mesh_quality`, where that
@@ -2146,6 +2433,21 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
     let family = ackee_scene::hierarchy::with_descendants(world, entity);
     ackee_scene::hierarchy::detach(world, entity);
     for &member in family.iter().rev() {
+        release_entity(world, member);
+        world.despawn(member);
+    }
+    true
+}
+
+/// Gives back what the engine holds for one entity about to be despawned: its materials, its
+/// terrain and foliage, its groom, a light probe volume, its place in the scene's id map. Not
+/// its children, and not the entity itself.
+///
+/// [`despawn_entity`] runs it for each entity it despawns, and the script host for each one a
+/// script despawns ([`ackee_script_host::ScriptHost::set_despawn_cleanup`]), so every way an
+/// entity leaves frees the same things.
+pub fn release_entity(world: &mut World, member: Entity) {
+    {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();
             world.remove_resource::<crate::probe_keyframes::ProbeKeyframes>();
@@ -2217,9 +2519,7 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
         {
             map.remove(id);
         }
-        world.despawn(member);
     }
-    true
 }
 
 /// Which levels of detail are the model itself rather than a file of their own: the levels
@@ -3028,7 +3328,7 @@ struct RenderAssetCache {
     /// The renderer's `texture_quality` and `mesh_quality` when what is cached here was
     /// loaded ([`ackee_render::Scalability`], ADR 0071). A scene loaded under others has what
     /// they decide evicted first ([`refit_render_cache`]).
-    loaded_quality: Option<(u32, u32)>,
+    loaded_quality: Option<(u32, u32, bool)>,
     /// GPU materials shared by the entities that use them, by [`material_key`].
     materials: HashMap<String, SharedMaterial>,
     /// Loaded `*.material.ron` files.
@@ -3048,7 +3348,19 @@ struct RenderAssetCache {
     grooms: HashMap<PathBuf, SharedGroom>,
     /// Cluster DAGs loaded from `*.ackgeo` files, by the model they belong to.
     virtual_meshes: HashMap<PathBuf, Handle<ackee_render::VirtualMesh>>,
+    /// Opacity micromaps by model (Phase 28h): the cooked side-car's, or baked at load where
+    /// there is none or it is stale; `None` where the model has no masked primitive.
+    micromaps: HashMap<PathBuf, Option<std::sync::Arc<ackee_geometry::micromap::MicromapFile>>>,
+    /// Meshes whose micromap has been attached, or which were found to need none.
+    micromapped: std::collections::HashSet<Handle<GpuMesh>>,
     models: HashMap<PathBuf, ModelData>,
+    /// Material textures a preload decoded (Phase 32b) and no material has uploaded yet, by
+    /// file, the colour space their slot reads them in and whether they were decoded for the
+    /// Downlevel tier. Taken by the first material that wants one; dropped with the preload.
+    preloaded_textures:
+        HashMap<(PathBuf, ColorSpace, bool), crate::texture_settings::LoadedTexture>,
+    /// Sprite, particle and UI images a preload decoded and nothing has uploaded yet.
+    preloaded_images: HashMap<PathBuf, ackee_asset::ImageData>,
     /// Skeletons and clips of skinned glTF models, shared by their animators.
     skinned: HashMap<PathBuf, SharedAnimation>,
     /// Compiled `*.animgraph.ron` files, shared by the entities that play them. Compiling is
@@ -3231,7 +3543,10 @@ struct AssetWatch {
 const SWEEP_IN_FRAME: usize = 64;
 
 fn asset_watch(world: &mut World) -> (&mut AssetWatch, f32) {
-    let now = world.resource::<Time>().map_or(0.0, Time::elapsed_secs);
+    // Real time: a paused game still picks up an edited file.
+    let now = world
+        .resource::<Time>()
+        .map_or(0.0, Time::real_elapsed_secs);
     if world.resource::<AssetWatch>().is_none() {
         let scene_modified = world
             .resource::<GameAssets>()
@@ -3292,6 +3607,7 @@ pub fn reload_changed_scene(world: &mut World) -> bool {
         Ok(_) => ackee_core::log::info!(scene = %assets.scene.display(), "hot reloaded scene"),
         Err(error) => ackee_core::log::error!(%error, "scene reload failed"),
     }
+    free_unused_render_assets(world);
     true
 }
 
@@ -3487,6 +3803,24 @@ pub fn reload_changed_render_assets(world: &mut World) {
                             renderer.replace_texture(texture, &image.image());
                         }
                     }
+                    // The meshes' micromaps went with their old data; they are baked again
+                    // from the new model and attached anew.
+                    cache.micromaps.remove(&path);
+                    let reloaded: Vec<Handle<GpuMesh>> = cache
+                        .model_meshes
+                        .get(&path)
+                        .into_iter()
+                        .copied()
+                        .chain(
+                            cache
+                                .primitive_meshes
+                                .get(&path)
+                                .into_iter()
+                                .flatten()
+                                .copied(),
+                        )
+                        .collect();
+                    cache.micromapped.retain(|mesh| !reloaded.contains(mesh));
                     cache.models.insert(path.clone(), model);
                     ackee_core::log::info!(path = %path.display(), "hot reloaded model");
                 }
@@ -3499,6 +3833,141 @@ pub fn reload_changed_render_assets(world: &mut World) {
         cache.watched.insert(path.clone(), modified(&path));
     }
     world.insert_resource(cache);
+}
+
+/// Attaches their opacity micromaps to the masked meshes loaded so far (Phase 28h), where the
+/// renderer traces with them ([`ackee_render::RenderCaps::opacity_micromaps`]).
+///
+/// A model's meshes are uploaded by whichever path spawned it first — a whole model, a level of
+/// detail, a foliage layer — and its base colour maps when its material is made, so rather than
+/// in each of those this looks over what the cache holds once a frame, and does the work once a
+/// mesh: a mesh is done when its micromap is attached or found to need none.
+pub fn attach_opacity_micromaps(world: &mut World) {
+    let traces = world
+        .resource::<Renderer>()
+        .is_some_and(|renderer| renderer.caps().opacity_micromaps);
+    if !traces || world.resource::<RenderAssetCache>().is_none() {
+        return;
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("checked above");
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        attach_micromaps(&mut cache, renderer);
+    }
+    world.insert_resource(cache);
+}
+
+fn attach_micromaps(cache: &mut RenderAssetCache, renderer: &mut Renderer) {
+    let mut waiting: Vec<(PathBuf, usize, Handle<GpuMesh>)> = cache
+        .model_meshes
+        .iter()
+        .map(|(path, &mesh)| (path.clone(), 0, mesh))
+        .collect();
+    for (path, parts) in &cache.primitive_meshes {
+        for (index, &mesh) in parts.iter().enumerate() {
+            waiting.push((path.clone(), index, mesh));
+        }
+    }
+    waiting.retain(|(_, _, mesh)| !cache.micromapped.contains(mesh));
+    // In a fixed order, so the bakes at load happen in the same order on every run.
+    waiting.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    waiting.dedup_by_key(|(_, _, mesh)| *mesh);
+    for (path, index, mesh) in waiting {
+        let Some(file) = model_micromaps(cache, &path) else {
+            cache.micromapped.insert(mesh);
+            continue;
+        };
+        let Some(primitive) = file.primitive(index as u32) else {
+            cache.micromapped.insert(mesh);
+            continue;
+        };
+        let Some(model) = cache.models.get(&path) else {
+            cache.micromapped.insert(mesh);
+            continue;
+        };
+        let reference = model.primitives[index]
+            .material
+            .and_then(|material| model.materials.get(material))
+            .and_then(|material| material.base_color_texture);
+        let data = model.primitives[index].mesh.clone();
+        // The base colour map as the material uploaded it: the same handle, or a material that
+        // was given another map traces without the micromap (the renderer checks).
+        let texture = match reference {
+            Some(reference) => {
+                match model_texture(cache, renderer, &path, reference, ColorSpace::Srgb) {
+                    Some(texture) => Some(texture.texture),
+                    None => {
+                        cache.micromapped.insert(mesh);
+                        continue;
+                    }
+                }
+            }
+            None => None,
+        };
+        renderer.set_opacity_micromap(
+            mesh,
+            &data,
+            Some(ackee_render::OpacityMicromapBinding {
+                micromap: std::sync::Arc::new(primitive.micromap.clone()),
+                texture,
+                key: primitive.material,
+            }),
+        );
+        cache.micromapped.insert(mesh);
+    }
+}
+
+/// A model's micromaps: the side-car beside it (`ackee cook` writes one into the pack) where it
+/// was baked from the model as it is, else baked here, once. `None` where the model has no
+/// masked primitive the ray scene could trace through one.
+fn model_micromaps(
+    cache: &mut RenderAssetCache,
+    path: &Path,
+) -> Option<std::sync::Arc<ackee_geometry::micromap::MicromapFile>> {
+    if let Some(file) = cache.micromaps.get(path) {
+        return file.clone();
+    }
+    let model = cache.models.get(path)?;
+    let masked: Vec<usize> = (0..model.primitives.len())
+        .filter(|&index| ackee_asset::micromap::is_masked_static(model, index))
+        .collect();
+    let file = if masked.is_empty() {
+        None
+    } else {
+        let side_car = ackee_geometry::micromap::micromap_name(&path.to_string_lossy());
+        let cooked = ackee_vfs::read(&side_car)
+            .ok()
+            .and_then(|bytes| ackee_geometry::micromap::decode(&bytes).ok())
+            .filter(|file| {
+                masked
+                    .iter()
+                    .all(|&index| ackee_asset::micromap::still_valid(file, model, index))
+            });
+        match cooked {
+            Some(file) => Some(file),
+            None => {
+                // Cooked, or baked here. `ackee cook` is where a micromap is meant to be baked,
+                // but a loose run and the editor have no pack, and a foliage scene that traces
+                // differently loose and packaged would not be the same scene.
+                let started = std::time::Instant::now();
+                let settings = ackee_geometry::micromap::BakeSettings::default();
+                let file = ackee_asset::micromap::bake_model(model, &settings);
+                if let Some(file) = &file {
+                    ackee_core::log::info!(
+                        model = %path.display(),
+                        primitives = file.primitives.len(),
+                        seconds = started.elapsed().as_secs_f32(),
+                        "baked opacity micromaps at load; `ackee cook` bakes them once instead",
+                    );
+                }
+                file
+            }
+        }
+    };
+    let file = file.map(std::sync::Arc::new);
+    cache.micromaps.insert(path.to_owned(), file.clone());
+    file
 }
 
 /// Loads (once) a model's cluster DAG and takes it into the renderer.
@@ -3610,7 +4079,14 @@ fn load_texture(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
     {
         return Some(*handle);
     }
-    match ackee_asset::load_image(path) {
+    let preloaded = world
+        .resource_mut::<RenderAssetCache>()
+        .and_then(|cache| cache.preloaded_images.remove(path));
+    let loaded = match preloaded {
+        Some(image) => Ok(image),
+        None => ackee_asset::load_image(path),
+    };
+    match loaded {
         Ok(image) => {
             let handle = world
                 .resource_mut::<Renderer>()
@@ -3658,7 +4134,10 @@ fn attach_terrain_renderer(
             std::array::from_fn(|kind| {
                 let path = asset_root.join(files[kind]?);
                 crate::texture_settings::load_material_texture(&path, spaces[kind], false)
-                    .map(|texture| texture.data)
+                    .map_err(|error| error.to_string())
+                    // A layer is one slice of an array every layer shares, all of it resident:
+                    // a streamed texture's levels are read now (Phase 28i).
+                    .and_then(|texture| texture.data.resolved().map(|data| data.into_owned()))
                     .inspect_err(|error| {
                         ackee_core::log::warn!(%error, "cannot load a terrain layer texture");
                     })
@@ -5108,7 +5587,14 @@ fn material_file_texture(
         return Some(handle.into());
     }
     let downlevel = renderer.caps().tier == ackee_render::Tier::Downlevel;
-    match crate::texture_settings::load_material_texture(path, color_space, downlevel) {
+    let preloaded = cache
+        .preloaded_textures
+        .remove(&(path.to_owned(), color_space, downlevel));
+    let loaded = match preloaded {
+        Some(texture) => Ok(texture),
+        None => crate::texture_settings::load_material_texture(path, color_space, downlevel),
+    };
+    match loaded {
         Ok(texture) => {
             let options = TextureOptions {
                 color_space: texture.color_space,
@@ -5215,6 +5701,20 @@ fn texture_fingerprint(texture: &ackee_asset::TextureData) -> u64 {
                 fold(level);
             }
         }
+        // By what the cook recorded of its streamed levels, which are not read to compare
+        // them, and by its tail (Phase 28i).
+        ackee_asset::TextureData::Streamed(streamed) => {
+            fold(&streamed.width.to_le_bytes());
+            fold(&streamed.height.to_le_bytes());
+            fold(format!("{:?} streamed", streamed.encoding).as_bytes());
+            for (hash, size) in &streamed.streamed_levels {
+                fold(&hash.to_le_bytes());
+                fold(&size.to_le_bytes());
+            }
+            for level in &streamed.tail {
+                fold(level);
+            }
+        }
     }
     hash
 }
@@ -5275,7 +5775,20 @@ pub fn mesh_source(path: &Path) -> std::path::PathBuf {
 
 fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {
     if !cache.models.contains_key(path) {
-        match ackee_asset::load_gltf(path) {
+        store_model(cache, path, ackee_asset::load_gltf(path));
+    }
+    cache.models.get(path)
+}
+
+/// Keeps a decoded model in the cache (with its skeleton and clips, for a skinned one), or logs
+/// why it could not be decoded. False for the latter.
+fn store_model(
+    cache: &mut RenderAssetCache,
+    path: &Path,
+    decoded: Result<ModelData, ackee_asset::AssetError>,
+) -> bool {
+    {
+        match decoded {
             Ok(model) if !model.primitives.is_empty() => {
                 cache.watch(path);
                 // Any skinned primitive makes the model a skinned one. A character's first
@@ -5293,12 +5806,133 @@ fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'
                     );
                 }
                 cache.models.insert(path.to_owned(), model);
+                true
             }
-            Ok(_) => ackee_core::log::error!(path = %path.display(), "glTF has no meshes"),
-            Err(error) => ackee_core::log::error!(%error, "cannot load glTF"),
+            Ok(_) => {
+                ackee_core::log::error!(path = %path.display(), "glTF has no meshes");
+                false
+            }
+            Err(error) => {
+                ackee_core::log::error!(%error, "cannot load glTF");
+                false
+            }
         }
     }
-    cache.models.get(path)
+}
+
+fn render_cache(world: &mut World) -> &mut RenderAssetCache {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    world
+        .resource_mut::<RenderAssetCache>()
+        .expect("inserted above")
+}
+
+/// Whether the cache already has what a preload would decode (Phase 32b).
+pub(crate) fn is_cached(world: &World, dependency: &crate::preload::Dependency) -> bool {
+    use crate::preload::Dependency;
+    let Some(cache) = world.resource::<RenderAssetCache>() else {
+        return false;
+    };
+    match dependency {
+        Dependency::Model(path) => cache.models.contains_key(path),
+        Dependency::Texture(path, space, downlevel) => {
+            cache
+                .material_textures
+                .contains_key(&(path.clone(), *space))
+                || cache
+                    .preloaded_textures
+                    .contains_key(&(path.clone(), *space, *downlevel))
+        }
+        Dependency::Image(path) => {
+            cache.textures.contains_key(path) || cache.preloaded_images.contains_key(path)
+        }
+    }
+}
+
+/// A model a preload decoded, into the cache as a spawn would have put it. A model the cache
+/// already has (a spawn got there first) is left as it is.
+pub(crate) fn store_preloaded_model(
+    world: &mut World,
+    path: &Path,
+    decoded: Result<ModelData, ackee_asset::AssetError>,
+) -> bool {
+    let cache = render_cache(world);
+    if cache.models.contains_key(path) {
+        return true;
+    }
+    store_model(cache, path, decoded)
+}
+
+/// A material texture a preload decoded, kept until a material uploads it.
+pub(crate) fn store_preloaded_texture(
+    world: &mut World,
+    path: &Path,
+    space: ColorSpace,
+    downlevel: bool,
+    decoded: Result<crate::texture_settings::LoadedTexture, ackee_asset::AssetError>,
+) -> bool {
+    match decoded {
+        Ok(texture) => {
+            let cache = render_cache(world);
+            if !cache
+                .material_textures
+                .contains_key(&(path.to_owned(), space))
+            {
+                cache
+                    .preloaded_textures
+                    .insert((path.to_owned(), space, downlevel), texture);
+            }
+            true
+        }
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load texture");
+            false
+        }
+    }
+}
+
+/// A sprite's or the UI's image a preload decoded, kept until something draws it.
+pub(crate) fn store_preloaded_image(
+    world: &mut World,
+    path: &Path,
+    decoded: Result<ackee_asset::ImageData, ackee_asset::AssetError>,
+) -> bool {
+    match decoded {
+        Ok(image) => {
+            let cache = render_cache(world);
+            if !cache.textures.contains_key(path) {
+                cache.preloaded_images.insert(path.to_owned(), image);
+            }
+            true
+        }
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load texture");
+            false
+        }
+    }
+}
+
+/// Drops the textures and images preloads decoded that nothing uploaded: what a replaced
+/// scene's preloads leave behind.
+pub(crate) fn drop_preloaded_textures(world: &mut World) {
+    if let Some(cache) = world.resource_mut::<RenderAssetCache>() {
+        cache.preloaded_textures.clear();
+        cache.preloaded_images.clear();
+    }
+}
+
+/// The texture files a material names with the colour space each slot reads its file in: what
+/// a preload decodes for it.
+pub(crate) fn material_texture_spaces(material: &SceneMaterial) -> Vec<(&str, ColorSpace)> {
+    MaterialMap::ALL
+        .iter()
+        .filter_map(|map| {
+            map.scene_file(material)
+                .map(|file| (file, map.color_space(material.template)))
+        })
+        .collect()
 }
 
 /// Snapshots scene entities (transforms, velocities, script properties) and globals.

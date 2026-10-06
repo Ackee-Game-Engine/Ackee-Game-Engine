@@ -207,6 +207,14 @@ jobs:
           fi
           git checkout -- crates/ackee_core/Cargo.toml
 
+  notices:
+    name: Third-party notices match Cargo.lock
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: licenses/*-notices.txt are what scripts/third_party_notices.py writes
+        run: python3 scripts/third_party_notices.py --check
+
   cpp-sdk:
     name: C++${{ matrix.std }} / ${{ matrix.name }}${{ matrix.modules == 'ON' && ' / modules' || '' }}
     runs-on: ${{ matrix.os }}

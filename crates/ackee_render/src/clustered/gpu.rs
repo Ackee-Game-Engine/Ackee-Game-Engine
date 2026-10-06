@@ -83,10 +83,11 @@ pub(crate) fn frame_layout_entries(
         wgpu::ShaderStages::FRAGMENT
     };
     // The frame uniform is the one entry a mesh shader reads: it needs the view-projection to
-    // place the vertices it emits. Asking for the stage on a device without the feature is a
-    // validation error, so it is added only where there is one.
+    // place the vertices it emits, and virtual geometry's task stage multiplies it into each
+    // batch's model matrices (`virtual_mesh.wgsl`). Asking for the stages on a device without
+    // the feature is a validation error, so they are added only where there is one.
     let mesh = if mesh_shaders {
-        wgpu::ShaderStages::MESH
+        wgpu::ShaderStages::MESH | wgpu::ShaderStages::TASK
     } else {
         wgpu::ShaderStages::NONE
     };

@@ -1,0 +1,11 @@
+// The CMU Graphics Lab motion-capture database, in the BVH conversions in wide circulation.
+// They keep the database's ASF unit, 1/0.45 inch (5.644 cm), where the importer reads a BVH as
+// centimetres, so the scale makes them life size: 0.05644 m a unit. A retarget onto a
+// character does not need it (it scales the hips' travel by the two skeletons' hip heights),
+// but anything that plays the clip on the imported skeleton itself does.
+(
+    name: "CMU motion capture (BVH)",
+    description: "The CMU database's BVH conversions: its unit of 1/0.45 inch to meters, so the skeleton stands life size.",
+    formats: ["bvh"],
+    settings: (scale: 5.644),
+)

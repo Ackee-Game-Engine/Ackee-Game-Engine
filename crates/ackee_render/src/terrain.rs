@@ -1206,6 +1206,23 @@ impl LayerArray {
         layers: usize,
         compressed: bool,
     ) -> (Self, Vec<TerrainTextureMisfit>) {
+        // A layer is a slice of an array that is resident whole, so a streamed texture has its
+        // levels read here (Phase 28i); one that cannot be read is drawn plain.
+        let resolved: Vec<Option<std::borrow::Cow<'_, TextureData>>> = textures
+            .iter()
+            .map(|texture| {
+                texture.and_then(|texture| {
+                    texture
+                        .resolved()
+                        .inspect_err(|error| {
+                            tracing::warn!(%error, "cannot read a terrain layer's texture");
+                        })
+                        .ok()
+                })
+            })
+            .collect();
+        let textures: Vec<Option<&TextureData>> =
+            resolved.iter().map(|texture| texture.as_deref()).collect();
         let given: Vec<(usize, &TextureData)> = textures
             .iter()
             .take(layers)
@@ -1246,7 +1263,8 @@ impl LayerArray {
         let mut bytes = Vec::new();
         for layer in fitting {
             match layer {
-                None => bytes.extend_from_slice(&plain),
+                // Resolved above: a streamed texture is never in `fitting`.
+                None | Some((TextureData::Streamed(_), _)) => bytes.extend_from_slice(&plain),
                 Some((TextureData::Cooked(cooked), offset)) if cooked.encoding == encoding => {
                     for level in &cooked.levels[offset..offset + mips as usize] {
                         bytes.extend_from_slice(level);

@@ -142,6 +142,9 @@ impl Shell {
         let painter = UiPainter::new(&renderer, format);
         let max_texture_side = renderer.device().limits().max_texture_dimension_2d as usize;
         let mut world = World::new();
+        let mut renderer = renderer;
+        // The editor shows every texture whole, whatever a game's budget says (Phase 28i).
+        renderer.set_texture_streaming_allowed(false);
         ackee_engine::render::insert_renderer(&mut world, renderer);
         let options = self.options.take().expect("started once");
         let editor = Editor::new(world, options)?;

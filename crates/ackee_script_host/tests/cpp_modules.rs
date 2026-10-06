@@ -38,6 +38,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
         host.type_names(),
         [
             "probe_cpp20.CppActor",
+            "probe_cpp20.CppConcierge",
             "probe_cpp20.CppGamer",
             "probe_cpp20.CppInventory",
             "probe_cpp20.CppMixer",
@@ -47,10 +48,15 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
             "probe_cpp20.CppRig",
+            "probe_cpp20.CppScreener",
+            "probe_cpp20.CppSteward",
+            "probe_cpp20.CppStrider",
             "probe_cpp20.CppSurveyor",
             "probe_cpp20.CppThruster",
+            "probe_cpp20.CppTimekeeper",
             "probe_cpp20.CppWeather",
             "probe_cpp23.CppActor",
+            "probe_cpp23.CppConcierge",
             "probe_cpp23.CppGamer",
             "probe_cpp23.CppInventory",
             "probe_cpp23.CppMixer",
@@ -60,8 +66,12 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
             "probe_cpp23.CppRig",
+            "probe_cpp23.CppScreener",
+            "probe_cpp23.CppSteward",
+            "probe_cpp23.CppStrider",
             "probe_cpp23.CppSurveyor",
             "probe_cpp23.CppThruster",
+            "probe_cpp23.CppTimekeeper",
             "probe_cpp23.CppWeather"
         ]
     );
@@ -176,6 +186,40 @@ fn cpp_characters_from_gameplay_code() {
     }
 }
 
+/// ABI 1.24 from C++ gameplay code, through the same check the Rust probe runs; and what the two
+/// did is the same, to the bit: the same answers, the same features left on each foot and the
+/// same pinned point read back.
+#[test]
+fn cpp_feet_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    let rust = {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
+        let run = common::check_feet(&mut host, &mut world, "probe_rust.Strider");
+        host.unload_all(&mut world);
+        run
+    };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        let cpp = common::check_feet(&mut host, &mut world, &format!("{target}.CppStrider"));
+        assert_eq!(cpp.features, rust.features, "{target}");
+        for ((name, a), (_, b)) in cpp.properties.iter().zip(&rust.properties) {
+            match (a, b) {
+                (PropertyValue::F32(a), PropertyValue::F32(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{target}.{name}")
+                }
+                _ => assert_eq!(a, b, "{target}.{name}"),
+            }
+        }
+        host.unload_all(&mut world);
+    }
+}
+
 /// ABI 1.15: the weather from C++ gameplay code, through the same scenario the Rust probe runs
 /// (`weather_from_gameplay_code` in `rust_modules.rs`).
 #[test]
@@ -202,6 +246,115 @@ fn cpp_pads_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_pads(&mut host, &mut world, &format!("{target}.CppGamer"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.22 from C++ gameplay code, through the same check the Rust probe runs; and what the
+/// two did is the same, to the bit: the same sounds, the same text drawn, the same debug lines
+/// (boxes, spheres, capsules and arrows built by each SDK) and the same easing.
+#[test]
+fn cpp_front_of_house_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    let rust = {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
+        let run = common::check_front_of_house(&mut host, &mut world, "probe_rust.Concierge");
+        host.unload_all(&mut world);
+        run
+    };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        let cpp =
+            common::check_front_of_house(&mut host, &mut world, &format!("{target}.CppConcierge"));
+        assert_eq!(cpp.audio, rust.audio, "{target}");
+        assert_eq!(cpp.canvas, rust.canvas, "{target}");
+        let bits = |lines: &[ackee_scene::DebugLineRequest]| -> Vec<u32> {
+            lines
+                .iter()
+                .flat_map(|line| line.from.iter().chain(&line.to).chain(&line.color))
+                .map(|v| v.to_bits())
+                .collect()
+        };
+        assert_eq!(
+            bits(&cpp.lines),
+            bits(&rust.lines),
+            "{target}: debug lines to the bit"
+        );
+        assert_eq!(cpp.lines, rust.lines, "{target}");
+        assert_eq!(cpp.properties, rust.properties, "{target}");
+        assert_eq!(cpp.capture, rust.capture, "{target}");
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.23 from C++ gameplay code, through the same check the Rust probe runs; and what the two
+/// did is the same, to the bit: the same answers, the same clock left behind and the same
+/// preloads asked for, in the same order.
+#[test]
+fn cpp_timekeeping_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    let rust = {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
+        let run = common::check_timekeeper(&mut host, &mut world, "probe_rust.Timekeeper");
+        host.unload_all(&mut world);
+        run
+    };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        let cpp =
+            common::check_timekeeper(&mut host, &mut world, &format!("{target}.CppTimekeeper"));
+        assert_eq!(cpp.paused, rust.paused, "{target}");
+        assert_eq!(cpp.scale.to_bits(), rust.scale.to_bits(), "{target}");
+        assert_eq!(cpp.requests, rust.requests, "{target}");
+        for ((name, a), (_, b)) in cpp.properties.iter().zip(&rust.properties) {
+            match (a, b) {
+                (PropertyValue::F32(a), PropertyValue::F32(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{target}.{name}")
+                }
+                _ => assert_eq!(a, b, "{target}.{name}"),
+            }
+        }
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.21: consent from C++ gameplay code, through the same check the Rust probe runs.
+#[test]
+fn cpp_consent_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_consent(&mut host, &mut world, &format!("{target}.CppSteward"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.20: the window's mode and the monitors from C++ gameplay code, through the same check
+/// the Rust probe runs.
+#[test]
+fn cpp_display_modes_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_display(&mut host, &mut world, &format!("{target}.CppScreener"));
         host.unload_all(&mut world);
     }
 }
@@ -352,6 +505,11 @@ fn spinner_samples_share_behaviour() {
     // Build the C++ sample the way `ackee build` does, and the Rust sample with cargo.
     let root = common::workspace_root();
     let cpp_build = root.join("target/ackee-test-modules/spinner_cpp");
+    // One CMake build of a directory at a time across processes (cargo-nextest runs each test as
+    // a process of its own); whoever waited finds the build up to date.
+    std::fs::create_dir_all(&cpp_build).unwrap();
+    let lock = std::fs::File::create(cpp_build.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
     let ok = |cmd: &mut Command| assert!(cmd.status().unwrap().success(), "{cmd:?} failed");
     ok(Command::new("cmake")
         .arg("-S")

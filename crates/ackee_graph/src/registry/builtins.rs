@@ -195,6 +195,8 @@ pub(super) fn fixed() -> Vec<NodeDef> {
             f32_in("Duration", 1.0),
             PinDef::new("From", PinDir::In, blend.clone()),
             PinDef::new("To", PinDir::In, blend.clone()),
+            // The curve the value follows; `Alpha` stays the time's share of the duration.
+            super::ease_pin(),
             PinDef::exec_out("Update"),
             PinDef::exec_out("Finished"),
             PinDef::new("Value", PinDir::Out, blend),

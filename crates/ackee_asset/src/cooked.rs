@@ -12,7 +12,9 @@ use glam::{Mat4, Quat, Vec3};
 use crate::animation::{
     AnimationClip, Channel, Joint, JointPose, Keyframes, MorphChannel, Skeleton,
 };
-use crate::cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
+use crate::cooked_texture::{
+    CookedTexture, MipSource, StreamedTexture, TextureData, TextureEncoding, TextureUsage,
+};
 use crate::mesh::{
     AlphaMode, ImageData, MaterialData, MeshData, ModelData, MorphTarget, Primitive, TextureRef,
 };
@@ -36,7 +38,13 @@ pub const MODEL_VERSION: u32 = 9;
 pub const MODEL_VERSION_BASE: u32 = 8;
 
 pub const TEXTURE_MAGIC: &[u8; 8] = b"ACKTEXTR";
+/// Version 1 holds every level inline. Version 2 (Phase 28i, ADR 0068) is a streamed texture:
+/// its tail inline and the size and content hash of each level above it, whose bytes are side
+/// entries of the pack ([`StreamedTexture::level_name`]). A texture that does not stream is
+/// still written as version 1, byte for byte what it always was, and both are read.
 pub const TEXTURE_VERSION: u32 = 1;
+/// The version of a streamed texture.
+pub const STREAMED_TEXTURE_VERSION: u32 = 2;
 
 pub const LIGHT_PROBES_MAGIC: &[u8; 8] = b"ACKPROBE";
 pub const LIGHT_PROBES_VERSION: u32 = 1;
@@ -327,6 +335,32 @@ pub fn cook_model_textures(model: &mut ModelData, compress: bool) {
     }
 }
 
+/// Splits the model's cooked images for streaming (Phase 28i): each one at least `min_size`
+/// on its larger side becomes a [`StreamedTexture`] with its top levels in memory, and the
+/// side entries the cook writes for them are returned, named from the model's pack name
+/// `model_name` ([`model_image_base`]). An image too small to stream stays as it was.
+pub fn stream_model_images(
+    model: &mut ModelData,
+    model_name: &str,
+    min_size: u32,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut side = Vec::new();
+    for (index, image) in model.images.iter_mut().enumerate() {
+        let TextureData::Cooked(texture) = &*image else {
+            continue;
+        };
+        let Some(streamed) = StreamedTexture::from_cooked(texture, min_size) else {
+            continue;
+        };
+        side.extend(streamed_side_entries(
+            &streamed,
+            &model_image_base(model_name, index),
+        )?);
+        *image = TextureData::Streamed(streamed);
+    }
+    Ok(side)
+}
+
 /// Snaps the attributes of the model's character meshes -- the ones with morph targets or
 /// eight influences, whose size is what quantizing is for -- onto the grids the cooked format
 /// stores in 16 bits: normals, tangents and morph deltas as signed fractions (the deltas
@@ -478,19 +512,67 @@ pub fn encode_texture(texture: &CookedTexture) -> Vec<u8> {
     w.0
 }
 
-/// Deserializes a texture written by [`encode_texture`].
+/// Serializes a streamed texture's header and tail (version 2). Its streamed levels are not
+/// in it: they are the side entries [`streamed_side_entries`] lists.
+pub fn encode_streamed_texture(texture: &StreamedTexture) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.0.extend_from_slice(TEXTURE_MAGIC);
+    w.u32(STREAMED_TEXTURE_VERSION);
+    w.streamed_texture(texture);
+    w.0
+}
+
+/// The side entries a streamed texture's levels are stored in, named from `base` (the
+/// texture's own pack name, or `<model>.i<image>` for an image cooked into a model), level 0
+/// first. The texture's levels must be readable, as [`StreamedTexture::from_cooked`] leaves
+/// them in memory.
+pub fn streamed_side_entries(
+    texture: &StreamedTexture,
+    base: &str,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    (0..texture.streamed())
+        .map(|level| {
+            Ok((
+                StreamedTexture::level_name(base, level),
+                texture.read_level(level)?,
+            ))
+        })
+        .collect()
+}
+
+/// The side-entry base of an image cooked into the model `model`.
+pub fn model_image_base(model: &str, image: usize) -> String {
+    format!("{model}.i{image}")
+}
+
+/// Deserializes a texture written by [`encode_texture`] (version 1). A streamed texture
+/// (version 2) is refused here, because its levels are elsewhere: [`decode_texture_data`]
+/// reads both.
 pub fn decode_texture(bytes: &[u8]) -> Result<CookedTexture, String> {
+    match decode_texture_data(bytes, "")? {
+        TextureData::Cooked(texture) => Ok(texture),
+        _ => Err("a streamed texture has its levels in side entries; decode it by name".into()),
+    }
+}
+
+/// Deserializes a cooked texture of either version: version 1 as a [`CookedTexture`],
+/// version 2 as a [`StreamedTexture`] whose streamed levels are read from the side entries of
+/// the pack name `name` (the name the texture itself was read by).
+pub fn decode_texture_data(bytes: &[u8], name: &str) -> Result<TextureData, String> {
     let mut r = Reader(bytes);
     if r.take(8)? != TEXTURE_MAGIC {
         return Err("not a cooked texture".into());
     }
     let version = r.u32()?;
-    if version != TEXTURE_VERSION {
-        return Err(format!(
-            "cooked texture version {version} is not supported (expected {TEXTURE_VERSION}); cook the assets again"
-        ));
-    }
-    let texture = r.texture()?;
+    let texture = match version {
+        TEXTURE_VERSION => TextureData::Cooked(r.texture()?),
+        STREAMED_TEXTURE_VERSION => TextureData::Streamed(r.streamed_texture(name)?),
+        _ => {
+            return Err(format!(
+                "cooked texture version {version} is not supported (expected {TEXTURE_VERSION} or {STREAMED_TEXTURE_VERSION}); cook the assets again"
+            ));
+        }
+    };
     if !r.0.is_empty() {
         return Err("trailing bytes after the texture".into());
     }
@@ -523,6 +605,13 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
             TextureData::Cooked(texture) => {
                 w.u8(1);
                 w.texture(texture);
+            }
+            // Its levels are side entries named from the model's own pack name
+            // ([`model_image_base`]). A reader from before Phase 28i refuses the model rather
+            // than drawing it without them.
+            TextureData::Streamed(texture) => {
+                w.u8(2);
+                w.streamed_texture(texture);
             }
         }
     }
@@ -782,8 +871,15 @@ pub fn encode_model(model: &ModelData) -> Vec<u8> {
     w.0
 }
 
-/// Deserializes a model written by [`encode_model`].
+/// Deserializes a model written by [`encode_model`]. A streamed image's levels are named from
+/// an empty base; [`decode_model_at`] names them from the model's own.
 pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
+    decode_model_at(bytes, "")
+}
+
+/// Deserializes a model read by the pack name (or path) `name`: its streamed images read their
+/// levels from `name`'s side entries ([`model_image_base`]).
+pub fn decode_model_at(bytes: &[u8], name: &str) -> Result<ModelData, String> {
     let mut r = Reader(bytes);
     if r.take(8)? != MODEL_MAGIC {
         return Err("not a cooked model".into());
@@ -814,6 +910,9 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
                 })
             }
             1 => TextureData::Cooked(r.texture()?),
+            2 => TextureData::Streamed(
+                r.streamed_texture(&model_image_base(name, model.images.len()))?,
+            ),
             other => return Err(format!("unknown image kind {other}")),
         };
         model.images.push(image);
@@ -1113,6 +1212,19 @@ pub fn decode_model(bytes: &[u8]) -> Result<ModelData, String> {
 /// One set of four influences per vertex: the joints and their weights.
 type Influences = (Vec<[u16; 4]>, Vec<[f32; 4]>);
 
+/// How an encoding is stored.
+fn encoding_code(encoding: TextureEncoding) -> u8 {
+    match encoding {
+        TextureEncoding::Rgba8 => 0,
+        TextureEncoding::Bc7 => 1,
+        TextureEncoding::Bc5 => 2,
+        // Added after the version was 1, and a new value rather than a new version: a pack
+        // cooked before them has none of them and still reads.
+        TextureEncoding::Bc6h => 3,
+        TextureEncoding::Rgba16f => 4,
+    }
+}
+
 struct Writer(Vec<u8>);
 
 impl Writer {
@@ -1181,17 +1293,26 @@ impl Writer {
     fn texture(&mut self, texture: &CookedTexture) {
         self.u32(texture.width);
         self.u32(texture.height);
-        self.u8(match texture.encoding {
-            TextureEncoding::Rgba8 => 0,
-            TextureEncoding::Bc7 => 1,
-            TextureEncoding::Bc5 => 2,
-            // Added after the version was 1, and a new value rather than a new version: a pack
-            // cooked before them has none of them and still reads.
-            TextureEncoding::Bc6h => 3,
-            TextureEncoding::Rgba16f => 4,
-        });
+        self.u8(encoding_code(texture.encoding));
         self.len(texture.levels.len());
         texture.levels.iter().for_each(|level| self.bytes(level));
+    }
+    /// A streamed texture's header and tail: what [`Writer::texture`] writes, with each streamed
+    /// level's content hash and size where its bytes would be.
+    fn streamed_texture(&mut self, texture: &StreamedTexture) {
+        self.u32(texture.width);
+        self.u32(texture.height);
+        self.u8(encoding_code(texture.encoding));
+        self.len(texture.streamed_levels.len());
+        for &(hash, size) in &texture.streamed_levels {
+            self.u64(hash);
+            self.u64(size);
+        }
+        self.len(texture.tail.len());
+        texture.tail.iter().for_each(|level| self.bytes(level));
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
     }
     /// An image index (`u32::MAX` for none) and its UV set.
     fn opt_texture(&mut self, texture: Option<TextureRef>) {
@@ -1259,17 +1380,42 @@ impl<'a> Reader<'a> {
             i => Some(i as usize),
         })
     }
-    fn texture(&mut self) -> Result<CookedTexture, String> {
-        let width = self.u32()?;
-        let height = self.u32()?;
-        let encoding = match self.u8()? {
+    fn encoding(&mut self) -> Result<TextureEncoding, String> {
+        Ok(match self.u8()? {
             0 => TextureEncoding::Rgba8,
             1 => TextureEncoding::Bc7,
             2 => TextureEncoding::Bc5,
             3 => TextureEncoding::Bc6h,
             4 => TextureEncoding::Rgba16f,
             other => return Err(format!("unknown texture encoding {other}")),
+        })
+    }
+    fn u64(&mut self) -> Result<u64, String> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("8")))
+    }
+    /// A streamed texture written by [`Writer::streamed_texture`], reading its levels from the
+    /// side entries named from `base`.
+    fn streamed_texture(&mut self, base: &str) -> Result<StreamedTexture, String> {
+        let width = self.u32()?;
+        let height = self.u32()?;
+        let encoding = self.encoding()?;
+        let streamed_levels = self.vec(|r| Ok((r.u64()?, r.u64()?)))?;
+        let tail = self.vec(|r| r.bytes().map(<[u8]>::to_vec))?;
+        let texture = StreamedTexture {
+            width,
+            height,
+            encoding,
+            streamed_levels,
+            tail,
+            source: MipSource::Pack { base: base.into() },
         };
+        texture.validate()?;
+        Ok(texture)
+    }
+    fn texture(&mut self) -> Result<CookedTexture, String> {
+        let width = self.u32()?;
+        let height = self.u32()?;
+        let encoding = self.encoding()?;
         let levels = self.vec(|r| r.bytes().map(<[u8]>::to_vec))?;
         let texture = CookedTexture {
             width,
@@ -1749,12 +1895,156 @@ mod tests {
         cook_model_textures(&mut model, true);
         let encoding = |i: usize| match &model.images[i] {
             TextureData::Cooked(texture) => Some(texture.encoding),
-            TextureData::Image(_) => None,
+            TextureData::Image(_) | TextureData::Streamed(_) => None,
         };
         assert_eq!(encoding(0), Some(TextureEncoding::Bc7));
         assert_eq!(encoding(1), Some(TextureEncoding::Bc5));
         assert_eq!(encoding(2), None, "unused images stay as they are");
         assert_eq!(decode_model(&encode_model(&model)).unwrap(), model);
+    }
+
+    /// A noisy picture, cooked to BC7.
+    fn streamable(width: u32, height: u32) -> CookedTexture {
+        let rgba8 = (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = (i % width, i / width);
+                [(x * 7 + y) as u8, (y * 3) as u8, (x ^ y) as u8, 255]
+            })
+            .collect();
+        let image = ImageData {
+            width,
+            height,
+            rgba8,
+        };
+        let usage = TextureUsage {
+            color: true,
+            ..Default::default()
+        };
+        CookedTexture::cook(&image, usage, true)
+    }
+
+    /// Phase 28i: a streamed texture (version 2) keeps its tail inline and its top levels in
+    /// side entries, and reading them back gives exactly the version 1 texture it was split
+    /// from. Version 1 still decodes as it always did.
+    #[test]
+    fn streamed_textures_round_trip_through_side_entries() {
+        let texture = streamable(512, 256);
+        assert_eq!(texture.levels.len(), 10);
+        let streamed = StreamedTexture::from_cooked(&texture, 256).expect("it streams");
+        // 512×256 and 256×128 are above the tail; 128×64 starts it.
+        assert_eq!(streamed.streamed(), 2);
+        assert_eq!(streamed.tail.len(), 8);
+        assert_eq!(streamed.to_cooked().unwrap(), texture, "the memory source");
+
+        let header = encode_streamed_texture(&streamed);
+        assert!(is_cooked_texture(&header));
+        assert!(
+            header.len() < texture.levels[2..].iter().map(Vec::len).sum::<usize>() + 128,
+            "the header holds the tail and two hashes, nothing more"
+        );
+        assert!(
+            decode_texture(&header).is_err(),
+            "a v2 texture needs its name"
+        );
+
+        let dir = std::env::temp_dir().join(format!("ackee_streamed_{}", std::process::id()));
+        let mut pack = ackee_vfs::PackWriter::new();
+        pack.add("textures/wall.png", header.clone(), true).unwrap();
+        for (name, bytes) in streamed_side_entries(&streamed, "textures/wall.png").unwrap() {
+            pack.add(&name, bytes, true).unwrap();
+        }
+        assert!(pack.contains("textures/wall.png.m0") && pack.contains("textures/wall.png.m1"));
+        assert!(!pack.contains("textures/wall.png.m2"), "the tail is inline");
+        ackee_vfs::mount(&dir, ackee_vfs::Pack::from_bytes(pack.to_bytes()).unwrap());
+
+        let name = dir.join("textures/wall.png");
+        let decoded = decode_texture_data(&header, &name.to_string_lossy()).unwrap();
+        let TextureData::Streamed(decoded) = decoded else {
+            panic!("a v2 texture decodes as streamed");
+        };
+        assert_eq!(decoded, streamed, "same header and tail");
+        assert!(matches!(decoded.source, MipSource::Pack { .. }));
+        assert_eq!(decoded.to_cooked().unwrap(), texture, "the pack source");
+        assert_eq!(decoded.read_level(1).unwrap(), texture.levels[1]);
+        assert_eq!(decoded.tail_texture().levels, texture.levels[2..]);
+        // A level that is not the one the cook recorded is refused, not drawn.
+        let wrong = decoded
+            .clone()
+            .with_pack_base(&dir.join("textures/other").to_string_lossy());
+        assert!(wrong.read_level(0).is_err());
+        ackee_vfs::unmount(&dir);
+
+        // Truncated headers are errors, never panics.
+        for cut in [0, 7, 12, 30, header.len() - 1] {
+            assert!(
+                decode_texture_data(&header[..cut], "x").is_err(),
+                "cut at {cut}"
+            );
+        }
+        // Version 1 is untouched by all of this.
+        let v1 = encode_texture(&texture);
+        assert_eq!(
+            decode_texture_data(&v1, "x").unwrap(),
+            TextureData::Cooked(texture.clone())
+        );
+        assert_eq!(&v1[8..12], &1u32.to_le_bytes());
+    }
+
+    /// What streams: only levels above the tail, only textures at least the minimum size, and
+    /// a block-compressed tail always starts on whole blocks.
+    #[test]
+    fn the_split_keeps_small_textures_whole_and_blocks_aligned() {
+        let bc7 = TextureEncoding::Bc7;
+        assert_eq!(StreamedTexture::streamed_count(128, 128, bc7, 256), 0);
+        assert_eq!(StreamedTexture::streamed_count(256, 256, bc7, 256), 1);
+        assert_eq!(StreamedTexture::streamed_count(2048, 2048, bc7, 256), 4);
+        assert_eq!(
+            StreamedTexture::streamed_count(512, 512, bc7, 1024),
+            0,
+            "min size"
+        );
+        // 2048 × 8: a tail at 128 × 1 is not whole blocks, nor is one at 256 × 1 or 512 × 2;
+        // 1024 × 4 is, so only the top level streams.
+        assert_eq!(StreamedTexture::streamed_count(2048, 8, bc7, 256), 1);
+        assert_eq!(StreamedTexture::streamed_count(2048, 2, bc7, 256), 0);
+        assert_eq!(
+            StreamedTexture::streamed_count(2048, 8, TextureEncoding::Rgba8, 256),
+            4
+        );
+        // 1024 × 64: the tail would start at 128 × 8, which is whole blocks.
+        assert_eq!(StreamedTexture::streamed_count(1024, 64, bc7, 256), 3);
+        assert!(StreamedTexture::from_cooked(&streamable(64, 64), 256).is_none());
+    }
+
+    /// An image cooked into a model can stream too (image kind 2): its levels are side entries
+    /// named from the model, and a model with no streamed image is the bytes it always was.
+    #[test]
+    fn models_carry_streamed_images_by_name() {
+        let texture = streamable(256, 256);
+        let streamed = StreamedTexture::from_cooked(&texture, 256).unwrap();
+        let mut model = ModelData {
+            images: vec![
+                TextureData::Cooked(streamable(64, 64)),
+                TextureData::Streamed(streamed.clone()),
+            ],
+            ..Default::default()
+        };
+        let bytes = encode_model(&model);
+        let decoded = decode_model_at(&bytes, "models/crate.glb").unwrap();
+        let TextureData::Streamed(image) = &decoded.images[1] else {
+            panic!("kind 2 decodes as streamed");
+        };
+        match &image.source {
+            MipSource::Pack { base } => assert_eq!(&**base, "models/crate.glb.i1"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(decoded, model, "the same images by content");
+        model.images.truncate(1);
+        assert_eq!(
+            bytes[8..12],
+            encode_model(&model)[8..12],
+            "the same version"
+        );
     }
 
     #[test]

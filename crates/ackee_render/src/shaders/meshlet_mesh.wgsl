@@ -32,6 +32,7 @@ enable wgpu_mesh_shader;
 // meshlet_draw.wgsl.
 struct MeshletDrawInfo {
     base: vec4<u32>,
+    tasks: vec4<u32>,
 };
 
 @group(3) @binding(0) var<uniform> meshlet_draw: MeshletDrawInfo;
@@ -67,16 +68,20 @@ fn ms_meshlet(
     @builtin(local_invocation_id) local_id: vec3<u32>,
 ) {
     let lane = local_id.x;
-    let pair = meshlet_visible[meshlet_draw.base.x + group.x];
+    let slot = meshlet_slot(group);
+    let pair = meshlet_visible[meshlet_draw.base.x + slot.x];
     let instance = meshlet_instances[pair.x];
     let at = instance.data.z + pair.y;
     let meshlet = meshlet_table[at];
-    // Every lane writes the same counts, so the control flow that sets them is uniform.
-    mesh_out.vertex_count = meshlet.vertex_count;
-    mesh_out.primitive_count = meshlet.triangle_count;
+    // Every lane writes the same counts, so the control flow that sets them is uniform. A
+    // workgroup past the bucket's end, in the last row's tail, emits nothing.
+    let vertices = select(0u, meshlet.vertex_count, slot.y == 1u);
+    let triangles = select(0u, meshlet.triangle_count, slot.y == 1u);
+    mesh_out.vertex_count = vertices;
+    mesh_out.primitive_count = triangles;
 
     let object = objects[instance.data.x];
-    if lane < meshlet.vertex_count {
+    if lane < vertices {
         let v = vertex_at(meshlet_vertex_table[meshlet.vertex_offset + lane]);
         let world = object.model * vec4<f32>(v.position, 1.0);
         var out: VertexOut;
@@ -94,7 +99,7 @@ fn ms_meshlet(
         mesh_out.vertices[lane] = out;
     }
     // 124 triangles over 64 lanes: two rounds, the second of which is half empty.
-    for (var t = lane; t < meshlet.triangle_count; t += 64u) {
+    for (var t = lane; t < triangles; t += 64u) {
         let corner = meshlet.triangle_offset + t * 3u;
         mesh_out.primitives[t].indices = vec3<u32>(
             local_index(corner),
@@ -102,6 +107,14 @@ fn ms_meshlet(
             local_index(corner + 2u),
         );
     }
+}
+
+// Which slot of the bucket's block a mesh workgroup draws (x), and 1 in y when that is inside
+// the block: the cull lays a bucket's meshlets out in rows of `tasks.x` workgroups, because one
+// dimension of a dispatch counts only so many, and the last row's tail is past the end.
+fn meshlet_slot(group: vec3<u32>) -> vec2<u32> {
+    let slot = group.y * meshlet_draw.tasks.x + group.x;
+    return vec2<u32>(select(0u, slot, slot < meshlet_draw.tasks.w), u32(slot < meshlet_draw.tasks.w));
 }
 
 fn local_index(at: u32) -> u32 {

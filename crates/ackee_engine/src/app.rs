@@ -296,7 +296,7 @@ impl App {
                     *into += srgb_to_linear(byte);
                 }
                 taken += 1.0;
-                if self.world.resource::<AppExit>().is_some() {
+                if self.should_stop() {
                     break;
                 }
             }
@@ -304,7 +304,8 @@ impl App {
                 *byte = linear_to_srgb(total / taken.max(1.0));
             }
             on_frame(frame, &finished)?;
-            if self.world.resource::<AppExit>().is_some() {
+            // A game that quits stops the capture too, as it stops the other loops.
+            if self.should_stop() {
                 break;
             }
         }
@@ -358,6 +359,15 @@ impl App {
         }
     }
 
+    /// Whether gameplay asked to stop: `AppExit`, or a quit (ABI 1.12).
+    fn should_stop(&self) -> bool {
+        self.world.resource::<AppExit>().is_some()
+            || self
+                .world
+                .resource::<ackee_scene::QuitRequested>()
+                .is_some()
+    }
+
     /// One frame: advance time, run the schedule, render, clear per-frame input.
     pub(crate) fn frame(&mut self) -> Result<(), EngineError> {
         let fixed_delta = self.fixed_delta;
@@ -370,6 +380,8 @@ impl App {
             None => time.update(),
         }
         ackee_core::profile::begin_frame(time.frame());
+        ackee_report::set_frame(time.frame());
+        ackee_report::telemetry_frame();
         let frame_scope = ackee_core::profile::scope("frame");
 
         self.schedule.run(&mut self.world);
@@ -405,6 +417,16 @@ impl App {
                 renderer.set_deterministic_streaming(true);
                 renderer.finish_virtual_streaming();
             }
+        }
+        // The same for preloads (Phase 32b): a fixed-step run finishes what it started at the
+        // end of the frame, so what gameplay reads of their progress is the same on every run.
+        if fixed_delta.is_some()
+            && self
+                .world
+                .resource::<crate::preload::BackgroundPreloads>()
+                .is_none()
+        {
+            crate::preload::finish_preloads(&mut self.world);
         }
         drop(frame_scope);
         ackee_core::profile::end_frame();

@@ -5,16 +5,38 @@ use std::time::Duration;
 // `std::time::Instant` panics on wasm32; `web_time` is the same type natively.
 use web_time::Instant;
 
+/// The largest time scale [`Time::set_scale`] accepts. The fixed step still runs at most eight
+/// steps a frame ([`FixedTimestep`]), so at 60 frames a second and a 60 Hz step a scale beyond
+/// eight drops time rather than simulating it.
+pub const MAX_TIME_SCALE: f32 = 100.0;
+
 /// Per-frame timing information, updated once at the start of every frame.
+///
+/// There are two clocks (Phase 32). The **game's** -- [`Time::delta`] and [`Time::elapsed`] --
+/// is what the world runs by: the fixed step, the animators, particles and everything else that
+/// moves. It stops while [`Time::paused`] and runs at [`Time::scale`] times the real one. The
+/// **real** clock -- [`Time::real_delta`] and [`Time::real_elapsed`] -- is the frame's own time,
+/// for menus (whose game `dt` is zero while paused), auto-exposure and the asset watchers.
+/// Unpaused at scale 1 the two are the same, to the nanosecond.
 #[derive(Debug, Clone)]
 pub struct Time {
     last_update: Option<Instant>,
     delta: Duration,
     elapsed: Duration,
+    real_delta: Duration,
+    real_elapsed: Duration,
     frame: u64,
     /// Upper bound for a single frame's delta, so a debugger pause or window
     /// drag doesn't produce one enormous step.
     max_delta: Duration,
+    paused: bool,
+    scale: f32,
+    /// Real time run (unpaused) at the current scale, and the game time handed out for it. Each
+    /// frame's scaled delta is the difference between the scaled total and what was already
+    /// given, so rounding never accumulates: at scale 0.5 a second of 1/60 s frames is exactly
+    /// half the nanoseconds of that second, and the fixed step runs exactly half its steps.
+    scaled_run: Duration,
+    scaled_issued: Duration,
 }
 
 impl Default for Time {
@@ -23,8 +45,14 @@ impl Default for Time {
             last_update: None,
             delta: Duration::ZERO,
             elapsed: Duration::ZERO,
+            real_delta: Duration::ZERO,
+            real_elapsed: Duration::ZERO,
             frame: 0,
             max_delta: Duration::from_millis(250),
+            paused: false,
+            scale: 1.0,
+            scaled_run: Duration::ZERO,
+            scaled_issued: Duration::ZERO,
         }
     }
 }
@@ -38,24 +66,40 @@ impl Time {
         self.update_with_delta(delta);
     }
 
-    /// Advances time by an explicit amount (tests, replays, fixed-rate capture).
+    /// Advances time by an explicit amount (tests, replays, fixed-rate capture). `delta` is
+    /// real time; the game's delta is it scaled, or zero while paused.
     pub fn update_with_delta(&mut self, delta: Duration) {
-        self.delta = delta.min(self.max_delta);
+        let real = delta.min(self.max_delta);
+        self.real_delta = real;
+        self.real_elapsed += real;
+        self.delta = if self.paused {
+            Duration::ZERO
+        } else if self.scale == 1.0 {
+            real
+        } else {
+            self.scaled_run += real;
+            let nanos = self.scaled_run.as_nanos() as f64 * f64::from(self.scale);
+            let total = Duration::from_nanos(nanos.round() as u64);
+            let delta = total.saturating_sub(self.scaled_issued);
+            self.scaled_issued = total;
+            delta
+        };
         self.elapsed += self.delta;
         self.frame += 1;
     }
 
-    /// Duration of the previous frame.
+    /// The game time of the previous frame: the real frame time times [`Time::scale`], and
+    /// zero while [`Time::paused`].
     pub fn delta(&self) -> Duration {
         self.delta
     }
 
-    /// Duration of the previous frame in seconds.
+    /// [`Time::delta`] in seconds.
     pub fn delta_secs(&self) -> f32 {
         self.delta.as_secs_f32()
     }
 
-    /// Total (clamped) time since the first update.
+    /// Total (clamped) game time since the first update: it stands still while paused.
     pub fn elapsed(&self) -> Duration {
         self.elapsed
     }
@@ -64,9 +108,70 @@ impl Time {
         self.elapsed.as_secs_f32()
     }
 
+    /// The real duration of the previous frame (clamped like [`Time::delta`]), whatever the
+    /// pause and the scale say: what a menu animates by while the game is paused.
+    pub fn real_delta(&self) -> Duration {
+        self.real_delta
+    }
+
+    /// [`Time::real_delta`] in seconds.
+    pub fn real_delta_secs(&self) -> f32 {
+        self.real_delta.as_secs_f32()
+    }
+
+    /// Total (clamped) real time since the first update, paused or not.
+    pub fn real_elapsed(&self) -> Duration {
+        self.real_elapsed
+    }
+
+    pub fn real_elapsed_secs(&self) -> f32 {
+        self.real_elapsed.as_secs_f32()
+    }
+
     /// Number of updates so far.
     pub fn frame(&self) -> u64 {
         self.frame
+    }
+
+    /// Whether the game's clock is stopped: [`Time::delta`] is zero, the fixed step runs no
+    /// steps and whatever moves by the game's time holds still.
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Stops or restarts the game's clock from the next update on. The real clock runs on.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// How fast the game's clock runs against the real one: 1 is real time, 0.5 half speed.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Sets [`Time::scale`] from the next update on: finite, at least zero and at most
+    /// [`MAX_TIME_SCALE`]. Anything else is refused (false) and the scale stays as it was.
+    ///
+    /// The scale is its own multiplier on the game's clock. It never touches
+    /// [`FixedTime::rate`], which belongs to netplay: a scaled frame simply hands the fixed step
+    /// less (or more) time.
+    pub fn set_scale(&mut self, scale: f32) -> bool {
+        if !(scale.is_finite() && (0.0..=MAX_TIME_SCALE).contains(&scale)) {
+            return false;
+        }
+        if scale != self.scale {
+            self.scale = scale;
+            self.scaled_run = Duration::ZERO;
+            self.scaled_issued = Duration::ZERO;
+        }
+        true
+    }
+
+    /// Unpaused at scale 1: what a network session starts from, because neither the pause nor
+    /// the scale may hold in one.
+    pub fn reset_scale_and_pause(&mut self) {
+        self.paused = false;
+        self.set_scale(1.0);
     }
 }
 
@@ -272,5 +377,87 @@ mod tests {
         assert_eq!(steps, 15);
         fixed.set_rate(f32::NAN);
         assert_eq!(fixed.rate(), 1.0);
+    }
+
+    /// Phase 32a: unpaused at scale 1 the game's clock is the real one, to the nanosecond.
+    #[test]
+    fn unpaused_at_scale_one_the_game_clock_is_the_real_one() {
+        let mut time = Time::default();
+        let mut plain = Time::default();
+        assert!(time.set_scale(1.0));
+        time.set_paused(false);
+        for millis in [0, 16, 17, 5_000, 1, 33] {
+            time.update_with_delta(Duration::from_millis(millis));
+            plain.update_with_delta(Duration::from_millis(millis));
+            assert_eq!(time.delta(), plain.delta());
+            assert_eq!(time.delta(), time.real_delta());
+            assert_eq!(time.elapsed(), time.real_elapsed());
+        }
+    }
+
+    /// Paused, the game's clock stops and the real one runs on; unpaused it goes on from where
+    /// it stopped.
+    #[test]
+    fn paused_the_game_clock_stops_and_the_real_one_runs_on() {
+        let mut time = Time::default();
+        time.update_with_delta(Duration::from_millis(16));
+        time.set_paused(true);
+        assert!(time.paused());
+        for _ in 0..10 {
+            time.update_with_delta(Duration::from_millis(16));
+            assert_eq!(time.delta(), Duration::ZERO);
+            assert_eq!(time.real_delta(), Duration::from_millis(16));
+        }
+        assert_eq!(time.elapsed(), Duration::from_millis(16));
+        assert_eq!(time.real_elapsed(), Duration::from_millis(176));
+        assert_eq!(time.frame(), 11);
+        time.set_paused(false);
+        time.update_with_delta(Duration::from_millis(16));
+        assert_eq!(time.elapsed(), Duration::from_millis(32));
+    }
+
+    /// At scale 0.5, a second of real time is half a second of game time and exactly half a
+    /// second of fixed steps, however the second was cut into frames: the scaled total is
+    /// rounded once, not each frame's share of it.
+    #[test]
+    fn at_half_scale_a_real_second_is_half_a_second_of_fixed_steps() {
+        let sixtieth = Duration::from_secs_f64(1.0 / 60.0);
+        let mut time = Time::default();
+        let mut fixed = FixedTime::default();
+        assert!(time.set_scale(0.5));
+        let mut steps = 0;
+        for _ in 0..60 {
+            time.update_with_delta(sixtieth);
+            steps += fixed.advance(time.delta());
+        }
+        assert_eq!(steps, 30);
+        assert_eq!(time.real_elapsed(), sixtieth * 60);
+        assert_eq!(time.elapsed(), sixtieth * 30);
+        // Ten seconds of it, still exactly half.
+        for _ in 0..600 {
+            time.update_with_delta(sixtieth);
+            steps += fixed.advance(time.delta());
+        }
+        assert_eq!(steps, 330);
+        // The scale never touches the fixed step's own rate, which netplay owns.
+        assert_eq!(fixed.rate(), 1.0);
+        assert_eq!(fixed.step(), sixtieth);
+    }
+
+    #[test]
+    fn a_scale_out_of_range_is_refused() {
+        let mut time = Time::default();
+        assert!(time.set_scale(2.0));
+        for scale in [f32::NAN, f32::INFINITY, -0.5, MAX_TIME_SCALE * 2.0] {
+            assert!(!time.set_scale(scale));
+            assert_eq!(time.scale(), 2.0);
+        }
+        assert!(time.set_scale(0.0));
+        time.update_with_delta(Duration::from_millis(16));
+        assert_eq!(time.delta(), Duration::ZERO);
+        time.set_paused(true);
+        time.reset_scale_and_pause();
+        assert!(!time.paused());
+        assert_eq!(time.scale(), 1.0);
     }
 }

@@ -9,6 +9,8 @@
 //!              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
 //!              [--frame-generation | --no-frame-generation]   (the window only)
 //!              [--backend auto|vulkan|dx12]   (the window only: its GPU backend)
+//!              [--window-mode windowed|borderless_window|borderless_fullscreen|fullscreen]
+//!              [--monitor N]          (the window only: how it covers the screen, and where)
 //!              [--frame-rate-limit FPS]   (the window only: rendered frames a second, 0 for none)
 //!              [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]
 //!                                      (the window only, and not while replaying)
@@ -61,13 +63,27 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
 #[derive(Debug, Default)]
 struct Args {
+    /// The packaged game's name from `game.toml`; a loose run has none.
+    game_name: Option<String>,
+    /// Started from a packaged game's `game.toml`.
+    packaged: bool,
+    /// `--crash-dsn`: where crash reports are sent, with the player's consent (Phase 29c).
+    crash_dsn: Option<String>,
+    /// `--telemetry-endpoint`: where opt-in telemetry is sent (Phase 29d).
+    telemetry_endpoint: Option<String>,
+    /// `--game-asks-consent`: the game asks for consent in its own screens, so the engine's
+    /// first-launch prompt stays away (Phase 29e).
+    game_asks_consent: bool,
+    /// `--crash-test panic|native|stack-overflow`: crash on purpose once the crash reporter is
+    /// set up, to check that a game's reports arrive.
+    crash_test: Option<String>,
     modules: Vec<PathBuf>,
     /// Graph modules by name, with their directories.
     graphs: Vec<(String, PathBuf)>,
@@ -112,6 +128,12 @@ struct Args {
     /// `--backend`; otherwise `game.toml`'s `[window] backend`, and `auto` without one. A
     /// player's choice saved from the game's options overrides either (Phase 28c).
     backend: Option<ackee_engine::render::backend::BackendChoice>,
+    /// `--window-mode`; otherwise `game.toml`'s `[window] mode`, and windowed without one
+    /// (ABI 1.20).
+    window_mode: Option<ackee_engine::platform::WindowMode>,
+    /// `--monitor`; otherwise `game.toml`'s `[window] monitor`, and the platform's choice
+    /// without one.
+    monitor: Option<u32>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
@@ -137,6 +159,11 @@ struct Args {
     connect: Option<String>,
     /// Host a listen server here.
     listen: Option<std::net::SocketAddr>,
+    /// The project's `[ui]` (from `--project`, or `game.toml`'s): its fallback fonts.
+    ui: Option<ackee_project::UiSection>,
+    /// The project's `[debug]` (from `--project`, or `game.toml`'s): gameplay's debug lines and
+    /// the performance overlay's key.
+    debug: Option<ackee_project::DebugSection>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -183,6 +210,12 @@ fn parse_args() -> Result<Args, String> {
             "--report" => args.report = Some(value("--report")?.into()),
             "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),
             "--simulate" => args.simulate = true,
+            "--crash-test" => args.crash_test = Some(value("--crash-test")?),
+            "--crash-dsn" => args.crash_dsn = Some(value("--crash-dsn")?),
+            "--game-asks-consent" => args.game_asks_consent = true,
+            "--telemetry-endpoint" => {
+                args.telemetry_endpoint = Some(value("--telemetry-endpoint")?);
+            }
             "--mute" => args.mute = true,
             "--title" => args.title = Some(value("--title")?),
             "--window-size" => {
@@ -238,6 +271,23 @@ fn parse_args() -> Result<Args, String> {
                     )?,
                 );
             }
+            "--window-mode" => {
+                let text = value("--window-mode")?;
+                args.window_mode = Some(
+                    ackee_engine::platform::WindowMode::parse(&text).ok_or_else(|| {
+                        format!(
+                            "--window-mode expects windowed, borderless_window, \
+                             borderless_fullscreen or fullscreen, got `{text}`"
+                        )
+                    })?,
+                );
+            }
+            "--monitor" => {
+                let text = value("--monitor")?;
+                args.monitor = Some(text.parse().map_err(|_| {
+                    format!("--monitor expects a monitor's number from 0, got `{text}`")
+                })?);
+            }
             // A game with a pause menu of its own wants the key.
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
@@ -257,6 +307,8 @@ fn parse_args() -> Result<Args, String> {
                 if args.threads.is_none() {
                     args.threads = manifest.engine.threads;
                 }
+                args.ui = Some(manifest.ui);
+                args.debug = Some(manifest.debug);
             }
             "--connect" => args.connect = Some(value("--connect")?),
             "--listen" => {
@@ -309,6 +361,22 @@ fn launcher_path(args: &Args) -> Option<PathBuf> {
 fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     let config = LauncherConfig::load(path)?;
     let base = path.parent().unwrap_or(Path::new("."));
+    args.game_name = Some(config.game.name.clone());
+    args.packaged = true;
+    if args.crash_dsn.is_none() {
+        args.crash_dsn.clone_from(&config.game.crash_dsn);
+    }
+    if args.telemetry_endpoint.is_none() {
+        args.telemetry_endpoint
+            .clone_from(&config.game.telemetry_endpoint);
+    }
+    args.game_asks_consent |= config.game.game_asks_consent;
+    if args.ui.is_none() {
+        args.ui = Some(config.ui.clone());
+    }
+    if args.debug.is_none() {
+        args.debug = Some(config.debug.clone());
+    }
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
@@ -350,6 +418,12 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     if args.backend.is_none() {
         args.backend =
             ackee_engine::render::backend::BackendChoice::parse(config.window.backend.name());
+    }
+    if args.window_mode.is_none() {
+        args.window_mode = ackee_engine::platform::WindowMode::parse(config.window.mode.name());
+    }
+    if args.monitor.is_none() {
+        args.monitor = config.window.monitor;
     }
     let dynamic = config.window.dynamic_resolution;
     args.dynamic_resolution
@@ -526,6 +600,8 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         pipelined_rendering: args
             .pipelined_rendering
             .unwrap_or(defaults.pipelined_rendering),
+        mode: args.window_mode.unwrap_or(defaults.mode),
+        monitor: args.monitor,
         ..defaults
     }
 }
@@ -655,6 +731,18 @@ fn report_presents(world: &mut World) {
             report.total_reserved_bytes as f64 / (1u64 << 30) as f64,
         );
     }
+    // Of which the meshes' geometry (Phase 33a: the arena is the only copy where there is one).
+    let geometry = renderer.geometry_memory_report();
+    println!(
+        "mesh geometry: {:.1} MiB (the arena {:.1} MiB, {:.1} MiB of it held, {} meshes past its \
+         ceiling in {:.1} MiB, meshes' own buffers {:.1} MiB)",
+        geometry.total() as f64 / (1024.0 * 1024.0),
+        geometry.arena_bytes as f64 / (1024.0 * 1024.0),
+        geometry.arena_held_bytes as f64 / (1024.0 * 1024.0),
+        geometry.overflow_meshes,
+        geometry.overflow_bytes as f64 / (1024.0 * 1024.0),
+        geometry.mesh_buffer_bytes as f64 / (1024.0 * 1024.0),
+    );
     // Whether virtual models traced their full-detail clusters (RTX Mega Geometry), where the
     // GPU could, and what the clusters held at the end.
     if renderer.caps().mega_geometry {
@@ -777,6 +865,10 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     if let Some(path) = launcher_path(&args) {
         apply_launcher(&mut args, &path)?;
     }
+    start_reporting(&args);
+    if let Some(kind) = args.crash_test.as_deref() {
+        ackee_engine::report::crash_for_test(kind)?;
+    }
     if args.modules.is_empty() && args.graphs.is_empty() && static_modules.is_empty() {
         return Err(format!("no gameplay modules given\n{USAGE}"));
     }
@@ -818,9 +910,13 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     }
     let mut app = App::new();
     for module in static_modules {
+        #[expect(
+            unsafe_code,
+            reason = "a statically linked module is registered through its entry point"
+        )]
         // SAFETY: `StaticModule::init` is a linked module entry point (its documented contract).
-        unsafe { app.register_static_module(module.name, module.init) }
-            .map_err(|e| e.to_string())?;
+        let registered = unsafe { app.register_static_module(module.name, module.init) };
+        registered.map_err(|e| e.to_string())?;
     }
     for module in &args.modules {
         app.load_module(module).map_err(|e| e.to_string())?;
@@ -833,14 +929,18 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         .world()
         .resource::<ScriptHost>()
         .expect("load_module adds the host");
+    let mut loaded = Vec::new();
     for (_, info) in host.modules() {
-        println!(
-            "loaded {} ({}, {})",
+        let module = format!(
+            "{} ({}, {})",
             info.name,
             info.language_label(),
             info.toolchain
         );
+        println!("loaded {module}");
+        loaded.push(module);
     }
+    ackee_engine::report::set_modules(loaded);
     let components = args
         .components
         .iter()
@@ -890,6 +990,35 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     physics_layers,
                     net: args.net.clone(),
                 });
+            // The project's fallback fonts, relative to the asset directory (or names in the
+            // pack), and whether gameplay's debug lines are drawn (Phase 31).
+            let ui = args.ui.clone().unwrap_or_default();
+            if !ui.fonts.is_empty()
+                && let Some(fonts) = app
+                    .world_mut()
+                    .resource_mut::<ackee_engine::render::text::UiFonts>()
+            {
+                fonts.set_fallbacks(&ui.fonts);
+            }
+            let debug = args.debug.clone().unwrap_or_default();
+            app.world_mut()
+                .insert_resource(ackee_engine::scene::DebugLineSettings {
+                    enabled: debug.lines,
+                });
+            // The performance overlay, in a player's window only: never in a screenshot, a
+            // simulation or a capture.
+            if !headless {
+                let key = ackee_engine::perf_overlay::parse_key(&debug.overlay_key)
+                    .map_err(|e| format!("[debug] overlay_key: {e}"))?;
+                app.world_mut()
+                    .insert_resource(ackee_engine::perf_overlay::PerfOverlay::new(key));
+            }
+            // The engine asks for consent on first launch, in a player's window, unless the game
+            // asks itself (Phase 29e).
+            if !headless && args.replay.is_none() && !args.game_asks_consent {
+                app.world_mut()
+                    .insert_resource(ackee_engine::privacy_prompt::PrivacyPrompt::default());
+            }
             if let Some(path) = &args.replay {
                 let recording = InputRecording::load(path)?;
                 app.world_mut().insert_resource(InputReplay(recording));
@@ -1066,6 +1195,10 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // setting `mega_geometry` turns it off). A headless run never asks, so screenshots
             // and parity are made on the device every machine makes.
             ackee_engine::render::mega_geometry::allow_mega_geometry(true);
+            // Likewise opacity micromaps (Phase 28h): where the device builds them, masked
+            // foliage traces through its micromaps rather than alpha testing every candidate
+            // (the graphics setting `opacity_micromaps` turns it off).
+            ackee_engine::render::allow_opacity_micromaps(true);
             // The GPU backend the window renders with (Phase 28c): the player's own choice from
             // the game's options where it made one, then `--backend` or `game.toml`, then auto.
             // `WGPU_BACKEND` still overrides all three inside the renderer.
@@ -1116,12 +1249,118 @@ fn normalize(path: &std::path::Path) -> Result<PathBuf, String> {
 
 /// Runs the player with the given linked modules (none for the stock player) and the process's
 /// command line.
+///
+/// A panic that ends the run leaves a crash report (Phase 29) and a failing exit code rather
+/// than unwinding out of `main`.
 pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
-    match run(static_modules) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
+    // The crash monitor is this executable started again (Phase 29b); it opens no window and
+    // touches nothing of the engine's.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(ackee_engine::report::MONITOR_FLAG) {
+        return match ackee_engine::report::run_monitor(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let finished = ackee_engine::report::run_guarded(|| run(static_modules));
+    ackee_engine::report::end_telemetry_session();
+    match finished {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(message)) => {
             eprintln!("error: {message}");
             ExitCode::FAILURE
+        }
+        Err(crash) => {
+            match crash.report {
+                Some(dir) => eprintln!(
+                    "the game crashed: {}\na report is in `{}`",
+                    crash.message,
+                    dir.display()
+                ),
+                None => eprintln!("the game crashed: {}", crash.message),
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Starts the log and crash reports (Phase 29).
+///
+/// A packaged game keeps both beside its save directory and never in it, because a store's
+/// cloud sync takes the save directory whole; a loose run keeps them in its save directory,
+/// which the cook and git already leave alone. Only a windowed run writes a log file:
+/// screenshot, capture and simulation runs are run by the hundred by parity and the tests,
+/// and say what they did on the console.
+fn start_reporting(args: &Args) {
+    use ackee_engine::core::log::{GameLog, init_game};
+    let save_dir = args
+        .save_dir
+        .clone()
+        .or_else(|| {
+            args.scene
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|dir| dir.join("saves"))
+        })
+        .unwrap_or_else(|| PathBuf::from("saves"));
+    let home = match args.packaged {
+        true => save_dir
+            .parent()
+            .map_or_else(|| save_dir.clone(), Path::to_path_buf),
+        false => save_dir,
+    };
+    let windowed = args.screenshot.is_none() && args.capture.is_none() && !args.simulate;
+    let log = init_game(&GameLog {
+        dir: windowed.then(|| home.join("logs")),
+        ..GameLog::default()
+    });
+    let (tail, log_file) = match log {
+        Some((tail, file)) => (Some(tail), file),
+        None => (None, None),
+    };
+    if let Some(file) = &log_file {
+        ackee_engine::core::log::info!(file = %file.display(), "logging to a file");
+    }
+    ackee_engine::report::install(ackee_engine::report::Settings {
+        dir: home.join("crashes"),
+        log: tail,
+        log_file,
+    });
+    let name = args
+        .game_name
+        .clone()
+        .or_else(|| args.title.clone())
+        .or_else(|| {
+            args.scene
+                .as_deref()
+                .and_then(Path::file_stem)
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "ackee game".to_owned());
+    ackee_engine::report::set_game(&name, None);
+    if let Some(dsn) = &args.crash_dsn
+        && let Err(error) = ackee_engine::report::configure_sending(dsn)
+    {
+        ackee_engine::core::log::warn!(%error, "crash reports will stay on disk");
+    }
+    // Telemetry, with the player's consent, from a player's run only: never a replay.
+    if windowed && args.replay.is_none() {
+        ackee_engine::report::enable_telemetry(
+            &home.join("telemetry"),
+            args.telemetry_endpoint.as_deref(),
+        );
+    }
+    // Native faults are reported by a second process. A windowed run is a player's; the
+    // headless runs tests and parity make by the hundred do without one.
+    if windowed {
+        let monitor = std::env::current_exe()
+            .map_err(|error| error.to_string())
+            .and_then(|exe| ackee_engine::report::start_monitor(&exe));
+        if let Err(error) = monitor {
+            ackee_engine::core::log::warn!(%error, "native crashes will not be reported");
         }
     }
 }

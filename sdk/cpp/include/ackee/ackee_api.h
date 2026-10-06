@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 19
+#define ACKEE_API_VERSION_MINOR 24
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -34,6 +34,122 @@
 // [`AckeeApi::sound_clear_reverb`]). Modules check [`AckeeApi::abi_minor`] against it; the
 // SDKs do it for you.
 #define ACKEE_REVERB_MINOR 19
+
+// The first minor version with the window mode and monitor calls
+// ([`AckeeApi::window_mode_get`] to [`AckeeApi::display_mode_get`]). Modules check
+// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_DISPLAY_MINOR 20
+
+// The first minor version with the consent calls ([`AckeeApi::consent_get`],
+// [`AckeeApi::consent_set`] and [`AckeeApi::crash_reports_pending`]). Modules check
+// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_CONSENT_MINOR 21
+
+// The first minor version with positional sounds ([`AckeeApi::sound_play_at`] and
+// [`AckeeApi::sound_attach`]). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do
+// it for you.
+#define ACKEE_SPATIAL_SOUND_MINOR 22
+
+// The first minor version with fonts, wrapped and measured text and the clip rectangle
+// ([`AckeeApi::ui_font`] to [`AckeeApi::ui_set_clip`]).
+#define ACKEE_FONTS_MINOR 22
+
+// The first minor version with typed text and key labels ([`AckeeApi::input_text`],
+// [`AckeeApi::input_text_capture`] and [`AckeeApi::input_key_label`]).
+#define ACKEE_TEXT_INPUT_MINOR 22
+
+// The first minor version with [`AckeeApi::debug_line`].
+#define ACKEE_DEBUG_LINE_MINOR 22
+
+// The first minor version with the pause and the time scale ([`AckeeApi::time_set_paused`] to
+// [`AckeeApi::time_scale`]). Modules check [`AckeeApi::abi_minor`] against it; the SDKs do it
+// for you.
+#define ACKEE_TIME_CONTROL_MINOR 23
+
+// The first minor version with [`AckeeApi::asset_preload`] and [`AckeeApi::asset_state`].
+#define ACKEE_PRELOAD_MINOR 23
+
+// The first minor version with [`AckeeApi::foot_features_set`] and [`AckeeApi::foot_state`].
+#define ACKEE_FOOT_FEATURES_MINOR 24
+
+// [`AckeeApi::foot_features_set`]: foot locking, a planted foot pinned where it landed until
+// the animation lifts it.
+#define ACKEE_FOOT_LOCK 1
+
+// [`AckeeApi::foot_features_set`]: toe roll, the foot pivoting onto its ball where the heel is
+// higher than the ground under the toes.
+#define ACKEE_FOOT_TOE_ROLL 2
+
+// [`AckeeApi::foot_features_set`]: stride warping, the stride scaled to the speed the character
+// actually moves at over its root motion's.
+#define ACKEE_FOOT_STRIDE_WARP 4
+
+// [`AckeeApi::asset_state`]: nothing has asked for the asset, or it is not one a preload knows.
+#define ACKEE_ASSET_NONE 0
+
+// [`AckeeApi::asset_state`]: preloading on the I/O workers.
+#define ACKEE_ASSET_LOADING 1
+
+// [`AckeeApi::asset_state`]: decoded and in the asset cache; a spawn of it loads nothing.
+#define ACKEE_ASSET_READY 2
+
+// [`AckeeApi::asset_state`]: it could not be read or decoded (the log says why). A spawn of it
+// fails as it would have without the preload.
+#define ACKEE_ASSET_FAILED 3
+
+// [`AckeeSoundSpatial::rolloff`]: the inverse-distance law (how a real point source fades)
+// from the minimum distance, eased so that it reaches silence at the maximum.
+#define ACKEE_ROLLOFF_INVERSE 0
+
+// [`AckeeSoundSpatial::rolloff`]: full volume at the minimum distance, falling in a straight
+// line to silence at the maximum.
+#define ACKEE_ROLLOFF_LINEAR 1
+
+// [`AckeeSoundSpatial::flags`]: the sound loops until [`AckeeApi::sound_stop`] stops it.
+#define ACKEE_SOUND_LOOP 1
+
+// A font id for the text calls: the engine's default, Hack, with the project's fallback fonts
+// (`[ui] fonts`) after it.
+#define ACKEE_FONT_DEFAULT 0
+
+// [`AckeeApi::consent_get`]'s `kind`: crash reports, sent to the game's crash service.
+#define ACKEE_CONSENT_CRASH_REPORTS 0
+
+// [`AckeeApi::consent_get`]'s `kind`: telemetry, how the game runs on the player's machine.
+#define ACKEE_CONSENT_TELEMETRY 1
+
+// [`AckeeApi::consent_get`]'s answer: not asked yet (nothing is sent).
+#define ACKEE_CONSENT_UNSET -1
+
+// [`AckeeApi::consent_get`]'s answer: the player said no.
+#define ACKEE_CONSENT_REFUSED 0
+
+// [`AckeeApi::consent_get`]'s answer: the player agreed.
+#define ACKEE_CONSENT_GRANTED 1
+
+// [`AckeeWindowMode::mode`]: a window with a title bar and borders, that can be moved and
+// resized.
+#define ACKEE_WINDOW_WINDOWED 0
+
+// [`AckeeWindowMode::mode`]: a window with no title bar or borders, centred on its monitor.
+#define ACKEE_WINDOW_BORDERLESS 1
+
+// [`AckeeWindowMode::mode`]: a borderless window covering its monitor, at the desktop's
+// display mode.
+#define ACKEE_WINDOW_BORDERLESS_FULLSCREEN 2
+
+// [`AckeeWindowMode::mode`]: the monitor switched to a display mode of the game's, the window
+// covering it.
+#define ACKEE_WINDOW_FULLSCREEN 3
+
+// [`AckeeWindowMode::monitor`]: the monitor the window is on.
+#define ACKEE_MONITOR_CURRENT UINT32_MAX
+
+// [`AckeeMonitor::flags`]: the primary monitor.
+#define ACKEE_MONITOR_PRIMARY 1
+
+// [`AckeeMonitor::flags`]: the monitor the window is on.
+#define ACKEE_MONITOR_HAS_WINDOW 2
 
 // A mixer bus, for [`AckeeApi::sound_set_reverb`]: the master, which carries the other three.
 #define ACKEE_BUS_MASTER 0
@@ -506,6 +622,18 @@
 // Size of an [`AckeeModuleDesc`] built against ABI 1.0–1.2 (everything before `ext`).
 #define ACKEE_MODULE_DESC_V1_SIZE 48
 
+// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
+// module built against 1.21 reads nothing past it.
+#define ACKEE_API_1_21_SIZE 1448
+
+// The size of [`AckeeApi`] as ABI 1.22 laid it out, which is where the 1.23 entries begin: a
+// module built against 1.22 reads nothing past it.
+#define ACKEE_API_1_22_SIZE 1528
+
+// The size of [`AckeeApi`] as ABI 1.23 laid it out, which is where the 1.24 entries begin: a
+// module built against 1.23 reads nothing past it.
+#define ACKEE_API_1_23_SIZE 1584
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -736,6 +864,81 @@ typedef struct {
     // How far along the walk, from 0 to 1.
     float fraction;
 } AckeeNavHit;
+
+// How the window covers the screen (ABI 1.20): what [`AckeeApi::window_mode_get`] reads and
+// [`AckeeApi::window_mode_set`] asks for.
+typedef struct {
+    // One of the `ACKEE_WINDOW_*` constants.
+    uint32_t mode;
+    // A monitor's place in the list ([`AckeeApi::monitor_get`]), or [`ACKEE_MONITOR_CURRENT`].
+    uint32_t monitor;
+    // In physical pixels. Read: the window's inside. Asked for: the window's size in the two
+    // windowed modes, and the display mode's in exclusive fullscreen; zero keeps the window's
+    // size, or takes the desktop's display mode. Borderless fullscreen takes its monitor's.
+    uint32_t width;
+    uint32_t height;
+    // Refreshes a second, times a thousand. Read: the display mode in force on the window's
+    // monitor (0 where not known). Asked for, exclusive fullscreen only: zero is the desktop's
+    // where the size is the desktop's, and otherwise the fastest the size has.
+    uint32_t refresh_millihertz;
+} AckeeWindowMode;
+
+// A monitor (ABI 1.20), as [`AckeeApi::monitor_get`] reads it.
+typedef struct {
+    // Its top-left corner on the desktop, in physical pixels.
+    int32_t x;
+    int32_t y;
+    // Its size in physical pixels: the desktop's display mode.
+    uint32_t width;
+    uint32_t height;
+    // The desktop's refresh, in millihertz; 0 where the platform does not say.
+    uint32_t refresh_millihertz;
+    // Physical pixels to a logical one.
+    float scale_factor;
+    // [`ACKEE_MONITOR_PRIMARY`] and [`ACKEE_MONITOR_HAS_WINDOW`].
+    uint32_t flags;
+} AckeeMonitor;
+
+// One of a monitor's display modes (ABI 1.20), as [`AckeeApi::display_mode_get`] reads it.
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    // Refreshes a second, times a thousand: 59,940 is 59.94 Hz.
+    uint32_t refresh_millihertz;
+} AckeeDisplayMode;
+
+// How a positional sound is heard (ABI 1.22, [`AckeeApi::sound_play_at`]): from the active
+// camera, panned between the speakers by which side of it the sound is on and quieter with
+// distance.
+typedef struct {
+    // Metres within which the sound is at its full volume; at least a centimetre.
+    float min_distance;
+    // Metres beyond which it is silent; at least the minimum distance.
+    float max_distance;
+    // How the volume falls between the two: [`ACKEE_ROLLOFF_INVERSE`] or
+    // [`ACKEE_ROLLOFF_LINEAR`].
+    uint32_t rolloff;
+    // The mixer bus it plays on (`ACKEE_BUS_*`), whose volume and reverb it takes:
+    // [`ACKEE_BUS_SFX`] for most sounds, [`ACKEE_BUS_AMBIENCE`] for a bed with a place.
+    uint32_t bus;
+    // [`ACKEE_SOUND_LOOP`], or zero for a one-shot.
+    uint32_t flags;
+} AckeeSoundSpatial;
+
+// What one of a character's feet is doing ([`AckeeApi::foot_state`], ABI 1.24).
+typedef struct {
+    // Where the foot is pinned, in world space; zero while it is not.
+    AckeeVec3 pinned_at;
+    // How far the foot rolled onto its ball at the last fixed step, radians.
+    float toe_roll;
+    // The ratio its stride is scaled by along the direction of travel: one unless stride
+    // warping is on and the character outpaces or lags its root motion.
+    float stride_ratio;
+    // The `ACKEE_FOOT_*` features on for the foot.
+    uint32_t features;
+    // Whether the foot is pinned where it planted.
+    bool locked;
+} AckeeFootState;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -1116,6 +1319,11 @@ typedef struct {
     // `dlss_model`, `dynamic_resolution`,
     // `dynamic_resolution_budget`, `dynamic_resolution_min` and `dynamic_resolution_max`; a switch
     // reads back 0 or 1.
+    //
+    // `motion_blur` is 0 off, or a strength on the scene's motion blur up to 2: its shutter
+    // times the strength, the default shutter (0.5) where the scene has none, and never more than
+    // a full one. 1 is the blur as set up. It is laid over the blend like `bloom`, so NaN hands
+    // it back to the scene.
     //
     // `anti_aliasing` is 0 off, 1 FXAA, 2 TAA, 3 FSR, 4 DLSS. On the Full tier FSR is the FSR 3.1
     // port, and DLSS runs where it can -- an NVIDIA GPU, the `ackee_ngx` shim beside the
@@ -1655,6 +1863,186 @@ typedef struct {
     // they give it (no reverb for the master and music buses, which the zones never drive).
     // [`ACKEE_ERROR`] for a bus that is not one.
     AckeeStatus (*sound_clear_reverb)(void *host, uint32_t bus, float seconds);
+    // How the window covers the screen now, in `out`: its mode, the monitor it is on, its
+    // inside in physical pixels and the refresh of the display mode in force there. False
+    // without a window, with `out` untouched.
+    bool (*window_mode_get)(void *host, AckeeWindowMode *out);
+    // Asks for a window mode. The request reaches the window at the end of the frame, like
+    // `resolution_set`; reading the mode back in the same frame still gives the old one.
+    //
+    // The windowed modes take `width` by `height` (zero keeps the window's size), no larger
+    // than the monitor, and move into the middle of the monitor when it or the mode changes.
+    // Borderless fullscreen covers the monitor at the desktop's display mode. Exclusive
+    // fullscreen switches the monitor to the display mode nearest the size and refresh asked
+    // for (the desktop's where they are zero); where the platform refuses it, the window is
+    // borderless fullscreen instead, which `window_mode_get` then says.
+    //
+    // False without a window, for a mode that is not one of `ACKEE_WINDOW_*`, a monitor that
+    // is not in the list (other than [`ACKEE_MONITOR_CURRENT`]), and a size with one side zero.
+    bool (*window_mode_set)(void *host, const AckeeWindowMode *mode);
+    // How many monitors there are; zero without a window.
+    uint32_t (*monitor_count)(void *host);
+    // The monitor at `index` in `out`, and up to `name_capacity` bytes of its UTF-8 name
+    // (the monitor's own where the platform has it, `DELL U2720Q`) in `name_out`, with the
+    // name's full length in `out_name_len`. `out`, `name_out` and `out_name_len` may each be
+    // null. False for an index past the last monitor, with nothing written.
+    bool (*monitor_get)(void *host,
+                        uint32_t index,
+                        AckeeMonitor *out,
+                        char *name_out,
+                        size_t name_capacity,
+                        size_t *out_name_len);
+    // How many display modes exclusive fullscreen can switch `monitor` to: each size and
+    // refresh once, whatever colour depths the platform lists. Zero for a monitor that is not
+    // there, and without a window.
+    uint32_t (*display_mode_count)(void *host, uint32_t monitor);
+    // One of them in `out`: smallest first, and each size's refresh rates slowest first.
+    // False for a monitor or index that is not there, with `out` untouched.
+    bool (*display_mode_get)(void *host, uint32_t monitor, uint32_t index, AckeeDisplayMode *out);
+    // What the player agreed to share (ABI 1.21). `kind` is [`ACKEE_CONSENT_CRASH_REPORTS`] or
+    // [`ACKEE_CONSENT_TELEMETRY`]; the answer is [`ACKEE_CONSENT_GRANTED`],
+    // [`ACKEE_CONSENT_REFUSED`] or [`ACKEE_CONSENT_UNSET`] (not asked yet, or not a kind). Kept
+    // in the player's settings as `privacy.crash_reports` and `privacy.telemetry`, so it lasts
+    // between runs and reads the same through `setting_get`.
+    int32_t (*consent_get)(void *host, uint32_t kind);
+    // Records the player's answer in their settings, written at the end of the frame: crash
+    // reports from earlier runs start being sent and telemetry recorded from then on, and
+    // refusing or withdrawing telemetry deletes what it had queued. False for a kind that is
+    // not one, or a run without player settings; refused in a parallel tick.
+    bool (*consent_set)(void *host, uint32_t kind, bool granted);
+    // How many crash reports earlier runs left unsent: for a prompt that says the game closed
+    // unexpectedly last time. Zero where crash reports are not set up.
+    uint32_t (*crash_reports_pending)(void *host);
+    // Plays a sound at a point in the world (ABI 1.22) and returns its handle, heard from the
+    // active camera: panned by which side of the camera it is on and quieter with distance, as
+    // `spatial` says (null for the defaults: 1 m to 50 m, inverse rolloff, the effects bus, a
+    // one-shot). `path` is UTF-8 (pointer and length) relative to the asset directory.
+    //
+    // It starts at the end of the frame with every other audio change and goes in the game
+    // report's sound lines with its position. The handle names it to [`AckeeApi::sound_attach`]
+    // and, for a loop, to [`AckeeApi::sound_set_volume`] and [`AckeeApi::sound_stop`]. Zero
+    // when it was not started: a path that is not UTF-8, a position that is not finite, a
+    // world with no audio, or a parallel tick.
+    uint32_t (*sound_play_at)(void *host,
+                              const char *path,
+                              size_t length,
+                              const AckeeVec3 *position,
+                              float volume,
+                              const AckeeSoundSpatial *spatial);
+    // Makes a positional sound follow an entity: it is where the entity is at the end of every
+    // frame from this one on. When the entity goes the sound stays where it last was.
+    // `ACKEE_ERROR` for an entity that is not alive or a handle that is zero; a handle that
+    // names no positional sound is otherwise ignored.
+    AckeeStatus (*sound_attach)(void *host, uint32_t handle, AckeeEntity entity);
+    // Loads a font file (TrueType or OpenType, UTF-8 path relative to the asset directory, from
+    // the disk or a pack) for the text calls, and returns its id: the same id for the same
+    // path. Characters it lacks are drawn from the project's fallback fonts (`[ui] fonts`) and
+    // then Hack. [`ACKEE_FONT_DEFAULT`] when the file cannot be read or is not a font, so text
+    // still draws.
+    uint32_t (*ui_font)(void *host, const char *path, size_t length);
+    // Draws text this frame in a font (an id from [`AckeeApi::ui_font`], or
+    // [`ACKEE_FONT_DEFAULT`]), kerned, broken at `\n` and wrapped at `max_width` UI units
+    // (zero or less for no wrapping) between words, a word longer than the width on a line of
+    // its own. `(x, y)` is the top of the first line at its left, center or right edge
+    // (`ACKEE_ALIGN_*`, each line aligned on its own); `size` is the line height. Wrapped the
+    // same way [`AckeeApi::ui_measure_text`] measures.
+    void (*ui_text_box)(void *host,
+                        uint32_t font,
+                        float x,
+                        float y,
+                        float size,
+                        float max_width,
+                        const AckeeColor *color,
+                        uint32_t align,
+                        const char *text,
+                        size_t length);
+    // The size in UI units that [`AckeeApi::ui_text_box`] would draw text at: the widest line,
+    // and the line height times the lines. Measured in UI units, so the answer does not depend
+    // on the window.
+    void (*ui_measure_text)(void *host,
+                            uint32_t font,
+                            float size,
+                            const char *text,
+                            size_t length,
+                            float max_width,
+                            AckeeVec2 *out);
+    // Clips every UI draw after it this frame (rectangles, text, images) to a rectangle in UI
+    // units, or stops clipping for null.
+    void (*ui_set_clip)(void *host, const AckeeRect *rect);
+    // The text the player typed this frame, from the keyboard and the IME, as UTF-8: writes up
+    // to `capacity` bytes to `out` (not NUL-terminated) and returns the full length. Control
+    // characters are left out (Backspace and Enter are keys). Recorded and replayed with the
+    // rest of the input.
+    size_t (*input_text)(void *host, char *out, size_t capacity);
+    // Turns the IME on while a text field has focus, and off again: off during play, because
+    // an active Japanese or Chinese IME takes the keys a game moves with. Off until asked for;
+    // the window applies it at the end of the frame.
+    void (*input_text_capture)(void *host, bool on);
+    // What the player's keyboard layout prints on a key (an `ACKEE_KEY_*`, which names the
+    // key's place on a US keyboard): `Z` for `ACKEE_KEY_W` on an AZERTY keyboard, for a prompt.
+    // Writes up to `capacity` bytes of UTF-8 to `out` and returns the full length; 0 for a key
+    // that is not one.
+    size_t (*input_key_label)(void *host, uint32_t key, char *out, size_t capacity);
+    // Draws a line in world space this frame only, in linear RGBA, hidden behind the scene or
+    // drawn over it (`on_top`). Drawn with the physics debug lines; a packaged game whose
+    // settings say `[debug] lines = false` draws none. Refused in a parallel tick.
+    void (*debug_line)(void *host,
+                       const AckeeVec3 *from,
+                       const AckeeVec3 *to,
+                       const AckeeColor *color,
+                       bool on_top);
+    // Pauses (true) or unpauses the game's clock from the next frame on (ABI 1.23): `dt` is
+    // zero, no fixed ticks run, and physics, animators, particles, weather, wind, hair and
+    // cloth hold still. `on_tick` still runs, for the pause menu, with
+    // [`AckeeApi::time_real_delta`] for its own animation. `ACKEE_ERROR` in a network session,
+    // whose clock belongs to every peer, and in a parallel tick.
+    AckeeStatus (*time_set_paused)(void *host, bool paused);
+    // Runs the game's clock at `scale` times real time from the next frame on: 0.5 is slow
+    // motion at half speed. The fixed step runs as many ticks as the scaled time holds, each its
+    // usual length. `ACKEE_ERROR` for a scale that is not finite or not in [0, 100], in a
+    // network session and in a parallel tick; the scale is then unchanged.
+    AckeeStatus (*time_set_scale)(void *host, float scale);
+    // The real duration of the frame in seconds, whatever the pause and the scale say: what a
+    // menu animates by while `dt` is zero.
+    float (*time_real_delta)(void *host);
+    // Whether the game's clock is paused.
+    bool (*time_paused)(void *host);
+    // The game clock's scale: 1 is real time.
+    float (*time_scale)(void *host);
+    // Starts preloading an asset (UTF-8 path relative to the asset directory) on the I/O
+    // workers: a prefab with the models, textures, materials and characters it names, or one
+    // model or texture file. What it decodes goes into the asset cache, so a later spawn of it
+    // loads nothing. A spawn of something still preloading waits for it, so what a frame holds
+    // never depends on how fast the disk was. Kept until a scene that preloaded it is replaced.
+    // It starts at the end of the frame; a file that is not there or does not decode shows as
+    // [`ACKEE_ASSET_FAILED`]. `ACKEE_ERROR` for a path that is not UTF-8 or is empty, and in a
+    // parallel tick; asking again for an asset already asked for does nothing.
+    AckeeStatus (*asset_preload)(void *host, const char *path, size_t length);
+    // How far a preload got (`ACKEE_ASSET_*`), for a loading screen. [`ACKEE_ASSET_NONE`] for
+    // an asset nothing preloaded.
+    uint32_t (*asset_state)(void *host, const char *path, size_t length);
+    // Turns foot features on or off (ABI 1.24): any of [`ACKEE_FOOT_LOCK`],
+    // [`ACKEE_FOOT_TOE_ROLL`] and [`ACKEE_FOOT_STRIDE_WARP`] in `features`, for the foot on the
+    // leg `foot` names (`left_leg`), or for every foot when `length` is zero. The rest of each
+    // setting stays as the rig file has it; all three act while foot placement is on.
+    //
+    // Fails, changing nothing, for an entity with no rig, a foot the rig has not got, bits it
+    // does not know, and toe roll on a named foot without toes; for every foot, toe roll goes to
+    // the feet that have toes and fails only where none has.
+    AckeeStatus (*foot_features_set)(void *host,
+                                     AckeeEntity entity,
+                                     const char *foot,
+                                     size_t length,
+                                     uint32_t features,
+                                     bool enabled);
+    // What the foot on the leg `foot` names is doing: whether it is pinned and where, how far
+    // it rolled onto its ball, its stride ratio, and which features are on. Fails for an entity
+    // with no rig, a foot the rig has not got, and a null `out`.
+    AckeeStatus (*foot_state)(void *host,
+                              AckeeEntity entity,
+                              const char *foot,
+                              size_t length,
+                              AckeeFootState *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

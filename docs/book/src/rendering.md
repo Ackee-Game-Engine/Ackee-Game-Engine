@@ -713,6 +713,13 @@ the entity's -Z. `angle_fade` is what keeps a mark on a floor off the skirting b
 `edge_fade` is what keeps the box from having a visible edge. A puddle changes the roughness and
 leaves the colour where it was, which is `surface_blend: 1.0` with a low `color_blend`.
 
+Decals paint [terrain](terrain.md#rendering) too, so a tyre track, a scorch or a puddle on the
+ground is a decal rather than a layer painted into the terrain. On the ground a decal's normal
+image is read along world X (its red) and -Z (its green), the way the terrain's own layers read
+theirs, and the weather lies on top of it as it does on a mesh: a decal's track fills with rain
+like the mud around it. A view model takes none, and neither do traced reflections, on meshes
+or on the ground.
+
 Up to 4,096 decals a frame, on Full-tier GPUs, sorted into the same clusters as the lights so a
 pixel only tests the decals near it; where more than 64 overlap one cluster, the first 64 in the
 scene's order paint. A scene can use sixteen different decal images, and a decal whose image did
@@ -1149,6 +1156,28 @@ objects are lit by the probes too.
 - Direct light and shadows still come from the lights at runtime; the probes add the bounced
   light and the sky's light.
 
+#### Baking on the GPU
+
+`ackee bake --gpu` (or **Project > Bake Lighting on the GPU** in the editor, then Bake Lighting)
+traces the same paths in a compute shader instead: the same rays, bounces and random numbers as
+the CPU, on any GPU that runs the Full tier — no ray-tracing hardware needed. It is several times
+faster where the tracing is the work (seven times on the night market at 2,048 samples and four
+bounces, on an RTX 4070 against 12 CPU threads), and many times faster under a `sky_atmosphere`,
+whose sky the CPU computes for every ray that reaches it and the GPU reads from a table computed
+once; `ackee bake` prints the time it took and the probes it baked a second, and
+[`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#baking-on-the-gpu-phase-34)
+has the numbers.
+
+The CPU stays the default, and the probe files it writes are the same bytes on every machine. A
+GPU bake is the same bytes every time *on the same GPU and driver*, and within a fraction of a
+percent of the CPU's: GPU arithmetic rounds a little differently, so now and then a ray that
+grazes an edge goes the other way, and the procedural sky comes from a table (within a quarter of
+a percent of the model where it reaches a probe). Bake on the CPU for files you commit and compare; use the GPU
+while you iterate, or for a final bake at many more samples than the CPU would finish.
+
+Without a suitable GPU, `ackee bake --gpu` stops and says why; the editor bakes on the CPU instead
+and says why in the log.
+
 #### Keyframes by hour
 
 A bake freezes one sun position, which is exactly wrong for a scene whose sun moves: the bounce
@@ -1292,6 +1321,34 @@ What it will not do:
 - **Terrain's layers.** A traced hit on the ground shades as one plain rough surface: right
   about where the light goes, wrong about the colour of the grass.
 - **The wind.** Reflected trees stand still.
+
+#### Leaves and other cut-outs
+
+A masked material — a leaf card, a chain-link fence, a grate — is alpha tested where a ray meets
+it, as it is where the raster draws it: the traversal stops at each leaf the ray passes, the
+shader reads the leaf's alpha, and the ray goes on through the holes. Over a canopy that is most
+of what a reflection ray does. Everything that is not masked is marked opaque in the ray scene,
+so a ray stops at a wall without asking the shader, and shadow rays at a traced hit stop at the
+first thing that counts rather than looking for the nearest.
+
+Where the GPU has **opacity micromaps** (DXR 1.2 on D3D12, `VK_EXT_opacity_micromap` on Vulkan:
+NVIDIA's RTX 40 and 50 series do), a masked model's alpha is also baked into one: each triangle
+cut into up to 4⁹ smaller ones, each marked opaque, transparent or *unknown*. The traversal goes
+straight through the transparent ones and stops at the opaque ones by itself; only the unknown
+ones — where the texture's edge runs through — reach the shader. The bake is conservative: it
+calls a piece opaque or transparent only where every texel the alpha test could sample there
+agrees, so the reflections and the probes are the same with micromaps as without (the tests hold
+them to it, ray for ray). `ackee cook` bakes them into the pack beside each masked model
+([Cooking and packaging](packaging.md#cooking)); a loose run bakes them as the model loads.
+
+The traced alpha test reads a coarse level of the texture (mip 8: 8×8 texels of a 2048 atlas),
+which is what it always read, and the micromap is baked from the same level; a canopy whose
+leaves are smaller than that level's texels is mostly *unknown*, and gains less. It is the
+graphics setting `opacity_micromaps` (on by default where the GPU has them); the game window
+asks for them, and `ACKEE_OPACITY_MICROMAPS=off` refuses them for a run. On D3D12 they need the
+Agility SDK and DXC 1.9 beside the game (Shader Model 6.9). Skinned and morphing masked meshes,
+and masked virtual geometry, are alpha tested as before. The traced alpha test does not apply a
+material's `KHR_texture_transform` (the raster does), and neither does the bake.
 
 A frame that traces costs more than one that does not: the structures are rebuilt each frame,
 and the rays are shaded. `distance` is the dial — a 60 m hall does not need the 250 m default —
@@ -2299,17 +2356,22 @@ D3D12 refuses an unsigned shader on any machine without Windows Developer Mode. 
 probably has Developer Mode on, so shipping the compiler alone appears to work everywhere you
 test it and fails everywhere it lands.
 
-**Where they come from.** `scripts/fetch-dxc.ps1` copies them out of the Windows SDK:
+**Where they come from.** `scripts/fetch-dxc.ps1` takes them from Microsoft's DirectX Shader
+Compiler redistributable package on NuGet (`Microsoft.Direct3D.DXC`, DXC 1.9 at a pinned
+version), or with `-Source Sdk` from the Windows SDK, whose DXC is 1.8:
 
 ```sh
 pwsh scripts/fetch-dxc.ps1 -Destination target/release
 ```
 
-Not from the [DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
-on GitHub, whose licence has no distributable-code grant and forbids redistribution. The
-Windows SDK lists both files by name as redistributable with a Classic Windows application,
-for x64 and x86 — not arm64, so Windows on ARM takes the screen-space path — and the script
-writes a `DXC-LICENSE.txt` next to them that `ackee package` carries into the game.
+DXC 1.9 compiles Shader Model 6.9, which D3D12 reaches with the Agility SDK beside it (below);
+with 1.8 the ceiling is 6.8. The NuGet package applies the LLVM licence to both files and
+builds them for x64, x86 and arm64; the Windows SDK lists both by name as redistributable with
+a Classic Windows application, for x64 and x86 only. Either way the script writes a
+`DXC-LICENSE.txt` next to them, with the terms of the source it took, that `ackee package`
+carries into the game. Not from the
+[DirectXShaderCompiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
+on GitHub, whose licence has no distributable-code grant and forbids redistribution.
 
 When ray tracing is off on a card that looks like it should trace, the log says what is
 missing — once for the compiler, and once each for ray tracing and for mesh shaders, which are
@@ -2359,11 +2421,38 @@ backend = "auto"   # or "vulkan" or "dx12"
 `auto` is Vulkan on Windows. That is a measured choice, recorded in
 [ADR 0066](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md):
 D3D12 draws the same frames (every renderer test and parity sample passes on it, and its
-screenshots are within SSIM 0.997 of Vulkan's, with every run report identical) but starts far slower — about thirty seconds for the villa's first
-frame against one — because wgpu compiles every pipeline's HLSL with DXC at every start and has no
-pipeline cache on D3D12, and it is no faster once running (3% cheaper on the villa's GPU frame, a sixth dearer in the
-storm's forward pass, the same on Fogbound's Main Street). A player can still pick either from the
-game's options ([The GPU backend](gameplay-api.md#the-gpu-backend)), from the next start.
+screenshots are within SSIM 0.997 of Vulkan's, with every run report identical) and is no faster
+once running (3% cheaper on the villa's GPU frame, a sixth dearer in the storm's forward pass, the
+same on Fogbound's Main Street). Its first start on a machine is far slower — half a minute or more
+for the villa's first frame — because wgpu compiles every pipeline's HLSL with DXC. A player can
+still pick either from the game's options ([The GPU backend](gameplay-api.md#the-gpu-backend)), from
+the next start.
+
+**DXC's output is kept between runs.** Ackee's patched wgpu-hal stores what DXC compiled, so only
+the first start on a machine pays for it: later starts compile nothing and draw the same frames
+byte for byte ([ADR 0076](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0076-the-engines-own-changes-to-wgpu-hal.md)).
+The cache lives beside the pipeline cache, in `%LOCALAPPDATA%\ackee\pipelines\<game title>\dxc`
+for a game's player and `...\pipelines\editor\dxc` for the editor; an entry is keyed by the HLSL,
+every compiler flag and the DXC build itself, so a changed shader or another DXC compiles again,
+and a damaged file is noticed and replaced. `ACKEE_DXC_CACHE_DIR` puts it elsewhere and
+`ACKEE_DXC_CACHE=off` turns it off. The log says where it is:
+
+```
+INFO ackee_render::backend: D3D12 keeps DXC's output across runs dir=C:\Users\...\dxc
+```
+
+**The pipelines are built on the worker pool.** Most of a renderer's start is its pipelines --
+on Vulkan the driver compiling them, on a first D3D12 start DXC -- and the renderer builds them on
+every core rather than one after another, collected in the order a single thread would build
+them, so the same pipelines draw the same frames whichever thread made which. On an RTX 4070
+with a six-core CPU the villa's renderer builds in 1.4 s rather than 5.2 s on Vulkan, and on a
+first D3D12 start in 9 s rather than 15. The log says how long it took:
+
+```
+INFO ackee_render::renderer: renderer built ms="1401.8" parallel=true threads=11
+```
+
+`ACKEE_PARALLEL_PIPELINES=off` builds them on one thread, which is only for comparing the two.
 
 If the backend asked for will not come up — no adapter, a driver that refuses the device — the
 window falls back to the other one and then to GL, and the log says why:
@@ -2380,9 +2469,10 @@ use.
 
 **What D3D12 needs beside the game.** DXC, above, for ray tracing and mesh shaders, which
 `ackee package` copies in. And optionally the **Agility SDK**, Microsoft's newer D3D12 runtime
-shipped in a `D3D12\` folder beside the game, for Shader Model 6.9 and the DXR 1.2 features later
-phases use ([Cooking and packaging](packaging.md) says how it gets there). Without it the game runs
-on the runtime Windows has.
+shipped in a `D3D12\` folder beside the game, for Shader Model 6.9 and DXR 1.2's opacity
+micromaps ([Leaves and other cut-outs](#leaves-and-other-cut-outs)); [Cooking and
+packaging](packaging.md) says how it gets there. Without it the game runs on the runtime Windows
+has.
 
 **What the hardware has.** The log's `renderer initialized` line ends with what the driver
 reports underneath wgpu — on D3D12 the feature level, shader model, raytracing, variable-rate
@@ -2390,6 +2480,29 @@ shading, mesh shader and sampler feedback tiers; on Vulkan the equivalent extens
 server's `render.stats` returns the same as `native`. On an RTX 4070 both backends report the
 DirectX 12 Ultimate feature set. It is information only: no feature switches on it, and the
 DirectX 12 Ultimate logo is Microsoft's, used only under a licence from Microsoft.
+
+### DirectX 12 Ultimate, feature by feature
+
+What each part of the feature set does in Ackee, on each backend, and what a GPU without it
+draws instead. "RTX" is NVIDIA's GeForce RTX 2000 series and later, "RDNA 2" AMD's Radeon
+RX 6000 series and later; an RX 5000 (RDNA 1) has neither ray tracing nor mesh shaders and takes
+every fallback, and still draws the same scene.
+
+| Feature | What it does here | Vulkan | D3D12 | Without it |
+|---|---|---|---|---|
+| Inline ray queries (DXR 1.1) | [Traced reflections](#traced-against-the-scene), DDGI's probe rays | yes | with DXC | screen-space reflections, the voxel clipmap |
+| Mesh shaders | Meshlets ([GPU-driven](gpu-driven.md)) and [virtual geometry](virtual-geometry.md)'s raster, 2–2.3× faster than the vertex raster and byte-identical to it | yes | with DXC | the compute cull, the vertex raster |
+| Opacity micromaps (DXR 1.2) | [Leaves and other cut-outs](#leaves-and-other-cut-outs) traced without most alpha tests | where the driver has `VK_EXT_opacity_micromap` | raytracing tier 1.2 with DXC 1.9 and the Agility SDK 1.619 | the per-hit alpha test, the same answer |
+| Texture streaming | [Texture streaming](texture-streaming.md), from a portable feedback pass | yes | yes | every level resident (`texture_budget_mb = 0`) |
+| Sampler feedback | — measured as the source of streaming's feedback, slower than the portable pass and less exact; not used | — | — | — |
+| Variable-rate shading | — deferred; planned as Phase 28f | — | — | full rate |
+| Shader execution reordering | — not now ([ADR 0075](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0075-shader-execution-reordering-not-now.md)): it needs ray-tracing pipelines, and every traced pass here is an inline query | — | — | — |
+| DLSS, Ray Reconstruction, Frame Generation | [Upscaling](upscaling.md) on an RTX GPU, recorded into the frame on both backends | yes | yes | FSR 3 |
+
+**When something is off that should not be,** the editor's **Problems** panel says so under
+*This GPU*: each feature the renderer draws without, and why — most often "the D3D12 backend
+needs DXC for Shader Model 6.5" — the same reasons the log gives once at startup
+(`Renderer::features_off`).
 
 ## Editing engine shaders
 

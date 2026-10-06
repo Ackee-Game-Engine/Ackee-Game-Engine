@@ -1132,6 +1132,15 @@ impl<'a> Codegen<'a> {
         let from_in = self.input_named(id, "From");
         let to_in = self.input_named(id, "To");
         let duration_in = self.input_named(id, "Duration");
+        // A linear curve (the default) emits nothing, so a graph written before the pin
+        // existed compiles to the code it always did.
+        let ease_pin = self.node(id).pin_index("Ease", PinDir::In);
+        let linear = match &self.node(id).inputs[ease_pin] {
+            Input::None => true,
+            Input::Const(PropertyValue::Enum(curve) | PropertyValue::I32(curve)) => *curve == 0,
+            _ => false,
+        };
+        let ease_in = (!linear).then(|| self.input_named(id, "Ease"));
         let from = self.register(value_ty.clone());
         let to = self.register(value_ty.clone());
         let duration = self.register(TypeDesc::F32);
@@ -1184,17 +1193,32 @@ impl<'a> Codegen<'a> {
             args: Box::new([Operand::Reg(ratio), zero, one]),
             outs: Box::new([alpha]),
         });
+        // The value follows the curve (linear by default, which leaves the alpha as it is);
+        // the alpha output and the finish test stay on the time.
+        let eased = match ease_in {
+            Some(ease_in) => {
+                let eased = self.register(TypeDesc::F32);
+                self.emit(Instr::Math {
+                    func: MathFn::Ease,
+                    kind: PropertyType::F32,
+                    args: Box::new([Operand::Reg(alpha), ease_in]),
+                    outs: Box::new([eased]),
+                });
+                eased
+            }
+            None => alpha,
+        };
         let blend_alpha = if value_ty == TypeDesc::F64 {
             let wide = self.register(TypeDesc::F64);
             self.emit(Instr::Convert {
                 from: PropertyType::F32,
                 to: PropertyType::F64,
                 dst: wide,
-                src: Operand::Reg(alpha),
+                src: Operand::Reg(eased),
             });
             Operand::Reg(wide)
         } else {
-            Operand::Reg(alpha)
+            Operand::Reg(eased)
         };
         self.emit(Instr::Math {
             func: if value_ty == TypeDesc::Quat {

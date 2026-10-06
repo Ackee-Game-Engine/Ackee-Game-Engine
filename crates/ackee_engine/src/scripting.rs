@@ -24,6 +24,7 @@ impl Default for ScriptPlugin {
 
 impl Plugin for ScriptPlugin {
     fn build(&self, app: &mut App) {
+        ackee_report::set_abi_minor(ackee_script_host::ffi::ACKEE_API_VERSION_MINOR);
         crate::character_api::ensure_script_host(app.world_mut());
         let hot_reload = self.hot_reload;
         app.add_system_to(
@@ -61,6 +62,10 @@ impl App {
     /// # Safety
     /// `init` must be the module's entry point, linked into this program (see
     /// [`ScriptHost::register_static`]).
+    #[expect(
+        unsafe_code,
+        reason = "registering a statically linked module trusts its entry point"
+    )]
     pub unsafe fn register_static_module(
         &mut self,
         name: &str,

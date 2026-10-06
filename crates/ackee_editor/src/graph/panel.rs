@@ -381,8 +381,31 @@ fn state_machines(ui: &mut egui::Ui, tab: &mut GraphTab) {
                                     let result = tab.doc.set_transition(&name, index, |t| {
                                         t.duration = duration;
                                     });
-                                    tab.report(result, "Changed the cross-fade");
+                                    tab.report(result, "Changed the blend time");
                                 }
+                                // Cross-fade (both states, mixed) or inertialize (the new one
+                                // at once, the difference decaying).
+                                let blend = transition.blend;
+                                egui::ComboBox::from_id_salt(("blend", &name, index))
+                                    .selected_text(blend.label())
+                                    .show_ui(ui, |ui| {
+                                        for choice in [
+                                            ackee_engine::graph::TransitionBlend::CrossFade,
+                                            ackee_engine::graph::TransitionBlend::Inertialize,
+                                        ] {
+                                            if ui
+                                                .selectable_label(blend == choice, choice.label())
+                                                .clicked()
+                                                && choice != blend
+                                            {
+                                                let result =
+                                                    tab.doc.set_transition(&name, index, |t| {
+                                                        t.blend = choice;
+                                                    });
+                                                tab.report(result, "Changed the blend");
+                                            }
+                                        }
+                                    });
                                 let mut priority = transition.priority;
                                 if ui
                                     .add(egui::DragValue::new(&mut priority).prefix("p"))

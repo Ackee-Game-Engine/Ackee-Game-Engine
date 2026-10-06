@@ -12,6 +12,9 @@ pub enum EcsError {
     ComponentNameTaken(String),
     /// A foreign component was re-registered with a different size or alignment.
     ComponentLayoutMismatch(String),
+    /// A foreign component's size is not a multiple of its alignment, so rows after the first
+    /// would be misaligned.
+    ComponentLayoutUnpadded(String),
 }
 
 impl fmt::Display for EcsError {
@@ -28,6 +31,12 @@ impl fmt::Display for EcsError {
                 write!(
                     f,
                     "component `{name}` was re-registered with a different memory layout"
+                )
+            }
+            Self::ComponentLayoutUnpadded(name) => {
+                write!(
+                    f,
+                    "component `{name}` has a size that is not a multiple of its alignment"
                 )
             }
         }

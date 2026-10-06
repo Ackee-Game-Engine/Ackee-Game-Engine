@@ -3,6 +3,10 @@
 //! renderer comes up on the next one, saying why.
 //!
 //! Its own file, so its own process: it sets `ACKEE_BACKEND_FAIL` before anything reads it.
+#![expect(
+    unsafe_code,
+    reason = "the test sets an environment variable before any thread reads it"
+)]
 
 use ackee_render::backend::BackendChoice;
 use ackee_render::{Renderer, wgpu};

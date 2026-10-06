@@ -66,6 +66,10 @@ struct Material {
     // x and y: where along v the teeth's darkening begins and is complete, z: the pupil radius
     // the iris texture was painted with
     character_extra: vec4<f32>,
+    // Texture streaming (Phase 28i): per map, in MaterialDesc::maps order, 0 for a map that
+    // does not stream, else (slot + 1) << 5 | the level its texture's first level is. Read
+    // only by texture_feedback_map.
+    streams: array<vec4<u32>, 3>,
 };
 
 // What a material is a surface of (SurfaceKind in faces.rs). A face's maps ride in the slots
@@ -143,6 +147,12 @@ const MAP_LAYERS: u32 = 128u;
 @group(1) @binding(11) var height_texture: texture_2d<f32>;
 // Tangent-space normals tiled over the surface, for grain a base map has no resolution for.
 @group(1) @binding(12) var detail_normal_texture: texture_2d<f32>;
+#endif
+#ifdef TEXTURE_FEEDBACK
+// Texture streaming's feedback (Phase 28i, texture_streaming.rs): one word per streamed
+// texture, 32 minus the finest level any of the main camera's pixels sampled, 0 where none did.
+// One buffer every material binds; cleared each frame and read back two frames later.
+@group(1) @binding(13) var<storage, read_write> texture_feedback_words: array<atomic<u32>>;
 #endif
 
 // How deep the height map goes, in UV units; 0 turns parallax off.
@@ -308,6 +318,72 @@ fn material_map(
         material_bias_gradient(select(material_uv_ddy, material_uv1_ddy, second)),
     );
 }
+
+#ifdef TEXTURE_FEEDBACK
+// The level of a streamed map this pixel samples, as the full texture counts its levels,
+// written to the feedback buffer if it is finer than any written there yet this frame.
+//
+// `dims` is the size of the texture as bound -- its resident first level, which is level `top`
+// of the whole chain -- and `scale` what the UVs are multiplied by on the way to the sample
+// (the detail normal's tiling, skin's pores). The level is the one a sampler with 16×
+// anisotropy picks, from the same biased gradients `material_map` samples with: it takes as many
+// taps as the footprint's longer axis is longer than its shorter one, rounded up (a twentieth
+// is forgiven, so float noise on a square footprint is not a second tap) and at most sixteen,
+// and the level is the longer axis over the taps. A quarter of a level finer than that is asked
+// for. Measured against D3D12's own sampler feedback (`examples/sampler_feedback_probe.rs`), this
+// is never coarser than what the sampler reads, and the same level nine times in ten.
+fn texture_feedback_map(index: u32, dims: vec2<u32>, scale: f32) {
+    let stream = material.streams[index / 4u][index % 4u];
+    if stream == 0u {
+        return;
+    }
+    let slot = (stream >> 5u) - 1u;
+    let top = i32(stream & 31u);
+    let second = (material.maps.y & (1u << index)) != 0u;
+    let size = vec2<f32>(dims) * scale;
+    let ddx = material_bias_gradient(select(material_uv_ddx, material_uv1_ddx, second)) * size;
+    let ddy = material_bias_gradient(select(material_uv_ddy, material_uv1_ddy, second)) * size;
+    let major = max(length(ddx), length(ddy));
+    let minor = max(min(length(ddx), length(ddy)), 1e-8);
+    let taps = clamp(ceil(major / minor - 0.05), 1.0, 16.0);
+    let lod = log2(max(major / taps, 1e-8));
+    let level = clamp(top + i32(floor(lod - 0.25)), 0, 31);
+    let word = 32u - u32(level);
+    // Most pixels of a texture ask for what an earlier one already asked for: a read first
+    // keeps those off the atomic.
+    if atomicLoad(&texture_feedback_words[slot]) < word {
+        atomicMax(&texture_feedback_words[slot], word);
+    }
+}
+
+// Every streamed map of the material, for one pixel in sixteen: the one of each 4×4 block the
+// frame's phase picks, turned per block so the pattern does not crawl. `control` is the frame
+// uniform's word (bit 31: feedback on for this view, low four bits: the frame's phase).
+fn texture_feedback_maps(pixel: vec2<f32>, control: u32) {
+    if (control & 0x80000000u) == 0u {
+        return;
+    }
+    let p = vec2<u32>(pixel);
+    let block = (p.x >> 2u) * 5u + (p.y >> 2u) * 3u;
+    if ((p.x & 3u) | ((p.y & 3u) << 2u)) != ((control + block) & 15u) {
+        return;
+    }
+    texture_feedback_map(0u, textureDimensions(base_color_texture), 1.0);
+    texture_feedback_map(1u, textureDimensions(normal_texture), 1.0);
+    texture_feedback_map(2u, textureDimensions(metallic_roughness_texture), 1.0);
+    texture_feedback_map(3u, textureDimensions(occlusion_texture), 1.0);
+    texture_feedback_map(4u, textureDimensions(emissive_texture), 1.0);
+    // Skin's pores tile over the face; every other use of the slot samples it as it is.
+    let pores = select(1.0, material.skin_lobes.z, surface_kind() == SURFACE_SKIN);
+    texture_feedback_map(5u, textureDimensions(clearcoat_texture), pores);
+    texture_feedback_map(6u, textureDimensions(sheen_texture), 1.0);
+#ifdef TIER_FULL
+    texture_feedback_map(7u, textureDimensions(layer_texture), 1.0);
+    texture_feedback_map(8u, textureDimensions(height_texture), 1.0);
+    texture_feedback_map(9u, textureDimensions(detail_normal_texture), material_detail_scale());
+#endif
+}
+#endif
 
 // Base color texture times the base color factor, times the global parameter it names.
 fn material_albedo(uv: vec2<f32>, uv1: vec2<f32>) -> vec4<f32> {

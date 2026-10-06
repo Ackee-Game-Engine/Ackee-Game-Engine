@@ -60,7 +60,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use ackee_asset::{CookedTexture, TextureUsage};
+use ackee_asset::{CookedTexture, StreamedTexture, TextureUsage};
 use ackee_scene::character::CharacterAsset;
 use ackee_scene::format::{
     EntityDesc, MaterialDesc, MeshDesc, ModelSettings, PhysicsMaterialDesc, SceneFile, ShapeDesc,
@@ -102,6 +102,16 @@ pub struct CookOptions {
     /// change unbearable. The cache is keyed by what the build depends on and nothing else, so
     /// a hit is exactly the bytes a build would have produced.
     pub cache: Option<PathBuf>,
+    /// Split material textures for streaming (Phase 28i, ADR 0068): a texture at least
+    /// [`CookOptions::stream_min_size`] on its larger side keeps its levels of 128 texels and
+    /// under inline and writes each level above them as a side entry of its own
+    /// (`<texture>.m<level>`, or `<model>.i<image>.m<level>` for an image cooked into a
+    /// model), which a renderer with a texture budget reads as its frames ask for them. On by
+    /// default: a renderer without a budget reads every level as the texture loads, and draws
+    /// exactly what it drew from the whole texture.
+    pub stream_textures: bool,
+    /// The smallest texture that streams, on its larger side.
+    pub stream_min_size: u32,
 }
 
 impl Default for CookOptions {
@@ -116,6 +126,8 @@ impl Default for CookOptions {
             quantize_meshes: true,
             compress_animations: false,
             cache: None,
+            stream_textures: true,
+            stream_min_size: ackee_asset::DEFAULT_STREAM_MIN_SIZE,
         }
     }
 }
@@ -131,6 +143,9 @@ pub enum CookKind {
     Texture,
     /// A texture's settings file (`<texture>.texture.ron`), checked and stored beside it.
     TextureSettings,
+    /// One streamed level of a texture (`<texture>.m<level>`, Phase 28i), written beside the
+    /// texture or the model whose image it is.
+    TextureLevel,
     Environment,
     LightProbes,
     Sound,
@@ -160,6 +175,9 @@ pub enum CookKind {
     /// A scene's baked navigation (`<scene>.nav`), built by the cook rather than found on
     /// disk.
     Navigation,
+    /// A model's opacity micromaps (`<model>.omm`, Phase 28h): its masked primitives' alpha,
+    /// baked for the ray scene by the cook.
+    OpacityMicromap,
     Lut,
     InputMap,
     Font,
@@ -177,6 +195,7 @@ impl CookKind {
             Self::ModelSettings => "model settings",
             Self::Texture => "texture",
             Self::TextureSettings => "texture settings",
+            Self::TextureLevel => "texture level",
             Self::Environment => "environment",
             Self::Lut => "colour lookup table",
             Self::LightProbes => "light probes",
@@ -199,6 +218,7 @@ impl CookKind {
             Self::TerrainTile => "terrain tile",
             Self::SkyExposure => "sky exposure",
             Self::Navigation => "navigation",
+            Self::OpacityMicromap => "opacity micromap",
             Self::InputMap => "input map",
             Self::Font => "font",
             Self::Data => "data",
@@ -435,6 +455,20 @@ fn cook_one(
                 out.extend(cook_virtual_geometry(context, name, &model, &bytes)?);
             }
             ackee_asset::cooked::cook_model_textures(&mut model, context.options.compress_textures);
+            // The masked primitives' opacity micromaps, from the textures as they were just
+            // cooked: what the GPU will sample is what is baked.
+            out.extend(cook_micromaps(context, name, &model));
+            // Its images' top levels as side entries of their own, which a renderer with a
+            // texture budget reads when a frame asks for them.
+            if context.options.stream_textures {
+                let side = ackee_asset::cooked::stream_model_images(
+                    &mut model,
+                    name,
+                    context.options.stream_min_size,
+                )
+                .map_err(|e| format!("`{name}`: {e}"))?;
+                out.extend(side.into_iter().map(level_entry));
+            }
             // Characters are snapped onto the sixteen-bit grids the encoder can store small.
             // It leaves every other mesh exactly as it is, so the robot's cooked bytes are
             // the bytes it has always had.
@@ -482,11 +516,32 @@ fn cook_one(
                         &crate::texture_settings::processing(&settings),
                         context.options.compress_textures,
                     );
-                    (
-                        CookKind::Texture,
-                        ackee_asset::cooked::encode_texture(&texture),
-                        true,
-                    )
+                    let streamed = context
+                        .options
+                        .stream_textures
+                        .then(|| {
+                            StreamedTexture::from_cooked(&texture, context.options.stream_min_size)
+                        })
+                        .flatten();
+                    match streamed {
+                        // Its top levels as side entries, its tail and their hashes as the
+                        // texture (version 2).
+                        Some(streamed) => {
+                            let side = ackee_asset::cooked::streamed_side_entries(&streamed, name)
+                                .map_err(|e| format!("`{name}`: {e}"))?;
+                            out.extend(side.into_iter().map(level_entry));
+                            (
+                                CookKind::Texture,
+                                ackee_asset::cooked::encode_streamed_texture(&streamed),
+                                true,
+                            )
+                        }
+                        None => (
+                            CookKind::Texture,
+                            ackee_asset::cooked::encode_texture(&texture),
+                            true,
+                        ),
+                    }
                 }
                 // Sprites and UI images load their first level as they are. PNG, JPEG and
                 // WebP are already compressed as far as the pack can tell; TGA, TIFF, DDS and
@@ -751,6 +806,20 @@ fn cook_one(
     Ok(out)
 }
 
+/// A streamed texture level's pack entry (Phase 28i). Compressed like the texture it belongs
+/// to; identical levels anywhere in the pack are stored once ([`PackWriter::to_bytes`]).
+fn level_entry((name, data): (String, Vec<u8>)) -> CookedEntry {
+    CookedEntry {
+        name,
+        kind: CookKind::TextureLevel,
+        source_size: 0,
+        data,
+        compress: true,
+        meshlets: (0, 0),
+        clusters: (0, 0),
+    }
+}
+
 /// Builds a model's cluster DAG and returns its pack entries: the header, then a page each.
 ///
 /// The build is cached under [`CookOptions::cache`] by the content hash of the model's own
@@ -821,6 +890,63 @@ fn cook_virtual_geometry(
         store_geometry(cache, &key, &entries);
     }
     Ok(entries)
+}
+
+/// A model's opacity micromaps (Phase 28h): every masked primitive's alpha test baked into a
+/// side-car beside the model, `<model>.omm`, or nothing where the model has none.
+///
+/// Cached under [`CookOptions::cache`] by [`ackee_asset::micromap::bake_key`] — the hash of
+/// everything the bake reads, the masked primitives' triangles, UVs, materials and texels at
+/// the level the shader samples, with the bake's version and settings — so a cook that changed
+/// none of those reads the side-car back rather than baking it again. A cache file that will
+/// not decode is a miss.
+fn cook_micromaps(
+    context: &CookContext<'_>,
+    name: &str,
+    model: &ackee_asset::ModelData,
+) -> Option<CookedEntry> {
+    let settings = ackee_geometry::micromap::BakeSettings::default();
+    if !(0..model.primitives.len())
+        .any(|index| ackee_asset::micromap::is_masked_static(model, index))
+    {
+        return None;
+    }
+    let key = format!(
+        "{:016x}-omm-v{}",
+        ackee_asset::micromap::bake_key(model, &settings),
+        ackee_geometry::micromap::BAKE_VERSION
+    );
+    let cached = context.options.cache.as_deref().and_then(|cache| {
+        let bytes =
+            std::fs::read(cache.join(format!("{key}{}", ackee_geometry::micromap::OMM_SUFFIX)))
+                .ok()?;
+        ackee_geometry::micromap::decode(&bytes).ok().map(|_| bytes)
+    });
+    let data = match cached {
+        Some(bytes) => bytes,
+        None => {
+            let file = ackee_asset::micromap::bake_model(model, &settings)?;
+            let bytes = ackee_geometry::micromap::encode(&file);
+            if let Some(cache) = context.options.cache.as_deref()
+                && std::fs::create_dir_all(cache).is_ok()
+            {
+                let _ = std::fs::write(
+                    cache.join(format!("{key}{}", ackee_geometry::micromap::OMM_SUFFIX)),
+                    &bytes,
+                );
+            }
+            bytes
+        }
+    };
+    Some(CookedEntry {
+        name: ackee_geometry::micromap::micromap_name(name),
+        kind: CookKind::OpacityMicromap,
+        source_size: 0,
+        data,
+        compress: true,
+        meshlets: (0, 0),
+        clusters: (0, 0),
+    })
 }
 
 /// The cached entries for a key, or `None` when there is no usable cache for it.

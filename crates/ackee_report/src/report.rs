@@ -1,0 +1,80 @@
+//! The report a crash leaves: `report.json`, versioned by [`SCHEMA`].
+
+use serde::{Deserialize, Serialize};
+
+use crate::context::GpuInfo;
+use crate::system::SystemInfo;
+
+/// The report format's version. A field added keeps it; a field renamed, removed or given a
+/// new meaning raises it.
+pub const SCHEMA: u32 = 1;
+
+/// The name of the report in its crash's directory.
+pub const REPORT_FILE: &str = "report.json";
+
+/// What ended the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportKind {
+    /// A Rust panic nothing caught.
+    Panic,
+    /// A native fault: an access violation, a stack overflow, an abort (Phase 29b).
+    Native,
+    /// The GPU device was lost: a driver reset, a removed GPU, out of GPU memory.
+    DeviceLost,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GameInfo {
+    pub name: String,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EngineInfo {
+    pub version: String,
+    pub commit: String,
+    /// The scripting ABI's minor version.
+    pub abi_minor: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunInfo {
+    pub uptime_secs: f64,
+    pub frame: u64,
+    pub scene: Option<String>,
+    pub modules: Vec<String>,
+    /// Panics raised and caught earlier in the run: in modules, at the ABI boundary.
+    pub caught_panics: u64,
+    /// The last few of those, newest last.
+    pub recent_panics: Vec<String>,
+}
+
+/// The panic that ended the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanicInfo {
+    pub message: String,
+    /// `file:line:column`, where known.
+    pub location: Option<String>,
+    pub thread: String,
+    pub backtrace: String,
+}
+
+/// Everything a crash leaves behind, apart from a minidump.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub schema: u32,
+    pub kind: ReportKind,
+    /// When it happened, in UTC (RFC 3339).
+    pub time: String,
+    pub game: GameInfo,
+    pub engine: EngineInfo,
+    pub run: RunInfo,
+    pub system: SystemInfo,
+    pub gpu: Option<GpuInfo>,
+    pub panic: Option<PanicInfo>,
+    /// What else is known: a lost device's reason, a native fault's code.
+    pub detail: Option<String>,
+    /// The log's last lines, oldest first.
+    pub log_tail: Vec<String>,
+}

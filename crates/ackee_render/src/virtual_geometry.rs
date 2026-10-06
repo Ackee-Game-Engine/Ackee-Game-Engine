@@ -23,7 +23,7 @@
 //!
 //! The GPU does. The traversal writes the pages it wanted and could not have into a request
 //! buffer, which is copied out and mapped without blocking, so the answer arrives a frame or
-//! two later ([`crate::gpu_timing`]'s readback pattern). [`PageStreamer`] then reads them on the
+//! two later (`crate::gpu_timing`'s readback pattern). `PageStreamer` then reads them on the
 //! VFS workers, evicting the least recently needed pages when the budget is full.
 //!
 //! Two kinds of page never wait. A **root page** loads synchronously when the asset does, so
@@ -55,7 +55,7 @@ pub const NOT_RESIDENT: u32 = u32::MAX;
 /// scenes have no virtual geometry at all and should not pay a megabyte for the possibility.
 const MIN_SLOTS: u32 = 8;
 
-/// Which page of which asset. The asset is an index into [`PageStreamer`]'s own list, which is
+/// Which page of which asset. The asset is an index into `PageStreamer`'s own list, which is
 /// also what a cluster's page index is relative to.
 pub type PageId = (u32, u32);
 
@@ -93,7 +93,7 @@ pub(crate) struct ClusterGpu {
     pub pad: [u32; 2],
 }
 
-/// What [`ClusterGpu::group`] holds for a cluster with nothing to expand to. Must match
+/// What `ClusterGpu::group` holds for a cluster with nothing to expand to. Must match
 /// `VG_NO_GROUP` in `common/virtual_geometry.wgsl`.
 pub const NO_GROUP: u32 = u32::MAX;
 
@@ -220,6 +220,9 @@ pub struct VirtualSettings {
     /// by hand. It is expected to turn over on a scene whose clusters are a handful of pixels
     /// each, and the setting is how to find out.
     pub software_raster: bool,
+    /// How the hardware raster draws its bins: through a mesh shader where the device has one,
+    /// or as indirect draws through a vertex shader. Every choice draws the same picture.
+    pub raster: VirtualRasterPath,
     pub streaming: StreamingSettings,
 }
 
@@ -228,9 +231,53 @@ impl Default for VirtualSettings {
         Self {
             error: 1.0,
             software_raster: false,
+            raster: VirtualRasterPath::Auto,
             streaming: StreamingSettings::default(),
         }
     }
+}
+
+/// Which pipeline draws virtual geometry's clusters into the visibility buffer and the shadow
+/// cascades (Phase 28g, ADR 0036).
+///
+/// The vertex path draws a bin as one indirect draw of a fixed 124 triangles a cluster, fetching
+/// every corner of every triangle; the mesh path launches one mesh workgroup a cluster and
+/// places each vertex once. Both write the same visibility buffer, so the choice is a cost and
+/// never a picture, and a device without mesh shaders ([`crate::RenderCaps::mesh_shaders`])
+/// takes the vertex path whatever this says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VirtualRasterPath {
+    /// The mesh path where the device has mesh shaders, and the vertex path everywhere else.
+    #[default]
+    Auto,
+    /// Indirect draws through a vertex shader, as every device can.
+    Vertex,
+    /// A mesh workgroup a cluster, where the device has mesh shaders.
+    Mesh,
+    /// The mesh path behind a task (amplification) stage that hands each batch of 64 clusters
+    /// its view-model matrices. Measured rather than assumed (`docs/perf.md`); a frame that
+    /// dithers a virtual model draws through the plain mesh path.
+    MeshAmplified,
+}
+
+impl VirtualRasterPath {
+    /// What a frame draws with on a device that has mesh shaders or not.
+    pub fn resolve(self, mesh_shaders: bool) -> RasterPath {
+        match (self, mesh_shaders) {
+            (_, false) | (Self::Vertex, true) => RasterPath::Vertex,
+            (Self::Auto | Self::Mesh, true) => RasterPath::Mesh,
+            (Self::MeshAmplified, true) => RasterPath::MeshAmplified,
+        }
+    }
+}
+
+/// [`VirtualRasterPath`] resolved for a device: what a frame actually draws with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RasterPath {
+    #[default]
+    Vertex,
+    Mesh,
+    MeshAmplified,
 }
 
 /// How virtual geometry streams, from the scene's `environment`.

@@ -321,11 +321,12 @@ impl DlssRayReconstruction {
     /// Records one frame's denoise and upscale of `inputs.colour` into `inputs.output`, guided
     /// by `guides`.
     ///
-    /// This follows [`super::Dlss`]'s contract (the module documentation of
+    /// This follows [`super::Dlss`]'s [`crate::Upscaler::record`] (the module documentation of
     /// [`crate::dlss`]): `encoder` is submitted with a pass that puts every texture in the
     /// state NGX reads it in, NGX's work is submitted after it, and `encoder` is replaced by a
     /// fresh one that keeps the textures alive until that work has run. The caller must not
-    /// hold `encoder`'s passes open across the call.
+    /// hold `encoder`'s passes open across the call. [`DlssRayReconstruction::record_into`]
+    /// submits nothing.
     pub fn record(
         &mut self,
         device: &wgpu::Device,
@@ -336,11 +337,52 @@ impl DlssRayReconstruction {
     ) -> Result<(), UpscaleError> {
         #[cfg(windows)]
         {
-            self.inner.record(device, queue, encoder, inputs, guides)
+            let mut frame = crate::SubmittingEncoder {
+                device,
+                queue,
+                encoder,
+            };
+            self.inner.record(device, queue, &mut frame, inputs, guides)
         }
         #[cfg(not(windows))]
         {
             let _ = (device, queue, encoder, inputs, guides);
+            match self.inner {}
+        }
+    }
+
+    /// [`DlssRayReconstruction::record`] into `frame`, with NGX's work spliced into it rather
+    /// than submitted ahead of it, as [`crate::Upscaler::record_into`] does for Super
+    /// Resolution (28e). [`DlssRayReconstruction::submits`] says when it still submits.
+    pub fn record_into(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &mut dyn crate::FrameCommands,
+        inputs: &UpscaleInputs<'_>,
+        guides: &RayReconstructionGuides<'_>,
+    ) -> Result<(), UpscaleError> {
+        #[cfg(windows)]
+        {
+            self.inner.record(device, queue, frame, inputs, guides)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (device, queue, frame, inputs, guides);
+            match self.inner {}
+        }
+    }
+
+    /// Whether [`DlssRayReconstruction::record_into`] still submits the frame's encoder and
+    /// replaces it, as [`crate::Upscaler::submits`] says for Super Resolution: on D3D12 with an
+    /// `ackee_ngx.dll` older than interface 6, or with `ACKEE_DLSS_SPLICE=off`.
+    pub fn submits(&self) -> bool {
+        #[cfg(windows)]
+        {
+            !self.inner.splices()
+        }
+        #[cfg(not(windows))]
+        {
             match self.inner {}
         }
     }

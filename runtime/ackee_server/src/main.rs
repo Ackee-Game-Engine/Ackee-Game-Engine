@@ -37,6 +37,12 @@ const MAX_LAG: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Default)]
 struct Args {
+    /// The packaged game's name from `server.toml`; a loose run has none.
+    game_name: Option<String>,
+    /// Started from a packaged game's `server.toml`.
+    packaged: bool,
+    /// The project's `[crash] dsn`, from `server.toml`.
+    crash_dsn: Option<String>,
     modules: Vec<PathBuf>,
     /// Graph modules by name, with their directories.
     graphs: Vec<(String, PathBuf)>,
@@ -131,6 +137,9 @@ fn config_path(args: &Args) -> Option<PathBuf> {
 fn apply_config(args: &mut Args, path: &Path) -> Result<(), String> {
     let config = LauncherConfig::load(path)?;
     let base = path.parent().unwrap_or(Path::new("."));
+    args.game_name = Some(config.game.name.clone());
+    args.packaged = true;
+    args.crash_dsn.clone_from(&config.game.crash_dsn);
     if args.modules.is_empty() && args.graphs.is_empty() {
         args.modules = config.game.modules.iter().map(|m| base.join(m)).collect();
         args.graphs = config
@@ -209,6 +218,7 @@ fn run() -> Result<(), String> {
     if let Some(path) = config_path(&args) {
         apply_config(&mut args, &path)?;
     }
+    start_reporting(&args);
     ackee_engine::core::profile::name_thread("main");
     if let Some(threads) = args.threads {
         ackee_engine::core::tasks::configure(threads).map_err(|e| e.to_string())?;
@@ -341,11 +351,81 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
+    // The crash monitor is this executable started again (Phase 29b).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(ackee_engine::report::MONITOR_FLAG) {
+        return match ackee_engine::report::run_monitor(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match ackee_engine::report::run_guarded(run) {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(message)) => {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
+        Err(crash) => {
+            match crash.report {
+                Some(dir) => eprintln!(
+                    "the server crashed: {}\na report is in `{}`",
+                    crash.message,
+                    dir.display()
+                ),
+                None => eprintln!("the server crashed: {}", crash.message),
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Starts the log, crash reports and the native crash monitor (Phase 29), as the player does:
+/// beside a packaged server's save directory, inside a loose run's. A server runs for hours,
+/// so it always keeps a log file.
+fn start_reporting(args: &Args) {
+    use ackee_engine::core::log::{GameLog, init_game};
+    let save_dir = args
+        .save_dir
+        .clone()
+        .or_else(|| {
+            args.scene
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|dir| dir.join("saves"))
+        })
+        .unwrap_or_else(|| PathBuf::from("saves"));
+    let home = match args.packaged {
+        true => save_dir
+            .parent()
+            .map_or_else(|| save_dir.clone(), Path::to_path_buf),
+        false => save_dir,
+    };
+    let (tail, log_file) = match init_game(&GameLog {
+        dir: Some(home.join("logs")),
+        ..GameLog::default()
+    }) {
+        Some((tail, file)) => (Some(tail), file),
+        None => (None, None),
+    };
+    ackee_engine::report::install(ackee_engine::report::Settings {
+        dir: home.join("crashes"),
+        log: tail,
+        log_file,
+    });
+    let name = args.game_name.as_deref().unwrap_or("ackee game");
+    ackee_engine::report::set_game(&format!("{name} (server)"), None);
+    if let Some(dsn) = &args.crash_dsn
+        && let Err(error) = ackee_engine::report::configure_sending(dsn)
+    {
+        ackee_engine::core::log::warn!(%error, "crash reports will stay on disk");
+    }
+    let monitor = std::env::current_exe()
+        .map_err(|error| error.to_string())
+        .and_then(|exe| ackee_engine::report::start_monitor(&exe));
+    if let Err(error) = monitor {
+        ackee_engine::core::log::warn!(%error, "native crashes will not be reported");
     }
 }

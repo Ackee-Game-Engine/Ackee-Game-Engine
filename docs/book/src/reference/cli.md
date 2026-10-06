@@ -105,14 +105,14 @@ the command still succeeds:
 ### Bringing a model in
 
 ```text
-ackee import <model.fbx|.obj|.gltf|.glb> --into <dir> [--name N] [--preset P] [--scale S]
+ackee import <model.fbx|.obj|.bvh|.gltf|.glb> --into <dir> [--name N] [--preset P] [--scale S]
              [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
 ackee import --reimport <model> [--json]
 ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
 ```
 
-With `--into`, the command reads a model another tool wrote — FBX, OBJ, a compressed glTF, or a
-plain glTF — writes the glTF the engine loads into `<dir>` (a glTF with nothing to decode and
+With `--into`, the command reads a model another tool wrote — FBX, OBJ, a BVH motion-capture
+take, a compressed glTF, or a plain glTF — writes the glTF the engine loads into `<dir>` (a glTF with nothing to decode and
 settings that change nothing is copied as it is, with the files it names), records the source and
 the settings in `<model>.model.ron`, and prints the model's report. See
 [Importing assets](../importing.md).
@@ -120,7 +120,7 @@ the settings in `<model>.model.ron`, and prints the model's report. See
 | Option | |
 |---|---|
 | `--name N` | The model's file name without its extension (default: the source's) |
-| `--preset P` | Start from an import preset: the engine's (`maya_fbx`, `max_fbx`, `blender_fbx`, `blender_gltf`, `houdini`, `zbrush`, `substance_gltf`, `substance_unreal`, `marmoset`) or the project's own in `import_presets/`. The other options apply on top. |
+| `--preset P` | Start from an import preset: the engine's (`maya_fbx`, `max_fbx`, `blender_fbx`, `blender_gltf`, `houdini`, `zbrush`, `substance_gltf`, `substance_unreal`, `marmoset`, `cmu_bvh`) or the project's own in `import_presets/`. The other options apply on top. |
 | `--scale S` | A multiplier on the file's own units |
 | `--up y\|z` | Which way is up in a file that says the wrong thing, or nothing |
 | `--merge` | Merge rigid primitives that share a material |
@@ -185,12 +185,24 @@ stopping on the last cue. A file that is not a WAV falls back to the last cue's 
 ## `ackee bake`
 
 ```text
-ackee bake [project-dir] [--scene level.ron]
+ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
 ```
 
 Bakes the light probe volumes of the startup scene (or `--scene`, relative to the project
 directory) and writes each volume's `file` ([Baked lighting](../rendering.md#baked-lighting)).
 Bakes are deterministic: the same scene gives the same files.
+
+`--cpu`, the default, traces on the CPU, and its files are the same bytes on every machine.
+`--gpu` traces the same paths in a compute shader on the best GPU of the Full tier (Vulkan first,
+then Direct3D 12, then Metal; `WGPU_BACKEND` narrows the choice): the same bytes every run on that
+GPU and driver, and within a fraction of a percent of the CPU's
+([Baking on the GPU](../rendering.md#baking-on-the-gpu)). Without a suitable GPU, `--gpu` fails
+and says why. The last line gives the whole time, the time spent tracing (with the probes baked
+a second over it) and, on the GPU, the time spent opening it:
+
+```text
+baked 891 probes on the GPU: NVIDIA GeForce RTX 4070 (Vulkan) in 1785 ms: 61 ms tracing (14561 probes/s), 573 ms opening the GPU and building its shaders
+```
 
 ## `ackee nav`
 
@@ -256,6 +268,7 @@ builds.
 | Variable | |
 |---|---|
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at and `ackee package --static` builds against (default: the tree `ackee` was built from) |
+| `ACKEE_LOG` | What the engine, the player, the editor and `ackee mcp` log, in `tracing`'s filter syntax: `debug`, or `warn,ackee_render=debug` for one crate in detail (default: `info`). `RUST_LOG` is read when `ACKEE_LOG` is not set; a filter that does not parse is reported and ignored |
 | `ACKEE_PLAYER` | The player `ackee run` and `ackee package` use (default: `ackee_player` next to `ackee`) |
 | `ACKEE_SERVER` | The dedicated server `ackee run --server` and `ackee package --server` use (default: `ackee_server` next to `ackee`) |
 | `ACKEE_THREADS` | Engine worker threads, overriding `[engine] threads` in `ackee.toml` (default: available parallelism minus one). `ACKEE_THREADS=1` runs the engine single-threaded, which is what parity and determinism compare against |
@@ -274,10 +287,13 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--title T] [--window-size WxH] [--no-vsync] [--hdr] [--profile trace.json]
              [--frame-generation | --no-frame-generation]   (the window only)
              [--frame-rate-limit FPS]                       (the window only)
+             [--window-mode MODE] [--monitor N]             (the window only)
              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
              [--capture dir [--capture-samples N]]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
              [--listen addr:port | --connect host:port]
+             [--crash-test panic|native|stack-overflow] [--crash-dsn DSN]
+             [--telemetry-endpoint URL] [--game-asks-consent]
 ackee_player [--game game.toml] [options]
 ackee_player --build-features
 ```
@@ -294,6 +310,13 @@ with.
 `--physics-debug` starts with collider outlines and joints drawn over the game; **F3** toggles
 them in any running game.
 
+`--crash-dsn` names where crash reports are sent and `--telemetry-endpoint` where telemetry is
+(`ackee run` passes the project's `[crash] dsn` and `[telemetry] endpoint`); each goes only with
+the player's consent, which the engine asks for on first launch unless `--game-asks-consent`
+(the project's `[privacy] prompt = "game"`) says the game asks itself. `--crash-test panic|native|stack-overflow` crashes on purpose as soon as the crash reporter is set
+up — a panic, a write through a null pointer or a stack overflow — so a packaged game's crash
+reports can be checked end to end (see [Logs and crash reports](../crash-reports.md)).
+
 `--simulate` runs without a window or GPU (physics, gameplay and audio bookkeeping only), which
 is how tests compare games quickly. With `--pack`, `--scene` and `--input` are names inside the
 pack.
@@ -309,6 +332,10 @@ starts it held to that many rendered frames a second (1 to 1000; 0, the default,
 are only where the window starts: a game changes them while it runs with `vsync`, `vsync_mode` and
 `frame_rate_limit` by name ([V-Sync and the frame rate limit](../gameplay-api.md#v-sync-and-the-frame-rate-limit)),
 and neither changes a `--screenshot`, `--simulate` or `--capture` run.
+
+`--window-mode windowed|borderless_window|borderless_fullscreen|fullscreen` and `--monitor N`
+override `[window] mode` and `monitor` for one run (ABI 1.20). Alt+Enter in the windowed player
+goes between a window and the last fullscreen mode, whatever either says.
 
 `--backend auto|vulkan|dx12` overrides `[window] backend` for one run: the GPU backend the window
 renders with, falling back to the other and then to GL where its device will not come up. A

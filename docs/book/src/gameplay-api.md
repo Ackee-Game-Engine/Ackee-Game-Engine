@@ -63,14 +63,98 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 | `ctx.setting(name)` / `ctx.set_setting(name, v)` / `ctx.clear_setting(name)` | `setting(name)` / `set_setting(name, v)` / `clear_setting(name)` | Player settings: numbers kept between runs, apart from any save (ABI 1.13) |
 | `ctx.reload_scene()` | `reload_scene()` | Puts the startup scene back as its file has it, at the end of the frame (ABI 1.13) |
 | `ctx.load_scene(path)` | `load_scene(path)` | Replaces the scene with another scene file, at the end of the frame, and makes it the one `reload_scene` puts back (ABI 1.16) |
-| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `dlss_model`, `toon`, `outline`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`, `room_culling`, `mega_geometry` (RTX Mega Geometry, on by default where the GPU has it), `vsync`, `vsync_mode`, `frame_rate_limit`, `backend` (from the next start); and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `dlss_model_active`, `ray_reconstruction_model_active`, `frame_generation_available`, `dynamic_resolution_scale`, `present_mode`, `present_mode_available_fifo` (and `_fifo_relaxed`, `_mailbox`, `_immediate`), `display_refresh_rate`, `tier` (2 Full, 1 Downlevel; 0 on a host that predates it), `rooms_reached` (the rooms the last frame reached, 0 where it did not cull), `mega_geometry_available`, `mega_geometry_active` (whether the last frame traced virtual models through their clusters), `backend_active`, `backend_fell_back`, `backend_available_vulkan` and `backend_available_dx12` (ABI 1.11) |
+| `ctx.graphics(name)` / `ctx.set_graphics(name, v)` | `graphics(name)` / `set_graphics(name, v)` | A graphics setting by name, for an options menu: `dynamic_gi`, `reflections`, `ray_traced_reflections`, `ambient_occlusion`, `bloom`, `tonemapping`, `reflection_resolution`, `anti_aliasing`, `upscaler_quality`, `sharpness`, `ray_reconstruction`, `dlss_model`, `toon`, `outline`, `frame_generation`, `dynamic_resolution`, `dynamic_resolution_budget`, `dynamic_resolution_min`, `dynamic_resolution_max`, `exposure`, `virtual_geometry_error`, `render_scale`, `room_culling`, `mega_geometry` (RTX Mega Geometry, on by default where the GPU has it), `opacity_micromaps` (masked meshes traced through opacity micromaps, on by default where the GPU has them), `vsync`, `vsync_mode`, `frame_rate_limit`, `motion_blur` (0 off, else a strength on the scene's shutter up to 2), `backend` (from the next start); and, read-only, `upscaler_available_fsr`, `upscaler_available_dlss`, `upscaler_available_ray_reconstruction`, `dlss_model_active`, `ray_reconstruction_model_active`, `frame_generation_available`, `dynamic_resolution_scale`, `present_mode`, `present_mode_available_fifo` (and `_fifo_relaxed`, `_mailbox`, `_immediate`), `display_refresh_rate`, `tier` (2 Full, 1 Downlevel; 0 on a host that predates it), `rooms_reached` (the rooms the last frame reached, 0 where it did not cull), `mega_geometry_available`, `mega_geometry_active` (whether the last frame traced virtual models through their clusters), `opacity_micromaps_available`, `backend_active`, `backend_fell_back`, `backend_available_vulkan` and `backend_available_dx12` (ABI 1.11) |
 | `ctx.resolution()` / `ctx.set_resolution(w, h)` | `resolution()` / `set_resolution(w, h)` | The window, in physical pixels; a change applies at the end of the frame (ABI 1.11) |
+| `ctx.window_mode()` / `ctx.set_window_mode(WindowMode::BorderlessWindow, Some(1), Some((1600, 900)))` / `ctx.set_fullscreen_mode(None, DisplayMode::new(2560, 1440, 144_000))` | `window_mode()` / `set_window_mode(ackee::WindowMode::BorderlessWindow, 1u, 1600, 900)` / `set_fullscreen_mode(std::nullopt, {2560, 1440, 144000})` | How the window covers the screen -- windowed, a borderless window, borderless or exclusive fullscreen -- and on which monitor; a change applies at the end of the frame, and exclusive fullscreen the platform refuses is borderless fullscreen instead. `None`/empty without a window (ABI 1.20) |
+| `ctx.monitors()` / `ctx.display_modes(monitor)` | `monitors()` / `display_modes(monitor)` | The monitors the window can be on (name, position, size, refresh, scale, primary, whether the window is on it) and the display modes exclusive fullscreen can switch one to, each size and refresh once, smallest first (ABI 1.20) |
+| `ctx.consent(Sharing::CrashReports)` / `ctx.set_consent(Sharing::Telemetry, true)` / `ctx.crash_reports_pending()` | `consent(ackee::Sharing::CrashReports)` / `set_consent(ackee::Sharing::Telemetry, true)` / `crash_reports_pending()` | What the player agreed to share: crash reports and telemetry, each `Unset` until asked; an answer is kept in their settings and acted on from the end of the frame. Ask in your own screens and set `[privacy] prompt = "game"`, or let the engine ask on first launch ([Logs, crash reports and telemetry](crash-reports.md); ABI 1.21) |
 | `ctx.set_status(text)` | `set_status(text)` | Status line (shown in the window title) |
-| `ctx.elapsed()` | `elapsed()` | Seconds since the game started |
+| `ctx.elapsed()` | `elapsed()` | Seconds of game time since the game started: it stands still while the game is [paused](#pausing-slow-motion-and-preloading) |
 | `ctx.random()` / `ctx.random_range(min, max)` | `random()` / `random_range(min, max)` | Seeded by the scene's `environment.seed` |
 
 Use the engine's random generator instead of your language's. It is seeded from the scene, so a
 recorded input plays out the same way every time, in both languages.
+
+## Pausing, slow motion and preloading
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.set_paused(true)` / `ctx.paused()` | `set_paused(true)` / `paused()` | Stops the game's clock from the next frame on, and starts it again (ABI 1.23) |
+| `ctx.set_time_scale(0.5)` / `ctx.time_scale()` | `set_time_scale(0.5f)` / `time_scale()` | Runs the game's clock at a multiple of real time, in [0, 100] (ABI 1.23) |
+| `ctx.real_dt()` | `real_dt()` | The frame's real duration in seconds, paused or not (ABI 1.23) |
+| `ctx.preload(&["prefabs/boss.ron"])` | `preload({"prefabs/boss.ron"})` | Decodes assets and what they name on the engine's I/O workers; returns how many it took (ABI 1.23) |
+| `ctx.asset_state(path)` / `ctx.preload_progress(&paths)` | `asset_state(path)` / `preload_progress(paths)` | How far a preload got (`AssetState::None`, `Loading`, `Ready`, `Failed`), and how much of a list is done, 0 to 1 (ABI 1.23) |
+
+**Pausing.** A paused game's clock stands still: `dt` is zero, no fixed ticks run (so no
+`on_fixed_tick`, no physics), and everything that moves by the game's time holds still with it --
+animators, particles, sprites, the weather and its wind, foliage, hair and cloth -- while
+`on_tick` goes on running, for the pause menu, which animates by `real_dt()`. Unpaused, the
+world goes on from exactly where it stopped: a run with a pause in it simulates what the same
+run without the pause does. Auto-exposure adapts by real time, so a scene paused mid-adaptation
+settles rather than freezing. Sounds keep playing (a pause menu usually wants its music; pause
+the loops yourself if it should not), and delayed one-shots, which are counted in fixed ticks,
+wait.
+
+**Slow motion.** `set_time_scale(0.5)` runs the clock at half speed: `dt` is half the frame's
+time, and the fixed tick keeps its length (1/60 s by default) and runs as many times as the
+scaled time holds -- thirty a second -- so slow motion simulates exactly what real time does,
+step for step. The scale is rounded once over the run rather than frame by frame, so half speed
+is exactly half. It is a multiplier of its own and leaves the fixed step's rate alone, which
+netplay owns. Both the pause and the scale are refused in a network session (every peer steps
+the same ticks in the same time), and a session that starts lets go of them.
+
+```rust
+impl Behaviour for PauseMenu {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        if ctx.action_pressed("Pause") {
+            let paused = !ctx.paused();
+            ctx.set_paused(paused);
+        }
+        if ctx.paused() {
+            self.fade = (self.fade + ctx.real_dt() * 4.0).min(1.0);
+        }
+    }
+}
+```
+
+```cpp
+void on_tick(float) override {
+    if (action_pressed("Pause")) {
+        set_paused(!paused());
+    }
+    if (paused()) {
+        fade = std::min(fade + real_dt() * 4.0f, 1.0f);
+    }
+}
+```
+
+**Preloading.** A boss's first spawn decodes its models and textures in the frame it comes,
+which for a 40 MB creature is a long frame (see [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#preloading-phase-32b)).
+`preload` asks for that decoding ahead of time, on the engine's I/O workers, while the game goes
+on: a prefab or a scene with every model, material texture and sprite image it names, a
+character with its levels of detail, a material file, or one model or image. Asked for in a
+countdown or a loading screen, the spawn later finds everything decoded and only uploads it to
+the GPU. A spawn of something still preloading waits for it, so what a frame holds never depends
+on how fast the disk was; a fixed-step run (a replay, a capture) finishes its preloads at the end
+of the frame that asked, so what `asset_state` says is the same on every run. Preloads belong to
+the scene that asked for them and are let go once another scene has replaced it (after that
+scene has spawned, so a loading screen can preload the next level). A path that is not there, or
+not an asset, is `Failed`, and the log says why.
+
+```rust
+const BOSSES: [&str; 2] = ["prefabs/enemies/foreman.ron", "prefabs/enemies/lodeworm.ron"];
+// In the countdown:
+ctx.preload(&BOSSES);
+// In a loading screen:
+let bar = ctx.preload_progress(&BOSSES);
+```
+
+```cpp
+static constexpr std::array<std::string_view, 2> bosses{"prefabs/enemies/foreman.ron",
+                                                        "prefabs/enemies/lodeworm.ron"};
+preload(bosses);
+const float bar = preload_progress(bosses);
+```
 
 ## Input
 
@@ -117,6 +201,11 @@ level being played and not the one the game started on. A file that is missing o
 parse is found out at the end of the frame, when it is read: the engine logs it and leaves
 the scene as it was. A save holds its scene whole, so loading one brings back the level it
 was made in without any of this.
+
+Whichever of the three replaced the scene, the meshes and material textures that only the
+old scene used are freed once the new one has spawned; what both use stays loaded and is not
+uploaded again. A campaign's GPU memory is then what the level being played needs, not every
+level played since the game started.
 
 A graphics setting is not written to the renderer. The renderer's settings belong to the blend
 of the scene's `environment` and the [render volumes](rendering.md) the camera is inside, which
@@ -278,6 +367,8 @@ They answer nothing off the terrain, over holes, or where a tile hasn't streamed
 | `ctx.ik_target_socket(e, chain, other, "Grip", weight)` | `ik_target_socket(e, chain, other, "Grip", weight)` | A hand on another character's socket, resolved every step |
 | `ctx.look_at(e, "Head", target, weight)` / `ctx.clear_look_at(e, "Head")` | `look_at(...)` / `clear_look_at(...)` | A look-at chain, within its own limits |
 | `ctx.set_foot_placement(e, true)` | `set_foot_placement(e, true)` | The feet follow the ground under them |
+| `ctx.set_foot_features(e, "left_leg", FootFeatures::LOCK, true)` | `set_foot_features(e, "left_leg", ackee::FootFeatures::lock(), true)` | Foot locking, toe roll and stride warping, for one foot or (an empty name) every foot (ABI 1.24); see [Rigs and IK](rigs-and-ik.md#feet-that-stay-put) |
+| `ctx.foot_state(e, "left_leg")` | `foot_state(e, "left_leg")` | Whether the foot is pinned and where, how far it rolled onto its ball, its stride ratio and its features (ABI 1.24) |
 | `ctx.socket_transform(e, "Grip")` | `socket_transform(e, "Grip")` | A socket's world position and rotation, after everything that changes the pose |
 | `ctx.set_morph_weight(e, name, w)` / `ctx.morph_weight(e, name)` | `set_morph_weight(e, name, w)` / `morph_weight(e, name)` | A blendshape by target name; a negative weight releases it |
 | `ctx.set_face_weight(e, "jawOpen", 0.8)` | `set_face_weight(e, "jawOpen", 0.8)` | One of the fifty-two ARKit shapes, over whatever is playing |
@@ -321,11 +412,23 @@ either way each is offered exactly once. See [Clip events](animation-graphs.md#c
 | `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
 | `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
 | `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |
+| `ctx.play_sound_at(path, position, volume, Spatial::default())`, `attach_sound(sound, e)` (ABI 1.22) | `play_sound_at(path, position, volume, ackee::Spatial{})`, `attach_sound(sound, e)` |
 | `ctx.ui_text(...)`, `ui_rect(...)`, `ui_image(...)`, `ui_screen_size()` | same names |
+| `ctx.ui_font(path)`, `ui_text_box(font, position, size, max_width, text, color, align)`, `ui_measure_text(font, size, text, max_width)`, `ui_set_clip(Some(rect))` (ABI 1.22) | same names; `ui_set_clip(std::nullopt)` ends a clip |
+| `ctx.input_text()`, `set_text_capture(on)`, `key_label(Key::W)` (ABI 1.22) | same names |
+| `ctx.debug_line(from, to, color, on_top)`, `debug_box`, `debug_circle`, `debug_sphere`, `debug_capsule`, `debug_arrow` (ABI 1.22) | same names |
+| `ackee::ease::cubic_out(t)`, `Ease::BounceOut.apply(t)`, `ease::lerp(a, b, t)` | `ackee::ease::cubic_out(t)`, `ackee::ease::apply(ackee::Ease::BounceOut, t)`, `ackee::ease::lerp(a, b, t)` |
 | `let _scope = ctx.profile("name");` | `const auto scope = profile("name");` |
 
+The easing curves are the polynomial and piecewise ones — quadratic to quintic, smoothstep and
+smootherstep, back and bounce — written with the same operations in both SDKs, so an eased value
+is the same bits in Rust and C++ (sine, exponential and elastic curves would depend on each
+language's maths library and are left out). The graph's `Tween` node has an `Ease` pin with the
+same curves, linear by default.
+
 See [Audio](audio.md), [2D games and sprites](sprites.md), [Particles](particles.md),
-[Skeletal animation](animation.md), [In-game UI](ui.md) and [Profiling](profiling.md).
+[Skeletal animation](animation.md), [In-game UI](ui.md), [Input](input.md) and
+[Profiling](profiling.md).
 
 ## Logging
 

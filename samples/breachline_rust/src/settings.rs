@@ -205,7 +205,7 @@ pub const PRESET_CUSTOM: usize = 4;
 /// Anti-aliasing, as the engine numbers it by name: the first three smooth edges at the render
 /// resolution, and the last two are upscalers that draw below the window's size and reconstruct
 /// it (Phase 22). Saved as its place here, so the first three mean what they always have.
-pub const AA_NAMES: [&str; 5] = ["Off", "FXAA", "TAA", "FSR", "DLSS"];
+pub const AA_NAMES: [&str; 5] = ["Off", "FXAA", "TAA", "AMD FSR", "NVIDIA DLSS"];
 /// The first upscaler in [`AA_NAMES`]: AMD's FSR, which runs on every GPU.
 pub const AA_FSR: usize = 3;
 /// NVIDIA's DLSS, where the GPU and its libraries are there.

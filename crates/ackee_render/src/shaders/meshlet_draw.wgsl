@@ -25,6 +25,9 @@
 struct MeshletDrawInfo {
     // x: the bucket's first entry in the visible list, yzw: unused
     base: vec4<u32>,
+    // The mesh-shader path's draw, as the cull wrote it: xyz the workgroup grid, w the
+    // meshlets kept. A workgroup's meshlet is `meshlet_slot`'s.
+    tasks: vec4<u32>,
 };
 
 @group(3) @binding(0) var<uniform> meshlet_draw: MeshletDrawInfo;

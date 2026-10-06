@@ -15,13 +15,19 @@
 //!
 //! The conventions are checked too: handing DLSS the jitter with either axis flipped, or the
 //! motion reversed, scores worse than the conversion `dlss.rs` documents.
+//!
+//! 28e: DLSS spliced into the caller's commands ([`Upscaler::record_into`], NGX's evaluation in
+//! an encoder of its own between the frame's) draws byte for byte what the older submitting
+//! path draws (`ACKEE_DLSS_SPLICE=off`), and submits nothing of the frame early.
 //! `ACKEE_DLSS_SIGN_SWEEP=1` adds both jitter axes flipped and no motion at all to the printout.
 
 use std::sync::Mutex;
 
 use ackee_upscale::bilinear::Bilinear;
 use ackee_upscale::dlss::{self, Dlss};
-use ackee_upscale::{Quality, UpscaleError, UpscaleInputs, Upscaler, jitter_phases};
+use ackee_upscale::{
+    CommandSequence, Quality, UpscaleError, UpscaleInputs, Upscaler, jitter_phases,
+};
 
 /// NGX is process-wide state; the GPU tests take turns.
 static GPU: Mutex<()> = Mutex::new(());
@@ -593,6 +599,21 @@ fn run(
     variant: Variant,
     frames: std::ops::Range<u32>,
 ) -> Vec<[f32; 3]> {
+    run_with(gpu, scene, upscaler, render, variant, frames, false).0
+}
+
+/// [`run`], recording each frame with [`Upscaler::record_into`] into a [`CommandSequence`]
+/// submitted once when `into` is set; also how many command buffers were spliced in, in all.
+fn run_with(
+    gpu: &Gpu,
+    scene: &Scene,
+    upscaler: &mut dyn Upscaler,
+    render: [u32; 2],
+    variant: Variant,
+    frames: std::ops::Range<u32>,
+    into: bool,
+) -> (Vec<[f32; 3]>, usize) {
+    let mut spliced = 0;
     let device = &gpu.device;
     let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
     let targets = Targets {
@@ -653,12 +674,27 @@ fn run(
             vertical_fov: 1.0,
             exposure: 1.0,
         };
-        upscaler
-            .record(device, &gpu.queue, &mut encoder, &inputs)
-            .unwrap_or_else(|error| panic!("{} failed on frame {frame}: {error}", upscaler.name()));
-        gpu.queue.submit([encoder.finish()]);
+        if into {
+            // The scene's commands go first, as a frame's do, then the upscale in a sequence.
+            gpu.queue.submit([encoder.finish()]);
+            let mut sequence = CommandSequence::new(device, "dlss test frame");
+            upscaler
+                .record_into(device, &gpu.queue, &mut sequence, &inputs)
+                .unwrap_or_else(|error| {
+                    panic!("{} failed on frame {frame}: {error}", upscaler.name())
+                });
+            spliced += sequence.spliced();
+            gpu.queue.submit(sequence.finish());
+        } else {
+            upscaler
+                .record(device, &gpu.queue, &mut encoder, &inputs)
+                .unwrap_or_else(|error| {
+                    panic!("{} failed on frame {frame}: {error}", upscaler.name())
+                });
+            gpu.queue.submit([encoder.finish()]);
+        }
     }
-    read_rgba16f(gpu, &output)
+    (read_rgba16f(gpu, &output), spliced)
 }
 
 fn truth(gpu: &Gpu, scene: &Scene) -> Vec<[f32; 3]> {
@@ -846,6 +882,112 @@ fn dlss_and_dlaa_beat_bilinear_on_vulkan() {
     every_mode(&gpu);
 }
 
+/// 28e: the spliced path (NGX's evaluation recorded into an encoder of its own and put between
+/// the frame's command buffers) against the older one that submits the frame first and NGX's
+/// work after it (`ACKEE_DLSS_SPLICE=off`): the same output byte for byte, at Quality and as
+/// DLAA, and the spliced one splices once a frame and submits nothing early. Two runs of the
+/// same path are compared first, so a difference is the path's and not DLSS's own.
+fn splicing_matches_submitting(gpu: &Gpu) {
+    let scene = Scene::new(&gpu.device);
+    for (quality, render) in [(Quality::Quality, [1280, 720]), (Quality::Native, OUTPUT)] {
+        let make = |splice: bool| {
+            dlss::set_splicing(Some(splice));
+            let made = Dlss::new(&gpu.device, &gpu.queue);
+            dlss::set_splicing(None);
+            let mut dlss = made.expect("DLSS on this device");
+            dlss.set_quality(quality);
+            dlss
+        };
+        let frames = 0..12;
+        let mut submitting = make(false);
+        assert!(submitting.submits(), "ACKEE_DLSS_SPLICE=off submits");
+        let (before, _) = run_with(
+            gpu,
+            &scene,
+            &mut submitting,
+            render,
+            AS_DOCUMENTED,
+            frames.clone(),
+            true,
+        );
+        drop(submitting);
+        let mut again = make(false);
+        let (again_pixels, _) = run_with(
+            gpu,
+            &scene,
+            &mut again,
+            render,
+            AS_DOCUMENTED,
+            frames.clone(),
+            false,
+        );
+        drop(again);
+        let deterministic = before == again_pixels;
+        eprintln!(
+            "{} at {render:?}: two submitting runs are {}",
+            quality.label(),
+            if deterministic {
+                "byte-identical"
+            } else {
+                "NOT byte-identical"
+            }
+        );
+
+        let mut spliced = make(true);
+        if spliced.submits() {
+            // Only D3D12 with an interface-5 or older shim lands here.
+            eprintln!(
+                "{:?}: this ackee_ngx.dll records no D3D12 evaluation into a list; the                  spliced path is the submitting one",
+                gpu.info.backend
+            );
+            assert_ne!(gpu.info.backend, wgpu::Backend::Vulkan);
+            return;
+        }
+        let frame_count = frames.len();
+        let (after, splices) = run_with(
+            gpu,
+            &scene,
+            &mut spliced,
+            render,
+            AS_DOCUMENTED,
+            frames,
+            true,
+        );
+        assert_eq!(
+            splices, frame_count,
+            "one splice a frame, no early submission"
+        );
+        assert!(after.iter().flatten().all(|v| v.is_finite()));
+        let same = after == before;
+        let differing = after.iter().zip(&before).filter(|(a, b)| a != b).count();
+        eprintln!(
+            "{} at {render:?}: spliced against submitting: {differing} of {} pixels differ",
+            quality.label(),
+            after.len()
+        );
+        if deterministic {
+            assert!(
+                same,
+                "the spliced path draws what the submitting path draws"
+            );
+        }
+    }
+}
+
+#[test]
+fn spliced_dlss_draws_what_submitting_dlss_draws_on_d3d12() {
+    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(gpu) = d3d12_gpu() else { return };
+    splicing_matches_submitting(&gpu);
+}
+
+#[test]
+fn spliced_dlss_draws_what_submitting_dlss_draws_on_vulkan() {
+    let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(gpu) = vulkan_gpu() else { return };
+    splicing_matches_submitting(&gpu);
+}
+
 /// A game names its own NGX project id: a GUID-like one is taken (in any case), anything else
 /// is refused and changes nothing, and NGX initialises with the game's id on a new device.
 #[test]
@@ -952,9 +1094,13 @@ fn models_in_every_mode(gpu: &Gpu) {
                 quality.label()
             ),
             DlssModel::Transformer => {
+                // Whether NGX takes CNN is the driver's setting (the NVIDIA app's DLSS model
+                // override replaces every preset, and nothing says so but NGX's log), so only a
+                // machine that declares it has no override holds NGX to it.
                 assert!(
-                    !required(),
-                    "NGX did not take the CNN preset in {}",
+                    std::env::var_os("ACKEE_DLSS_EXPECT_CNN").is_none(),
+                    "NGX did not take the CNN preset in {}, and ACKEE_DLSS_EXPECT_CNN says this \
+                     machine's driver overrides no DLSS model",
                     quality.label()
                 );
                 assert_eq!(
@@ -1022,9 +1168,11 @@ fn models_switch_while_drawing(gpu: &Gpu) {
             reference.whole
         );
         match model {
+            // The driver's call, as in `models_in_every_mode`.
             DlssModel::Cnn => assert!(
-                active == DlssModel::Cnn || !required(),
-                "NGX did not take the CNN preset"
+                active == DlssModel::Cnn || std::env::var_os("ACKEE_DLSS_EXPECT_CNN").is_none(),
+                "NGX did not take the CNN preset, and ACKEE_DLSS_EXPECT_CNN says this machine's \
+                 driver overrides no DLSS model"
             ),
             _ => assert_eq!(active, DlssModel::Transformer),
         }

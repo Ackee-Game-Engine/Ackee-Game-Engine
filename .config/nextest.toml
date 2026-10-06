@@ -18,3 +18,35 @@ path = "junit.xml"
 
 [profile.flaky]
 retries = 2
+
+# Phase 30c: local CI runs under nextest. Every test is its own process, so a GPU test opens
+# its own device and builds its own pipelines; letting all of them do that at once would
+# oversubscribe the one GPU and its driver, so the crates that render share a group with a
+# thread limit. Their tests also get longer before they are stopped: on D3D12 a cold process
+# compiles every shader through DXC.
+[test-groups]
+gpu = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = 'rdeps(ackee_render) | package(ackee_upscale) | package(ackee_ngx) | (package(ackee_bake) & binary(gpu))'
+test-group = 'gpu'
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+# A test that measures the frame limiter's waits on the real clock (ackee_engine's frame
+# pacing): on a machine also building and running GPU tests in other processes, the OS can
+# oversleep a wait by milliseconds. It gets two more tries, and nextest reports a pass after a
+# retry as flaky rather than hiding it.
+[[profile.default.overrides]]
+filter = 'package(ackee_engine) & test(=frame_pacing::tests::the_wait_keeps_the_rate_on_the_real_clock)'
+retries = 2
+
+# Tests that allocate GPU memory up to the device's limits (the ray scene's buffers and bind
+# groups at the whole bindless limit; an arena past 256 MiB) run alone: beside them, another
+# test's allocation can fail, and a renderer that falls back as designed then draws what that
+# test is not checking (an opacity micromap left unbuilt, found by the first runs under nextest).
+# The opacity micromap tests run alone for the same reason from the other side: each micromap is
+# a handful of raw Vulkan allocations, and where one fails the mesh is traced alpha-tested, as it
+# should be in a game but not in a test that counts the candidates.
+[[profile.default.overrides]]
+filter = 'test(/memory_at_the_sizes_tested/) | binary(large_arena) | binary(large_skeletons) | binary(opacity_micromaps)'
+threads-required = 'num-test-threads'

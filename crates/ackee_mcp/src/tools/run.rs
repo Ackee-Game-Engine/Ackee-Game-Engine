@@ -160,7 +160,10 @@ pub const TOOLS: &[ToolDesc] = &[
                  (D3D12's feature level, shader model, raytracing, variable-rate shading, mesh \
                  shader and sampler feedback tiers, or Vulkan's equivalents; descriptive only); \
                  the meshes drawn and culled, the draw calls, the shadow and light counts, the \
-                 particles, and the terrain and foliage counts.",
+                 particles, and the terrain and foliage counts; what every texture takes on \
+                 the GPU (`textureBytes`), and under `textureStreaming` what texture streaming \
+                 is doing: its budget, what is resident, the reads, swaps and evictions so far, \
+                 and whether it has settled.",
         read_only: true,
         long_running: false,
     },
@@ -823,6 +826,8 @@ fn render_stats(session: &Session) -> Result<ToolOutput, ToolError> {
         ));
     };
     let stats = renderer.stats();
+    // What the textures take on the GPU, and what streaming is doing with them (Phase 28i).
+    let streaming = renderer.texture_streaming_stats();
     // What the driver says underneath wgpu (Phase 28d): descriptive, and the same for the life
     // of the device.
     let backend = renderer.adapter().get_info().backend;
@@ -875,6 +880,18 @@ fn render_stats(session: &Session) -> Result<ToolOutput, ToolError> {
         "skinnedInstances": stats.skinned_instances,
         "morphRecords": stats.morph_records,
         "posedBytes": stats.posed_bytes,
+        "textureBytes": renderer.texture_bytes(),
+        "textureStreaming": {
+            "active": streaming.active,
+            "budgetBytes": streaming.budget_bytes,
+            "residentBytes": streaming.resident_bytes,
+            "streamedTextures": streaming.streamed_textures,
+            "pendingReads": streaming.pending_reads,
+            "bytesRead": streaming.bytes_read,
+            "swaps": streaming.swaps,
+            "evictions": streaming.evictions,
+            "settled": streaming.settled,
+        },
     })))
 }
 

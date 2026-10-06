@@ -1,3 +1,7 @@
+#![expect(
+    unsafe_code,
+    reason = "a foreign component is registered and inserted the way the script host does it"
+)]
 use std::alloc::Layout;
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -262,6 +266,24 @@ fn foreign_component_reregistration() {
         world.register_component_descriptor(make(Layout::new::<u64>())),
         Err(EcsError::ComponentLayoutMismatch("cpp::Ammo".into()))
     );
+}
+
+#[test]
+fn a_foreign_layout_that_is_not_padded_is_refused() {
+    let mut world = World::new();
+    // Five bytes aligned to four: row 1 would start at byte 5.
+    let unpadded = Layout::from_size_align(5, 4).unwrap();
+    // SAFETY: the descriptor is refused before any value of it exists.
+    let descriptor = unsafe { ComponentDescriptor::new_foreign("cpp::Odd", unpadded, None) };
+    assert_eq!(
+        world.register_component_descriptor(descriptor),
+        Err(EcsError::ComponentLayoutUnpadded("cpp::Odd".into()))
+    );
+    // Padded to eight, it is fine.
+    let padded = unpadded.pad_to_align();
+    // SAFETY: as above; nothing is stored.
+    let descriptor = unsafe { ComponentDescriptor::new_foreign("cpp::Odd", padded, None) };
+    assert!(world.register_component_descriptor(descriptor).is_ok());
 }
 
 // ----- Queries ------------------------------------------------------------------------

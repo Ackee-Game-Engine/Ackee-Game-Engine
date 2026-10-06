@@ -51,7 +51,15 @@ pub struct Scalability {
     /// 3x3 filter, the blocker search and its wide kernel left out); 2 that and no contact
     /// shadows either. A preset's way down from a soft shadow's forty taps a pixel.
     pub shadow_filter: u32,
+    /// The memory streamed material textures may take on the GPU, in MiB; 0 (the default)
+    /// streams nothing and uploads every level, as the renderer always did (Phase 28i,
+    /// ADR 0068). Turning it on or off takes hold at the next scene load, which is when
+    /// textures are uploaded; a new budget over one that was already on applies at once.
+    pub texture_budget_mb: u32,
 }
+
+/// The largest `texture_budget_mb`: a terabyte, which is no budget at all.
+pub const MAX_TEXTURE_BUDGET_MB: u32 = 1 << 20;
 
 /// A finest level heavier than this many triangles is not loaded at `mesh_quality` 1.
 pub const HEAVY_MESH_TRIANGLES: usize = 100_000;
@@ -73,6 +81,7 @@ impl Default for Scalability {
             light_budget: MAX_BUDGET,
             fog_beams: MAX_BUDGET,
             shadow_filter: 0,
+            texture_budget_mb: 0,
         }
     }
 }
@@ -108,6 +117,7 @@ impl Scalability {
             light_budget: self.light_budget.min(MAX_BUDGET),
             fog_beams: self.fog_beams.min(MAX_BUDGET),
             shadow_filter: self.shadow_filter.min(2),
+            texture_budget_mb: self.texture_budget_mb.min(MAX_TEXTURE_BUDGET_MB),
         }
     }
 

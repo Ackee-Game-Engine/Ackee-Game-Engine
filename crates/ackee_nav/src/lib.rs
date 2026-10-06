@@ -14,9 +14,9 @@
 //! 5. [`polymesh`] — convex polygons by ear clipping and merging.
 //! 6. [`detail`] — a finer triangulation of each polygon that follows the floor's height.
 //!
-//! [`tile`] runs all six for one tile, [`bake`] runs every tile of every agent type on the
+//! [`tile`] runs all six for one tile, [`mod@bake`] runs every tile of every agent type on the
 //! worker pool, [`navmesh`] stitches the tiles and the links together, [`query`] finds paths on
-//! it, [`fly`] is the flyers' grid, [`format`] the baked file, and [`world`] the resource a
+//! it, [`fly`] is the flyers' grid, [`mod@format`] the baked file, and [`world`] the resource a
 //! running scene queries.
 //!
 //! **Determinism.** Tiles bake in parallel and are collected in tile order; after rasterizing,

@@ -19,7 +19,8 @@ struct VoxelObject {
     base_color: vec4<f32>,
     // rgb: the light the material emits
     emissive: vec4<f32>,
-    // x: triangles in the mesh, y: the cascade to voxelize into
+    // x: triangles in the mesh, y: the cascade to voxelize into, z: the mesh's first index and
+    // w its first vertex in the buffers bound (Phase 33a: the arena's; zero for a mesh's own)
     counts: vec4<u32>,
 };
 
@@ -76,7 +77,8 @@ fn cs_voxelize(@builtin(global_invocation_id) id: vec3<u32>) {
     // The triangle in voxels of this cascade, its minimum corner at the origin.
     var corners: array<vec3<f32>, 3>;
     for (var i = 0u; i < 3u; i++) {
-        let vertex = indices[id.x * 3u + i] * VERTEX_STRIDE;
+        // Mesh-local indices, from where the mesh starts in the buffers bound (the arena's).
+        let vertex = (object.counts.w + indices[object.counts.z + id.x * 3u + i]) * VERTEX_STRIDE;
         let local = vec3<f32>(vertices[vertex], vertices[vertex + 1u], vertices[vertex + 2u]);
         corners[i] = ((object.model * vec4<f32>(local, 1.0)).xyz - origin) / voxel_size;
     }

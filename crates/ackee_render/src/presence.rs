@@ -16,7 +16,7 @@ use ackee_ecs::World;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::Renderer;
 
-/// The mark of a world that is drawn (see the [module docs](self)).
+/// The mark of a world that is drawn (see the docs of the `presence` module).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Drawn;
 

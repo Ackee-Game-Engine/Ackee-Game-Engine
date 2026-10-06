@@ -1,8 +1,8 @@
 //! A C shim over NVIDIA NGX (DLSS Super Resolution, DLAA and, from interface version 2, Ray
 //! Reconstruction, from interface version 3, Frame Generation, from interface version 4, the
-//! game's own NGX project id, and from interface version 5, Super Resolution render presets),
-//! loaded at run time by
-//! `ackee_upscale::dlss` (Phase 22).
+//! game's own NGX project id, from interface version 5, Super Resolution render presets, and from
+//! interface version 6, D3D12 evaluations recorded into the caller's command list), loaded at run
+//! time by `ackee_upscale::dlss` (Phase 22).
 //!
 //! The work is in `src/shim.cpp`, which `build.rs` compiles against NVIDIA's DLSS SDK when
 //! `DLSS_SDK` names it on 64-bit Windows. Its functions are called `ackee_ngx_impl_*`; this file
@@ -13,6 +13,7 @@
 //! Built without the SDK -- on Linux, in CI, or on a machine without it -- every function is a
 //! stub: [`ackee_ngx_version`] returns 0 and the rest return `ACKEE_NGX_UNAVAILABLE` with a
 //! reason, so `ackee_upscale` reports DLSS unavailable rather than failing to load.
+#![expect(unsafe_code, reason = "the NGX shim is loaded and called through FFI")]
 
 use std::ffi::{c_char, c_void};
 
@@ -76,10 +77,11 @@ macro_rules! shim {
     };
 }
 
-/// The shim's interface version: 5 when built with the DLSS SDK, 0 without. Version 2 adds Ray
+/// The shim's interface version: 6 when built with the DLSS SDK, 0 without. Version 2 adds Ray
 /// Reconstruction to version 1, version 3 adds Frame Generation, version 4 the game's own
-/// project id and version 5 Super Resolution render presets and NGX's memory statistic, each
-/// changing nothing of the versions before it.
+/// project id, version 5 Super Resolution render presets and NGX's memory statistic, and
+/// version 6 D3D12 evaluations recorded into the caller's command list, each changing nothing
+/// of the versions before it.
 #[unsafe(no_mangle)]
 pub extern "C" fn ackee_ngx_version() -> u32 {
     #[cfg(ackee_ngx_sdk)]
@@ -130,6 +132,45 @@ shim! {
     fn ackee_ngx_dlss_vram => ackee_ngx_impl_dlss_vram(
         context: *mut c_void,
         out_bytes: *mut u64,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Records one DLSS evaluation into the caller's D3D12 command list (interface 6).
+    fn ackee_ngx_d3d12_evaluate_dlss_on_list => ackee_ngx_impl_d3d12_evaluate_dlss_on_list(
+        context: *mut c_void,
+        command_list: *mut c_void,
+        feature: *mut c_void,
+        colour: *mut c_void,
+        depth: *mut c_void,
+        motion: *mut c_void,
+        exposure: *mut c_void,
+        output: *mut c_void,
+        frame: *const c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Records one Ray Reconstruction evaluation into the caller's D3D12 command list
+    /// (interface 6).
+    fn ackee_ngx_d3d12_evaluate_rr_on_list => ackee_ngx_impl_d3d12_evaluate_rr_on_list(
+        context: *mut c_void,
+        command_list: *mut c_void,
+        feature: *mut c_void,
+        images: *const c_void,
+        frame: *const c_void,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32 = unavailable(err, err_len);
+
+    /// Records one Frame Generation evaluation into the caller's D3D12 command list
+    /// (interface 6).
+    fn ackee_ngx_d3d12_evaluate_fg_on_list => ackee_ngx_impl_d3d12_evaluate_fg_on_list(
+        context: *mut c_void,
+        command_list: *mut c_void,
+        feature: *mut c_void,
+        images: *const c_void,
+        frame: *const c_void,
         err: *mut c_char,
         err_len: usize,
     ) -> i32 = unavailable(err, err_len);

@@ -21,7 +21,7 @@
 //!   exactly once, so a cut taken entirely at level 0 draws the source mesh.
 //! - **The error is monotonic.** A parent's error is never below a child's, so a cut chosen by
 //!   comparing errors against a threshold is a connected front through the DAG.
-//! - **Any consistent cut is watertight.** [`simplify`] locks the vertices on a group's
+//! - **Any consistent cut is watertight.** [`fn@simplify`] locks the vertices on a group's
 //!   boundary, so a group's outer edge comes out of the simplifier exactly as it went in, and
 //!   two clusters from different levels meeting along that edge share their vertices to the
 //!   bit. There is no crack to see between them and no depth to fight over.
@@ -34,6 +34,7 @@
 
 pub mod dag;
 pub mod format;
+pub mod micromap;
 pub mod simplify;
 
 pub use dag::{Cluster, ClusterGroup, Page, Part, VirtualGeometry, build};

@@ -1063,7 +1063,8 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman, Gamer, Navigator, Mixer
+        Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper,
+        Strider
     ]
 );
 
@@ -1072,9 +1073,303 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman, Gamer, Navigator, Mixer
+        Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper, Strider
     ]
 );
+
+/// Every ABI 1.24 call from gameplay code, on its own character: foot locking, toe roll and
+/// stride warping switched per foot and for every foot, what is refused, and what each foot is
+/// doing. `CppStrider` in the C++ probe does exactly the same, so the two leave the same feet
+/// behind and read the same answers.
+#[derive(Component, Debug, Default)]
+pub struct Strider {
+    /// Whether the host has the per-foot switches.
+    #[property]
+    has: bool,
+    /// What switching answered: lock and toe roll on every foot, stride warping on the left,
+    /// the lock off on the right, and every refusal refused.
+    #[property]
+    all_on: bool,
+    #[property]
+    stride_on: bool,
+    #[property]
+    lock_off: bool,
+    #[property]
+    refused: bool,
+    /// The features each foot reports afterwards, and whether a foot it has not got is nothing.
+    #[property]
+    left_features: u32,
+    #[property]
+    right_features: u32,
+    #[property]
+    missing: bool,
+    /// What the left foot was doing when `observe` asked.
+    #[property]
+    locked: bool,
+    #[property]
+    pinned_x: f32,
+    #[property]
+    pinned_y: f32,
+    #[property]
+    pinned_z: f32,
+    #[property]
+    roll: f32,
+    #[property]
+    ratio: f32,
+}
+
+#[ackee::functions]
+impl Strider {
+    #[function]
+    fn toggle(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.has = ctx.has_foot_features();
+        self.all_on =
+            ctx.set_foot_features(me, "", FootFeatures::LOCK | FootFeatures::TOE_ROLL, true);
+        self.stride_on = ctx.set_foot_features(me, "left_leg", FootFeatures::STRIDE_WARP, true);
+        self.lock_off = ctx.set_foot_features(me, "right_leg", FootFeatures::LOCK, false);
+        self.refused = !ctx.set_foot_features(me, "tail", FootFeatures::LOCK, true)
+            && !ctx.set_foot_features(me, "", FootFeatures(8), true);
+        self.left_features = ctx.foot_state(me, "left_leg").map_or(99, |s| s.features.0);
+        self.right_features = ctx.foot_state(me, "right_leg").map_or(99, |s| s.features.0);
+        self.missing = ctx.foot_state(me, "tail").is_none();
+    }
+
+    #[function]
+    fn observe(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        if let Some(state) = ctx.foot_state(me, "left_leg") {
+            self.locked = state.locked;
+            self.pinned_x = state.pinned_at.x;
+            self.pinned_y = state.pinned_at.y;
+            self.pinned_z = state.pinned_at.z;
+            self.roll = state.toe_roll;
+            self.ratio = state.stride_ratio;
+        }
+    }
+}
+
+impl Behaviour for Strider {}
+
+/// The assets the probes preload and ask about: two they ask for, one the empty path the host
+/// refuses, and two whose preloads the test has already finished (one well, one badly).
+const TIMEKEEPER_ASKED: [&str; 3] = ["prefabs/boss.ron", "models/boss.glb", ""];
+const TIMEKEEPER_LISTED: [&str; 4] = ["done.ron", "broken.ron", "prefabs/boss.ron", "nobody.ron"];
+
+/// Every ABI 1.23 call from gameplay code: the pause, the time scale, the real frame time and
+/// preloading. `CppTimekeeper` in the C++ probe does exactly the same, so the two leave the same
+/// clock and the same preloads behind and read the same answers.
+#[derive(Component, Debug, Default)]
+pub struct Timekeeper {
+    /// Whether the host has the clock and the preloads.
+    #[property]
+    has: bool,
+    /// What pausing and unpausing answered, and what the clock said in between.
+    #[property]
+    paused_ok: bool,
+    #[property]
+    was_paused: bool,
+    #[property]
+    unpaused_ok: bool,
+    /// What the scales answered: half speed taken, a negative one refused, and the scale after.
+    #[property]
+    half_ok: bool,
+    #[property]
+    negative_ok: bool,
+    #[property]
+    scale: f32,
+    #[property]
+    real_dt: f32,
+    /// How many preloads the host took, the states of the listed assets (`ACKEE_ASSET_*`, in a
+    /// number, four bits each) and the list's progress.
+    #[property]
+    taken: u32,
+    #[property]
+    states: u32,
+    #[property]
+    progress: f32,
+    /// In a network session: whether the pause and a scale were refused.
+    #[property]
+    refused: bool,
+}
+
+#[ackee::functions]
+impl Timekeeper {
+    #[function]
+    fn clock(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_time_control() && ctx.has_preload();
+        self.paused_ok = ctx.set_paused(true);
+        self.was_paused = ctx.paused();
+        self.unpaused_ok = ctx.set_paused(false);
+        self.half_ok = ctx.set_time_scale(0.5);
+        self.negative_ok = ctx.set_time_scale(-1.0);
+        self.scale = ctx.time_scale();
+        self.real_dt = ctx.real_dt();
+        // Paused again, for the test to find the clock stopped.
+        ctx.set_paused(true);
+    }
+
+    #[function]
+    fn loading(&mut self, ctx: &mut Context<'_>) {
+        self.taken = ctx.preload(&TIMEKEEPER_ASKED);
+        self.states = TIMEKEEPER_LISTED
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let raw = match ctx.asset_state(path) {
+                    AssetState::None => 0,
+                    AssetState::Loading => 1,
+                    AssetState::Ready => 2,
+                    AssetState::Failed => 3,
+                };
+                raw << (4 * i)
+            })
+            .sum();
+        self.progress = ctx.preload_progress(&TIMEKEEPER_LISTED);
+    }
+
+    #[function]
+    fn networked(&mut self, ctx: &mut Context<'_>) {
+        self.refused = !ctx.set_paused(false) && !ctx.set_time_scale(1.0);
+    }
+}
+
+impl Behaviour for Timekeeper {}
+
+/// The text the probes lay out: a CJK word the fallback font draws, and enough Latin to wrap.
+const CONCIERGE_TEXT: &str = "你好 world, the quick brown fox";
+
+/// Every ABI 1.22 call from gameplay code, and the SDK's easing. `CppConcierge` in the C++ probe
+/// does exactly the same, so the two post the same sounds, draw the same text and debug lines
+/// and read the same answers.
+#[derive(Component, Debug, Default)]
+pub struct Concierge {
+    /// Whether the host has the four groups of 1.22 calls.
+    #[property]
+    has: bool,
+    /// The positional one-shot's and loop's handles, and whether the loop was attached.
+    #[property]
+    shot: u32,
+    #[property]
+    hum: u32,
+    #[property]
+    attached: bool,
+    /// The font `text` loaded, and the size it measured its text at.
+    #[property]
+    font: u32,
+    #[property]
+    measured_width: f32,
+    #[property]
+    measured_height: f32,
+    /// What `typing` read.
+    #[property]
+    typed: AString,
+    #[property]
+    label: AString,
+    /// What `easing` worked out.
+    #[property]
+    ease_fingerprint: u32,
+    #[property]
+    eased: f32,
+}
+
+#[ackee::functions]
+impl Concierge {
+    #[function]
+    fn sounds(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_spatial_sound()
+            && ctx.has_fonts()
+            && ctx.has_text_input()
+            && ctx.has_debug_lines();
+        let me = ctx.entity();
+        self.shot = ctx
+            .play_sound_at(
+                "sounds/shot.wav",
+                Vec3::new(4.0, 0.0, -2.0),
+                0.8,
+                Spatial::default(),
+            )
+            .0;
+        let hum = ctx.play_sound_at(
+            "sounds/hum.ogg",
+            Vec3::ZERO,
+            0.5,
+            Spatial {
+                min_distance: 2.0,
+                max_distance: 12.0,
+                rolloff: Rolloff::Linear,
+                bus: Bus::Ambience,
+                looping: true,
+            },
+        );
+        self.hum = hum.0;
+        self.attached = ctx.attach_sound(hum, me);
+    }
+
+    #[function]
+    fn text(&mut self, ctx: &mut Context<'_>) {
+        let font = ctx.ui_font("NotoSansSC-subset.otf");
+        self.font = font.0;
+        let size = ctx.ui_measure_text(font, 20.0, CONCIERGE_TEXT, 120.0);
+        self.measured_width = size.x;
+        self.measured_height = size.y;
+        ctx.ui_set_clip(Some(Rect::new(10.0, 10.0, 200.0, 100.0)));
+        ctx.ui_text_box(
+            font,
+            Vec2::new(12.0, 12.0),
+            20.0,
+            120.0,
+            CONCIERGE_TEXT,
+            Color::WHITE,
+            Align::Left,
+        );
+        ctx.ui_set_clip(None);
+    }
+
+    #[function]
+    fn typing(&mut self, ctx: &mut Context<'_>) {
+        self.typed = AString::from(ctx.input_text().as_str());
+        self.label = AString::from(ctx.key_label(Key::W).as_str());
+        ctx.set_text_capture(true);
+    }
+
+    #[function]
+    fn draw(&mut self, ctx: &mut Context<'_>) {
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        ctx.debug_line(Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0), red, true);
+        // A quarter turn about Y and a bit, so the rotation is not trivial.
+        let turn = Quat::from_xyzw(0.0, 0.38268343, 0.0, 0.9238795);
+        ctx.debug_box(
+            Vec3::new(1.0, 0.5, -1.0),
+            Vec3::new(0.5, 0.25, 1.5),
+            turn,
+            red,
+            false,
+        );
+        ctx.debug_sphere(Vec3::new(0.0, 1.0, 0.0), 0.75, Color::WHITE, false);
+        ctx.debug_capsule(
+            Vec3::new(0.3, 0.0, 0.1),
+            Vec3::new(0.7, 1.8, -0.2),
+            0.4,
+            Color::WHITE,
+            true,
+        );
+        ctx.debug_arrow(
+            Vec3::new(-1.0, 0.2, 0.0),
+            Vec3::new(2.0, 1.1, 0.7),
+            Color::rgba(0.2, 0.9, 0.2, 0.5),
+            false,
+        );
+    }
+
+    #[function]
+    fn easing(&mut self, _ctx: &mut Context<'_>) {
+        self.ease_fingerprint = ackee::ease::fingerprint();
+        self.eased = ackee::ease::lerp(2.0, 7.0, ackee::ease::bounce_out(0.3));
+    }
+}
+
+impl Behaviour for Concierge {}
 
 /// Every ABI 1.19 bus reverb call from gameplay code. `CppMixer` in the C++ probe does exactly
 /// the same, so the two post the same requests.
@@ -1126,6 +1421,93 @@ impl Mixer {
         self.clear_ok = bus_of(bus).is_some_and(|bus| ctx.clear_bus_reverb(bus, seconds));
     }
 }
+
+/// Every ABI 1.20 window mode and monitor call from gameplay code. `CppScreener` in the C++
+/// probe does exactly the same, so the two read the same and ask for the same.
+#[derive(Component, Debug, Default)]
+pub struct Screener {
+    /// What `read` found: whether there is a window, its mode, monitor (-1 for none), size and
+    /// refresh, how many monitors and display modes the first has, and whether the first's
+    /// name and fastest mode are the ones expected.
+    #[property]
+    has_window: bool,
+    #[property]
+    mode: i32,
+    #[property]
+    monitor: i32,
+    #[property]
+    width: i32,
+    #[property]
+    height: i32,
+    #[property]
+    refresh: i32,
+    #[property]
+    monitors: i32,
+    #[property]
+    modes: i32,
+    #[property]
+    name_ok: bool,
+    #[property]
+    primary: bool,
+    #[property]
+    fastest: i32,
+    /// What the last request answered.
+    #[property]
+    set_ok: bool,
+}
+
+#[ackee::functions]
+impl Screener {
+    #[function]
+    fn read(&mut self, ctx: &mut Context<'_>, name: &str) {
+        let state = ctx.window_mode();
+        self.has_window = state.is_some();
+        if let Some(state) = state {
+            self.mode = state.mode as i32;
+            self.monitor = state.monitor.map_or(-1, |monitor| monitor as i32);
+            self.width = state.size.0 as i32;
+            self.height = state.size.1 as i32;
+            self.refresh = state.refresh_millihertz as i32;
+        }
+        let monitors = ctx.monitors();
+        self.monitors = monitors.len() as i32;
+        self.name_ok = monitors.first().is_some_and(|first| first.name == name);
+        self.primary = monitors
+            .first()
+            .is_some_and(|first| first.primary && first.has_window);
+        let modes = ctx.display_modes(0);
+        self.modes = modes.len() as i32;
+        self.fastest = modes
+            .iter()
+            .map(|m| m.refresh_millihertz as i32)
+            .max()
+            .unwrap_or(0);
+    }
+
+    #[function]
+    fn ask(&mut self, ctx: &mut Context<'_>, mode: i32, monitor: i32, width: i32, height: i32) {
+        let mode = ackee::WindowMode::ALL.get(mode as usize).copied();
+        let monitor = (monitor >= 0).then_some(monitor as u32);
+        let size = (width != 0 || height != 0).then_some((width as u32, height as u32));
+        self.set_ok = mode.is_some_and(|mode| ctx.set_window_mode(mode, monitor, size));
+    }
+
+    #[function]
+    fn fullscreen(
+        &mut self,
+        ctx: &mut Context<'_>,
+        monitor: i32,
+        width: i32,
+        height: i32,
+        refresh: i32,
+    ) {
+        let monitor = (monitor >= 0).then_some(monitor as u32);
+        let mode = ackee::DisplayMode::new(width as u32, height as u32, refresh as u32);
+        self.set_ok = ctx.set_fullscreen_mode(monitor, mode);
+    }
+}
+
+impl Behaviour for Screener {}
 
 /// The SDK's bus for a number, as a game that stores one would map it.
 fn bus_of(bus: i32) -> Option<ackee::Bus> {
@@ -1451,3 +1833,53 @@ impl Gamer {
 }
 
 impl Behaviour for Gamer {}
+
+/// Every ABI 1.21 consent call from gameplay code. `CppSteward` in the C++ probe does exactly
+/// the same, so the two read and record the same.
+#[derive(Component, Debug, Default)]
+pub struct Steward {
+    /// What `read` found: whether the host has the calls, the two answers (-1 not asked, 0
+    /// refused, 1 agreed) and the reports waiting.
+    #[property]
+    has: bool,
+    #[property]
+    crash: i32,
+    #[property]
+    telemetry: i32,
+    #[property]
+    pending: i32,
+    /// What the last `answer` answered.
+    #[property]
+    set_ok: bool,
+}
+
+fn answer_code(consent: ackee::Consent) -> i32 {
+    match consent {
+        ackee::Consent::Unset => -1,
+        ackee::Consent::Refused => 0,
+        ackee::Consent::Granted => 1,
+    }
+}
+
+#[ackee::functions]
+impl Steward {
+    #[function]
+    fn read(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_consent();
+        self.crash = answer_code(ctx.consent(ackee::Sharing::CrashReports));
+        self.telemetry = answer_code(ctx.consent(ackee::Sharing::Telemetry));
+        self.pending = ctx.crash_reports_pending() as i32;
+    }
+
+    #[function]
+    fn answer(&mut self, ctx: &mut Context<'_>, telemetry: bool, granted: bool) {
+        let kind = if telemetry {
+            ackee::Sharing::Telemetry
+        } else {
+            ackee::Sharing::CrashReports
+        };
+        self.set_ok = ctx.set_consent(kind, granted);
+    }
+}
+
+impl Behaviour for Steward {}

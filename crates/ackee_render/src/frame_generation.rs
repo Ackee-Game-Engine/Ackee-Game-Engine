@@ -91,7 +91,7 @@ pub struct PresentRecord {
     pub generated: bool,
     /// When the GPU finished drawing it, on the GPU's own clock (only differences between two
     /// of these mean anything), where it was timed: a render thread's generating window
-    /// times its presents, a frame or two after they are made ([`crate::present_timing`]).
+    /// times its presents, a frame or two after they are made (`crate::present_timing`).
     /// A present is shown no earlier than this, however early `present` was called.
     pub ready: Option<Duration>,
 }
@@ -221,6 +221,14 @@ impl Generator {
 
     fn is_dlss(&self) -> bool {
         matches!(self, Self::Dlss(_))
+    }
+
+    /// Whether recording submits the encoder it is handed (DLSS's older path, 28e).
+    fn submits(&self) -> bool {
+        match self {
+            Self::Dlss(dlss) => dlss.submits(),
+            Self::Fsr3(fsr3) => fsr3.submits(),
+        }
     }
 
     fn generator(&mut self) -> &mut dyn FrameGenerator {
@@ -389,13 +397,15 @@ impl FrameGeneration {
     }
 
     /// Whether the generator submits the encoder it records into and carries on in a fresh
-    /// one (DLSS's), which the frame graph has to know before it records (Phase 23).
+    /// one, which the frame graph has to know before it records (Phase 23): DLSS's did until
+    /// 28e and still does on its older path ([`ackee_upscale::frame_generation::FrameGenerator::submits`]);
+    /// otherwise it splices its work into the frame.
     pub(crate) fn submits(&self) -> bool {
         self.generator
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .is_some_and(Generator::is_dlss)
+            .is_some_and(Generator::submits)
     }
 
     /// The name of the generator drawing, if one is made.
@@ -639,14 +649,15 @@ impl FrameGeneration {
     }
 
     /// Records the generated frame into `output` (the frame graph's "frame generation" pass).
-    /// DLSS's generator submits `encoder` and replaces it, as its upscaler does. A failure is
-    /// noted for [`FrameGeneration::finish_frame`] and leaves `output` undefined.
+    /// DLSS's generator splices its evaluation into `commands`, as its upscaler does (on its
+    /// older path it submits the encoder and replaces it). A failure is noted for
+    /// [`FrameGeneration::finish_frame`] and leaves `output` undefined.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        commands: &mut dyn ackee_upscale::FrameCommands,
         frame: &GenerationFrame,
         depth: &wgpu::Texture,
         motion: &wgpu::Texture,
@@ -686,7 +697,7 @@ impl FrameGeneration {
         let name = generator.name();
         if let Err(error) = generator
             .generator()
-            .record(device, queue, encoder, &inputs)
+            .record_into(device, queue, commands, &inputs)
         {
             tracing::error!(generator = name, %error, "frame generation failed a frame");
             self.record_failed.store(true, Ordering::Relaxed);

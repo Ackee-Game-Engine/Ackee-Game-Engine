@@ -380,6 +380,9 @@ pub struct UiState {
     /// The warnings of the imports made this session, with the asset each is about, for the
     /// Problems panel.
     pub import_warnings: Vec<(PathBuf, String)>,
+    /// The GPU features the renderer draws without and why ([`Renderer::features_off`]),
+    /// asked once, the first time the Problems panel is shown.
+    pub gpu_features_off: Option<Vec<(&'static str, String)>>,
     /// The asset clicked in the content browser, which the inspector shows while the entity
     /// selection stays what it was then.
     pub asset_selection: Option<(PathBuf, Option<Entity>)>,
@@ -424,6 +427,9 @@ pub struct UiState {
     pub packaging: bool,
     /// Light baking in progress.
     pub bake: Option<BakeJob>,
+    /// Bake Lighting traces on the GPU rather than the CPU (off by default: the CPU's bakes
+    /// are the same bytes on every machine).
+    pub bake_on_gpu: bool,
     pub dialog: Option<Dialog>,
     /// Graphs open in the graph editor.
     pub graphs: crate::graph::GraphTabs,
@@ -618,6 +624,7 @@ impl EditorApp {
                 import: None,
                 pending_drop: None,
                 import_warnings: Vec::new(),
+                gpu_features_off: None,
                 asset_selection: None,
                 asset: Default::default(),
                 library: Default::default(),
@@ -641,6 +648,7 @@ impl EditorApp {
                 build: None,
                 packaging: false,
                 bake: None,
+                bake_on_gpu: false,
                 dialog: None,
                 graphs: Default::default(),
                 notice: None,
@@ -1149,8 +1157,15 @@ impl EditorApp {
         if self.ui.bake.is_some() {
             return;
         }
-        self.ui.bake = Some(self.editor.bake_lighting());
-        self.ui.notify("Baking lighting...");
+        let device = match self.ui.bake_on_gpu {
+            true => ackee_editor_core::bake::BakeDevice::Gpu,
+            false => ackee_editor_core::bake::BakeDevice::Cpu,
+        };
+        self.ui.bake = Some(self.editor.bake_lighting_on(device));
+        self.ui.notify(match device {
+            ackee_editor_core::bake::BakeDevice::Gpu => "Baking lighting on the GPU...",
+            ackee_editor_core::bake::BakeDevice::Cpu => "Baking lighting...",
+        });
     }
 
     fn poll_bake(&mut self) {
@@ -1923,7 +1938,9 @@ impl EditorApp {
             ui.separator();
             if ui
                 .button("Import...")
-                .on_hover_text("Bring models (glTF, FBX, OBJ) and images into the asset directory")
+                .on_hover_text(
+                    "Bring models (glTF, FBX, OBJ, BVH) and images into the asset directory",
+                )
                 .clicked()
             {
                 self.open_import(Vec::new(), None, None);
@@ -2079,6 +2096,15 @@ impl EditorApp {
             {
                 self.bake_lighting();
             }
+            ui.add_enabled(
+                !baking,
+                egui::Checkbox::new(&mut self.ui.bake_on_gpu, "Bake Lighting on the GPU"),
+            )
+            .on_hover_text(
+                "Trace the same paths as the CPU in a compute shader: several times faster, the \
+                 same bytes run to run on this GPU, but not bit for bit the CPU's. Without a GPU \
+                 it bakes on the CPU and says why in the log.",
+            );
             let baking_nav = self.ui.nav_bake.is_some();
             let has_nav = self.editor.navigation_desc().is_some();
             if ui
@@ -3041,6 +3067,15 @@ impl EditorApp {
                     ui.heading("Ackee Editor");
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                     ui.label("Scenes are RON files; gameplay components come from C++20 or Rust 2024 modules.");
+                    ui.add_space(6.0);
+                    // What is not Ackee's, and whose names the Upscaling card uses.
+                    for line in [
+                        "Third-party licences are in THIRD-PARTY-NOTICES.md; a packaged game carries its own in THIRD-PARTY-NOTICES.txt.",
+                        "NVIDIA, DLSS and RTX are trademarks of NVIDIA Corporation.",
+                        "AMD, FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc.",
+                    ] {
+                        ui.label(RichText::new(line).size(11.0).color(theme::TEXT_TERTIARY));
+                    }
                     if ui.button("Close").clicked() {
                         close = true;
                     }

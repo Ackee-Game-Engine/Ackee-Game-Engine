@@ -295,6 +295,41 @@ fn delays_suspend_events_until_their_time() {
     assert!((instance.time() - 1.016).abs() < 1e-6);
 }
 
+/// The Tween node's `Ease` pin: the value follows the curve, byte for byte the SDKs' (and
+/// `ackee_core::ease`'s), while `Alpha` stays the share of the time.
+#[test]
+fn an_eased_tween_follows_its_curve() {
+    let text = asset(
+        r#"(name: "level", type: "f32"), (name: "share", type: "f32")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "latent.Tween", pins: {"Duration": 1.0, "From": 0.0, "To": 10.0, "Ease": "QuadIn"}),
+        (id: 3, key: "self.set.level"),
+        (id: 4, key: "self.set.share"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (2, "Update"), to: (3, "exec")),
+        (from: (2, "Value"), to: (3, "Value")),
+        (from: (3, "then"), to: (4, "exec")),
+        (from: (2, "Alpha"), to: (4, "Value")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    vm::tick(&program, &mut instance, &mut host, 0.5);
+    let eased = 0.0f32 + (10.0 - 0.0) * ackee_core::ease::Ease::QuadIn.apply(0.5);
+    assert_eq!(
+        instance.variable(&program, "level"),
+        Some(&Value::F32(eased))
+    );
+    assert_eq!(instance.variable(&program, "level"), Some(&Value::F32(2.5)));
+    assert_eq!(instance.variable(&program, "share"), Some(&Value::F32(0.5)));
+}
+
 #[test]
 fn tweens_blend_on_every_tick_and_finish_exactly() {
     let text = asset(

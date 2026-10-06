@@ -83,6 +83,50 @@ pub struct AnimationEvent {
     pub name: String,
 }
 
+/// Foot features a character can switch per foot at run time (ABI 1.24): any of them, or'd
+/// together, for [`Context::set_foot_features`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FootFeatures(pub u32);
+
+impl FootFeatures {
+    pub const NONE: Self = Self(0);
+    /// A planted foot is pinned where it landed until the animation lifts it.
+    pub const LOCK: Self = Self(ACKEE_FOOT_LOCK);
+    /// The foot pivots onto its ball where the heel is higher than the ground under the toes.
+    pub const TOE_ROLL: Self = Self(ACKEE_FOOT_TOE_ROLL);
+    /// The stride is scaled to the speed the character moves at over its root motion's.
+    pub const STRIDE_WARP: Self = Self(ACKEE_FOOT_STRIDE_WARP);
+    pub const ALL: Self = Self(ACKEE_FOOT_LOCK | ACKEE_FOOT_TOE_ROLL | ACKEE_FOOT_STRIDE_WARP);
+
+    /// Whether every feature in `other` is in `self`.
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for FootFeatures {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// What one of a character's feet is doing ([`Context::foot_state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FootState {
+    /// Pinned where it planted.
+    pub locked: bool,
+    /// Where it is pinned, in world space; zero while it is not.
+    pub pinned_at: Vec3,
+    /// How far it rolled onto its ball at the last fixed step, radians.
+    pub toe_roll: f32,
+    /// The ratio its stride is scaled by along the direction of travel: one unless stride
+    /// warping is on and the character outpaces or lags its root motion.
+    pub stride_ratio: f32,
+    /// The features on for the foot.
+    pub features: FootFeatures,
+}
+
 /// What can be passed to [`Context::set_animation_parameter`]: the parameter types themselves,
 /// so `ctx.set_animation_parameter(e, "Speed", 3.2f32)` needs no wrapper at the call site.
 pub trait IntoAnimationParameter {
@@ -533,6 +577,68 @@ impl Context<'_> {
         }
         // SAFETY: no pointers.
         unsafe { (self.api().foot_placement_set)(self.raw.host, entity.0, enabled) == ACKEE_OK }
+    }
+
+    /// Whether the engine has the per-foot switches (ABI 1.24).
+    pub fn has_foot_features(&self) -> bool {
+        self.api().abi_minor >= ACKEE_FOOT_FEATURES_MINOR
+    }
+
+    /// Turns foot locking, toe roll or stride warping on or off for the foot on the leg `foot`
+    /// names (`"left_leg"`), or for every foot when `foot` is empty. The rest of each setting
+    /// stays as the rig file has it, and all three act while foot placement is on. False,
+    /// changing nothing, for an entity with no rig, a foot it has not got, and toe roll on a
+    /// foot without toes (for every foot, only where no foot has them), and on an engine older
+    /// than 1.24.
+    pub fn set_foot_features(
+        &mut self,
+        entity: Entity,
+        foot: &str,
+        features: FootFeatures,
+        enabled: bool,
+    ) -> bool {
+        if !self.has_foot_features() {
+            return false;
+        }
+        // SAFETY: `foot` is valid for its length.
+        let status = unsafe {
+            (self.api().foot_features_set)(
+                self.raw.host,
+                entity.0,
+                foot.as_ptr().cast(),
+                foot.len(),
+                features.0,
+                enabled,
+            )
+        };
+        status == ACKEE_OK
+    }
+
+    /// What the foot on the leg `foot` names is doing: pinned or not and where, how far it
+    /// rolled onto its ball, its stride ratio and its features. `None` for an entity with no
+    /// rig, a foot it has not got, and on an engine older than 1.24.
+    pub fn foot_state(&self, entity: Entity, foot: &str) -> Option<FootState> {
+        if !self.has_foot_features() {
+            return None;
+        }
+        let mut out = AckeeFootState::default();
+        // SAFETY: `foot` is valid for its length and `out` is writable.
+        let status = unsafe {
+            (self.api().foot_state)(
+                self.raw.host,
+                entity.0,
+                foot.as_ptr().cast(),
+                foot.len(),
+                &mut out,
+            )
+        };
+        (status == ACKEE_OK).then_some(FootState {
+            locked: out.locked,
+            pinned_at: Vec3::new(out.pinned_at.x, out.pinned_at.y, out.pinned_at.z),
+            toe_roll: out.toe_roll,
+            stride_ratio: out.stride_ratio,
+            features: FootFeatures(out.features),
+        })
     }
 
     /// Where one of the entity's sockets is in world space, from the pose after everything that

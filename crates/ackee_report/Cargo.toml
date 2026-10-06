@@ -1,0 +1,36 @@
+[package]
+name = "ackee_report"
+description = "Crash reports for Ackee Engine games: the panic hook, what a report says about the run and the machine, and where it is written."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+build = "build.rs"
+
+[dependencies]
+ackee_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# A process that faults is reported by a second one (`native.rs`); the web has neither.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+crash-handler.workspace = true
+minidumper.workspace = true
+# Sending reports (Phase 29c); the editor's library already brings it in.
+ureq = "3.4"
+
+[dev-dependencies]
+minidump.workspace = true
+
+# The OS version and the machine's memory.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+] }
+
+[lints]
+workspace = true

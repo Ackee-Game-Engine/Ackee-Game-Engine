@@ -37,6 +37,23 @@ use crate::{
 // this has to match Naga's HLSL backend, and also needs to be null-terminated
 const NAGA_LOCATION_SEMANTIC: &[u8] = c"LOC".to_bytes();
 
+/// Ackee: puts `[earlydepthstencil]` on the line before the definition of the pixel shader
+/// `entry_point` in `source`, naga's HLSL (third_party/PATCHES.md entry 4): the first top-level
+/// line that names the function and opens its parameter list.
+fn force_early_depth(source: String, entry_point: &str) -> String {
+    let opening = format!(" {entry_point}(");
+    let mut out = String::with_capacity(source.len() + 24);
+    let mut done = false;
+    for line in source.split_inclusive('\n') {
+        if !done && !line.starts_with([' ', '\t']) && line.contains(&opening) {
+            out.push_str("[earlydepthstencil]\n");
+            done = true;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 impl super::Device {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
@@ -227,6 +244,7 @@ impl super::Device {
             mem_allocator,
             compiler_container,
             shader_cache: Default::default(),
+            shader_compiled: Default::default(),
             counters: Default::default(),
             limits: limits.clone(),
         })
@@ -383,6 +401,18 @@ impl super::Device {
 
                     (source, entry_point)
                 };
+                // Ackee: naga's HLSL back end drops `@early_depth_test(force)`; the pixel
+                // shader gets `[earlydepthstencil]` in front of its entry point here
+                // (third_party/PATCHES.md entry 4).
+                let source = match naga_stage == naga::ShaderStage::Fragment
+                    && module.entry_points.iter().any(|ep| {
+                        ep.stage == naga::ShaderStage::Fragment
+                            && ep.name == stage.entry_point
+                            && ep.early_depth_test == Some(naga::EarlyDepthTest::Force)
+                    }) {
+                    true => force_early_depth(source, &entry_point),
+                    false => source,
+                };
                 log::debug!(
                     "Naga generated shader for {entry_point:?} at {naga_stage:?}:\n{source}"
                 );
@@ -407,14 +437,39 @@ impl super::Device {
             }
         };
 
+        // Ackee: (third_party/PATCHES.md, change 6) pipelines are made on several threads at
+        // once, and two of them often want the same shader. The first compiles it; the others
+        // wait for it here and take it from the cache, as a second pipeline made after the first
+        // always did.
+        let compiling = {
+            use core::hash::{Hash, Hasher};
+            let mut hasher = std::hash::DefaultHasher::new();
+            key.hash(&mut hasher);
+            hasher.finish()
+        };
         {
             let mut shader_cache = self.shader_cache.lock();
-            let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
-            if let Some(value) = shader_cache.entries.get_mut(&key) {
-                value.last_used = nr_of_shaders_compiled;
-                return Ok(value.shader.clone());
+            loop {
+                let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
+                if let Some(value) = shader_cache.entries.get_mut(&key) {
+                    value.last_used = nr_of_shaders_compiled;
+                    return Ok(value.shader.clone());
+                }
+                if shader_cache.compiling.insert(compiling) {
+                    break;
+                }
+                self.shader_compiled.wait(&mut shader_cache);
             }
         }
+        // Whatever happens below, the shader is no longer being compiled when this returns.
+        struct Compiled<'a>(&'a super::Device, u64);
+        impl Drop for Compiled<'_> {
+            fn drop(&mut self) {
+                self.0.shader_cache.lock().compiling.remove(&self.1);
+                self.0.shader_compiled.notify_all();
+            }
+        }
+        let _compiled = Compiled(self, compiling);
 
         let source_name = stage.module.raw_name.as_deref();
 
@@ -460,6 +515,19 @@ impl super::Device {
 
     pub fn raw_queue(&self) -> &Direct3D12::ID3D12CommandQueue {
         &self.present_queue
+    }
+
+    /// Ackee: whether this device's shaders declare their ray queries with
+    /// `RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS` (Shader Model 6.9 and raytracing tier 1.2), which a
+    /// ray query needs to honour a BLAS's opacity micromaps. See third_party/PATCHES.md.
+    pub fn ray_query_allows_opacity_micromaps(&self) -> bool {
+        self.shared.private_caps.ray_query_opacity_micromaps
+    }
+
+    /// Ackee: what this device's instance's DXC output cache has done since the instance was
+    /// created, or `None` when it has none (no directory set, or FXC). See third_party/PATCHES.md.
+    pub fn dxc_cache_stats(&self) -> Option<super::DxcCacheStats> {
+        self.compiler_container.dxc_cache_stats()
     }
 
     pub unsafe fn texture_from_raw(
@@ -1497,6 +1565,11 @@ impl crate::Device for super::Device {
                 }),
                 mesh_shader_primitive_indices_clamp: true,
                 ray_query_initialization_tracking: true,
+                // Ackee: see third_party/PATCHES.md.
+                ray_query_allow_opacity_micromaps: self
+                    .shared
+                    .private_caps
+                    .ray_query_opacity_micromaps,
             },
         })
     }

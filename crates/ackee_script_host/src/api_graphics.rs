@@ -24,7 +24,7 @@ use crate::api_gameplay::text;
 
 /// The settings that are laid over the render-volume blend rather than written to the renderer
 /// (see [`GraphicsOverrides`]).
-const BLENDED: [&str; 14] = [
+const BLENDED: [&str; 15] = [
     "dynamic_gi",
     "reflections",
     "ray_traced_reflections",
@@ -39,7 +39,12 @@ const BLENDED: [&str; 14] = [
     "exposure",
     "toon",
     "outline",
+    "motion_blur",
 ];
+
+/// The largest `motion_blur` strength: twice the scene's shutter, which the blend then holds
+/// to a full one.
+const MOTION_BLUR_MAX: f32 = 2.0;
 
 /// Reads a setting: gameplay's own choice where it has made one, and otherwise what the live
 /// renderer is doing. Switches read back as 0 or 1.
@@ -83,6 +88,10 @@ fn get(world: &World, name: &str) -> f32 {
         "toon" => f32::from(renderer.toon().is_some()),
         "outline" => f32::from(renderer.outline().is_some()),
         "bloom" => post.bloom_intensity,
+        // The scene's motion blur as a strength: its shutter over the default one, 0 off.
+        "motion_blur" => post.motion_blur.map_or(0.0, |blur| {
+            blur.shutter / ackee_render::MotionBlur::default().shutter
+        }),
         "tonemapping" => f32::from(post.tonemapping),
         "anti_aliasing" => match post.anti_aliasing {
             ackee_render::AntiAliasing::None => 0.0,
@@ -136,6 +145,10 @@ fn get(world: &World, name: &str) -> f32 {
         "mega_geometry" => f32::from(renderer.mega_geometry()),
         "mega_geometry_available" => f32::from(renderer.caps().mega_geometry),
         "mega_geometry_active" => f32::from(renderer.mega_geometry_active()),
+        // Whether masked meshes trace through their opacity micromaps where the GPU can
+        // (Phase 28h), as set; and, read only, whether this machine can at all.
+        "opacity_micromaps" => f32::from(renderer.opacity_micromaps()),
+        "opacity_micromaps_available" => f32::from(renderer.caps().opacity_micromaps),
         // Whether the forward pass tests against the pre-pass's depth instead of drawing its
         // own, as set (off by default).
         "depth_reuse" => f32::from(renderer.depth_reuse()),
@@ -178,6 +191,15 @@ fn get(world: &World, name: &str) -> f32 {
         "light_budget" => renderer.light_budget() as f32,
         "fog_beams" => renderer.scalability().fog_beams as f32,
         "shadow_filter" => renderer.scalability().shadow_filter as f32,
+        // Texture streaming (Phase 28i, ADR 0068): the budget streamed material textures are
+        // held to, in MiB (0: off, every level loaded), as set; and read-only, what they take
+        // on the GPU now, in MiB, and whether textures uploaded now stream (a budget set, on
+        // the Full tier).
+        "texture_budget_mb" => renderer.scalability().texture_budget_mb as f32,
+        "texture_resident_mb" => {
+            renderer.texture_streaming_stats().resident_bytes as f32 / (1u64 << 20) as f32
+        }
+        "texture_streaming_active" => f32::from(renderer.texture_streaming_active()),
         // Read-only: the GPU's own memory in GiB, which a preset picks its texture size by
         // (DESIGN: 512 under 5 GB). 0 where the driver was not asked (not Windows, or GL).
         "vram_gb" => renderer.caps().native.video_memory as f32 / (1u64 << 30) as f32,
@@ -291,6 +313,9 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // 0 Native, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance.
         "upscaler_quality" if !(0.0..5.0).contains(&value) => return false,
         "sharpness" if !(0.0..=1.0).contains(&value) => return false,
+        // 0 off, else a strength on the scene's shutter (the default one where the scene has
+        // none): 1 is as set up.
+        "motion_blur" if !(0.0..=MOTION_BLUR_MAX).contains(&value) => return false,
         // Read-only: what the machine can do is not a setting.
         "upscaler_available_fsr"
         | "upscaler_available_dlss"
@@ -309,7 +334,9 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "backend_fell_back"
         | "backend_available_vulkan"
         | "backend_available_dx12"
-        | "vram_gb" => return false,
+        | "vram_gb"
+        | "texture_resident_mb"
+        | "texture_streaming_active" => return false,
         _ if name.starts_with("present_mode_available_") => return false,
         // Written straight to the renderer, like frame generation: a window's surface takes
         // the present mode at once (ADR 0058), and any other renderer stores it.
@@ -411,6 +438,11 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
             renderer.set_mega_geometry(on);
             return true;
         }
+        // Likewise: a device without micromaps alpha tests whatever this says.
+        "opacity_micromaps" => {
+            renderer.set_opacity_micromaps(on);
+            return true;
+        }
         // Likewise: a frame that cannot reuse the pre-pass's depth draws its own whatever this
         // says.
         "depth_reuse" => {
@@ -422,7 +454,7 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // so a menu learns it asked for something that is not there.
         "texture_quality" | "mesh_quality" | "lod_bias" | "foliage_density"
         | "foliage_distance" | "shadow_resolution" | "shadow_distance" | "shadow_cascades"
-        | "light_budget" | "fog_beams" | "shadow_filter" => {
+        | "light_budget" | "fog_beams" | "shadow_filter" | "texture_budget_mb" => {
             let Some(scalability) = scalability_with(renderer.scalability(), name, value) else {
                 return false;
             };
@@ -491,6 +523,10 @@ fn scalability_with(
         "light_budget" => out.light_budget = whole(0.0, budget)?,
         "fog_beams" => out.fog_beams = whole(0.0, budget)?,
         "shadow_filter" => out.shadow_filter = whole(0.0, 2.0)?,
+        "texture_budget_mb" => {
+            out.texture_budget_mb =
+                whole(0.0, ackee_render::scalability::MAX_TEXTURE_BUDGET_MB as f32)?;
+        }
         _ => return None,
     }
     Some(out)
@@ -737,6 +773,50 @@ mod tests {
         ackee_engine::render_volumes::update_render_volumes(world);
     }
 
+    /// `motion_blur`: 0 off, else a strength on the scene's shutter, the default one where the
+    /// scene has none; a full shutter at most, and handed back with NaN.
+    #[test]
+    fn motion_blur_is_a_strength_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "motion_blur"), 0.0, "the scene has none");
+        let shutter = |world: &World| {
+            world
+                .resource::<Renderer>()
+                .unwrap()
+                .post_settings()
+                .motion_blur
+                .map(|blur| blur.shutter)
+        };
+        assert!(set(&mut world, "motion_blur", 1.0));
+        apply(&mut world);
+        let default = ackee_render::MotionBlur::default().shutter;
+        assert_eq!(shutter(&world), Some(default), "the default shutter");
+        assert!(set(&mut world, "motion_blur", 0.5));
+        apply(&mut world);
+        assert_eq!(shutter(&world), Some(default * 0.5));
+        assert_eq!(get(&world, "motion_blur"), 0.5);
+        assert!(set(&mut world, "motion_blur", 2.0));
+        apply(&mut world);
+        assert_eq!(shutter(&world), Some((default * 2.0).min(1.0)));
+        assert!(!set(&mut world, "motion_blur", 2.5));
+        assert!(!set(&mut world, "motion_blur", -0.1));
+        assert_eq!(
+            get(&world, "motion_blur"),
+            2.0,
+            "a refused value changes nothing"
+        );
+        assert!(set(&mut world, "motion_blur", 0.0));
+        apply(&mut world);
+        assert_eq!(shutter(&world), None, "off");
+        // Handed back: the scene's own, which is none.
+        assert!(set(&mut world, "motion_blur", f32::NAN));
+        apply(&mut world);
+        assert_eq!(shutter(&world), None);
+        assert_eq!(get(&world, "motion_blur"), 0.0);
+    }
+
     /// Phase 22's names: the two upscalers are more values of `anti_aliasing`, their quality and
     /// sharpness are blended settings like it, and what the machine can run is read-only.
     #[test]
@@ -838,6 +918,9 @@ mod tests {
             ("light_budget", tier_budget),
             ("fog_beams", 4096.0),
             ("shadow_filter", 0.0),
+            ("texture_budget_mb", 0.0),
+            ("texture_resident_mb", 0.0),
+            ("texture_streaming_active", 0.0),
         ] {
             assert_eq!(get(&world, name), default, "{name}'s default");
         }
@@ -854,6 +937,7 @@ mod tests {
             ("light_budget", 48.0),
             ("fog_beams", 1.0),
             ("shadow_filter", 2.0),
+            ("texture_budget_mb", 3000.0),
         ] {
             assert!(set(&mut world, name, value), "{name} takes {value}");
             assert_eq!(get(&world, name), value, "{name} reads back");
@@ -872,6 +956,10 @@ mod tests {
             ("light_budget", -1.0),
             ("fog_beams", 0.5),
             ("shadow_filter", 3.0),
+            ("texture_budget_mb", -1.0),
+            ("texture_budget_mb", 12.5),
+            ("texture_resident_mb", 100.0),
+            ("texture_streaming_active", 1.0),
         ] {
             assert!(!set(&mut world, name, value), "{name} refuses {value}");
         }
@@ -888,6 +976,8 @@ mod tests {
             assert!(vram > 0.5, "a GPU with its own memory: {vram} GiB");
         }
         assert!(!set(&mut world, "vram_gb", 4.0));
+        // A budget streams the textures uploaded from now on, on the Full tier.
+        assert_eq!(get(&world, "texture_streaming_active"), f32::from(full));
         // The scene's shadows stand under the overrides, and come back when they are lifted.
         let renderer = world.resource_mut::<Renderer>().unwrap();
         renderer.set_shadow_settings(ackee_render::shadows::ShadowSettings {
@@ -990,6 +1080,26 @@ mod tests {
         );
         assert!(!set(&mut world, "mega_geometry_active", 1.0));
         assert!(!set(&mut world, "mega_geometry_available", 1.0));
+    }
+
+    /// Opacity micromaps (Phase 28h) are a switch by name, on by default; whether the machine
+    /// can is read-only. A test renderer never asks for them, so they are never available here.
+    #[test]
+    fn opacity_micromaps_are_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        assert_eq!(get(&world, "opacity_micromaps"), 1.0, "on by default");
+        assert!(set(&mut world, "opacity_micromaps", 0.0));
+        assert!(!world.resource::<Renderer>().unwrap().opacity_micromaps());
+        assert!(set(&mut world, "opacity_micromaps", 1.0));
+        assert!(world.resource::<Renderer>().unwrap().opacity_micromaps());
+        assert_eq!(
+            get(&world, "opacity_micromaps_available"),
+            0.0,
+            "never asked for"
+        );
+        assert!(!set(&mut world, "opacity_micromaps_available", 1.0));
     }
 
     /// Phase 22g: frame generation is written to the renderer and read back as written on

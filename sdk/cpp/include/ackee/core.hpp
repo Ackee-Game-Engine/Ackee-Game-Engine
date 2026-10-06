@@ -4,11 +4,13 @@
 #pragma once
 
 #include "config.hpp"
+#include "ease.hpp"
 #include "math.hpp"
 #include "reflect.hpp"
 #include "types.hpp"
 #include "version.hpp"
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -19,6 +21,7 @@
 #include <limits>
 #include <new>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -387,6 +390,49 @@ struct SocketTransform {
     Quat rotation;
 };
 
+/// Foot features a character switches per foot at run time (ABI 1.24), for
+/// `Component::set_foot_features`; combine them with `|`.
+struct FootFeatures {
+    std::uint32_t bits = 0;
+
+    [[nodiscard]] static constexpr FootFeatures none() noexcept { return FootFeatures{0}; }
+    /// A planted foot is pinned where it landed until the animation lifts it.
+    [[nodiscard]] static constexpr FootFeatures lock() noexcept { return FootFeatures{ACKEE_FOOT_LOCK}; }
+    /// The foot pivots onto its ball where the heel is higher than the ground under the toes.
+    [[nodiscard]] static constexpr FootFeatures toe_roll() noexcept { return FootFeatures{ACKEE_FOOT_TOE_ROLL}; }
+    /// The stride is scaled to the speed the character moves at over its root motion's.
+    [[nodiscard]] static constexpr FootFeatures stride_warp() noexcept {
+        return FootFeatures{ACKEE_FOOT_STRIDE_WARP};
+    }
+    [[nodiscard]] static constexpr FootFeatures all() noexcept {
+        return FootFeatures{ACKEE_FOOT_LOCK | ACKEE_FOOT_TOE_ROLL | ACKEE_FOOT_STRIDE_WARP};
+    }
+    /// Whether every feature in `other` is in this set.
+    [[nodiscard]] constexpr bool contains(FootFeatures other) const noexcept {
+        return (bits & other.bits) == other.bits;
+    }
+
+    friend constexpr bool operator==(FootFeatures a, FootFeatures b) noexcept { return a.bits == b.bits; }
+    friend constexpr FootFeatures operator|(FootFeatures a, FootFeatures b) noexcept {
+        return FootFeatures{a.bits | b.bits};
+    }
+};
+
+/// Result of `Component::foot_state`: what one of a character's feet is doing.
+struct FootState {
+    /// Pinned where it planted.
+    bool locked = false;
+    /// Where it is pinned, in world space; zero while it is not.
+    Vec3 pinned_at;
+    /// How far it rolled onto its ball at the last fixed step, radians.
+    float toe_roll = 0.0f;
+    /// The ratio its stride is scaled by along the direction of travel: one unless stride
+    /// warping is on and the character outpaces or lags its root motion.
+    float stride_ratio = 1.0f;
+    /// The features on for the foot.
+    FootFeatures features;
+};
+
 /// Rain or snow. A switch, not a dial: there is nothing between the two to walk through.
 enum class Precipitation : std::uint32_t {
     Rain = ACKEE_PRECIPITATION_RAIN,
@@ -525,6 +571,169 @@ enum class Bus : std::uint32_t {
     Music = ACKEE_BUS_MUSIC,
 };
 
+/// How a positional sound fades between its minimum and maximum distances (ABI 1.22).
+enum class Rolloff : std::uint32_t {
+    /// The inverse-distance law of a real point source, eased to reach silence at the maximum.
+    Inverse = ACKEE_ROLLOFF_INVERSE,
+    /// Full volume at the minimum, falling in a straight line to silence at the maximum.
+    Linear = ACKEE_ROLLOFF_LINEAR,
+};
+
+/// How a positional sound is heard (ABI 1.22): from the active camera, panned by which side of
+/// it the sound is on and quieter with distance. The defaults are a footstep's or a gunshot's.
+struct Spatial {
+    /// Metres within which it is at full volume.
+    float min_distance = 1.0f;
+    /// Metres beyond which it is silent.
+    float max_distance = 50.0f;
+    Rolloff rolloff = Rolloff::Inverse;
+    /// The bus it plays on, whose volume and reverb it takes.
+    Bus bus = Bus::Sfx;
+    /// Loop until stopped, rather than play once.
+    bool looping = false;
+
+    /// Heard from `min_distance` to `max_distance`, with the other settings the defaults.
+    [[nodiscard]] static Spatial range(float min_distance, float max_distance) {
+        Spatial spatial;
+        spatial.min_distance = min_distance;
+        spatial.max_distance = max_distance;
+        return spatial;
+    }
+    /// The same settings, looping.
+    [[nodiscard]] Spatial looped() const {
+        Spatial spatial = *this;
+        spatial.looping = true;
+        return spatial;
+    }
+
+    friend bool operator==(const Spatial&, const Spatial&) = default;
+};
+
+/// A font for `Component::ui_text_box` (ABI 1.22): from `Component::ui_font`, or the default
+/// (Hack, with the project's fallback fonts after it).
+struct Font {
+    std::uint32_t id = ACKEE_FONT_DEFAULT;
+
+    [[nodiscard]] static constexpr Font default_font() { return Font{}; }
+
+    friend bool operator==(const Font&, const Font&) = default;
+};
+
+/// How far a preload got (ABI 1.23, `Component::asset_state`).
+enum class AssetState : std::uint32_t {
+    /// Nothing asked for it (or the host predates preloading).
+    None = ACKEE_ASSET_NONE,
+    /// Decoding on the engine's I/O workers.
+    Loading = ACKEE_ASSET_LOADING,
+    /// Decoded and in the engine's asset cache: spawning it loads nothing.
+    Ready = ACKEE_ASSET_READY,
+    /// It, or something it names, could not be read or decoded; the log says why.
+    Failed = ACKEE_ASSET_FAILED,
+};
+
+/// Whether a preload is over, one way or the other.
+[[nodiscard]] constexpr bool asset_done(AssetState state) noexcept {
+    return state == AssetState::Ready || state == AssetState::Failed;
+}
+
+namespace detail {
+
+/// Points on a unit circle, every 15 degrees: (cos, sin). The Rust SDK's table, literal for
+/// literal, so a debug circle is the same lines in both languages.
+inline constexpr std::array<std::array<float, 2>, 24> debug_circle{{
+    {1.0f, 0.0f},
+    {0.9659258f, 0.25881904f},
+    {0.8660254f, 0.5f},
+    {0.70710677f, 0.70710677f},
+    {0.5f, 0.8660254f},
+    {0.25881904f, 0.9659258f},
+    {0.0f, 1.0f},
+    {-0.25881904f, 0.9659258f},
+    {-0.5f, 0.8660254f},
+    {-0.70710677f, 0.70710677f},
+    {-0.8660254f, 0.5f},
+    {-0.9659258f, 0.25881904f},
+    {-1.0f, 0.0f},
+    {-0.9659258f, -0.25881904f},
+    {-0.8660254f, -0.5f},
+    {-0.70710677f, -0.70710677f},
+    {-0.5f, -0.8660254f},
+    {-0.25881904f, -0.9659258f},
+    {0.0f, -1.0f},
+    {0.25881904f, -0.9659258f},
+    {0.5f, -0.8660254f},
+    {0.70710677f, -0.70710677f},
+    {0.8660254f, -0.5f},
+    {0.9659258f, -0.25881904f},
+}};
+
+/// `a + b * s`, one operation at a time.
+[[nodiscard]] inline Vec3 debug_add_scaled(Vec3 a, Vec3 b, float s) noexcept {
+    ACKEE_EASE_NO_CONTRACT
+    const float x = b.x * s;
+    const float y = b.y * s;
+    const float z = b.z * s;
+    return Vec3{a.x + x, a.y + y, a.z + z};
+}
+
+[[nodiscard]] inline Vec3 debug_cross(Vec3 a, Vec3 b) noexcept {
+    ACKEE_EASE_NO_CONTRACT
+    const float x1 = a.y * b.z;
+    const float x2 = a.z * b.y;
+    const float y1 = a.z * b.x;
+    const float y2 = a.x * b.z;
+    const float z1 = a.x * b.y;
+    const float z2 = a.y * b.x;
+    return Vec3{x1 - x2, y1 - y2, z1 - z2};
+}
+
+/// `v` rotated by `q`, written out as the Rust SDK writes it: `v + 2w(q × v) + 2 q × (q × v)`.
+[[nodiscard]] inline Vec3 debug_rotate(Quat q, Vec3 v) noexcept {
+    ACKEE_EASE_NO_CONTRACT
+    const Vec3 axis{q.x, q.y, q.z};
+    const Vec3 c = debug_cross(axis, v);
+    const Vec3 t{c.x * 2.0f, c.y * 2.0f, c.z * 2.0f};
+    const Vec3 u = debug_cross(axis, t);
+    const float wx = q.w * t.x;
+    const float wy = q.w * t.y;
+    const float wz = q.w * t.z;
+    return Vec3{v.x + wx + u.x, v.y + wy + u.y, v.z + wz + u.z};
+}
+
+/// `v` scaled to length 1, or nothing for a vector too short to have a direction.
+[[nodiscard]] inline std::optional<Vec3> debug_normalized(Vec3 v) noexcept {
+    ACKEE_EASE_NO_CONTRACT
+    const float xx = v.x * v.x;
+    const float yy = v.y * v.y;
+    const float zz = v.z * v.z;
+    const float length = std::sqrt(xx + yy + zz);
+    if (!(length > 1e-6f)) {
+        return std::nullopt;
+    }
+    return Vec3{v.x / length, v.y / length, v.z / length};
+}
+
+/// Two unit vectors at right angles to the unit vector `dir` and to each other.
+[[nodiscard]] inline std::array<Vec3, 2> debug_perpendiculars(Vec3 dir) noexcept {
+    const Vec3 helper = std::fabs(dir.x) < 0.9f ? Vec3{1.0f, 0.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
+    const Vec3 u = debug_normalized(debug_cross(dir, helper)).value_or(Vec3{0.0f, 0.0f, 1.0f});
+    const Vec3 v = debug_cross(dir, u);
+    return {u, v};
+}
+
+/// A key's US name, as an engine older than ABI 1.22 has it: the letter or the digit.
+[[nodiscard]] inline std::string us_key_label(std::uint32_t key) {
+    if (key >= ACKEE_KEY_A && key <= ACKEE_KEY_Z) {
+        return std::string(1, static_cast<char>('A' + (key - ACKEE_KEY_A)));
+    }
+    if (key >= ACKEE_KEY_DIGIT_0 && key <= ACKEE_KEY_DIGIT_9) {
+        return std::string(1, static_cast<char>('0' + (key - ACKEE_KEY_DIGIT_0)));
+    }
+    return {};
+}
+
+} // namespace detail
+
 /// A bus's reverb (ABI 1.19): how much, how long it rings, how dull its tail is and how late it
 /// starts. The presets are the engine's own, number for number.
 struct Reverb {
@@ -558,6 +767,79 @@ struct Reverb {
 inline constexpr std::array<Reverb, 5> reverb_presets{Reverb::tunnel(), Reverb::station(),
                                                       Reverb::stope(), Reverb::chapel(),
                                                       Reverb::cavern()};
+
+/// How the window covers the screen (ABI 1.20).
+enum class WindowMode : std::uint32_t {
+    /// A window with a title bar and borders, that can be moved and resized.
+    Windowed = ACKEE_WINDOW_WINDOWED,
+    /// A window with no title bar or borders, at a size, centred on its monitor.
+    BorderlessWindow = ACKEE_WINDOW_BORDERLESS,
+    /// A borderless window covering its monitor at the desktop's own display mode.
+    BorderlessFullscreen = ACKEE_WINDOW_BORDERLESS_FULLSCREEN,
+    /// The monitor switched to a display mode of the game's, the window covering it; borderless
+    /// fullscreen where the platform refuses the mode.
+    Fullscreen = ACKEE_WINDOW_FULLSCREEN,
+};
+
+/// One of a monitor's display modes (ABI 1.20).
+struct DisplayMode {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    /// Refreshes a second, times a thousand: 59,940 is 59.94 Hz.
+    std::uint32_t refresh_millihertz = 0;
+
+    [[nodiscard]] float refresh_hz() const { return static_cast<float>(refresh_millihertz) / 1000.0f; }
+    friend bool operator==(const DisplayMode&, const DisplayMode&) = default;
+};
+
+/// A monitor the window can be on (ABI 1.20).
+struct Monitor {
+    /// Its place in `monitors()`, which is how the other calls name it.
+    std::uint32_t index = 0;
+    /// The monitor's own name where the platform has it (`DELL U2720Q`), the display's
+    /// otherwise.
+    std::string name;
+    /// Its top-left corner on the desktop and its size, in physical pixels.
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    /// The desktop's refresh in millihertz; 0 where the platform does not say.
+    std::uint32_t refresh_millihertz = 0;
+    float scale_factor = 1.0f;
+    bool primary = false;
+    /// Whether the window is on it.
+    bool has_window = false;
+};
+
+/// What the player is asked to share (ABI 1.21), each asked for separately.
+enum class Sharing : std::uint32_t {
+    /// Crash reports, sent to the game's crash service on the next start.
+    CrashReports = ACKEE_CONSENT_CRASH_REPORTS,
+    /// Anonymous telemetry: the machine, load times, frame times.
+    Telemetry = ACKEE_CONSENT_TELEMETRY,
+};
+
+/// The player's answer (ABI 1.21).
+enum class Consent {
+    /// Not asked yet: nothing is sent.
+    Unset,
+    Granted,
+    Refused,
+};
+
+/// How the window covers the screen now (ABI 1.20).
+struct WindowState {
+    WindowMode mode = WindowMode::Windowed;
+    /// The monitor it is on, as a place in `monitors()`; empty where the platform cannot say.
+    std::optional<std::uint32_t> monitor;
+    /// The window's inside, in physical pixels.
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    /// The refresh of the display mode in force on its monitor, in millihertz; 0 where not
+    /// known.
+    std::uint32_t refresh_millihertz = 0;
+};
 
 /// A named moment a clip passed over: the clip it belongs to and the moment's own name.
 ///
@@ -1272,6 +1554,457 @@ protected:
                ACKEE_OK;
     }
 
+    // ----- ABI 1.20: the window's mode and the monitors -----------------------------------------
+    //
+    // What a game's display options are made of. Only the windowed player has a window: in a
+    // headless run, a server or the editor's viewport, and on a host older than 1.20, the reads
+    // answer nothing and the requests false. A request reaches the window at the end of the
+    // frame, like `set_resolution`.
+
+    [[nodiscard]] bool has_display_modes() const { return api().abi_minor >= ACKEE_DISPLAY_MINOR; }
+    /// How the window covers the screen now; empty without a window.
+    [[nodiscard]] std::optional<WindowState> window_mode() const {
+        AckeeWindowMode out{};
+        if (!has_display_modes() || !api().window_mode_get(context().host, &out) ||
+            out.mode > ACKEE_WINDOW_FULLSCREEN) {
+            return std::nullopt;
+        }
+        WindowState state;
+        state.mode = static_cast<WindowMode>(out.mode);
+        if (out.monitor != ACKEE_MONITOR_CURRENT) {
+            state.monitor = out.monitor;
+        }
+        state.width = out.width;
+        state.height = out.height;
+        state.refresh_millihertz = out.refresh_millihertz;
+        return state;
+    }
+    /// Asks for a window mode on a monitor (empty: the one the window is on). The windowed modes
+    /// take `width` by `height` in physical pixels (0 by 0 keeps the window's size), no larger
+    /// than the monitor; borderless fullscreen covers the monitor at the desktop's display mode;
+    /// exclusive fullscreen switches to the display mode nearest the size (the desktop's at 0 by
+    /// 0). False without a window, for a monitor not in `monitors()` and a size with one side
+    /// zero.
+    bool set_window_mode(WindowMode mode, std::optional<std::uint32_t> monitor = std::nullopt,
+                         std::uint32_t width = 0, std::uint32_t height = 0) {
+        if (!has_display_modes() || ((width == 0) != (height == 0))) {
+            return false;
+        }
+        const AckeeWindowMode asked{static_cast<std::uint32_t>(mode), monitor.value_or(ACKEE_MONITOR_CURRENT),
+                                    width, height, 0};
+        return api().window_mode_set(context().host, &asked);
+    }
+    /// Asks for exclusive fullscreen at a display mode on a monitor (empty: the one the window
+    /// is on), or the nearest the monitor has; borderless fullscreen where the platform refuses
+    /// it.
+    bool set_fullscreen_mode(std::optional<std::uint32_t> monitor, DisplayMode mode) {
+        if (!has_display_modes() || mode.width == 0 || mode.height == 0) {
+            return false;
+        }
+        const AckeeWindowMode asked{ACKEE_WINDOW_FULLSCREEN, monitor.value_or(ACKEE_MONITOR_CURRENT),
+                                    mode.width, mode.height, mode.refresh_millihertz};
+        return api().window_mode_set(context().host, &asked);
+    }
+    /// The monitors the window can be on, in the platform's order; empty without a window.
+    [[nodiscard]] std::vector<Monitor> monitors() const {
+        std::vector<Monitor> out;
+        if (!has_display_modes()) {
+            return out;
+        }
+        const std::uint32_t count = api().monitor_count(context().host);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            AckeeMonitor raw{};
+            std::size_t length = 0;
+            if (!api().monitor_get(context().host, index, &raw, nullptr, 0, &length)) {
+                continue;
+            }
+            Monitor monitor;
+            monitor.index = index;
+            monitor.name.resize(length);
+            api().monitor_get(context().host, index, nullptr, monitor.name.data(), length, nullptr);
+            monitor.x = raw.x;
+            monitor.y = raw.y;
+            monitor.width = raw.width;
+            monitor.height = raw.height;
+            monitor.refresh_millihertz = raw.refresh_millihertz;
+            monitor.scale_factor = raw.scale_factor;
+            monitor.primary = (raw.flags & ACKEE_MONITOR_PRIMARY) != 0;
+            monitor.has_window = (raw.flags & ACKEE_MONITOR_HAS_WINDOW) != 0;
+            out.push_back(std::move(monitor));
+        }
+        return out;
+    }
+    /// The display modes exclusive fullscreen can switch a monitor to: each size and refresh
+    /// once, smallest first, each size's refresh rates slowest first. Empty for a monitor that is
+    /// not there, and without a window.
+    [[nodiscard]] std::vector<DisplayMode> display_modes(std::uint32_t monitor) const {
+        std::vector<DisplayMode> out;
+        if (!has_display_modes()) {
+            return out;
+        }
+        const std::uint32_t count = api().display_mode_count(context().host, monitor);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            AckeeDisplayMode raw{};
+            if (api().display_mode_get(context().host, monitor, index, &raw)) {
+                out.push_back(DisplayMode{raw.width, raw.height, raw.refresh_millihertz});
+            }
+        }
+        return out;
+    }
+
+    // ----- ABI 1.21: consent ------------------------------------------------------------------
+    //
+    // What the player agreed to share, kept in their settings. A game that names a crash
+    // service or a telemetry endpoint asks in its own screens and records the answer here;
+    // nothing is sent until it is yes. On a host older than 1.21 every answer is unset and
+    // every request false.
+
+    [[nodiscard]] bool has_consent() const { return api().abi_minor >= ACKEE_CONSENT_MINOR; }
+    /// What the player agreed to share of `kind`.
+    [[nodiscard]] Consent consent(Sharing kind) const {
+        if (!has_consent()) {
+            return Consent::Unset;
+        }
+        switch (api().consent_get(context().host, static_cast<std::uint32_t>(kind))) {
+        case ACKEE_CONSENT_GRANTED:
+            return Consent::Granted;
+        case ACKEE_CONSENT_REFUSED:
+            return Consent::Refused;
+        default:
+            return Consent::Unset;
+        }
+    }
+    /// Records the player's answer, acted on from the end of the frame. False on an older host,
+    /// without player settings, or in a parallel tick.
+    bool set_consent(Sharing kind, bool granted) {
+        return has_consent() &&
+               api().consent_set(context().host, static_cast<std::uint32_t>(kind), granted);
+    }
+    /// How many crash reports earlier runs left unsent.
+    [[nodiscard]] std::uint32_t crash_reports_pending() const {
+        return has_consent() ? api().crash_reports_pending(context().host) : 0;
+    }
+
+    // ----- ABI 1.22: positional sounds ------------------------------------------------------
+    //
+    // A sound at a point, or on a moving entity, heard from the active camera. A looping one is
+    // changed and stopped with the loop calls. On a host older than 1.22 nothing plays and the
+    // handle is zero.
+
+    [[nodiscard]] bool has_spatial_sound() const { return api().abi_minor >= ACKEE_SPATIAL_SOUND_MINOR; }
+    /// Plays a sound at `position`, heard from the active camera, and returns its handle (zero
+    /// when it did not start). `path` is relative to the asset directory.
+    Sound play_sound_at(std::string_view path, Vec3 position, float volume = 1.0f, Spatial spatial = {}) {
+        if (!has_spatial_sound()) {
+            return Sound{};
+        }
+        const AckeeVec3 raw_position{position.x, position.y, position.z};
+        const AckeeSoundSpatial raw{spatial.min_distance, spatial.max_distance,
+                                    static_cast<std::uint32_t>(spatial.rolloff),
+                                    static_cast<std::uint32_t>(spatial.bus),
+                                    spatial.looping ? ACKEE_SOUND_LOOP : 0u};
+        return Sound{api().sound_play_at(context().host, path.data(), path.size(), &raw_position, volume, &raw)};
+    }
+    /// Makes a positional sound follow `e`: where the entity is at the end of every frame. False
+    /// for an entity that is not alive, a handle that is zero, or an older host.
+    bool attach_sound(Sound sound, Entity e) {
+        return has_spatial_sound() && api().sound_attach(context().host, sound.handle, e.raw()) == ACKEE_OK;
+    }
+
+    // ----- ABI 1.22: fonts, wrapping, measuring, the clip -------------------------------------
+    //
+    // Text in a font of the game's own, kerned, broken at `\n` and wrapped at a width, with the
+    // project's fallback fonts (`[ui] fonts`) and then Hack for what the font lacks; measured the
+    // same way it is drawn; and a clip rectangle for a scrolling list. On a host older than 1.22
+    // text draws in Hack unwrapped, measures as the monospace font and nothing is clipped.
+
+    [[nodiscard]] bool has_fonts() const { return api().abi_minor >= ACKEE_FONTS_MINOR; }
+    /// Loads a font file (TrueType or OpenType, relative to the asset directory); the same font
+    /// for the same path, and the default when it cannot be loaded.
+    Font ui_font(std::string_view path) {
+        if (!has_fonts()) {
+            return Font{};
+        }
+        return Font{api().ui_font(context().host, path.data(), path.size())};
+    }
+    /// Draws text this frame in `font`, broken at `\n` and wrapped at `max_width` UI units between
+    /// words (no wrapping at zero). `position` is the top of the first line at the aligned edge;
+    /// each line is aligned on its own and `size` apart.
+    void ui_text_box(Font font, Vec2 position, float size, float max_width, std::string_view text,
+                     Color color = Color::white(), Align align = Align::Left) {
+        if (!has_fonts()) {
+            ui_text(position, size, text, color, align);
+            return;
+        }
+        const AckeeColor raw = color.to_abi();
+        api().ui_text_box(context().host, font.id, position.x, position.y, size, max_width, &raw,
+                          static_cast<std::uint32_t>(align), text.data(), text.size());
+    }
+    /// How big `ui_text_box` would draw `text`: the widest line, and `size` times the lines, in
+    /// UI units.
+    [[nodiscard]] Vec2 ui_measure_text(Font font, float size, std::string_view text, float max_width = 0.0f) const {
+        if (!has_fonts()) {
+            return Vec2{text_width(text, size), size};
+        }
+        AckeeVec2 out{};
+        api().ui_measure_text(context().host, font.id, size, text.data(), text.size(), max_width, &out);
+        return Vec2{out.x, out.y};
+    }
+    /// Clips every UI draw after this one this frame to `rect`, or stops clipping without one.
+    void ui_set_clip(std::optional<Rect> rect) {
+        if (!has_fonts()) {
+            return;
+        }
+        if (rect) {
+            const AckeeRect raw = rect->to_abi();
+            api().ui_set_clip(context().host, &raw);
+        } else {
+            api().ui_set_clip(context().host, nullptr);
+        }
+    }
+
+    // ----- ABI 1.22: typed text and key labels ------------------------------------------------
+    //
+    // What the player typed this frame (from the keyboard and the IME), the IME turned on while a
+    // text field has focus, and a key named as the player's keyboard prints it. On a host older
+    // than 1.22 nothing is typed and keys have their US names.
+
+    [[nodiscard]] bool has_text_input() const { return api().abi_minor >= ACKEE_TEXT_INPUT_MINOR; }
+    /// The text the player typed this frame. Control characters are not in it: Backspace and
+    /// Enter are keys.
+    [[nodiscard]] std::string input_text() const {
+        if (!has_text_input()) {
+            return {};
+        }
+        std::string text(64, '\0');
+        std::size_t length = api().input_text(context().host, text.data(), text.size());
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min(length, api().input_text(context().host, text.data(), text.size()));
+        }
+        text.resize(length);
+        return text;
+    }
+    /// Turns the IME on while a text field has focus, and off again. It is off unless asked for,
+    /// because an active Japanese or Chinese IME takes the keys a game moves with.
+    void set_text_capture(bool on) {
+        if (has_text_input()) {
+            api().input_text_capture(context().host, on);
+        }
+    }
+    /// What the player's keyboard prints on `key`: `Z` for `Key::W` on an AZERTY keyboard.
+    [[nodiscard]] std::string key_label(Key key) const {
+        const auto raw = static_cast<std::uint32_t>(key);
+        if (!has_text_input()) {
+            return detail::us_key_label(raw);
+        }
+        std::string text(64, '\0');
+        std::size_t length = api().input_key_label(context().host, raw, text.data(), text.size());
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min(length, api().input_key_label(context().host, raw, text.data(), text.size()));
+        }
+        text.resize(length);
+        return text;
+    }
+
+    // ----- ABI 1.22: debug lines --------------------------------------------------------------
+    //
+    // A line in world space for this frame only, and the shapes built from it, with the Rust
+    // SDK's arithmetic: a shape drawn from either language is the same lines to the bit. A
+    // packaged game whose settings say `[debug] lines = false` drops them; a host older than 1.22
+    // draws nothing.
+
+    [[nodiscard]] bool has_debug_lines() const { return api().abi_minor >= ACKEE_DEBUG_LINE_MINOR; }
+    /// Draws a line this frame, in linear RGBA: hidden behind the scene, or over it with `on_top`.
+    void debug_line(Vec3 from, Vec3 to, Color color = Color::white(), bool on_top = false) {
+        if (!has_debug_lines()) {
+            return;
+        }
+        const AckeeVec3 raw_from{from.x, from.y, from.z};
+        const AckeeVec3 raw_to{to.x, to.y, to.z};
+        const AckeeColor raw_color = color.to_abi();
+        api().debug_line(context().host, &raw_from, &raw_to, &raw_color, on_top);
+    }
+    /// A box: its twelve edges, around `center`, `half_extents` from it along its own axes, turned
+    /// by `rotation`.
+    void debug_box(Vec3 center, Vec3 half_extents, Quat rotation, Color color = Color::white(),
+                   bool on_top = false) {
+        std::array<Vec3, 8> corners{};
+        for (std::size_t i = 0; i < 8; ++i) {
+            const Vec3 local{(i & 1) == 0 ? -half_extents.x : half_extents.x,
+                             (i & 2) == 0 ? -half_extents.y : half_extents.y,
+                             (i & 4) == 0 ? -half_extents.z : half_extents.z};
+            const Vec3 turned = detail::debug_rotate(rotation, local);
+            corners[i] = Vec3{center.x + turned.x, center.y + turned.y, center.z + turned.z};
+        }
+        // Corners that differ in one bit share an edge.
+        for (std::size_t i = 0; i < 8; ++i) {
+            for (const std::size_t bit : {std::size_t{1}, std::size_t{2}, std::size_t{4}}) {
+                if ((i & bit) == 0) {
+                    debug_line(corners[i], corners[i | bit], color, on_top);
+                }
+            }
+        }
+    }
+    /// A circle of 24 segments around `center` in the plane of the unit vectors `u` and `v`.
+    void debug_circle(Vec3 center, Vec3 u, Vec3 v, float radius, Color color = Color::white(),
+                      bool on_top = false) {
+        const auto point = [&](std::size_t k) {
+            const auto& [c, s] = detail::debug_circle[k % detail::debug_circle.size()];
+            return detail::debug_add_scaled(detail::debug_add_scaled(center, u, c * radius), v, s * radius);
+        };
+        for (std::size_t k = 0; k < detail::debug_circle.size(); ++k) {
+            debug_line(point(k), point(k + 1), color, on_top);
+        }
+    }
+    /// A sphere: three circles around `center`, one in each of the world's planes.
+    void debug_sphere(Vec3 center, float radius, Color color = Color::white(), bool on_top = false) {
+        const Vec3 x{1.0f, 0.0f, 0.0f};
+        const Vec3 y{0.0f, 1.0f, 0.0f};
+        const Vec3 z{0.0f, 0.0f, 1.0f};
+        debug_circle(center, x, y, radius, color, on_top);
+        debug_circle(center, y, z, radius, color, on_top);
+        debug_circle(center, z, x, radius, color, on_top);
+    }
+    /// A capsule from `a` to `b` (the centres of its two ends) of `radius`: a circle at each end,
+    /// four lines along its sides, and the half circles that round its ends.
+    void debug_capsule(Vec3 a, Vec3 b, float radius, Color color = Color::white(), bool on_top = false) {
+        const Vec3 axis{b.x - a.x, b.y - a.y, b.z - a.z};
+        const std::optional<Vec3> dir = detail::debug_normalized(axis);
+        if (!dir) {
+            debug_sphere(a, radius, color, on_top);
+            return;
+        }
+        const auto [u, v] = detail::debug_perpendiculars(*dir);
+        debug_circle(a, u, v, radius, color, on_top);
+        debug_circle(b, u, v, radius, color, on_top);
+        for (const Vec3 side : {u, v}) {
+            for (const float sign : {1.0f, -1.0f}) {
+                const float offset = sign * radius;
+                debug_line(detail::debug_add_scaled(a, side, offset), detail::debug_add_scaled(b, side, offset),
+                           color, on_top);
+            }
+        }
+        // The rounded ends: half circles away from the middle, in both planes.
+        const std::array<std::pair<Vec3, float>, 2> ends{{{b, 1.0f}, {a, -1.0f}}};
+        for (const auto& [end, out] : ends) {
+            for (const Vec3 side : {u, v}) {
+                const auto point = [&](std::size_t k) {
+                    const auto& [c, s] = detail::debug_circle[k];
+                    const float along = out * s * radius;
+                    return detail::debug_add_scaled(detail::debug_add_scaled(end, side, c * radius), *dir, along);
+                };
+                for (std::size_t k = 0; k < 12; ++k) {
+                    debug_line(point(k), point(k + 1), color, on_top);
+                }
+            }
+        }
+    }
+    /// An arrow from `from` to `to`: the line and a head of four strokes, a fifth of its length.
+    void debug_arrow(Vec3 from, Vec3 to, Color color = Color::white(), bool on_top = false) {
+        debug_line(from, to, color, on_top);
+        const Vec3 shaft{to.x - from.x, to.y - from.y, to.z - from.z};
+        const std::optional<Vec3> dir = detail::debug_normalized(shaft);
+        if (!dir) {
+            return;
+        }
+        const float xx = shaft.x * shaft.x;
+        const float yy = shaft.y * shaft.y;
+        const float zz = shaft.z * shaft.z;
+        const float length = std::sqrt(xx + yy + zz);
+        const float head = length * 0.2f;
+        const auto [u, v] = detail::debug_perpendiculars(*dir);
+        const Vec3 base = detail::debug_add_scaled(to, *dir, -head);
+        const float spread = head * 0.5f;
+        for (const Vec3 side : {u, v}) {
+            for (const float sign : {1.0f, -1.0f}) {
+                debug_line(to, detail::debug_add_scaled(base, side, sign * spread), color, on_top);
+            }
+        }
+    }
+
+    // ----- ABI 1.23: holding still and loading ahead ------------------------------------------
+    //
+    // `set_paused` stops the game's clock from the next frame on: `dt` is zero, no fixed ticks
+    // run, and physics, animators, particles, weather, wind, hair and cloth hold still, while
+    // `on_tick` goes on for the pause menu, which animates by `real_dt`. `set_time_scale` runs
+    // the clock slower or faster; a fixed tick keeps its length. Both are refused in a network
+    // session. `preload` decodes assets and what they name on the engine's I/O workers, so a
+    // later spawn decodes nothing; `asset_state` and `preload_progress` say how far it got. The
+    // Rust SDK's calls, answer for answer. On a host older than 1.23 the setters do nothing and
+    // say so, the clock reads as running at scale 1, `real_dt` is 0 and nothing is preloaded.
+
+    [[nodiscard]] bool has_time_control() const { return api().abi_minor >= ACKEE_TIME_CONTROL_MINOR; }
+    /// Pauses (true) or unpauses the game's clock from the next frame on. False where the host
+    /// refused: in a network session, in a parallel tick, or on an older host.
+    bool set_paused(bool paused) {
+        return has_time_control() && api().time_set_paused(context().host, paused) == ACKEE_OK;
+    }
+    /// Whether the game's clock is paused.
+    [[nodiscard]] bool paused() const { return has_time_control() && api().time_paused(context().host); }
+    /// Runs the game's clock at `scale` times real time from the next frame on: finite, in
+    /// [0, 100]. False where the host refused; the scale is then as it was.
+    bool set_time_scale(float scale) {
+        return has_time_control() && api().time_set_scale(context().host, scale) == ACKEE_OK;
+    }
+    /// The game clock's scale: 1 is real time.
+    [[nodiscard]] float time_scale() const {
+        return has_time_control() ? api().time_scale(context().host) : 1.0f;
+    }
+    /// The real duration of the frame in seconds, whatever the pause and the scale say.
+    [[nodiscard]] float real_dt() const {
+        return has_time_control() ? api().time_real_delta(context().host) : 0.0f;
+    }
+
+    [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }
+    /// Asks the engine to preload each of `paths` (relative to the asset directory) on its I/O
+    /// workers. Returns how many it took; a path already asked for counts.
+    std::uint32_t preload(std::span<const std::string_view> paths) {
+        if (!has_preload()) {
+            return 0;
+        }
+        std::uint32_t taken = 0;
+        for (const std::string_view path : paths) {
+            taken += api().asset_preload(context().host, path.data(), path.size()) == ACKEE_OK ? 1u : 0u;
+        }
+        return taken;
+    }
+    std::uint32_t preload(std::initializer_list<std::string_view> paths) {
+        return preload(std::span<const std::string_view>(paths.begin(), paths.size()));
+    }
+    /// How far a preload of `path` got.
+    [[nodiscard]] AssetState asset_state(std::string_view path) const {
+        if (!has_preload()) {
+            return AssetState::None;
+        }
+        switch (api().asset_state(context().host, path.data(), path.size())) {
+        case ACKEE_ASSET_LOADING:
+            return AssetState::Loading;
+        case ACKEE_ASSET_READY:
+            return AssetState::Ready;
+        case ACKEE_ASSET_FAILED:
+            return AssetState::Failed;
+        default:
+            return AssetState::None;
+        }
+    }
+    /// How much of a list of preloads is over (ready or failed), from 0 to 1, for a loading
+    /// screen's bar. 1 for an empty list.
+    [[nodiscard]] float preload_progress(std::span<const std::string_view> paths) const {
+        if (paths.empty()) {
+            return 1.0f;
+        }
+        std::uint32_t done = 0;
+        for (const std::string_view path : paths) {
+            done += asset_done(asset_state(path)) ? 1u : 0u;
+        }
+        return static_cast<float>(done) / static_cast<float>(static_cast<std::uint32_t>(paths.size()));
+    }
+    [[nodiscard]] float preload_progress(std::initializer_list<std::string_view> paths) const {
+        return preload_progress(std::span<const std::string_view>(paths.begin(), paths.size()));
+    }
+
     // ----- ABI 1.17: gamepads -----------------------------------------------------------------
     //
     // Every pad is read through one layout, named by position (`PadButton::South` is A on an
@@ -1545,6 +2278,34 @@ protected:
             return false;
         }
         return api().foot_placement_set(context().host, e.raw(), enabled) == ACKEE_OK;
+    }
+    /// Whether the engine has the per-foot switches (ABI 1.24).
+    [[nodiscard]] bool has_foot_features() const { return api().abi_minor >= ACKEE_FOOT_FEATURES_MINOR; }
+    /// Turns foot locking, toe roll or stride warping on or off for the foot on the leg `foot`
+    /// names ("left_leg"), or for every foot when `foot` is empty. The rest of each setting stays
+    /// as the rig file has it, and all three act while foot placement is on. False, changing
+    /// nothing, for an entity with no rig, a foot it has not got, and toe roll on a foot without
+    /// toes (for every foot, only where no foot has them), and on an engine older than 1.24.
+    bool set_foot_features(Entity e, std::string_view foot, FootFeatures features, bool enabled) {
+        if (!has_foot_features()) {
+            return false;
+        }
+        return api().foot_features_set(context().host, e.raw(), foot.data(), foot.size(), features.bits,
+                                       enabled) == ACKEE_OK;
+    }
+    /// What the foot on the leg `foot` names is doing: pinned or not and where, how far it rolled
+    /// onto its ball, its stride ratio and its features. Empty for an entity with no rig, a foot
+    /// it has not got, and on an engine older than 1.24.
+    [[nodiscard]] std::optional<FootState> foot_state(Entity e, std::string_view foot) const {
+        if (!has_foot_features()) {
+            return std::nullopt;
+        }
+        AckeeFootState out{};
+        if (api().foot_state(context().host, e.raw(), foot.data(), foot.size(), &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return FootState{out.locked, {out.pinned_at.x, out.pinned_at.y, out.pinned_at.z}, out.toe_roll,
+                         out.stride_ratio, FootFeatures{out.features}};
     }
     /// Where one of the entity's sockets is in world space, from the pose after everything that
     /// changes it. The name is a joint of the skeleton or a socket the character file names: what

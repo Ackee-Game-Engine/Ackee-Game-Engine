@@ -23,6 +23,7 @@ members = [
     "crates/ackee_graph",
     "crates/ackee_audio",
     "crates/ackee_vfs",
+    "crates/ackee_report",
     "crates/ackee_script_api",
     "crates/ackee_script_host",
     "crates/ackee_engine",
@@ -57,6 +58,9 @@ members = [
     "samples/nav_tower_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
+    "crates/ackee_script_host/test_modules/probe_abi_1_21",
+    "crates/ackee_script_host/test_modules/probe_abi_1_22",
+    "crates/ackee_script_host/test_modules/probe_abi_1_23",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.
@@ -92,6 +96,7 @@ ackee_net = { path = "crates/ackee_net" }
 ackee_graph = { path = "crates/ackee_graph" }
 ackee_audio = { path = "crates/ackee_audio" }
 ackee_vfs = { path = "crates/ackee_vfs" }
+ackee_report = { path = "crates/ackee_report" }
 ackee_script_api = { path = "crates/ackee_script_api" }
 ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
@@ -171,13 +176,19 @@ rapier3d = "0.35"
 # Networking channels (reliability, ordering, slicing) and netcode-style UDP connections.
 renet2 = "0.16"
 renet2_netcode = { version = "0.16", default-features = false, features = ["native_transport"] }
+# Native crash reports (ackee_report, Phase 29b): the handler in the game, the minidump
+# writer in the monitor process, and a reader for the tests. Embark Studios', MIT or Apache-2.0
+# (minidump-writer MIT).
+crash-handler = "0.8"
+minidumper = "0.11"
+minidump = "0.27"
 ron = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 # JSON-RPC and the MCP server (crates/ackee_mcp), cargo's build output and Chrome traces.
 serde_json = "1.0"
 toml = "1.1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["fmt"] }
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 wgpu = "30.0"
 # wgpu's shader compiler, so the built-in WGSL can be checked without a GPU.
 naga = { version = "30.0", features = ["wgsl-in"] }
@@ -186,6 +197,9 @@ winit = "0.30.13"
 zstd = "0.13"
 
 [workspace.lints.rust]
+# Phase 30c: crates without unsafe code stay that way; the ones that cross the C ABI or reach
+# the GPU directly say so with `#![expect(unsafe_code, reason = "...")]`.
+unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
 
@@ -193,10 +207,15 @@ missing_debug_implementations = "warn"
 undocumented_unsafe_blocks = "warn"
 
 # wgpu-hal 30.0.1 with the raw acceleration-structure handle wgpu 31 adds (gfx-rs/wgpu#10187),
-# which RTX Mega Geometry builds the ray scene's TLAS through (ADR 0063). Drop this when
-# the engine moves to wgpu 31. What changed is listed in third_party/PATCHES.md.
+# which RTX Mega Geometry builds the ray scene's TLAS through (ADR 0063), and the engine's own
+# D3D12 changes (28e, ADR 0076): the raw command list DLSS records into and a cache of DXC's
+# output across runs; and 28h's D3D12 opacity micromaps (the acceleration structure's resource,
+# and ray queries declared to allow micromaps). naga 30.0.1 with that declaration: Shader Model
+# 6.9's `RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS`, which naga writes no way to ask for. What
+# changed, and when each change can go, is in third_party/PATCHES.md.
 [patch.crates-io]
 wgpu-hal = { path = "third_party/wgpu-hal" }
+naga = { path = "third_party/naga" }
 
 [profile.dev]
 # Keep engine code debuggable but make dependencies (renderer, physics) fast.
@@ -204,3 +223,7 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+# Phase 30c: dependencies keep line tables only (backtraces still name the line); the engine's
+# own crates keep full information. Full information for every dependency put about 32 GB
+# of PDBs in a warm target/debug.
+debug = "line-tables-only"

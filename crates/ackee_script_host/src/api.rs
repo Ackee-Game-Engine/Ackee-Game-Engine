@@ -190,6 +190,34 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     nav_path_stale: crate::api_nav::nav_path_stale,
     sound_set_reverb: crate::api_audio::sound_set_reverb,
     sound_clear_reverb: crate::api_audio::sound_clear_reverb,
+    window_mode_get: crate::api_display::window_mode_get,
+    window_mode_set: crate::api_display::window_mode_set,
+    monitor_count: crate::api_display::monitor_count,
+    monitor_get: crate::api_display::monitor_get,
+    display_mode_count: crate::api_display::display_mode_count,
+    display_mode_get: crate::api_display::display_mode_get,
+    consent_get: crate::api_privacy::consent_get,
+    consent_set: crate::api_privacy::consent_set,
+    crash_reports_pending: crate::api_privacy::crash_reports_pending,
+    sound_play_at: crate::api_audio::sound_play_at,
+    sound_attach: crate::api_audio::sound_attach,
+    ui_font: crate::api_media::ui_font,
+    ui_text_box: crate::api_media::ui_text_box,
+    ui_measure_text: crate::api_media::ui_measure_text,
+    ui_set_clip: crate::api_media::ui_set_clip,
+    input_text: crate::api_input::input_text,
+    input_text_capture: crate::api_input::input_text_capture,
+    input_key_label: crate::api_input::input_key_label,
+    debug_line: crate::api_debug::debug_line,
+    time_set_paused: crate::api_time::time_set_paused,
+    time_set_scale: crate::api_time::time_set_scale,
+    time_real_delta: crate::api_time::time_real_delta,
+    time_paused: crate::api_time::time_paused,
+    time_scale: crate::api_time::time_scale,
+    asset_preload: crate::api_time::asset_preload,
+    asset_state: crate::api_time::asset_state,
+    foot_features_set: crate::api_characters::foot_features_set,
+    foot_state: crate::api_characters::foot_state,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.
@@ -601,7 +629,7 @@ pub(crate) fn from_abi_transform(t: &AckeeTransform) -> Transform {
     }
 }
 
-fn key_code(key: u32) -> Option<KeyCode> {
+pub(crate) fn key_code(key: u32) -> Option<KeyCode> {
     use KeyCode::*;
     const LETTERS: [KeyCode; 26] = [
         KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO,

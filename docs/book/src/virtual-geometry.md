@@ -182,6 +182,18 @@ the one with millions of triangles a model. Turn it on with
 `virtual_geometry: (software_raster: true)` and measure — both paths draw the same picture, and a
 test in the engine holds them to it, so the only thing that changes is the cost.
 
+## Mesh shaders
+
+On a GPU with mesh shaders — every RTX and every RX 6000 and later, on Vulkan and on Direct3D 12
+with DXC — the hardware raster draws its clusters with one mesh workgroup each, which places a
+cluster's vertices once and emits exactly its triangles. Without them it draws each bin as one
+indirect draw of a fixed 124 triangles a cluster through a vertex shader, which fetches every
+corner of every triangle. The two write the same visibility buffer bit for bit, so the choice is
+a cost and never a picture; `virtual_geometry: (raster: Vertex)` forces the vertex path for
+measuring, and `MeshAmplified` puts a task stage in front of the mesh one, which measured no faster
+than none on every scene it was tried on ([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)).
+The frame's statistics say which drew: `vg_raster_mesh` and `vg_raster_amplified`.
+
 ## Further reading
 
 - [ADR 0036](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0036-virtual-geometry.md) — why it is built this way, including

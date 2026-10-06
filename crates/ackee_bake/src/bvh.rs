@@ -124,6 +124,27 @@ impl Bvh {
         &self.triangles
     }
 
+    /// The nodes as the GPU bake uploads them, eight words each: the box's minimum and the
+    /// node's `start`, then its maximum and `count` (floats as their bits).
+    pub(crate) fn gpu_nodes(&self) -> Vec<u32> {
+        self.nodes
+            .iter()
+            .flat_map(|node| {
+                let (min, max) = (node.bounds.0.min, node.bounds.0.max);
+                [
+                    min.x.to_bits(),
+                    min.y.to_bits(),
+                    min.z.to_bits(),
+                    node.start,
+                    max.x.to_bits(),
+                    max.y.to_bits(),
+                    max.z.to_bits(),
+                    node.count,
+                ]
+            })
+            .collect()
+    }
+
     /// The closest triangle a ray hits before `max_distance`.
     pub fn intersect(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<Hit> {
         let mut closest: Option<Hit> = None;

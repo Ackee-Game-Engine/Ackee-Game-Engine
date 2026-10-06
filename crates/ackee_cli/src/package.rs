@@ -9,6 +9,9 @@
 //!   blaster_rust.ackpak    the cooked assets
 //!   graphs/<name>/         each graph module's `*.graph.ron` files, if the project has any
 //!   game.toml              how the player starts the game
+//!   THIRD-PARTY-NOTICES.txt
+//!                          the licences of what the game contains that is not Ackee's own
+//!                          (see [`NOTICES`])
 //!   dxcompiler.dll         Windows only, when this installation has them: the shader
 //!   dxil.dll               compiler D3D12 needs to trace rays (see [`dxc`])
 //!   D3D12/D3D12Core.dll    Windows only, when this installation has it: the Agility SDK's
@@ -92,6 +95,8 @@ pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
             quantize_meshes: project.manifest.cook.quantize_meshes,
             compress_animations: project.manifest.cook.compress_animations,
             cache: Some(cook_cache(project)),
+            stream_textures: project.manifest.cook.stream_textures,
+            stream_min_size: project.manifest.cook.stream_min_size,
         },
         out,
     )
@@ -109,6 +114,8 @@ pub struct Packaged {
     pub dlss: Vec<PathBuf>,
     /// The Agility SDK's runtime and licence copied into `D3D12\`, if any (see [`agility`]).
     pub agility: Vec<PathBuf>,
+    /// Where this build's debug symbols were kept, outside the package (see [`keep_symbols`]).
+    pub symbols: Option<PathBuf>,
 }
 
 /// Builds, cooks and assembles the game in `out`, which must be empty or a previous package.
@@ -156,11 +163,15 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             quantize_meshes: project.manifest.cook.quantize_meshes,
             compress_animations: project.manifest.cook.compress_animations,
             cache: Some(cook_cache(project)),
+            stream_textures: project.manifest.cook.stream_textures,
+            stream_min_size: project.manifest.cook.stream_min_size,
         },
         &pack,
     )?;
 
     let executable = out.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    // What was built for the game, whose symbols a crash report needs.
+    let mut binaries = Vec::new();
     let (modules, linked) = match player {
         Player::Stock(player) => {
             let modules = match builder::build_profile(project, Profile::Release)? {
@@ -171,24 +182,32 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
                         .to_string_lossy()
                         .into_owned();
                     copy(&module, &out.join(&module_file))?;
+                    binaries.push(module);
                     vec![module_file]
                 }
                 // A graph project's gameplay is its graphs, copied below.
                 None => Vec::new(),
             };
             copy(player, &executable)?;
+            binaries.push(player.clone());
             (modules, Vec::new())
         }
         Player::Static => {
-            copy(&crate::static_player::build(project)?, &executable)?;
+            let built = crate::static_player::build(project)?;
+            copy(&built, &executable)?;
+            binaries.push(built);
             (Vec::new(), vec![name.clone()])
         }
     };
+    let symbols = keep_symbols(project, &binaries)?;
 
     let dxc = dxc(out)?;
     let agility = agility(out)?;
     let dlss = dlss(out)?;
     let graphs = copy_graph_modules(project, out)?;
+    let notices = out.join(NOTICES_FILE);
+    std::fs::write(&notices, NOTICES)
+        .map_err(|e| format!("cannot write `{}`: {e}", notices.display()))?;
 
     let window = &project.manifest.window;
     let config = LauncherConfig {
@@ -201,6 +220,10 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             scene: scene_name,
             input: input_name,
             dlss_project_id: project.manifest.project.dlss_project_id.clone(),
+            crash_dsn: project.manifest.crash.dsn.clone(),
+            telemetry_endpoint: project.manifest.telemetry.endpoint.clone(),
+            game_asks_consent: project.manifest.privacy.prompt
+                == ackee_project::PrivacyPrompt::Game,
         },
         window: LauncherWindow {
             title: project.window_title(),
@@ -213,11 +236,15 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             dynamic_resolution: window.dynamic_resolution,
             pipelined_rendering: window.pipelined_rendering,
             backend: window.backend,
+            mode: window.mode,
+            monitor: window.monitor,
         },
         physics: LauncherPhysics {
             layers: project.manifest.physics.layers.clone(),
         },
         net: project.manifest.net.clone(),
+        ui: project.manifest.ui.clone(),
+        debug: project.manifest.debug.clone(),
         server: None,
     };
     let config_path = out.join(LAUNCHER_FILE);
@@ -232,8 +259,67 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         dxc,
         dlss,
         agility,
+        symbols,
     })
 }
+
+/// Keeps the debug symbols of what was packaged, outside the package (Phase 29b): a native
+/// crash's minidump names code by address, and only the symbols turn the addresses back into
+/// functions and lines, so they are uploaded to the crash service (`sentry-cli debug-files
+/// upload`) rather than shipped. Each packaging gets its own
+/// `target/symbols/<game>/<time>/`, since a build's symbols match only its own binaries;
+/// the binaries are kept beside them, which unwinding a minidump also reads.
+fn keep_symbols(project: &Project, binaries: &[PathBuf]) -> Result<Option<PathBuf>, String> {
+    let found: Vec<(&PathBuf, PathBuf)> = binaries
+        .iter()
+        .map(|binary| (binary, binary.with_extension("pdb")))
+        .filter(|(_, pdb)| pdb.is_file())
+        .collect();
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let root = project
+        .dir
+        .join("target")
+        .join("symbols")
+        .join(&project.manifest.project.name);
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("cannot create `{}`: {e}", root.display()))?;
+    // The time names a packaging to the second, so two in the same second (a script packaging
+    // twice, tests side by side) would share a directory and copy over each other's files.
+    // `create_dir` claims a name atomically: the first free of `<time>`, `<time>-1`, ...
+    let stamp = ackee_engine::core::log::file_stamp(std::time::SystemTime::now());
+    let mut dir = root.join(&stamp);
+    let mut n = 1;
+    loop {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                dir = root.join(format!("{stamp}-{n}"));
+                n += 1;
+            }
+            Err(e) => return Err(format!("cannot create `{}`: {e}", dir.display())),
+        }
+    }
+    for (binary, pdb) in found {
+        for file in [binary, &pdb] {
+            let name = file.file_name().ok_or("a binary path has no file name")?;
+            copy(file, &dir.join(name))?;
+        }
+    }
+    Ok(Some(dir))
+}
+
+/// The licences of everything a packaged game contains that is not Ackee's own: the fonts and
+/// ported code in the engine's source, and every Rust crate compiled into the player, the server
+/// and the SDK. Generated by `scripts/third_party_notices.py`, which CI checks is up to date
+/// with `Cargo.lock`. Most of those licences (MIT, BSD, Apache, the fonts') are only met by
+/// their text travelling with the binary, so it goes into every package; NVIDIA's and
+/// Microsoft's libraries bring their own notices beside them (see [`dlss`] and [`dxc`]).
+const NOTICES: &str = include_str!("../../../licenses/game-notices.txt");
+
+/// What [`NOTICES`] is called in a package.
+const NOTICES_FILE: &str = "THIRD-PARTY-NOTICES.txt";
 
 /// The notice `scripts/fetch-dxc.ps1` writes beside the DXC libraries, naming the terms they
 /// are redistributed under.
@@ -253,8 +339,9 @@ pub fn wants_reflections(project: &Project) -> bool {
 /// Copies `dxcompiler.dll` and `dxil.dll` into a package, so the game traces rays on D3D12
 /// rather than falling back to the screen-space reflections.
 ///
-/// They come from the Windows SDK (`scripts/fetch-dxc.ps1` puts them beside `ackee_player`),
-/// whose licence lists both by name as redistributable with a Classic Windows application.
+/// `scripts/fetch-dxc.ps1` puts them beside `ackee_player`: DXC 1.9 from Microsoft's
+/// redistributable NuGet package by default, or the Windows SDK's DXC 1.8, with the terms of
+/// whichever it took in [`DXC_NOTICE`].
 /// An installation without them packages a game without them: the player then says at startup
 /// why it is not tracing, and everything else is the same.
 fn dxc(out: &Path) -> Result<Vec<PathBuf>, String> {
@@ -491,7 +578,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// "24 files (1 model, 5 textures, 4 sounds; 312 meshlets, 37k triangles;
-/// 18k clusters 9 deep in 44 pages): 1.2 MB -> 0.9 MB in <pack>"
+/// 18k clusters 9 deep in 44 pages): 1.2 MB -> 0.9 MB in `<pack>`"
 ///
 /// The meshlet counts are what the GPU-driven path will have to cull and the cluster counts
 /// what the virtual geometry path will have to traverse. Both are only here when there are

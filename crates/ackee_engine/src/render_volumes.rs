@@ -55,10 +55,10 @@ pub fn update_render_volumes(world: &mut World) {
 pub const GRAPHICS_ENV: &str = "ACKEE_GRAPHICS";
 
 /// The names [`GRAPHICS_ENV`] takes: the settings by name the blend's last layer knows
-/// ([`apply_overrides`]), and `render_scale` and `dlss_model`, which go to the renderer.
+/// (`apply_overrides`), and `render_scale` and `dlss_model`, which go to the renderer.
 /// `dynamic_gi` is not among them: by name it also switches the voxel clipmap, which only
 /// gameplay's own call does.
-pub const GRAPHICS_ENV_NAMES: [&str; 15] = [
+pub const GRAPHICS_ENV_NAMES: [&str; 16] = [
     "anti_aliasing",
     "upscaler_quality",
     "sharpness",
@@ -74,6 +74,9 @@ pub const GRAPHICS_ENV_NAMES: [&str; 15] = [
     "outline",
     "render_scale",
     "dlss_model",
+    // The scalability's texture budget (Phase 28i), given to the renderer before the first
+    // scene loads (`game::restore_scalability`), since it decides what that scene uploads.
+    "texture_budget_mb",
 ];
 
 /// Reads [`GRAPHICS_ENV`]'s `name=value` pairs, comma-separated. An unknown name or a value
@@ -109,7 +112,7 @@ pub fn parse_graphics_settings(text: &str) -> Result<Vec<(String, f32)>, String>
 /// This process's [`GRAPHICS_ENV`], read once. One that does not parse is an error in the log
 /// and none of it is applied; `ackee parity` checks its table before it runs anything, so a
 /// row never gets that far.
-fn startup_graphics() -> &'static [(String, f32)] {
+pub(crate) fn startup_graphics() -> &'static [(String, f32)] {
     static SETTINGS: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
     SETTINGS.get_or_init(|| {
         let Ok(text) = std::env::var(GRAPHICS_ENV) else {
@@ -159,6 +162,8 @@ fn lay_in_graphics(world: &mut World, settings: &[(String, f32)]) -> Option<f32>
         match name.as_str() {
             "render_scale" => render_scale = Some(*value),
             "dlss_model" => dlss_model = Some(*value),
+            // In force since before the scene loaded (`game::restore_scalability`).
+            "texture_budget_mb" => {}
             _ => {
                 overrides.0.entry(name.clone()).or_insert(*value);
             }
@@ -323,6 +328,20 @@ fn apply_overrides(
                     on.then(|| settings.outline.or(base.outline).unwrap_or_default());
             }
             "bloom" => settings.bloom_intensity = value.max(0.0),
+            // A strength on the blend's own shutter, then the scene's, then the default one:
+            // 0 is off, 1 as set up, and a stronger one stops at a full shutter.
+            "motion_blur" => {
+                settings.motion_blur = on.then(|| {
+                    let blur = settings
+                        .motion_blur
+                        .or(base.motion_blur)
+                        .unwrap_or_default();
+                    ackee_scene::format::MotionBlurDesc {
+                        shutter: (blur.shutter * value).clamp(0.0, 1.0),
+                        ..blur
+                    }
+                });
+            }
             "tonemapping" => settings.tonemapping = on,
             "anti_aliasing" => {
                 settings.anti_aliasing = match value as i32 {

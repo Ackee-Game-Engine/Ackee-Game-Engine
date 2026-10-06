@@ -24,6 +24,8 @@ What this repository adds is the processing: the mesh is turned the right way up
 | `hair/long_straight.ackhair` | The `long_straight` groom: guide strands grown on the base's scalp. Generated and CC0. |
 | `hair/ponytail.ackhair` | The `ponytail` groom: guide strands grown on the base's scalp. Generated and CC0. |
 | `hair/short_crop.ackhair` | The `short_crop` groom: guide strands grown on the base's scalp. Generated and CC0. |
+| `hair/brows.ackhair` | The `brows` groom: guide strands grown on the base's scalp. Generated and CC0. |
+| `hair/lashes.ackhair` | The `lashes` groom: guide strands grown on the base's scalp. Generated and CC0. |
 | `outfits/casual.glb` | The `Casual suit` outfit, fitted to the base body. From MakeHuman's CC0 library, processed here; CC0. |
 | `outfits/dress.glb` | The `Elegant dress` outfit, fitted to the base body. From MakeHuman's CC0 library, processed here; CC0. |
 | `outfits/jacket.glb` | The `Sports jacket` outfit, fitted to the base body. From MakeHuman's CC0 library, processed here; CC0. |

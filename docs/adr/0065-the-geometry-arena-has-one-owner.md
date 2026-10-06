@@ -109,3 +109,30 @@ panicked the player ("Buffer size 536870912 is greater than the maximum buffer s
   leaves the rest on their own buffers and draws every mesh). The whole Veilwood loads headless at
   `mesh_quality` 0 on the RTX 4070 on Vulkan and D3D12, where the player before this panicked.
   Every parity sample is byte-identical.
+
+## One copy (Phase 33a, 2026-10-03)
+Until Phase 33 the arena was a second copy: `upload_mesh` still made each mesh a vertex and an
+index buffer of its own, and the vertex path drew from those, so every static mesh was resident
+twice wherever the device had an arena. Now the arena is the only copy.
+
+- **No buffers of a mesh's own where there is an arena.** The upload queues its bytes as before
+  and makes nothing else; `GpuMesh` keeps its own buffers only on a device without an arena
+  (every Downlevel-only one), for a Downlevel skin section (a split, whose vertices are copies of
+  their own) and for a garment's per-frame copy (its own vertices over its source's indices).
+- **The vertex path draws the arena's slices.** A draw binds the vertex region from the mesh's
+  first vertex and the index region (which gains `INDEX` usage) from its first index to its last.
+  The indices are mesh-local, so the slice is all a draw needs: the draw is issued from index 0
+  with no base vertex, the indirect arguments are untouched and `vertex_index` in every shader is
+  what it was, which is why every frame is byte-identical. The foliage draws the same way; the
+  voxelizer, which binds whole buffers as storage, is told the mesh's first index and vertex.
+- **Past the ceiling, the overflow.** A mesh the arena cannot place is given a vertex and an index
+  buffer of its own by the frame, from the bytes the upload queued (`GeometryArena::apply`), and
+  drawn from those; a replaced or removed mesh takes its overflow buffers with it.
+- **The Downlevel tier.** The arena follows the adapter, not the tier, so a renderer switched to
+  Downlevel draws from it as well; nothing is rebuilt. A folded Downlevel section (the whole mesh
+  at eight influences) names the mesh whose place it shares (`GpuMesh::geometry_source`).
+- `Renderer::geometry_memory_report` gives the arena's bytes, the overflow and what meshes still
+  hold of their own; a measured player run prints it. Tests: `tests/large_arena.rs` (no mesh holds
+  buffers of its own; the overflow at the 16 MiB cap; a Downlevel switch and a hot reload drawing
+  from the arena and the overflow) and every parity sample byte-identical. The saving is in
+  `docs/perf.md`, *One copy of geometry*.

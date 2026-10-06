@@ -64,6 +64,11 @@ pub fn cpp_module(name: &str) -> Option<PathBuf> {
                 return None;
             }
             let build = root().join("target/ackee-test-modules").join(name);
+            // One CMake build of a directory at a time across processes (cargo-nextest runs each test as
+            // a process of its own); whoever waited finds the build up to date.
+            std::fs::create_dir_all(&build).unwrap();
+            let lock = std::fs::File::create(build.with_extension("lock")).unwrap();
+            lock.lock().unwrap();
             let ok = |cmd: &mut Command| cmd.status().is_ok_and(|s| s.success());
             let configured = ok(Command::new("cmake")
                 .arg("-S")

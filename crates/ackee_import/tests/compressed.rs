@@ -1,6 +1,7 @@
 //! Compressed and quantized glTF: meshopt, Draco, mesh quantization and Basis Universal
 //! textures, each made here from a cube with the codec's own encoder (or by hand where there
 //! is none), imported through the pipeline and compared with the plain cube.
+#![expect(unsafe_code, reason = "meshoptimizer's encoders are C functions")]
 
 use std::path::{Path, PathBuf};
 

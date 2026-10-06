@@ -1,0 +1,9 @@
+# Opt-in faster links (Phase 30c): pass this file to cargo when you want it,
+#
+#     cargo --config .cargo/config_fast_builds.toml test -p ackee_render
+#
+# It is not read by default. It links Windows builds with rust-lld, the LLVM linker rustup ships
+# with every toolchain (rustc finds it in its own sysroot, so nothing is installed). The
+# measurement that decided to offer it rather than make it the default is in docs/perf.md.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

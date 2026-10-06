@@ -10,6 +10,10 @@
 //! is set. The meshlet path needs the Full tier; `ACKEE_MESH_SHADERS=off` takes the task and
 //! mesh shaders away and leaves the compute cull, and `ACKEE_RENDER_TIER=downlevel` takes the
 //! whole path away.
+#![expect(
+    unsafe_code,
+    reason = "a test sets an environment variable the renderer reads"
+)]
 
 use std::path::PathBuf;
 
@@ -308,6 +312,39 @@ fn occlusion_culling_drops_nothing_visible() {
         mean < 12.0,
         "occlusion culling changed the frame by {mean:.3} levels; \
          it is allowed to change the ambient occlusion and nothing else"
+    );
+}
+
+/// A bucket wider than one row of the mesh grid is drawn whole (Phase 28g).
+///
+/// One dimension of a mesh dispatch counts at most `max_mesh_workgroups_per_dimension`
+/// workgroups, and a bucket can keep more meshlets than that, so the cull lays each bucket out
+/// in rows and a mesh workgroup finds its meshlet by its row and column. Rows of three make
+/// every bucket of the aisle a grid of many rows with a partial last one; the frame has to be
+/// the one rows as wide as the device allows draw, byte for byte — the same meshlets, in the
+/// same order.
+#[test]
+fn a_bucket_wider_than_one_dispatch_row_is_drawn_whole() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if !renderer.caps().mesh_shaders {
+        eprintln!("skipping: the adapter has no task and mesh shaders");
+        return;
+    }
+    let world = aisle(&mut renderer);
+    renderer.set_post_settings(with_pre_pass());
+    let wide = render(&mut renderer, &world, 4);
+    assert!(renderer.stats().mesh_shader_draws, "the mesh shaders drew");
+    renderer.set_mesh_row_width(Some(3));
+    let narrow = render(&mut renderer, &world, 4);
+    renderer.set_mesh_row_width(None);
+    save(&narrow, "meshlets_rows_of_three.png");
+    let mean = mean_error(&wide, &narrow);
+    eprintln!("rows of three against one row: {mean:.4} levels");
+    assert!(
+        wide.rgba8 == narrow.rgba8,
+        "rows of three drew a different frame ({mean:.4} levels apart)"
     );
 }
 

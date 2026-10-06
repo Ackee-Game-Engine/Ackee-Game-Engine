@@ -18,6 +18,7 @@ mod loader;
 pub mod lut;
 mod mesh;
 pub mod meshlets;
+pub mod micromap;
 pub mod probes;
 pub mod skin_sections;
 pub mod sky_exposure;
@@ -27,7 +28,10 @@ pub mod test_human;
 mod texture;
 pub mod virtual_geometry;
 
-pub use cooked_texture::{CookedTexture, TextureData, TextureEncoding, TextureUsage};
+pub use cooked_texture::{
+    CookedTexture, DEFAULT_STREAM_MIN_SIZE, MipSource, STREAM_TAIL_SIZE, StreamedTexture,
+    TextureData, TextureEncoding, TextureUsage,
+};
 pub use extensions::{MaterialExtensions, TextureTransform};
 pub use gltf_export::export_glb;
 pub use gltf_import::{load_gltf, load_gltf_slice};
@@ -127,12 +131,13 @@ pub fn load_texture(path: impl AsRef<std::path::Path>) -> Result<TextureData, As
 /// Decodes cooked texture or image bytes; `path` names them in errors.
 pub fn decode_texture(path: &std::path::Path, bytes: &[u8]) -> Result<TextureData, AssetError> {
     if cooked::is_cooked_texture(bytes) {
-        return cooked::decode_texture(bytes)
-            .map(TextureData::Cooked)
-            .map_err(|reason| AssetError::Unsupported {
+        // A streamed texture's levels are side entries named from its own.
+        return cooked::decode_texture_data(bytes, &path.to_string_lossy()).map_err(|reason| {
+            AssetError::Unsupported {
                 path: path.to_owned(),
                 reason,
-            });
+            }
+        });
     }
     decode_image(path, bytes).map(TextureData::Image)
 }

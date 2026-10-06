@@ -47,6 +47,9 @@ using ackee::TransformRef;
 using ackee::AnimationEvent;
 using ackee::AnimationParameter;
 using ackee::SocketTransform;
+// Feet that stay put (ABI 1.24).
+using ackee::FootFeatures;
+using ackee::FootState;
 
 // The weather, the clock and looping sounds (ABI 1.15).
 using ackee::Precipitation;
@@ -59,6 +62,54 @@ using ackee::WeatherEventKind;
 using ackee::Bus;
 using ackee::Reverb;
 using ackee::reverb_presets;
+
+// Consent to crash reports and telemetry (ABI 1.21).
+using ackee::Consent;
+using ackee::Sharing;
+
+// Preloading (ABI 1.23).
+using ackee::AssetState;
+using ackee::asset_done;
+
+// Positional sounds, fonts and debug lines (ABI 1.22), and easing.
+using ackee::Ease;
+using ackee::Font;
+using ackee::Rolloff;
+using ackee::Spatial;
+namespace ease {
+using ackee::ease::all;
+using ackee::ease::apply;
+using ackee::ease::back_in;
+using ackee::ease::back_in_out;
+using ackee::ease::back_out;
+using ackee::ease::bounce_in;
+using ackee::ease::bounce_in_out;
+using ackee::ease::bounce_out;
+using ackee::ease::clamp01;
+using ackee::ease::cubic_in;
+using ackee::ease::cubic_in_out;
+using ackee::ease::cubic_out;
+using ackee::ease::fingerprint;
+using ackee::ease::fingerprint_value;
+using ackee::ease::lerp;
+using ackee::ease::quad_in;
+using ackee::ease::quad_in_out;
+using ackee::ease::quad_out;
+using ackee::ease::quart_in;
+using ackee::ease::quart_in_out;
+using ackee::ease::quart_out;
+using ackee::ease::quint_in;
+using ackee::ease::quint_in_out;
+using ackee::ease::quint_out;
+using ackee::ease::smootherstep;
+using ackee::ease::smoothstep;
+} // namespace ease
+
+// The window's mode and the monitors (ABI 1.20).
+using ackee::DisplayMode;
+using ackee::Monitor;
+using ackee::WindowMode;
+using ackee::WindowState;
 
 // Navigation (ABI 1.18).
 using ackee::NavAgent;

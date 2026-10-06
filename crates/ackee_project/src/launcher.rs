@@ -19,6 +19,8 @@
 //! frame_generation = true   # only while on
 //! pipelined_rendering = false   # only while off
 //! backend = "dx12"          # only where not "auto"
+//! mode = "borderless_fullscreen"   # only where not "windowed"
+//! monitor = 1               # only where the project names one
 //!
 //! [window.dynamic_resolution]   # only while on, or off with numbers of its own
 //! budget_ms = 16.6
@@ -55,6 +57,12 @@ pub struct LauncherConfig {
     /// The project's `[net]` settings; left out when they are the defaults.
     #[serde(default, skip_serializing_if = "is_default_net")]
     pub net: crate::NetSection,
+    /// The project's `[ui]` settings (its fallback fonts); left out when there are none.
+    #[serde(default, skip_serializing_if = "crate::UiSection::is_empty")]
+    pub ui: crate::UiSection,
+    /// The project's `[debug]` settings; left out when they are the defaults.
+    #[serde(default, skip_serializing_if = "crate::DebugSection::is_default")]
+    pub debug: crate::DebugSection,
     /// For the dedicated server only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<LauncherServer>,
@@ -108,6 +116,16 @@ pub struct LauncherGame {
     /// upscales with DLSS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dlss_project_id: Option<String>,
+    /// The project's `[crash] dsn`: where crash reports are sent, with the player's consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crash_dsn: Option<String>,
+    /// The project's `[telemetry] endpoint`: where opt-in telemetry is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_endpoint: Option<String>,
+    /// The project's `[privacy] prompt` when the game asks for consent itself; left out when
+    /// the engine asks, the default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub game_asks_consent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135,12 +153,23 @@ pub struct LauncherWindow {
     pub dynamic_resolution: crate::DynamicResolutionSetting,
     /// Draw on a render thread (`[window] pipelined_rendering`, Phase 23); left out of the file
     /// while on, the default.
-    #[serde(default = "crate::launcher::on", skip_serializing_if = "crate::launcher::is_on")]
+    #[serde(
+        default = "crate::launcher::on",
+        skip_serializing_if = "crate::launcher::is_on"
+    )]
     pub pipelined_rendering: bool,
     /// The GPU backend the window renders with (`[window] backend`, Phase 28c); left out of the
     /// file while `auto`.
     #[serde(default, skip_serializing_if = "crate::GraphicsBackend::is_auto")]
     pub backend: crate::GraphicsBackend,
+    /// How the window covers the screen (`[window] mode`, ABI 1.20); left out of the file while
+    /// `windowed`.
+    #[serde(default, skip_serializing_if = "crate::WindowModeSetting::is_windowed")]
+    pub mode: crate::WindowModeSetting,
+    /// The monitor the window opens on (`[window] monitor`); left out of the file where the
+    /// project names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<u32>,
 }
 
 impl Default for LauncherWindow {
@@ -156,6 +185,8 @@ impl Default for LauncherWindow {
             dynamic_resolution: crate::DynamicResolutionSetting::default(),
             pipelined_rendering: true,
             backend: crate::GraphicsBackend::Auto,
+            mode: crate::WindowModeSetting::Windowed,
+            monitor: None,
         }
     }
 }
@@ -277,6 +308,9 @@ mod tests {
                 scene: "level.ron".into(),
                 input: None,
                 dlss_project_id: None,
+                crash_dsn: None,
+                telemetry_endpoint: None,
+                game_asks_consent: false,
             },
             window: LauncherWindow {
                 title: "Ackee \"Blaster\"".into(),
@@ -284,15 +318,33 @@ mod tests {
             },
             physics: LauncherPhysics::default(),
             net: crate::NetSection::default(),
+            ui: crate::UiSection::default(),
+            debug: crate::DebugSection::default(),
             server: None,
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));
         assert!(
-            !text.contains("physics") && !text.contains("[net]") && !text.contains("[server]"),
+            !text.contains("physics")
+                && !text.contains("[net]")
+                && !text.contains("[server]")
+                && !text.contains("[ui]")
+                && !text.contains("[debug]"),
             "empty sections are left out: {text}"
         );
         assert_eq!(LauncherConfig::parse(&text).unwrap(), config);
+
+        // A packaged game with its debug lines switched off and fallback fonts says so.
+        let mut shipped = config.clone();
+        shipped.debug.lines = false;
+        shipped.ui.fonts = vec!["fonts/NotoSansJP.otf".into()];
+        let text = shipped.to_toml();
+        assert!(
+            text.contains("[debug]") && text.contains("lines = false"),
+            "{text}"
+        );
+        assert!(text.contains("[ui]"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), shipped);
 
         let mut layered = config.clone();
         layered.physics.layers = crate::PhysicsLayersSection {
@@ -358,6 +410,17 @@ mod tests {
         let text = generating.to_toml();
         assert!(text.contains("frame_generation = true"), "{text}");
         assert_eq!(LauncherConfig::parse(&text).unwrap(), generating);
+
+        // The window mode and its monitor are left out while windowed on no monitor in
+        // particular, and read back where set (ABI 1.20).
+        assert!(!config.to_toml().contains("mode") && !config.to_toml().contains("monitor"));
+        let mut fullscreen = config.clone();
+        fullscreen.window.mode = crate::WindowModeSetting::BorderlessFullscreen;
+        fullscreen.window.monitor = Some(1);
+        let text = fullscreen.to_toml();
+        assert!(text.contains("mode = \"borderless_fullscreen\""), "{text}");
+        assert!(text.contains("monitor = 1"), "{text}");
+        assert_eq!(LauncherConfig::parse(&text).unwrap(), fullscreen);
 
         // The render thread is left out while on, the default, and read back where off.
         assert!(config.window.pipelined_rendering);

@@ -1316,6 +1316,230 @@ AckeeStatus fake_sound_clear_reverb(void*, std::uint32_t bus, float seconds) {
     return ACKEE_OK;
 }
 
+// ABI 1.20: one monitor with two display modes, a window on it, and the last request heard.
+struct FakeDisplay {
+    AckeeWindowMode window{ACKEE_WINDOW_BORDERLESS_FULLSCREEN, 0, 2560, 1440, 144000};
+    AckeeWindowMode asked{99, 99, 99, 99, 99};
+    std::string name = "DELL U2720Q";
+    std::array<AckeeDisplayMode, 2> modes{AckeeDisplayMode{1920, 1080, 60000}, AckeeDisplayMode{2560, 1440, 144000}};
+} g_display;
+bool fake_window_mode_get(void*, AckeeWindowMode* out) {
+    *out = g_display.window;
+    return true;
+}
+bool fake_window_mode_set(void*, const AckeeWindowMode* mode) {
+    if (mode->mode > ACKEE_WINDOW_FULLSCREEN || (mode->monitor != ACKEE_MONITOR_CURRENT && mode->monitor > 0)) {
+        return false;
+    }
+    g_display.asked = *mode;
+    return true;
+}
+std::uint32_t fake_monitor_count(void*) { return 1; }
+bool fake_monitor_get(void*, std::uint32_t index, AckeeMonitor* out, char* name_out, std::size_t capacity,
+                      std::size_t* out_name_len) {
+    if (index != 0) {
+        return false;
+    }
+    if (out != nullptr) {
+        *out = AckeeMonitor{-2560, 0, 2560, 1440, 144000, 1.5f, ACKEE_MONITOR_PRIMARY | ACKEE_MONITOR_HAS_WINDOW};
+    }
+    if (name_out != nullptr) {
+        g_display.name.copy(name_out, std::min(capacity, g_display.name.size()));
+    }
+    if (out_name_len != nullptr) {
+        *out_name_len = g_display.name.size();
+    }
+    return true;
+}
+std::uint32_t fake_display_mode_count(void*, std::uint32_t monitor) {
+    return monitor == 0 ? static_cast<std::uint32_t>(g_display.modes.size()) : 0;
+}
+bool fake_display_mode_get(void*, std::uint32_t monitor, std::uint32_t index, AckeeDisplayMode* out) {
+    if (monitor != 0 || index >= g_display.modes.size()) {
+        return false;
+    }
+    *out = g_display.modes[index];
+    return true;
+}
+
+// ABI 1.21: consent per kind as the host keeps it (-1 not asked), and two reports waiting.
+struct FakeConsent {
+    std::array<std::int32_t, 2> answers{ACKEE_CONSENT_UNSET, ACKEE_CONSENT_REFUSED};
+} g_consent;
+std::int32_t fake_consent_get(void*, std::uint32_t kind) {
+    return kind < g_consent.answers.size() ? g_consent.answers[kind] : ACKEE_CONSENT_UNSET;
+}
+bool fake_consent_set(void*, std::uint32_t kind, bool granted) {
+    if (kind >= g_consent.answers.size()) {
+        return false;
+    }
+    g_consent.answers[kind] = granted ? ACKEE_CONSENT_GRANTED : ACKEE_CONSENT_REFUSED;
+    return true;
+}
+std::uint32_t fake_crash_reports_pending(void*) { return 2; }
+
+// ABI 1.22: what the positional sound, font, text and debug-line wrappers handed the host.
+struct FakeFrontOfHouse {
+    std::string sound_path;
+    AckeeVec3 sound_position{};
+    float sound_volume = 0.0f;
+    AckeeSoundSpatial spatial{};
+    std::uint32_t attached = 0;
+    std::string font_path;
+    std::uint32_t text_font = 99;
+    float text_width = 0.0f;
+    std::string text;
+    int clips = 0;
+    bool clip_cleared = false;
+    bool capture = false;
+    std::vector<std::array<float, 6>> lines;
+} g_house;
+std::uint32_t fake_sound_play_at(void*, const char* path, std::size_t length, const AckeeVec3* position,
+                                 float volume, const AckeeSoundSpatial* spatial) {
+    g_house.sound_path.assign(path, length);
+    g_house.sound_position = *position;
+    g_house.sound_volume = volume;
+    g_house.spatial = *spatial;
+    return 7;
+}
+AckeeStatus fake_sound_attach(void*, std::uint32_t handle, AckeeEntity entity) {
+    g_house.attached = handle;
+    return entity.generation != 0 ? ACKEE_OK : ACKEE_ERROR;
+}
+std::uint32_t fake_ui_font(void*, const char* path, std::size_t length) {
+    g_house.font_path.assign(path, length);
+    return 3;
+}
+void fake_ui_text_box(void*, std::uint32_t font, float, float, float, float max_width, const AckeeColor*,
+                      std::uint32_t, const char* text, std::size_t length) {
+    g_house.text_font = font;
+    g_house.text_width = max_width;
+    g_house.text.assign(text, length);
+}
+void fake_ui_measure_text(void*, std::uint32_t, float size, const char*, std::size_t length, float max_width,
+                          AckeeVec2* out) {
+    // A line per twenty characters' worth of max width, ten units a character.
+    const float width = static_cast<float>(length) * 10.0f;
+    const float lines = max_width > 0.0f ? std::ceil(width / max_width) : 1.0f;
+    *out = AckeeVec2{max_width > 0.0f ? std::min(width, max_width) : width, size * lines};
+}
+void fake_ui_set_clip(void*, const AckeeRect* rect) {
+    ++g_house.clips;
+    g_house.clip_cleared = rect == nullptr;
+}
+std::size_t fake_input_text(void*, char* out, std::size_t capacity) {
+    // Longer than the SDK's first buffer, so that it asks again.
+    static const std::string typed = std::string(70, 'x') + "\xc3\xa9";
+    if (out != nullptr) {
+        std::memcpy(out, typed.data(), std::min(capacity, typed.size()));
+    }
+    return typed.size();
+}
+void fake_input_text_capture(void*, bool on) { g_house.capture = on; }
+std::size_t fake_input_key_label(void*, std::uint32_t key, char* out, std::size_t capacity) {
+    const std::string_view label = key == ACKEE_KEY_W ? "Z" : "?";
+    if (out != nullptr) {
+        std::memcpy(out, label.data(), std::min(capacity, label.size()));
+    }
+    return label.size();
+}
+void fake_debug_line(void*, const AckeeVec3* from, const AckeeVec3* to, const AckeeColor*, bool) {
+    g_house.lines.push_back({from->x, from->y, from->z, to->x, to->y, to->z});
+}
+
+// ABI 1.23: what the clock and preload wrappers handed the host.
+struct FakeClock {
+    bool paused = false;
+    float scale = 1.0f;
+    bool networked = false;
+    std::vector<std::string> preloaded;
+} g_clock;
+AckeeStatus fake_time_set_paused(void*, bool paused) {
+    if (g_clock.networked) {
+        return ACKEE_ERROR;
+    }
+    g_clock.paused = paused;
+    return ACKEE_OK;
+}
+AckeeStatus fake_time_set_scale(void*, float scale) {
+    if (g_clock.networked || !(scale >= 0.0f && scale <= 100.0f)) {
+        return ACKEE_ERROR;
+    }
+    g_clock.scale = scale;
+    return ACKEE_OK;
+}
+float fake_time_real_delta(void*) { return 0.25f; }
+bool fake_time_paused(void*) { return g_clock.paused; }
+float fake_time_scale(void*) { return g_clock.scale; }
+AckeeStatus fake_asset_preload(void*, const char* path, std::size_t length) {
+    if (length == 0) {
+        return ACKEE_ERROR;
+    }
+    g_clock.preloaded.emplace_back(path, length);
+    return ACKEE_OK;
+}
+std::uint32_t fake_asset_state(void*, const char* path, std::size_t length) {
+    const std::string_view name(path, length);
+    if (name == "ready.ron") {
+        return ACKEE_ASSET_READY;
+    }
+    if (name == "broken.ron") {
+        return ACKEE_ASSET_FAILED;
+    }
+    if (name == "loading.ron") {
+        return ACKEE_ASSET_LOADING;
+    }
+    return ACKEE_ASSET_NONE;
+}
+
+// ABI 1.24: the character's two feet, `left_leg` (which has toes) and `right_leg` (which has
+// not), and what the switches set on them.
+struct FakeFoot {
+    std::uint32_t features = 0;
+    bool toes = false;
+};
+std::map<std::string, FakeFoot, std::less<>> g_feet{{"left_leg", {0, true}}, {"right_leg", {0, false}}};
+AckeeStatus fake_foot_features_set(void*, AckeeEntity e, const char* foot, std::size_t length, std::uint32_t features,
+                                   bool enabled) {
+    const std::uint32_t known = ACKEE_FOOT_LOCK | ACKEE_FOOT_TOE_ROLL | ACKEE_FOOT_STRIDE_WARP;
+    if (!is_character(e) || (features & ~known) != 0) {
+        return ACKEE_ERROR;
+    }
+    std::vector<FakeFoot*> feet;
+    if (length == 0) {
+        for (auto& [name, state] : g_feet) {
+            feet.push_back(&state);
+        }
+    } else {
+        const auto found = g_feet.find(std::string_view(foot, length));
+        if (found == g_feet.end()) {
+            return ACKEE_ERROR;
+        }
+        feet.push_back(&found->second);
+    }
+    if (length != 0 && enabled && (features & ACKEE_FOOT_TOE_ROLL) != 0 && !feet[0]->toes) {
+        return ACKEE_ERROR;
+    }
+    for (FakeFoot* state : feet) {
+        std::uint32_t bits = features;
+        if (!state->toes) {
+            bits &= ~ACKEE_FOOT_TOE_ROLL;
+        }
+        state->features = enabled ? (state->features | bits) : (state->features & ~bits);
+    }
+    return ACKEE_OK;
+}
+AckeeStatus fake_foot_state(void*, AckeeEntity e, const char* foot, std::size_t length, AckeeFootState* out) {
+    const auto found = g_feet.find(std::string_view(foot, length));
+    if (!is_character(e) || found == g_feet.end() || out == nullptr) {
+        return ACKEE_ERROR;
+    }
+    const bool locked = (found->second.features & ACKEE_FOOT_LOCK) != 0;
+    *out = AckeeFootState{locked ? AckeeVec3{1.0f, 0.0f, -2.0f} : AckeeVec3{}, 0.25f, 1.4f, found->second.features,
+                          locked};
+    return ACKEE_OK;
+}
+
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
 // class is how gameplay reaches them and so is how a test does.
@@ -1345,6 +1569,67 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::set_resolution;
     using ackee::Component::set_setting;
     using ackee::Component::setting;
+};
+
+// ABI 1.24: the per-foot switches.
+struct FeetProbe : ackee::Component {
+    using ackee::Component::foot_state;
+    using ackee::Component::has_foot_features;
+    using ackee::Component::set_foot_features;
+};
+
+// ABI 1.23: the pause, the time scale and preloading.
+struct ClockProbe : ackee::Component {
+    using ackee::Component::asset_state;
+    using ackee::Component::has_preload;
+    using ackee::Component::has_time_control;
+    using ackee::Component::paused;
+    using ackee::Component::preload;
+    using ackee::Component::preload_progress;
+    using ackee::Component::real_dt;
+    using ackee::Component::set_paused;
+    using ackee::Component::set_time_scale;
+    using ackee::Component::time_scale;
+};
+
+// ABI 1.22: positional sounds, fonts, typed text and debug lines.
+struct FrontOfHouseProbe : ackee::Component {
+    using ackee::Component::attach_sound;
+    using ackee::Component::debug_arrow;
+    using ackee::Component::debug_box;
+    using ackee::Component::debug_capsule;
+    using ackee::Component::debug_line;
+    using ackee::Component::debug_sphere;
+    using ackee::Component::has_debug_lines;
+    using ackee::Component::has_fonts;
+    using ackee::Component::has_spatial_sound;
+    using ackee::Component::has_text_input;
+    using ackee::Component::input_text;
+    using ackee::Component::key_label;
+    using ackee::Component::play_sound_at;
+    using ackee::Component::set_text_capture;
+    using ackee::Component::ui_font;
+    using ackee::Component::ui_measure_text;
+    using ackee::Component::ui_set_clip;
+    using ackee::Component::ui_text_box;
+};
+
+// ABI 1.21: the consent wrappers.
+struct ConsentProbe : ackee::Component {
+    using ackee::Component::consent;
+    using ackee::Component::crash_reports_pending;
+    using ackee::Component::has_consent;
+    using ackee::Component::set_consent;
+};
+
+// ABI 1.20: the window mode and monitor wrappers.
+struct DisplayProbe : ackee::Component {
+    using ackee::Component::display_modes;
+    using ackee::Component::has_display_modes;
+    using ackee::Component::monitors;
+    using ackee::Component::set_fullscreen_mode;
+    using ackee::Component::set_window_mode;
+    using ackee::Component::window_mode;
 };
 
 // ABI 1.19: the bus reverb wrappers.
@@ -1609,6 +1894,34 @@ const AckeeApi g_api{
     fake_nav_path_stale,
     fake_sound_set_reverb,
     fake_sound_clear_reverb,
+    fake_window_mode_get,
+    fake_window_mode_set,
+    fake_monitor_count,
+    fake_monitor_get,
+    fake_display_mode_count,
+    fake_display_mode_get,
+    fake_consent_get,
+    fake_consent_set,
+    fake_crash_reports_pending,
+    fake_sound_play_at,
+    fake_sound_attach,
+    fake_ui_font,
+    fake_ui_text_box,
+    fake_ui_measure_text,
+    fake_ui_set_clip,
+    fake_input_text,
+    fake_input_text_capture,
+    fake_input_key_label,
+    fake_debug_line,
+    fake_time_set_paused,
+    fake_time_set_scale,
+    fake_time_real_delta,
+    fake_time_paused,
+    fake_time_scale,
+    fake_asset_preload,
+    fake_asset_state,
+    fake_foot_features_set,
+    fake_foot_state,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2338,6 +2651,263 @@ int main() {
                   !probe.clear_bus_reverb(ackee::Bus::Sfx),
               "an older host has no bus reverb");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.20: the window's mode and the monitors, on this host and on one from before it.
+    {
+        DisplayProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_display_modes(), "the fake host is ABI 1.20 or newer");
+        const std::optional<ackee::WindowState> state = probe.window_mode();
+        check(state && state->mode == ackee::WindowMode::BorderlessFullscreen && state->monitor == 0u &&
+                  state->width == 2560 && state->height == 1440 && state->refresh_millihertz == 144000,
+              "the window's mode read back");
+        const std::vector<ackee::Monitor> monitors = probe.monitors();
+        check(monitors.size() == 1 && monitors[0].name == "DELL U2720Q" && monitors[0].x == -2560 &&
+                  monitors[0].width == 2560 && monitors[0].primary && monitors[0].has_window &&
+                  monitors[0].scale_factor == 1.5f,
+              "the monitors read back, names and all");
+        const std::vector<ackee::DisplayMode> modes = probe.display_modes(0);
+        check(modes.size() == 2 && modes[1] == ackee::DisplayMode{2560, 1440, 144000} &&
+                  modes[1].refresh_hz() == 144.0f && probe.display_modes(1).empty(),
+              "a monitor's display modes");
+        check(probe.set_window_mode(ackee::WindowMode::BorderlessWindow, std::nullopt, 1600, 900) &&
+                  g_display.asked.mode == ACKEE_WINDOW_BORDERLESS && g_display.asked.monitor == ACKEE_MONITOR_CURRENT &&
+                  g_display.asked.width == 1600 && g_display.asked.height == 900 &&
+                  g_display.asked.refresh_millihertz == 0,
+              "a borderless window asked for");
+        check(probe.set_fullscreen_mode(0u, ackee::DisplayMode{1920, 1080, 60000}) &&
+                  g_display.asked.mode == ACKEE_WINDOW_FULLSCREEN && g_display.asked.monitor == 0 &&
+                  g_display.asked.refresh_millihertz == 60000,
+              "exclusive fullscreen at a display mode");
+        check(!probe.set_window_mode(ackee::WindowMode::Windowed, std::nullopt, 1600, 0) &&
+                  !probe.set_window_mode(ackee::WindowMode::Windowed, 3u) &&
+                  !probe.set_fullscreen_mode(std::nullopt, ackee::DisplayMode{}),
+              "a size with a side of zero, or a monitor not there, is refused");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_DISPLAY_MINOR - 1;
+        old_api.window_mode_get = nullptr;
+        old_api.window_mode_set = nullptr;
+        old_api.monitor_count = nullptr;
+        old_api.monitor_get = nullptr;
+        old_api.display_mode_count = nullptr;
+        old_api.display_mode_get = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_display_modes() && !probe.window_mode() && probe.monitors().empty() &&
+                  probe.display_modes(0).empty() && !probe.set_window_mode(ackee::WindowMode::Windowed),
+              "an older host has no window modes");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.21: consent, on this host and on one from before it.
+    {
+        ConsentProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_consent(), "the fake host is ABI 1.21 or newer");
+        check(probe.consent(ackee::Sharing::CrashReports) == ackee::Consent::Unset &&
+                  probe.consent(ackee::Sharing::Telemetry) == ackee::Consent::Refused,
+              "consent read back per kind");
+        check(probe.set_consent(ackee::Sharing::CrashReports, true) &&
+                  probe.consent(ackee::Sharing::CrashReports) == ackee::Consent::Granted &&
+                  g_consent.answers[ACKEE_CONSENT_CRASH_REPORTS] == ACKEE_CONSENT_GRANTED,
+              "an answer recorded");
+        check(probe.crash_reports_pending() == 2, "the reports waiting");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_CONSENT_MINOR - 1;
+        old_api.consent_get = nullptr;
+        old_api.consent_set = nullptr;
+        old_api.crash_reports_pending = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_consent() && probe.consent(ackee::Sharing::Telemetry) == ackee::Consent::Unset &&
+                  !probe.set_consent(ackee::Sharing::Telemetry, true) && probe.crash_reports_pending() == 0,
+              "an older host has no consent calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.22: positional sounds, fonts, the clip, typed text, key labels and debug lines, on
+    // this host and on one from before them.
+    {
+        FrontOfHouseProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_spatial_sound() && probe.has_fonts() && probe.has_text_input() && probe.has_debug_lines(),
+              "the fake host is ABI 1.22 or newer");
+        const ackee::Sound shot = probe.play_sound_at("sounds/shot.wav", {1.0f, 2.0f, 3.0f}, 0.5f,
+                                                      ackee::Spatial::range(2.0f, 30.0f).looped());
+        check(shot.handle == 7 && g_house.sound_path == "sounds/shot.wav" && g_house.sound_position.y == 2.0f &&
+                  g_house.sound_volume == 0.5f && g_house.spatial.min_distance == 2.0f &&
+                  g_house.spatial.max_distance == 30.0f && g_house.spatial.rolloff == ACKEE_ROLLOFF_INVERSE &&
+                  g_house.spatial.bus == ACKEE_BUS_SFX && g_house.spatial.flags == ACKEE_SOUND_LOOP,
+              "a positional sound and its settings");
+        check(probe.attach_sound(shot, ackee::Entity{AckeeEntity{4, 1}}) && g_house.attached == 7,
+              "a sound attached");
+        const ackee::Font font = probe.ui_font("fonts/Noto.otf");
+        check(font.id == 3 && g_house.font_path == "fonts/Noto.otf", "a font loaded");
+        probe.ui_text_box(font, {10.0f, 20.0f}, 18.0f, 200.0f, "Hello there");
+        check(g_house.text_font == 3 && g_house.text_width == 200.0f && g_house.text == "Hello there",
+              "text in a font, wrapped");
+        const ackee::Vec2 measured = probe.ui_measure_text(font, 18.0f, "abcdefghijklmnopqrstuvwxy", 100.0f);
+        check(measured.x == 100.0f && measured.y == 54.0f, "text measured by the host");
+        probe.ui_set_clip(ackee::Rect{0.0f, 0.0f, 100.0f, 50.0f});
+        check(g_house.clips == 1 && !g_house.clip_cleared, "a clip set");
+        probe.ui_set_clip(std::nullopt);
+        check(g_house.clips == 2 && g_house.clip_cleared, "the clip cleared");
+        check(probe.input_text() == std::string(70, 'x') + "\xc3\xa9", "typed text, read in two goes");
+        probe.set_text_capture(true);
+        check(g_house.capture, "the IME captured");
+        check(probe.key_label(ackee::Key::W) == "Z" && probe.key_label(ackee::Key::A) == "?",
+              "a key label from the host's layout");
+        g_house.lines.clear();
+        probe.debug_line({0, 0, 0}, {1, 2, 3}, ackee::Color::white(), true);
+        check(g_house.lines.size() == 1 && g_house.lines[0][5] == 3.0f, "a debug line");
+        g_house.lines.clear();
+        probe.debug_box({0, 0, 0}, {1, 2, 3}, ackee::Quat::identity());
+        check(g_house.lines.size() == 12, "a box is twelve edges");
+        g_house.lines.clear();
+        probe.debug_sphere({0, 0, 0}, 2.0f);
+        check(g_house.lines.size() == 72, "a sphere is three circles");
+        g_house.lines.clear();
+        probe.debug_capsule({0, 0, 0}, {0, 2, 0}, 0.5f);
+        check(g_house.lines.size() == 24 + 24 + 4 + 48, "a capsule: two circles, four sides, four arcs");
+        g_house.lines.clear();
+        probe.debug_arrow({0, 0, 0}, {0, 0, 5});
+        check(g_house.lines.size() == 5 && g_house.lines[1][2] == 5.0f, "an arrow: a shaft and four strokes");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SPATIAL_SOUND_MINOR - 1;
+        old_api.sound_play_at = nullptr;
+        old_api.sound_attach = nullptr;
+        old_api.ui_font = nullptr;
+        old_api.ui_text_box = nullptr;
+        old_api.ui_measure_text = nullptr;
+        old_api.ui_set_clip = nullptr;
+        old_api.input_text = nullptr;
+        old_api.input_text_capture = nullptr;
+        old_api.input_key_label = nullptr;
+        old_api.debug_line = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        g_house.lines.clear();
+        probe.debug_sphere({0, 0, 0}, 1.0f);
+        probe.ui_set_clip(std::nullopt);
+        probe.set_text_capture(false);
+        check(!probe.has_spatial_sound() && !probe.play_sound_at("a.wav", {}).is_valid() &&
+                  !probe.attach_sound(ackee::Sound{7}, ackee::Entity{AckeeEntity{4, 1}}) &&
+                  probe.ui_font("a.otf") == ackee::Font{} && probe.input_text().empty() &&
+                  probe.key_label(ackee::Key::W) == "W" && probe.key_label(ackee::Key::Space).empty() &&
+                  probe.ui_measure_text(ackee::Font{}, 10.0f, "ab").x == ackee::text_width("ab", 10.0f) &&
+                  g_house.lines.empty() && g_house.clips == 2 && g_house.capture,
+              "an older host has none of the 1.22 calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.23: the pause, the time scale and preloading, on this host and on one from before
+    // them.
+    {
+        ClockProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_time_control() && probe.has_preload(), "the fake host is ABI 1.23 or newer");
+        check(probe.set_paused(true) && probe.paused() && g_clock.paused, "paused");
+        check(probe.set_paused(false) && !probe.paused(), "unpaused");
+        check(probe.set_time_scale(0.5f) && probe.time_scale() == 0.5f, "half speed");
+        check(!probe.set_time_scale(-1.0f) && probe.time_scale() == 0.5f, "a negative scale is refused");
+        check(probe.real_dt() == 0.25f, "the real frame time");
+        g_clock.networked = true;
+        check(!probe.set_paused(true) && !probe.set_time_scale(1.0f) && !probe.paused(),
+              "a network session refuses both");
+        g_clock.networked = false;
+        g_clock.preloaded.clear();
+        check(probe.preload({"ready.ron", "loading.ron", ""}) == 2 && g_clock.preloaded.size() == 2 &&
+                  g_clock.preloaded[1] == "loading.ron",
+              "preloads asked for, the empty path refused");
+        check(probe.asset_state("ready.ron") == ackee::AssetState::Ready &&
+                  probe.asset_state("loading.ron") == ackee::AssetState::Loading &&
+                  probe.asset_state("broken.ron") == ackee::AssetState::Failed &&
+                  probe.asset_state("other.ron") == ackee::AssetState::None,
+              "the states");
+        check(probe.preload_progress({"ready.ron", "loading.ron", "broken.ron"}) == 2.0f / 3.0f &&
+                  probe.preload_progress({}) == 1.0f,
+              "the progress of a list");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_TIME_CONTROL_MINOR - 1;
+        old_api.time_set_paused = nullptr;
+        old_api.time_set_scale = nullptr;
+        old_api.time_real_delta = nullptr;
+        old_api.time_paused = nullptr;
+        old_api.time_scale = nullptr;
+        old_api.asset_preload = nullptr;
+        old_api.asset_state = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_time_control() && !probe.set_paused(true) && !probe.paused() &&
+                  !probe.set_time_scale(0.5f) && probe.time_scale() == 1.0f && probe.real_dt() == 0.0f &&
+                  probe.preload({"ready.ron"}) == 0 && probe.asset_state("ready.ron") == ackee::AssetState::None &&
+                  probe.preload_progress({"ready.ron"}) == 0.0f,
+              "an older host has none of the 1.23 calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.24: foot locking, toe roll and stride warping per foot, on this host and on one from
+    // before them.
+    {
+        FeetProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity hero{AckeeEntity{7, 3}};
+        const ackee::Entity nobody{AckeeEntity{8, 1}};
+        using ackee::FootFeatures;
+        check(probe.has_foot_features(), "the fake host is ABI 1.24 or newer");
+        check(probe.set_foot_features(hero, {}, FootFeatures::lock() | FootFeatures::toe_roll(), true) &&
+                  g_feet["left_leg"].features == (ACKEE_FOOT_LOCK | ACKEE_FOOT_TOE_ROLL) &&
+                  g_feet["right_leg"].features == ACKEE_FOOT_LOCK,
+              "every foot, toe roll where there are toes");
+        check(probe.set_foot_features(hero, "right_leg", FootFeatures::stride_warp(), true) &&
+                  !probe.set_foot_features(hero, "right_leg", FootFeatures::toe_roll(), true) &&
+                  !probe.set_foot_features(hero, "tail", FootFeatures::lock(), true) &&
+                  !probe.set_foot_features(hero, {}, FootFeatures{8}, true) &&
+                  !probe.set_foot_features(nobody, {}, FootFeatures::lock(), true),
+              "a foot, and what is refused");
+        const auto left = probe.foot_state(hero, "left_leg");
+        check(left && left->locked && left->pinned_at.x == 1.0f && left->pinned_at.z == -2.0f &&
+                  left->toe_roll == 0.25f && left->stride_ratio == 1.4f &&
+                  left->features == (FootFeatures::lock() | FootFeatures::toe_roll()) &&
+                  left->features.contains(FootFeatures::lock()) && !left->features.contains(FootFeatures::all()),
+              "what the left foot is doing");
+        check(probe.set_foot_features(hero, "left_leg", FootFeatures::lock(), false) &&
+                  !probe.foot_state(hero, "left_leg")->locked &&
+                  probe.foot_state(hero, "right_leg")->features ==
+                      (FootFeatures::lock() | FootFeatures::stride_warp()),
+              "switched off again");
+        check(!probe.foot_state(hero, "tail") && !probe.foot_state(nobody, "left_leg"), "no such foot");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_FOOT_FEATURES_MINOR - 1;
+        old_api.foot_features_set = nullptr;
+        old_api.foot_state = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_foot_features() && !probe.set_foot_features(hero, {}, FootFeatures::all(), true) &&
+                  !probe.foot_state(hero, "left_leg"),
+              "an older host has none of the 1.24 calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // Easing (Phase 31f): the curves are the Rust SDK's, bit for bit.
+    {
+        check(ackee::ease::fingerprint() == ackee::ease::fingerprint_value, "the easing fingerprint is pinned");
+        check(ackee::ease::quad_in(0.5f) == 0.25f && ackee::ease::cubic_out(0.5f) == 0.875f &&
+                  ackee::ease::apply(ackee::Ease::BounceOut, 1.0f) == 1.0f && ackee::ease::smoothstep(-2.0f) == 0.0f,
+              "easing curves");
+        check(ackee::ease::back_in(0.2f) < 0.0f && ackee::ease::lerp(10.0f, 20.0f, 0.5f) == 15.0f,
+              "back overshoots, lerp");
     }
 
     ackee::log_info("{} + {} = {}", 1, 2, 3);

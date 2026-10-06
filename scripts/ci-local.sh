@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
 # Runs the checks from .github/workflows/ci.yml on this machine.
 #
-# Usage: scripts/ci-local.sh [step ...]
+# Usage: scripts/ci-local.sh [step ...] [--bless]
 #
-# Without arguments, runs every step. Steps:
+# Without arguments, runs every step. `--bless` makes this run's frames the `regress` step's
+# baseline. Steps:
 #   editions      Rust edition guard (and that it rejects an edition 2021 crate)
+#   notices       licenses/*-notices.txt match Cargo.lock (scripts/third_party_notices.py)
 #   fmt           cargo fmt --check
 #   clippy        clippy on stable, the whole workspace
 #   clippy-msrv   clippy on Rust 1.96 (the engine's minimum), the whole workspace
-#   test          tests on stable, with GPU and C++ tests required
-#   test-msrv     tests on Rust 1.96
+#   test          tests on stable under cargo-nextest (.config/nextest.toml), plus the doc
+#                 tests, with GPU and C++ tests required
+#   test-msrv     the same on Rust 1.96
 #   parity        the spinning cube, `ackee parity` (every sample in samples/parity.toml
 #                 in C++ and Rust, dynamic and packaged), and editor screenshots
-#   determinism   physics snapshot/restore and the deterministic world hash (debug and
+#   regress       Phase 33c: every parity screenshot and report against a local baseline from
+#                 the last main build, byte for byte, with SSIM and mean error for any that
+#                 changed (the parity step's output when it ran first, else a parity run of its
+#                 own). The baseline is target/regress-baseline/<backend> (ACKEE_REGRESS_BASELINE
+#                 moves it), never committed; a run with none makes it and passes, a run on main
+#                 or with --bless replaces it
+#   determinism  physics snapshot/restore and the deterministic world hash (debug and
 #                 release), and the player built with deterministic physics
 #   miri          Miri (strict provenance) on ackee_core, ackee_ecs and ackee_reflect
 #   book          mdBook build
+#   doc           rustdoc for the workspace with warnings as errors (broken intra-doc links)
 #   cpp-sdk       the C++ SDK in C++20 and C++23 with modules (MSVC on Windows; the
 #                 default compiler elsewhere), warnings as errors, with ctest
 #   cpp-sdk-linux the C++ SDK with GCC 13, GCC 14 and Clang 18 in C++20/23/26
@@ -28,14 +38,19 @@
 #   d3d12         Windows only (Phase 28a): the renderer and upscaler tests on Direct3D 12, every
 #                 parity sample on it twice (byte-identical run to run), and its frames against
 #                 Vulkan's within a tolerance (SSIM and mean error; reports byte for byte), with
-#                 DXC named by path (beside the binaries, ACKEE_DXC_DIR or the Windows SDK)
+#                 DXC named by path (ACKEE_DXC_DIR, beside the binaries or the Windows SDK); and
+#                 virtual geometry's tests again with ACKEE_MESH_SHADERS=off (Phase 28g)
+#   dlss          Windows with an NVIDIA RTX GPU and DLSS_SDK set: the NGX shim and NVIDIA's
+#                 libraries beside the tests, and the DLSS, Ray Reconstruction and Frame
+#                 Generation suites on Vulkan and D3D12 with DLSS required (ACKEE_REQUIRE_DLSS)
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
 #
 # Needs: rustup with the stable, 1.96 and nightly (miri) toolchains and the
-# wasm32-unknown-unknown target; CMake and Ninja; mdbook; jq; on Windows, Visual Studio or
-# its Build Tools, and WSL with g++-13, g++-14, clang-18, clang-tools-18, cmake and
+# cargo-nextest binary (`cargo install cargo-nextest --locked`) and the
+# wasm32-unknown-unknown target; CMake and Ninja; mdbook; jq; Python 3; on Windows, Visual
+# Studio or its Build Tools, and WSL with g++-13, g++-14, clang-18, clang-tools-18, cmake and
 # ninja-build, plus Rust, CMake, Mesa's EGL and llvmpipe and libudev-dev (gamepads) for
 # downlevel-gl. The Rust jobs on Linux and macOS need those machines.
 set -uo pipefail
@@ -50,8 +65,14 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions fmt clippy clippy-msrv test test-msrv parity determinism miri book cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12)
-steps=("$@")
+all_steps=(editions notices fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss)
+steps=()
+for arg in "$@"; do
+    case $arg in
+        --bless) export ACKEE_REGRESS_BLESS=1 ;;
+        *) steps+=("$arg") ;;
+    esac
+done
 if [[ ${#steps[@]} -eq 0 ]]; then
     steps=("${all_steps[@]}")
 fi
@@ -81,6 +102,14 @@ step_editions() {
     fi
 }
 
+# The third-party notices every package carries are generated from Cargo.lock; a dependency
+# change without a regenerated file would ship a game with the wrong licences.
+step_notices() {
+    local python=python3
+    command -v python3 > /dev/null && python3 -c '' 2> /dev/null || python=python
+    "$python" scripts/third_party_notices.py --check
+}
+
 step_fmt() {
     cargo fmt --all --check
 }
@@ -95,14 +124,38 @@ step_clippy_msrv() {
 
 # The CLI's package test runs `ackee_player` from the target directory when it exists, so
 # build it first: a player left over from an older build would load modules of another ABI.
+#
+# Phase 30c: the tests run under cargo-nextest, every test in its own process, with the GPU
+# suites in a group of their own (.config/nextest.toml) so they do not all open a device at
+# once. nextest does not run doc tests, so `cargo test --doc` runs beside it. Missing nextest
+# fails the step rather than falling back to `cargo test` without a word.
+need_nextest() {
+    if ! cargo nextest --version > /dev/null 2>&1; then
+        echo "cargo-nextest is not installed: cargo install cargo-nextest --locked"
+        return 1
+    fi
+}
+
 step_test() {
+    need_nextest || return 1
     cargo build -p ackee_player -p ackee_cli || return 1
-    ACKEE_TEST_OUTPUT="$out" cargo test --workspace --no-fail-fast
+    local status=0
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run --workspace --no-fail-fast || status=1
+    cargo test --workspace --doc --no-fail-fast || status=1
+    # Phase 28g: virtual geometry draws through mesh shaders wherever the GPU has them, so the
+    # run above holds the mesh raster to the suite (and the vertex raster beside it). Again with
+    # the mesh shaders taken away, as a GPU without them runs it: the vertex raster alone.
+    ACKEE_MESH_SHADERS=off cargo nextest run -p ackee_render --test virtual_geometry || status=1
+    return $status
 }
 
 step_test_msrv() {
+    need_nextest || return 1
     RUSTUP_TOOLCHAIN=1.96 cargo build -p ackee_player -p ackee_cli || return 1
-    RUSTUP_TOOLCHAIN=1.96 cargo test --workspace --no-fail-fast
+    local status=0
+    RUSTUP_TOOLCHAIN=1.96 cargo nextest run --workspace --no-fail-fast || status=1
+    RUSTUP_TOOLCHAIN=1.96 cargo test --workspace --doc --no-fail-fast || status=1
+    return $status
 }
 
 step_parity() {
@@ -144,6 +197,91 @@ step_parity() {
         return 1
     fi
     echo "every parity report and screenshot is identical on 1 thread and on many"
+}
+
+# Phase 33c: the parity samples' frames against the last main build's. Parity compares C++ with
+# Rust within one run, so a change that alters both the same way passes it; this compares the
+# run with a baseline kept on this machine, byte for byte, and reports the SSIM and mean error
+# of anything that changed so a real change can be told from a pixel. The baseline is per
+# backend and never committed: its bytes belong to this machine's driver and backend.
+#
+# - No baseline yet: this run becomes it, and the step passes saying so.
+# - On main, or with --bless: the run is compared and reported, then becomes the baseline.
+# - Otherwise: any changed frame or report fails the step; --bless accepts it.
+step_regress() {
+    local ackee
+    ackee=${CARGO_TARGET_DIR:-target}/debug/$(exe ackee)
+    local backend=${WGPU_BACKEND:-default}
+    local baseline=${ACKEE_REGRESS_BASELINE:-target/regress-baseline}/$backend
+    local run="$out/regress"
+    local branch commit
+    branch=$(git rev-parse --abbrev-ref HEAD 2> /dev/null || echo unknown)
+    commit=$(git rev-parse --short HEAD 2> /dev/null || echo unknown)
+    rm -rf "$run"
+    mkdir -p "$run"
+
+    # The parity step's output when it ran earlier in this invocation, else a run of its own.
+    local from
+    if [[ -n ${ACKEE_REGRESS_FROM:-} ]]; then
+        from=$ACKEE_REGRESS_FROM
+        echo "comparing the parity step's frames in $from"
+    else
+        from="$run/parity"
+        cargo build -p ackee_cli -p ackee_player || return 1
+        # A parity failure (C++ against Rust) is the parity step's to report; what it rendered
+        # is still compared here.
+        "$ackee" parity --out "$from" ||
+            echo "ackee parity reported a failure; comparing the frames it rendered"
+    fi
+    # Only the parity rows' files: <row>_<language>[_packaged|_static].{png,json}.
+    local row file
+    for row in $(sed -n 's/^name = "\([^"]*\)".*$/\1/p' samples/parity.toml); do
+        for file in "$from/${row}_"*.png "$from/${row}_"*.json; do
+            [[ -e "$file" ]] && cp "$file" "$run/"
+        done
+    done
+    local count
+    count=$(find "$run" -maxdepth 1 -name '*.png' | wc -l)
+    if [[ $count -eq 0 ]]; then
+        echo "no parity screenshots to compare"
+        return 1
+    fi
+
+    save_baseline() {
+        rm -rf "$baseline"
+        mkdir -p "$baseline"
+        cp "$run"/*.png "$baseline/"
+        cp "$run"/*.json "$baseline/" 2> /dev/null
+        echo "$branch at $commit ($(git log -1 --format=%cd --date=short 2> /dev/null)), backend $backend, $count screenshots, saved $(date '+%Y-%m-%d %H:%M')" > "$baseline/BASELINE"
+    }
+
+    if [[ -z $(find "$baseline" -maxdepth 1 -name '*.png' 2> /dev/null) ]]; then
+        save_baseline
+        echo "no baseline yet: this run's $count screenshots ($branch at $commit, backend $backend)"
+        echo "are now the baseline in $baseline; later runs are compared with them"
+        return 0
+    fi
+    echo "baseline: $(cat "$baseline/BASELINE" 2> /dev/null || echo "$baseline")"
+    echo "this run: $branch at $commit, backend $backend, $count screenshots"
+    local status=0
+    cargo run -q -p ackee_render --example compare_frames -- "$baseline" "$run" --identical --new-ok ||
+        status=1
+    if [[ -n ${ACKEE_REGRESS_BLESS:-} || $branch == main ]]; then
+        save_baseline
+        if [[ -n ${ACKEE_REGRESS_BLESS:-} ]]; then
+            echo "--bless: this run is the baseline now"
+        else
+            echo "a main build: this run is the baseline now"
+        fi
+        return 0
+    fi
+    if [[ $status -ne 0 ]]; then
+        echo "frames or reports changed against the baseline; look at them in $run, and accept"
+        echo "them with: scripts/ci-local.sh regress --bless"
+    else
+        echo "every screenshot and report is identical to the baseline"
+    fi
+    return $status
 }
 
 # The reference hash in crates/ackee_physics/tests/determinism.rs must match on every
@@ -214,6 +352,45 @@ step_downlevel_gl() {
         tr -d '\r'
 }
 
+# The DXC and Agility SDK a D3D12 run uses, exported for the renderer, and `path_without_dxc`
+# (global) for the one test that wants DXC's directory off PATH. Fails without a DXC.
+use_dxc() {
+    # DXC: ACKEE_DXC_DIR, else what scripts/fetch-dxc.ps1 put beside the tools (DXC 1.9), else
+    # the Windows SDK's (1.8). The Agility SDK the same way: ACKEE_AGILITY_DIR, else a `D3D12\`
+    # beside that DXC (scripts/fetch-agility.ps1), else the system's runtime.
+    # Exported absolute and in Windows form: the test binaries run from their crate's directory.
+    local tools dxc
+    path_without_dxc=$PATH
+    tools=$(cd "${CARGO_TARGET_DIR:-target}/debug" 2>/dev/null && pwd || echo .)
+    if [[ -n "${ACKEE_DXC_DIR:-}" ]]; then
+        dxc=$ACKEE_DXC_DIR
+    elif [[ -f "$tools/dxcompiler.dll" && -f "$tools/dxil.dll" ]]; then
+        dxc=$tools
+    else
+        dxc="/c/Program Files (x86)/Windows Kits/10/Redist/D3D/x64"
+    fi
+    if [[ ! -f "$dxc/dxcompiler.dll" || ! -f "$dxc/dxil.dll" ]]; then
+        echo "no DXC in '$dxc': run scripts/fetch-dxc.ps1, set ACKEE_DXC_DIR or install the Windows SDK"
+        return 1
+    fi
+    dxc=$(cygpath -u "$dxc")
+    export ACKEE_DXC_DIR="$(cygpath -w "$dxc")"
+    export PATH="$dxc:$PATH"
+    if [[ -z "${ACKEE_AGILITY_DIR:-}" && -f "$dxc/D3D12/D3D12Core.dll" ]]; then
+        export ACKEE_AGILITY_DIR="$(cygpath -w "$dxc")"
+    fi
+    # DXC's output kept across runs (28e): the first parity run fills the cache and the second
+    # draws from it, so the byte-for-byte check below also holds cached DXIL to compiled.
+    if [[ -z "${ACKEE_DXC_CACHE_DIR:-}" ]]; then
+        local cache=${CARGO_TARGET_DIR:-target}/dxc-cache
+        mkdir -p "$cache"
+        ACKEE_DXC_CACHE_DIR=$(cygpath -w "$(cd "$cache" && pwd)")
+        export ACKEE_DXC_CACHE_DIR
+    fi
+    echo "DXC from '$dxc'; Agility SDK from '${ACKEE_AGILITY_DIR:-the system}'; DXC cache in" \
+        "'$ACKEE_DXC_CACHE_DIR'"
+}
+
 # Phase 28a: Direct3D 12 tested like Vulkan. The renderer names DXC itself (beside the binary,
 # ACKEE_DXC_DIR, then the Windows SDK); the upscaler's tests make their own wgpu instances, whose
 # default compiler looks on PATH, so the same directory goes there too. Parity compares C++ with
@@ -228,19 +405,23 @@ step_d3d12() {
     fi
     local ackee
     ackee=${CARGO_TARGET_DIR:-target}/debug/$(exe ackee)
-    local dxc=${ACKEE_DXC_DIR:-"/c/Program Files (x86)/Windows Kits/10/Redist/D3D/x64"}
-    if [[ ! -f "$dxc/dxcompiler.dll" || ! -f "$dxc/dxil.dll" ]]; then
-        echo "no DXC in '$dxc': install the Windows SDK or set ACKEE_DXC_DIR (scripts/fetch-dxc.ps1)"
-        return 1
-    fi
-    export ACKEE_DXC_DIR="$dxc"
-    export PATH="$(cygpath -u "$dxc"):$PATH"
+    use_dxc || return 1
     cargo build -p ackee_cli -p ackee_player || return 1
 
     local status=0
     mkdir -p "$out/d3d12-tests"
+    # Among them `meshlets_d3d12` and `virtual_geometry_d3d12` (Phase 28g), which name DXC
+    # themselves and hold the mesh shaders' frames to Vulkan's.
     WGPU_BACKEND=dx12 ACKEE_TEST_OUTPUT="$out/d3d12-tests" \
-        cargo test -p ackee_render -p ackee_upscale --no-fail-fast || status=1
+        cargo nextest run -p ackee_render -p ackee_upscale --no-fail-fast \
+        -E 'not binary(d3d12_compiler)' || status=1
+    # Except the one test that holds the renderer to finding DXC by name with its directory off
+    # PATH (Phase 28b), which the upscaler's own instances above need it on.
+    PATH=$path_without_dxc WGPU_BACKEND=dx12 \
+        cargo nextest run -p ackee_render --test d3d12_compiler || status=1
+    # Virtual geometry's vertex raster on D3D12, as a GPU without mesh shaders draws it.
+    WGPU_BACKEND=dx12 ACKEE_MESH_SHADERS=off cargo nextest run -p ackee_render --test virtual_geometry ||
+        status=1
 
     local d3d12="$out/d3d12" again="$out/d3d12-again" vulkan="$out/d3d12-vulkan"
     rm -rf "$d3d12" "$again" "$vulkan"
@@ -256,6 +437,37 @@ step_d3d12() {
     return $status
 }
 
+# DLSS (Phase 22, 28e): NVIDIA's upscaler, Ray Reconstruction and Frame Generation, tested where
+# the other steps skip them -- the NGX shim is built against the DLSS SDK (`DLSS_SDK`), NVIDIA's
+# libraries go beside the binaries (scripts/fetch-dlss.ps1) and beside the test executables in
+# deps/ (where NGX looks for them from a test), and the suites run with `ACKEE_REQUIRE_DLSS=1`,
+# so a machine that should run DLSS and does not is a failure rather than a skip. Both backends:
+# the tests name Vulkan and D3D12 themselves. Needs an NVIDIA RTX GPU.
+step_dlss() {
+    if ! is_windows; then
+        echo "DLSS's NGX libraries are Windows ones here; nothing to do"
+        return 0
+    fi
+    if [[ -z "${DLSS_SDK:-}" ]]; then
+        echo "DLSS_SDK is not set: point it at NVIDIA's DLSS SDK (https://github.com/NVIDIA/DLSS)"
+        return 1
+    fi
+    need_nextest || return 1
+    use_dxc || return 1
+    local debug=${CARGO_TARGET_DIR:-target}/debug shell=pwsh
+    command -v pwsh > /dev/null || shell=powershell.exe
+    cargo build -p ackee_ngx -p ackee_cli -p ackee_player || return 1
+    "$shell" -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-dlss.ps1         -Destination "$(cygpath -w "$debug")" || return 1
+    mkdir -p "$debug/deps"
+    cp "$debug"/nvngx_dlss*.dll "$debug/deps/" || return 1
+    local status=0
+    export ACKEE_REQUIRE_DLSS=1
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_upscale --no-fail-fast || status=1
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_render --no-fail-fast         --test upscaling --test ray_reconstruction --test frame_generation || status=1
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_editor --test screenshot --no-fail-fast         -E 'test(upscaling)' || status=1
+    return $status
+}
+
 step_miri() {
     RUSTUP_TOOLCHAIN=nightly MIRIFLAGS=-Zmiri-strict-provenance \
         cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect
@@ -263,6 +475,11 @@ step_miri() {
 
 step_book() {
     mdbook build docs/book
+}
+
+# Phase 30c: rustdoc with warnings as errors, which catches broken intra-doc links.
+step_doc() {
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 }
 
 # Runs a command with the MSVC x64 developer environment (Windows only).
@@ -325,6 +542,11 @@ for step in "${steps[@]}"; do
         failed=1
     fi
     echo "${results[-1]}"
+    # The regress step compares what the parity step has just rendered rather than rendering it
+    # again.
+    if [[ $step == parity ]]; then
+        export ACKEE_REGRESS_FROM="$out"
+    fi
 done
 
 echo

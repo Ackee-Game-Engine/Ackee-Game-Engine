@@ -52,6 +52,9 @@ pub enum SettingKind {
     /// The name of one of the asset's state machines: one constant argument, after which the
     /// compiler passes the states' poses and the transitions' conditions as two arrays.
     Machine,
+    /// A list of `(clip: "run", looping: true)`: two constant arguments, the clip names and
+    /// whether each loops. An empty list is every clip the character has, each looping.
+    Clips,
 }
 
 /// A pose node: what it looks like on the canvas and what it asks of the host.
@@ -84,6 +87,13 @@ const fn weight(name: &'static str, default: f32) -> AnimPin {
     }
 }
 
+/// The sync group a clip or blend space plays in; empty is none. Last, so a graph written
+/// before groups passes the same arguments in the same places.
+const SYNC_GROUP: AnimPin = AnimPin {
+    name: "SyncGroup",
+    value: AnimValue::Text(""),
+};
+
 /// Every animation node this build knows, in catalog order.
 pub fn animation_nodes() -> &'static [AnimationNode] {
     const ANIMATION: &str = "Animation";
@@ -106,6 +116,7 @@ pub fn animation_nodes() -> &'static [AnimationNode] {
                     value: AnimValue::Bool(true),
                 },
                 weight("Start", 0.0),
+                SYNC_GROUP,
             ],
             impure: false,
         },
@@ -118,7 +129,7 @@ pub fn animation_nodes() -> &'static [AnimationNode] {
                 name: "samples",
                 what: SettingKind::Samples1D,
             }],
-            pins: &[weight("X", 0.0), weight("Speed", 1.0)],
+            pins: &[weight("X", 0.0), weight("Speed", 1.0), SYNC_GROUP],
             impure: false,
         },
         AnimationNode {
@@ -136,6 +147,7 @@ pub fn animation_nodes() -> &'static [AnimationNode] {
                     value: AnimValue::Vec2([0.0, 0.0]),
                 },
                 weight("Speed", 1.0),
+                SYNC_GROUP,
             ],
             impure: false,
         },
@@ -184,6 +196,37 @@ pub fn animation_nodes() -> &'static [AnimationNode] {
                 what: SettingKind::Machine,
             }],
             pins: &[],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.MotionMatch",
+            title: "Motion Match",
+            category: ANIMATION,
+            native: Some("anim.motion_match"),
+            settings: &[AnimSetting {
+                name: "clips",
+                what: SettingKind::Clips,
+            }],
+            pins: &[
+                // The velocity wanted on the ground and the way to face, x and z of the
+                // character's own space; a zero facing faces along the velocity.
+                AnimPin {
+                    name: "Velocity",
+                    value: AnimValue::Vec2([0.0, 0.0]),
+                },
+                AnimPin {
+                    name: "Facing",
+                    value: AnimValue::Vec2([0.0, 0.0]),
+                },
+                // Ask for the velocity the entity is moving at instead of `Velocity`.
+                AnimPin {
+                    name: "FromController",
+                    value: AnimValue::Bool(false),
+                },
+                weight("Interval", 0.1),
+                weight("Bias", 0.1),
+                weight("Blend", 0.2),
+            ],
             impure: false,
         },
         AnimationNode {
@@ -250,6 +293,8 @@ pub fn default_settings(node: &AnimationNode) -> BTreeMap<String, PropertyLitera
                 // A placeholder name: the catalog offers one entry per state machine the
                 // asset has, and compiling says so when the name matches none of them.
                 SettingKind::Machine => PropertyLiteral::Text("Machine".to_owned()),
+                // Every clip the character has.
+                SettingKind::Clips => PropertyLiteral::List(Vec::new()),
             };
             (setting.name.to_owned(), value)
         })
@@ -343,6 +388,51 @@ fn samples(
     Ok((clips, positions))
 }
 
+/// The `clips` setting of a motion-matching node: the names and whether each loops (a clip
+/// written as a bare name loops).
+fn clip_list(
+    settings: &BTreeMap<String, PropertyLiteral>,
+    name: &str,
+) -> Result<(Vec<PropertyValue>, Vec<PropertyValue>), ResolveError> {
+    let items = match settings.get(name) {
+        None => return Ok((Vec::new(), Vec::new())),
+        Some(PropertyLiteral::List(items)) => items,
+        Some(_) => {
+            return Err(invalid(format!(
+                "the setting `{name}` must be a list of (clip: \"run\", looping: true)"
+            )));
+        }
+    };
+    let mut clips = Vec::new();
+    let mut looping = Vec::new();
+    for item in items {
+        let (clip, loops) = match item {
+            PropertyLiteral::Text(clip) => (clip.clone(), true),
+            PropertyLiteral::Map(entries) => {
+                let Some(PropertyLiteral::Text(clip)) = entries.get("clip") else {
+                    return Err(invalid(format!("each of `{name}` needs a `clip` name")));
+                };
+                let loops = match entries.get("looping") {
+                    None => true,
+                    Some(PropertyLiteral::Bool(loops)) => *loops,
+                    Some(_) => {
+                        return Err(invalid(format!("`looping` in `{name}` is true or false")));
+                    }
+                };
+                (clip.clone(), loops)
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "each of `{name}` is a clip name or (clip: \"run\", looping: true)"
+                )));
+            }
+        };
+        clips.push(PropertyValue::String(clip));
+        looping.push(PropertyValue::Bool(loops));
+    }
+    Ok((clips, looping))
+}
+
 /// The definition of an animation node, with the constant arguments its settings decide.
 pub(super) fn node(
     rest: &str,
@@ -362,6 +452,11 @@ pub(super) fn node(
                 )?;
                 constants.push(PropertyValue::Array(clips));
                 constants.push(PropertyValue::Array(positions));
+            }
+            SettingKind::Clips => {
+                let (clips, looping) = clip_list(settings, setting.name)?;
+                constants.push(PropertyValue::Array(clips));
+                constants.push(PropertyValue::Array(looping));
             }
             SettingKind::Machine => {
                 let name = match settings.get(setting.name) {

@@ -617,7 +617,10 @@ See [Networking](networking.md) for what the worlds exchange.
 - **Build** (toolbar, or Project > Build Gameplay Module) runs `ackee build`, and the editor
   hot-reloads the module when it finishes.
 - **Project > Bake Lighting** bakes the scene's light probe volumes as the scene is now, saved
-  or not, and shows the result right away ([Baked lighting](rendering.md#baked-lighting)).
+  or not, and shows the result right away ([Baked lighting](rendering.md#baked-lighting)). It
+  bakes on the CPU unless **Bake Lighting on the GPU** is ticked under it
+  ([Baking on the GPU](rendering.md#baking-on-the-gpu)); without a GPU to bake on it bakes on the
+  CPU and the log says why. The log's last line is the time it took.
 - **Project > Bake Navigation** bakes the navigation meshes the scene's
   `environment.navigation` asks for, in the background, writes `<scene>.nav` beside the scene and
   turns on **Show > Navigation**: polygons tinted by area, links as arcs, and, with two entities

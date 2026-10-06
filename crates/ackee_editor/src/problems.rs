@@ -4,8 +4,9 @@
 //! the asset directory finds (no licence, a texture too large for a tier or not a multiple of
 //! four, a missing map), each a link to its asset; the materials whose textures did not fit the
 //! GPU's bindless table, which ray-traced reflections show without their maps, each a link to
-//! an entity drawn with it; and the errors the log has seen, which the status bar shows for six
-//! seconds and the console scrolls away.
+//! an entity drawn with it; the GPU features the renderer draws without, each with why (most
+//! often a missing DXC on D3D12, Phase 28k); and the errors the log has seen, which the status
+//! bar shows for six seconds and the console scrolls away.
 
 use ackee_editor_core::Editor;
 use ackee_editor_core::graph_editor::section_name;
@@ -75,7 +76,18 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         || !state.import_warnings.is_empty()
         || !state.asset.problems.is_empty();
     let ray_rows = ray_material_rows(editor.world());
-    if rows.is_empty() && log_errors.is_empty() && !asset_rows && ray_rows.is_empty() {
+    if state.gpu_features_off.is_none()
+        && let Some(renderer) = editor.world().resource::<Renderer>()
+    {
+        state.gpu_features_off = Some(renderer.features_off());
+    }
+    let gpu_rows = state.gpu_features_off.clone().unwrap_or_default();
+    if rows.is_empty()
+        && log_errors.is_empty()
+        && !asset_rows
+        && ray_rows.is_empty()
+        && gpu_rows.is_empty()
+    {
         widgets::empty_state(
             ui,
             Icon::Check,
@@ -113,6 +125,23 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     if row(ui, theme::WARNING, &ray_row.message, &ray_row.place).clicked() {
                         select = ray_row.entity;
                     }
+                }
+            }
+            if !gpu_rows.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("THIS GPU")
+                        .monospace()
+                        .size(9.5)
+                        .color(theme::TEXT_TERTIARY),
+                );
+                for (feature, why) in &gpu_rows {
+                    row(
+                        ui,
+                        theme::WARNING,
+                        &format!("{feature} is off: {why}"),
+                        feature,
+                    );
                 }
             }
             if !log_errors.is_empty() {

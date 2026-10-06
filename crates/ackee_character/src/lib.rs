@@ -20,7 +20,7 @@
 //! - [`arkit`] maps a base's own expressions onto the fifty-two ARKit names.
 //! - [`makehuman`] builds a base and a pack out of MakeHuman's CC0 asset library.
 //! - [`simplify`] makes the levels of detail, keeping skin weights and morph targets.
-//! - [`pack`] is the content pack on disk and [`bake`] is the button.
+//! - [`pack`] is the content pack on disk and [`mod@bake`] is the button.
 //!
 //! # Free to ship
 //!

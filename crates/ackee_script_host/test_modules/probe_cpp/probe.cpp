@@ -589,6 +589,281 @@ private:
 };
 ACKEE_REGISTER(CppMixer);
 
+// Every ABI 1.20 window mode and monitor call, like `Screener` in the Rust probe.
+class CppScreener : public ackee::Component {
+    ACKEE_COMPONENT(CppScreener)
+public:
+    ACKEE_PROPERTY(bool, has_window) = false;
+    ACKEE_PROPERTY(std::int32_t, mode) = 0;
+    ACKEE_PROPERTY(std::int32_t, monitor) = 0;
+    ACKEE_PROPERTY(std::int32_t, width) = 0;
+    ACKEE_PROPERTY(std::int32_t, height) = 0;
+    ACKEE_PROPERTY(std::int32_t, refresh) = 0;
+    ACKEE_PROPERTY(std::int32_t, monitors) = 0;
+    ACKEE_PROPERTY(std::int32_t, modes) = 0;
+    ACKEE_PROPERTY(bool, name_ok) = false;
+    ACKEE_PROPERTY(bool, primary) = false;
+    ACKEE_PROPERTY(std::int32_t, fastest) = 0;
+    ACKEE_PROPERTY(bool, set_ok) = false;
+
+    void read(std::string_view name) {
+        const std::optional<ackee::WindowState> state = window_mode();
+        has_window = state.has_value();
+        if (state) {
+            mode = static_cast<std::int32_t>(state->mode);
+            monitor = state->monitor ? static_cast<std::int32_t>(*state->monitor) : -1;
+            width = static_cast<std::int32_t>(state->width);
+            height = static_cast<std::int32_t>(state->height);
+            refresh = static_cast<std::int32_t>(state->refresh_millihertz);
+        }
+        const std::vector<ackee::Monitor> found = monitors_list();
+        monitors = static_cast<std::int32_t>(found.size());
+        name_ok = !found.empty() && found[0].name == name;
+        primary = !found.empty() && found[0].primary && found[0].has_window;
+        const std::vector<ackee::DisplayMode> listed = display_modes(0);
+        modes = static_cast<std::int32_t>(listed.size());
+        std::int32_t best = 0;
+        for (const ackee::DisplayMode& m : listed) {
+            best = std::max(best, static_cast<std::int32_t>(m.refresh_millihertz));
+        }
+        fastest = best;
+    }
+
+    void ask(std::int32_t which, std::int32_t on, std::int32_t w, std::int32_t h) {
+        const std::optional<std::uint32_t> where =
+            on >= 0 ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(on)) : std::nullopt;
+        set_ok = which >= 0 && which <= 3 &&
+                 set_window_mode(static_cast<ackee::WindowMode>(which), where, static_cast<std::uint32_t>(w),
+                                 static_cast<std::uint32_t>(h));
+    }
+
+    void fullscreen(std::int32_t on, std::int32_t w, std::int32_t h, std::int32_t hz) {
+        const std::optional<std::uint32_t> where =
+            on >= 0 ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(on)) : std::nullopt;
+        set_ok = set_fullscreen_mode(where, ackee::DisplayMode{static_cast<std::uint32_t>(w),
+                                                               static_cast<std::uint32_t>(h),
+                                                               static_cast<std::uint32_t>(hz)});
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(read, ackee::params("name")),
+                    ACKEE_FUNCTION(ask, ackee::params("mode", "monitor", "width", "height")),
+                    ACKEE_FUNCTION(fullscreen, ackee::params("monitor", "width", "height", "refresh")))
+
+private:
+    // `monitors` is the property's name here, as it is the Rust probe's.
+    [[nodiscard]] std::vector<ackee::Monitor> monitors_list() const { return ackee::Component::monitors(); }
+};
+ACKEE_REGISTER(CppScreener);
+
+// Every ABI 1.21 consent call, like `Steward` in the Rust probe.
+class CppSteward : public ackee::Component {
+    ACKEE_COMPONENT(CppSteward)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::int32_t, crash) = 0;
+    ACKEE_PROPERTY(std::int32_t, telemetry) = 0;
+    ACKEE_PROPERTY(std::int32_t, pending) = 0;
+    ACKEE_PROPERTY(bool, set_ok) = false;
+
+    void read() {
+        has = has_consent();
+        crash = code(consent(ackee::Sharing::CrashReports));
+        telemetry = code(consent(ackee::Sharing::Telemetry));
+        pending = static_cast<std::int32_t>(crash_reports_pending());
+    }
+
+    void answer(bool for_telemetry, bool granted) {
+        set_ok = set_consent(for_telemetry ? ackee::Sharing::Telemetry : ackee::Sharing::CrashReports, granted);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(read),
+                    ACKEE_FUNCTION(answer, ackee::params("telemetry", "granted")))
+
+private:
+    [[nodiscard]] static std::int32_t code(ackee::Consent consent) {
+        switch (consent) {
+        case ackee::Consent::Granted:
+            return 1;
+        case ackee::Consent::Refused:
+            return 0;
+        default:
+            return -1;
+        }
+    }
+};
+ACKEE_REGISTER(CppSteward);
+
+// Every ABI 1.22 call from gameplay code, and the SDK's easing, like `Concierge` in the Rust
+// probe: the same sounds, the same text and debug lines, the same answers.
+class CppConcierge : public ackee::Component {
+    ACKEE_COMPONENT(CppConcierge)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::uint32_t, shot) = 0;
+    ACKEE_PROPERTY(std::uint32_t, hum) = 0;
+    ACKEE_PROPERTY(bool, attached) = false;
+    ACKEE_PROPERTY(std::uint32_t, font) = 0;
+    ACKEE_PROPERTY(float, measured_width) = 0.0f;
+    ACKEE_PROPERTY(float, measured_height) = 0.0f;
+    ACKEE_PROPERTY(ackee::String, typed);
+    ACKEE_PROPERTY(ackee::String, label);
+    ACKEE_PROPERTY(std::uint32_t, ease_fingerprint) = 0;
+    ACKEE_PROPERTY(float, eased) = 0.0f;
+
+    static constexpr std::string_view words = "你好 world, the quick brown fox";
+
+    void sounds() {
+        has = has_spatial_sound() && has_fonts() && has_text_input() && has_debug_lines();
+        shot = play_sound_at("sounds/shot.wav", {4.0f, 0.0f, -2.0f}, 0.8f, ackee::Spatial{}).handle;
+        ackee::Spatial bed;
+        bed.min_distance = 2.0f;
+        bed.max_distance = 12.0f;
+        bed.rolloff = ackee::Rolloff::Linear;
+        bed.bus = ackee::Bus::Ambience;
+        bed.looping = true;
+        const ackee::Sound sound = play_sound_at("sounds/hum.ogg", {0.0f, 0.0f, 0.0f}, 0.5f, bed);
+        hum = sound.handle;
+        attached = attach_sound(sound, entity());
+    }
+
+    void text() {
+        const ackee::Font loaded = ui_font("NotoSansSC-subset.otf");
+        font = loaded.id;
+        const ackee::Vec2 size = ui_measure_text(loaded, 20.0f, words, 120.0f);
+        measured_width = size.x;
+        measured_height = size.y;
+        ui_set_clip(ackee::Rect{10.0f, 10.0f, 200.0f, 100.0f});
+        ui_text_box(loaded, {12.0f, 12.0f}, 20.0f, 120.0f, words, ackee::Color::white(), ackee::Align::Left);
+        ui_set_clip(std::nullopt);
+    }
+
+    void typing() {
+        typed = input_text();
+        label = key_label(ackee::Key::W);
+        set_text_capture(true);
+    }
+
+    void draw() {
+        const ackee::Color red = ackee::Color::rgb(1.0f, 0.0f, 0.0f);
+        debug_line({0.0f, 0.0f, 0.0f}, {1.0f, 2.0f, 3.0f}, red, true);
+        const ackee::Quat turn{0.0f, 0.38268343f, 0.0f, 0.9238795f};
+        debug_box({1.0f, 0.5f, -1.0f}, {0.5f, 0.25f, 1.5f}, turn, red, false);
+        debug_sphere({0.0f, 1.0f, 0.0f}, 0.75f, ackee::Color::white(), false);
+        debug_capsule({0.3f, 0.0f, 0.1f}, {0.7f, 1.8f, -0.2f}, 0.4f, ackee::Color::white(), true);
+        debug_arrow({-1.0f, 0.2f, 0.0f}, {2.0f, 1.1f, 0.7f}, ackee::Color::rgba(0.2f, 0.9f, 0.2f, 0.5f), false);
+    }
+
+    void easing() {
+        ease_fingerprint = ackee::ease::fingerprint();
+        eased = ackee::ease::lerp(2.0f, 7.0f, ackee::ease::bounce_out(0.3f));
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(sounds), ACKEE_FUNCTION(text), ACKEE_FUNCTION(typing), ACKEE_FUNCTION(draw),
+                    ACKEE_FUNCTION(easing))
+};
+ACKEE_REGISTER(CppConcierge);
+
+// Every ABI 1.23 call from gameplay code, like `Timekeeper` in the Rust probe: the same clock
+// and the same preloads left behind, the same answers.
+class CppTimekeeper : public ackee::Component {
+    ACKEE_COMPONENT(CppTimekeeper)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, paused_ok) = false;
+    ACKEE_PROPERTY(bool, was_paused) = false;
+    ACKEE_PROPERTY(bool, unpaused_ok) = false;
+    ACKEE_PROPERTY(bool, half_ok) = false;
+    ACKEE_PROPERTY(bool, negative_ok) = false;
+    ACKEE_PROPERTY(float, scale) = 0.0f;
+    ACKEE_PROPERTY(float, real_dt) = 0.0f;
+    ACKEE_PROPERTY(std::uint32_t, taken) = 0;
+    ACKEE_PROPERTY(std::uint32_t, states) = 0;
+    ACKEE_PROPERTY(float, progress) = 0.0f;
+    ACKEE_PROPERTY(bool, refused) = false;
+
+    static constexpr std::array<std::string_view, 3> asked{"prefabs/boss.ron", "models/boss.glb", ""};
+    static constexpr std::array<std::string_view, 4> listed{"done.ron", "broken.ron", "prefabs/boss.ron",
+                                                            "nobody.ron"};
+
+    void clock() {
+        has = has_time_control() && has_preload();
+        paused_ok = set_paused(true);
+        was_paused = paused();
+        unpaused_ok = set_paused(false);
+        half_ok = set_time_scale(0.5f);
+        negative_ok = set_time_scale(-1.0f);
+        scale = time_scale();
+        real_dt = ackee::Component::real_dt();
+        set_paused(true);
+    }
+
+    void loading() {
+        taken = preload(asked);
+        std::uint32_t packed = 0;
+        for (std::size_t i = 0; i < listed.size(); ++i) {
+            packed += static_cast<std::uint32_t>(asset_state(listed[i])) << (4 * i);
+        }
+        states = packed;
+        progress = preload_progress(listed);
+    }
+
+    void networked() { refused = !set_paused(false) && !set_time_scale(1.0f); }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(clock), ACKEE_FUNCTION(loading), ACKEE_FUNCTION(networked))
+};
+ACKEE_REGISTER(CppTimekeeper);
+
+// Every ABI 1.24 call from gameplay code, like `Strider` in the Rust probe: the same feet left
+// behind, the same answers.
+class CppStrider : public ackee::Component {
+    ACKEE_COMPONENT(CppStrider)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, all_on) = false;
+    ACKEE_PROPERTY(bool, stride_on) = false;
+    ACKEE_PROPERTY(bool, lock_off) = false;
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(std::uint32_t, left_features) = 0;
+    ACKEE_PROPERTY(std::uint32_t, right_features) = 0;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, locked) = false;
+    ACKEE_PROPERTY(float, pinned_x) = 0.0f;
+    ACKEE_PROPERTY(float, pinned_y) = 0.0f;
+    ACKEE_PROPERTY(float, pinned_z) = 0.0f;
+    ACKEE_PROPERTY(float, roll) = 0.0f;
+    ACKEE_PROPERTY(float, ratio) = 0.0f;
+
+    void toggle() {
+        using ackee::FootFeatures;
+        const ackee::Entity me = entity();
+        has = has_foot_features();
+        all_on = set_foot_features(me, {}, FootFeatures::lock() | FootFeatures::toe_roll(), true);
+        stride_on = set_foot_features(me, "left_leg", FootFeatures::stride_warp(), true);
+        lock_off = set_foot_features(me, "right_leg", FootFeatures::lock(), false);
+        refused = !set_foot_features(me, "tail", FootFeatures::lock(), true) &&
+                  !set_foot_features(me, {}, FootFeatures{8}, true);
+        const auto left = foot_state(me, "left_leg");
+        const auto right = foot_state(me, "right_leg");
+        left_features = left ? left->features.bits : 99u;
+        right_features = right ? right->features.bits : 99u;
+        missing = !foot_state(me, "tail").has_value();
+    }
+
+    void observe() {
+        if (const auto state = foot_state(entity(), "left_leg")) {
+            locked = state->locked;
+            pinned_x = state->pinned_at.x;
+            pinned_y = state->pinned_at.y;
+            pinned_z = state->pinned_at.z;
+            roll = state->toe_roll;
+            ratio = state->stride_ratio;
+        }
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(toggle), ACKEE_FUNCTION(observe))
+};
+ACKEE_REGISTER(CppStrider);
+
 // A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
 // probe. Must give the same report as it does, and the same on any thread count.
 class CppParallel : public ackee::Component {

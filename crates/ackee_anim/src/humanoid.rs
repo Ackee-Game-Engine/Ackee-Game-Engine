@@ -177,6 +177,11 @@ impl HumanoidRole {
                 return role;
             }
         }
+        if dialect == Dialect::Cmu
+            && let Some(role) = cmu(name)
+        {
+            return role;
+        }
         let lower = name.to_ascii_lowercase();
         // Namespaces and rig prefixes: `mixamorig:`, `Armature|`, `DEF-`, `J_Bip_L_`.
         let lower = lower.rsplit([':', '|']).next().unwrap_or(&lower);
@@ -249,20 +254,35 @@ pub enum Dialect {
     Common,
     /// MakeHuman's default rig, and the variants it ships beside it.
     MakeHuman,
+    /// The CMU motion-capture database's BVH conversions: the widely used one (`LowerBack`,
+    /// `LHipJoint`, `LeftFingerBase`) and the Daz-friendly one (`lCollar`, `lShldr`,
+    /// `lThigh`). Its spine is the other reason for a dialect: `Spine` is the chest, one
+    /// above `LowerBack`, where Mixamo's `Spine` is the lowest.
+    Cmu,
 }
 
 impl Dialect {
     /// The convention a set of joint names is written in.
     pub fn detect<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
         let (mut spine05, mut upperarm, mut root) = (false, false, false);
+        let (mut lower_back, mut hip_joint, mut shldr, mut thigh) = (false, false, false, false);
         for name in names {
             spine05 |= name.eq_ignore_ascii_case("spine05");
             upperarm |= name.eq_ignore_ascii_case("upperarm01.L");
             root |= name.eq_ignore_ascii_case("root");
+            lower_back |= name.eq_ignore_ascii_case("LowerBack");
+            hip_joint |= ["LHipJoint", "RHipJoint"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n));
+            shldr |= ["lShldr", "rShldr"].contains(&name);
+            thigh |= ["lThigh", "rThigh"].contains(&name);
         }
-        match spine05 && upperarm && root {
-            true => Self::MakeHuman,
-            false => Self::Common,
+        if spine05 && upperarm && root {
+            Self::MakeHuman
+        } else if (lower_back && hip_joint) || (shldr && thigh) {
+            Self::Cmu
+        } else {
+            Self::Common
         }
     }
 
@@ -337,6 +357,59 @@ fn makehuman(name: &str) -> Option<Option<HumanoidRole>> {
         }
         _ => None,
     }
+}
+
+/// The CMU database's names, in both of its common BVH conversions.
+///
+/// As for [`makehuman`], `None` means "try the usual rules" and `Some(None)` "a bone that plays
+/// no role". The choices:
+///
+/// - `LowerBack`, `Spine` and `Spine1` are the spine, the chest and the upper chest (the
+///   clavicles hang off `Spine1`). `Neck1`, the second neck segment, plays no role.
+/// - `LHipJoint` and `RHipJoint` run from the hips' centre to each hip socket and play no
+///   role; `LeftUpLeg` starts at the socket and is the thigh.
+/// - `LeftFingerBase` runs from the wrist to the knuckles, the bone the fingers hang off. It is
+///   taken as the middle finger's first segment, which is what lines the hand up: a retarget
+///   points the hand at that role. `LeftHandIndex1` is the index finger by the usual rules and
+///   `LThumb` the thumb.
+/// - The Daz-friendly conversion puts the side in front as one letter (`lShldr`, `rThigh`),
+///   and calls the upper arm `Shldr`, the clavicle `Collar` and the hip helper `Buttock`.
+fn cmu(name: &str) -> Option<Option<HumanoidRole>> {
+    use HumanoidRole as R;
+    let lower = name.to_ascii_lowercase();
+    let role = match lower.as_str() {
+        "lowerback" => Some(R::Spine),
+        "spine" => Some(R::Chest),
+        "spine1" => Some(R::UpperChest),
+        "neck1" | "lhipjoint" | "rhipjoint" => None,
+        "leftfingerbase" => Some(R::Finger(Side::Left, Finger::Middle, 0)),
+        "rightfingerbase" => Some(R::Finger(Side::Right, Finger::Middle, 0)),
+        _ => {
+            // `lShldr`, `RThumb`: one letter for the side, then a capital.
+            let mut chars = name.chars();
+            let side = match chars.next()? {
+                'l' | 'L' => Side::Left,
+                'r' | 'R' => Side::Right,
+                _ => return None,
+            };
+            if !chars.next()?.is_ascii_uppercase() {
+                return None;
+            }
+            return match &lower[1..] {
+                "collar" => Some(Some(R::Shoulder(side))),
+                "shldr" => Some(Some(R::UpperArm(side))),
+                "forearm" => Some(Some(R::LowerArm(side))),
+                "hand" => Some(Some(R::Hand(side))),
+                "thigh" => Some(Some(R::UpperLeg(side))),
+                "shin" => Some(Some(R::LowerLeg(side))),
+                "foot" => Some(Some(R::Foot(side))),
+                "thumb" => Some(Some(R::Finger(side, Finger::Thumb, 0))),
+                "buttock" => Some(None),
+                _ => None,
+            };
+        }
+    };
+    Some(role)
 }
 
 /// The families of MakeHuman bone that no humanoid role wants: the other toes, the palm, the
@@ -492,6 +565,76 @@ mod tests {
         for name in ["helper003", "face12", "ik_hand_gun", "root", "Armature"] {
             assert_eq!(R::from_name(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn the_cmu_databases_names_are_recognised() {
+        // The widely used conversion, one side of it and the middle.
+        let skeleton = [
+            ("Hips", Some(R::Hips)),
+            ("LHipJoint", None),
+            ("LeftUpLeg", Some(R::UpperLeg(Side::Left))),
+            ("LeftLeg", Some(R::LowerLeg(Side::Left))),
+            ("LeftFoot", Some(R::Foot(Side::Left))),
+            ("LeftToeBase", Some(R::Toes(Side::Left))),
+            ("RHipJoint", None),
+            ("RightUpLeg", Some(R::UpperLeg(Side::Right))),
+            ("LowerBack", Some(R::Spine)),
+            ("Spine", Some(R::Chest)),
+            ("Spine1", Some(R::UpperChest)),
+            ("Neck", Some(R::Neck)),
+            ("Neck1", None),
+            ("Head", Some(R::Head)),
+            ("LeftShoulder", Some(R::Shoulder(Side::Left))),
+            ("LeftArm", Some(R::UpperArm(Side::Left))),
+            ("LeftForeArm", Some(R::LowerArm(Side::Left))),
+            ("LeftHand", Some(R::Hand(Side::Left))),
+            (
+                "LeftFingerBase",
+                Some(R::Finger(Side::Left, Finger::Middle, 0)),
+            ),
+            (
+                "LeftHandIndex1",
+                Some(R::Finger(Side::Left, Finger::Index, 0)),
+            ),
+            ("LThumb", Some(R::Finger(Side::Left, Finger::Thumb, 0))),
+            ("RightHand", Some(R::Hand(Side::Right))),
+            ("RThumb", Some(R::Finger(Side::Right, Finger::Thumb, 0))),
+            ("LeftToeBase_end", None),
+            ("Head_end", None),
+        ];
+        let dialect = Dialect::detect(skeleton.iter().map(|(name, _)| *name));
+        assert_eq!(dialect, Dialect::Cmu);
+        for (name, role) in skeleton {
+            assert_eq!(R::from_name_in(name, dialect), role, "{name}");
+        }
+
+        // The Daz-friendly conversion.
+        let daz = [
+            ("hip", Some(R::Hips)),
+            ("abdomen", Some(R::Spine)),
+            ("chest", Some(R::Chest)),
+            ("neck", Some(R::Neck)),
+            ("head", Some(R::Head)),
+            ("lCollar", Some(R::Shoulder(Side::Left))),
+            ("lShldr", Some(R::UpperArm(Side::Left))),
+            ("lForeArm", Some(R::LowerArm(Side::Left))),
+            ("lHand", Some(R::Hand(Side::Left))),
+            ("rButtock", None),
+            ("rThigh", Some(R::UpperLeg(Side::Right))),
+            ("rShin", Some(R::LowerLeg(Side::Right))),
+            ("rFoot", Some(R::Foot(Side::Right))),
+        ];
+        let dialect = Dialect::detect(daz.iter().map(|(name, _)| *name));
+        assert_eq!(dialect, Dialect::Cmu);
+        for (name, role) in daz {
+            assert_eq!(R::from_name_in(name, dialect), role, "{name}");
+        }
+
+        // Mixamo's spine is not read as CMU's: without `LowerBack` it is the common dialect.
+        let mixamo = ["mixamorig:Hips", "mixamorig:Spine", "mixamorig:Spine1"];
+        assert_eq!(Dialect::detect(mixamo), Dialect::Common);
+        assert_eq!(R::from_name("Spine"), Some(R::Spine));
     }
 
     #[test]

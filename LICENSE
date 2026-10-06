@@ -19,5 +19,11 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Third-party components bundled with the Software remain subject to their own
-licenses; see crates/ackee_render/fonts/Hack-LICENSE.txt and the licenses of
-the dependencies listed in Cargo.lock.
+licenses, which this license does not replace. THIRD-PARTY-NOTICES.md lists each
+of them (fonts, ported code, content and dependencies) and where its license
+text is; licenses/game-notices.txt and licenses/engine-notices.txt hold the full
+texts for what the engine's programs and packaged games contain.
+
+The Blender add-on in tools/blender/ is not covered by this license. It is free
+software under the GNU General Public License, version 3 or later; see
+tools/blender/LICENSE and tools/blender/COPYING.

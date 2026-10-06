@@ -159,3 +159,21 @@ compile the shader" are the same silence otherwise.
 - **A ray-tracing pipeline** (`EXPERIMENTAL_RAY_TRACING_PIPELINES`) rather than ray queries in a
   compute shader. Pipelines bring a shader binding table and a dispatch of their own, which buys
   divergence handling a reflection pass with one material system does not need.
+
+## Amendment: opaque geometry and opacity micromaps (Phase 28h, 2026-10-03)
+
+**A mesh's BLAS is keyed by the mesh and what it is built as**, not by the mesh alone: an opaque
+material's instances trace a structure whose geometry is marked `OPAQUE`, so a ray commits a hit
+on a wall without the candidate loop; a masked material's trace the unmarked structure as before,
+alpha tested at every candidate; and a masked mesh with an **opacity micromap** baked from its
+alpha traces a structure built over the micromap, where the traversal decides the
+micro-triangles the bake could and only the rest reach the alpha test. The shadow ray at a traced
+hit stops at the first hit that counts. Until then every structure was built unmarked and shared
+between the materials a mesh is drawn with, and the shader confirmed each candidate of an opaque
+material as soon as the traversal handed it over.
+
+None of it changes an answer: step 0's frames are byte-identical to the shared structures', and
+the micromap's bake is conservative, so the reflections and the probes are the alpha test's ray
+for ray. The bake, the side-car the cook writes, the raw builds on Vulkan
+(`VK_EXT_opacity_micromap`) and D3D12 (DXR 1.2, with the patched wgpu-hal and naga), the
+fallback and the measurements are [ADR 0077](0077-opacity-micromaps.md).

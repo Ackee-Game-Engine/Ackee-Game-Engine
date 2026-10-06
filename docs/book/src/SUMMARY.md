@@ -19,6 +19,7 @@
 - [3D rendering](rendering.md)
 - [Tints, fades and ghosts](appearance.md)
 - [Graphics presets](scalability.md)
+- [Texture streaming](texture-streaming.md)
 - [Upscaling and frame generation](upscaling.md)
 - [GPU-driven rendering](gpu-driven.md)
 - [Virtual geometry](virtual-geometry.md)
@@ -47,6 +48,7 @@
 - [Profiling](profiling.md)
 - [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
+- [Logs, crash reports and telemetry](crash-reports.md)
 - [AI assistants](assistants.md)
 
 # Reference

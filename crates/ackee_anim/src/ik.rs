@@ -267,6 +267,85 @@ pub fn align_to_ground(animated: Quat, normal: Vec3, max_angle: f32) -> Quat {
     Quat::from_axis_angle(axis, angle.min(max_angle.max(0.0))) * animated
 }
 
+/// The ground a foot's ball rests on, for [`toe_roll`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToePlane {
+    /// A point of the ground under the ball, in model space.
+    pub point: Vec3,
+    /// The ground's normal, in model space.
+    pub normal: Vec3,
+    /// How far the ball joint sits above the sole when the foot is flat, metres.
+    pub ball_height: f32,
+}
+
+/// Rolls a foot onto its ball: where the ball joint (`toes`) is above its ground — the heel is
+/// higher than the ground under the toes, on the edge of a step or with the heel lifted — the
+/// foot pivots down about the ankle the leg has placed until the ball meets its ground, and the
+/// toes bend back by as much so that they keep the rotation they had, lying flat. The roll is
+/// at most `max_angle` and scaled by `weight`; the angle rolled is returned.
+///
+/// Nothing happens where the ball is already at or below its ground: the ankle's own alignment
+/// to the ground handles a foot whose toes would sink. Joints between the ankle and the ball
+/// turn with the foot.
+pub fn toe_roll(
+    skeleton: &Skeleton,
+    pose: &mut [JointPose],
+    ankle: usize,
+    toes: usize,
+    ground: ToePlane,
+    max_angle: f32,
+    weight: f32,
+) -> f32 {
+    if weight <= 0.0 || max_angle <= 0.0 {
+        return 0.0;
+    }
+    let Some(normal) = ground.normal.try_normalize() else {
+        return 0.0;
+    };
+    let model = ModelPose::new(skeleton, pose);
+    let (a, b) = (model.positions[ankle], model.positions[toes]);
+    let foot = b - a;
+    let length = foot.length();
+    let along = foot.dot(normal);
+    let flat = foot - normal * along;
+    let reach = flat.length();
+    if length < 1e-6 || reach < 1e-6 {
+        return 0.0;
+    }
+    // The ball's height above the ground's plane, measured from the ankle, now and wanted.
+    let ankle_height = (a - ground.point).dot(normal);
+    let wanted = ground.ball_height - ankle_height;
+    if along <= wanted {
+        return 0.0;
+    }
+    let now = along.atan2(reach);
+    let then = (wanted / length).clamp(-1.0, 1.0).asin();
+    let angle = (now - then).clamp(0.0, max_angle) * weight.min(1.0);
+    if angle <= 0.0 {
+        return 0.0;
+    }
+    // About the axis that takes the foot's forward towards the ground.
+    let axis = normal.cross(flat / reach).normalize();
+    let turn = Quat::from_axis_angle(axis, angle);
+    // The joints from the ankle down to the ball turn with the foot; the ball keeps its
+    // rotation, which is the toes bending back by the roll.
+    let mut chain = vec![(toes, model.rotations[toes])];
+    let mut joint = skeleton.joints[toes].parent;
+    while let Some(j) = joint {
+        chain.push((j, (turn * model.rotations[j]).normalize()));
+        if j == ankle {
+            break;
+        }
+        joint = skeleton.joints[j].parent;
+    }
+    if chain.last().map(|(j, _)| *j) != Some(ankle) {
+        return 0.0;
+    }
+    chain.reverse();
+    write_rotations(skeleton, pose, &model, &chain, 1.0);
+    angle
+}
+
 /// How far the pelvis drops so that the lower foot's leg can reach its ground: the largest
 /// of the feet's drops below the animated height, never upwards and never below the limit.
 pub fn pelvis_offset(foot_offsets: &[f32], max_drop: f32) -> f32 {
@@ -503,6 +582,111 @@ mod tests {
         assert!(neck_turn <= 0.3 + 1e-4, "{neck_turn}");
         let total = facing(&pose).angle_between(rest.rotations[2] * Vec3::X);
         assert!(total <= 0.9 + 1e-3 && total > 0.8, "{total}");
+    }
+
+    /// A leg standing straight down from (0, 1, 0): hip, knee, ankle at y = 0.1, and the ball of
+    /// the foot 5 cm under the ankle and 12 cm in front of it (-Z).
+    fn leg() -> Skeleton {
+        let joint = |name: &str, parent: Option<usize>, translation: Vec3| Joint {
+            name: name.into(),
+            parent,
+            rest: JointPose {
+                translation,
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            },
+        };
+        Skeleton {
+            joints: vec![
+                joint("hip", None, Vec3::new(0.0, 1.0, 0.0)),
+                joint("knee", Some(0), Vec3::new(0.0, -0.45, 0.0)),
+                joint("ankle", Some(1), Vec3::new(0.0, -0.45, 0.0)),
+                joint("ball", Some(2), Vec3::new(0.0, -0.05, -0.12)),
+            ],
+            inverse_bind: vec![Mat4::IDENTITY; 4],
+            root: Mat4::IDENTITY,
+        }
+    }
+
+    #[test]
+    fn a_foot_rolls_onto_its_ball_off_a_step_and_no_further_than_its_limit() {
+        let skeleton = leg();
+        let rest = ModelPose::new(&skeleton, &skeleton.rest_pose());
+        // The sole is 8 cm under the ankle, so the ball sits 3 cm above it.
+        let ball_height = rest.positions[3].y - (rest.positions[2].y - 0.08);
+        assert!((ball_height - 0.03).abs() < 1e-6);
+        let sole = rest.positions[2].y - 0.08;
+        let plane = |drop: f32| ToePlane {
+            point: Vec3::new(0.0, sole - drop, -0.12),
+            normal: Vec3::Y,
+            ball_height,
+        };
+        let height_above = |pose: &[JointPose], drop: f32| {
+            ModelPose::new(&skeleton, pose).positions[3].y - (sole - drop)
+        };
+
+        // Flat ground: the ball is on it already, and nothing moves.
+        let mut pose = skeleton.rest_pose();
+        assert_eq!(
+            toe_roll(&skeleton, &mut pose, 2, 3, plane(0.0), 0.6, 1.0),
+            0.0
+        );
+        assert_eq!(pose, skeleton.rest_pose());
+        // Ground that rises under the toes is not a roll either.
+        assert_eq!(
+            toe_roll(&skeleton, &mut pose, 2, 3, plane(-0.02), 0.6, 1.0),
+            0.0
+        );
+        assert_eq!(pose, skeleton.rest_pose());
+
+        // The heel on a step and the ball over a 3 cm drop: the foot pivots about the ankle
+        // until the ball is on the lower ground, and the toes stay as they were, flat.
+        let mut pose = skeleton.rest_pose();
+        let angle = toe_roll(&skeleton, &mut pose, 2, 3, plane(0.03), 0.6, 1.0);
+        assert!(angle > 0.1 && angle < 0.6, "{angle}");
+        let rolled = ModelPose::new(&skeleton, &pose);
+        assert!(
+            (height_above(&pose, 0.03) - ball_height).abs() < 1e-4,
+            "the ball is on its ground: {}",
+            height_above(&pose, 0.03)
+        );
+        assert!(rolled.positions[2].distance(rest.positions[2]) < 1e-6);
+        assert!(
+            rolled.rotations[3].angle_between(rest.rotations[3]) < 1e-4,
+            "the toes keep their rotation"
+        );
+        let foot_turn = rolled.rotations[2].angle_between(rest.rotations[2]);
+        assert!(
+            (foot_turn - angle).abs() < 1e-4,
+            "{foot_turn} against {angle}"
+        );
+        // Pitched toes-down: the ball went down and stayed in front of the ankle.
+        assert!(rolled.positions[3].y < rest.positions[3].y);
+        assert!(rolled.positions[3].z < rest.positions[2].z);
+
+        // A 30 cm drop would fold the foot over: it stops at its limit.
+        let mut pose = skeleton.rest_pose();
+        let angle = toe_roll(&skeleton, &mut pose, 2, 3, plane(0.3), 0.6, 1.0);
+        assert!((angle - 0.6).abs() < 1e-6, "{angle}");
+        let rolled = ModelPose::new(&skeleton, &pose);
+        let bend = (rolled.rotations[2].inverse() * rolled.rotations[3])
+            .angle_between(rest.rotations[2].inverse() * rest.rotations[3]);
+        assert!(bend <= 0.6 + 1e-4, "the toes bend {bend}");
+        assert!(
+            height_above(&pose, 0.3) > ball_height,
+            "short of the ground"
+        );
+
+        // Half weight, half the roll; no weight, none.
+        let mut pose = skeleton.rest_pose();
+        let half = toe_roll(&skeleton, &mut pose, 2, 3, plane(0.3), 0.6, 0.5);
+        assert!((half - 0.3).abs() < 1e-6, "{half}");
+        let mut pose = skeleton.rest_pose();
+        assert_eq!(
+            toe_roll(&skeleton, &mut pose, 2, 3, plane(0.3), 0.6, 0.0),
+            0.0
+        );
+        assert_eq!(pose, skeleton.rest_pose());
     }
 
     #[test]

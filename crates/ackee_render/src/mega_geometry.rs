@@ -26,7 +26,7 @@
 //!   same mesh and of its proxy. [`reference_trace`] is the CPU answer on the full-resolution
 //!   clusters that the hits are checked against.
 //!
-//! - **The ray scene's clusters** ([`ClusterRays`], in the frame half): a CLAS for every
+//! - **The ray scene's clusters** (`ClusterRays`, in the frame half): a CLAS for every
 //!   cluster of every resident page, sized first and built into a pool as its page lands; a
 //!   cluster BLAS per virtual model from a ray cut of the pages that are there; and the ray
 //!   scene's TLAS built with raw Vulkan in an encoder of its own, naming ordinary BLAS and
@@ -35,7 +35,7 @@
 //!   and switched by [`crate::Renderer::set_mega_geometry`].
 //!
 //! Vulkan only, and compiled for Windows only for now (where `ash` is already in the build for
-//! DLSS); everywhere else every function here answers "not available" and [`ClusterRays`]
+//! DLSS); everywhere else every function here answers "not available" and `ClusterRays`
 //! cannot be made.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -157,13 +157,15 @@ pub fn enabled(device: &wgpu::Device) -> Enabled {
     }
 }
 
-/// The renderer's device with the extensions enabled, where they were asked for
-/// ([`allow_mega_geometry`]), the device descriptor asks for ray queries, and the adapter has
-/// them. `None` asks for the device the usual way, which is what every other case gets.
-pub(crate) fn request_device(
+/// Whether the renderer's device should carry RTX Mega Geometry's extensions: they were asked
+/// for ([`allow_mega_geometry`]), the device descriptor asks for ray queries, and the adapter has
+/// the cluster extension. Returns whether the partitioned TLAS comes too, and the limits the
+/// device is then made with (the traced passes bind two more storage buffers); `None` makes the
+/// device without them. [`crate::vulkan_device`] makes it, with whatever else was asked for.
+pub(crate) fn wanted(
     adapter: &wgpu::Adapter,
     descriptor: &wgpu::DeviceDescriptor<'_>,
-) -> Option<(wgpu::Device, wgpu::Queue)> {
+) -> Option<(bool, wgpu::Limits)> {
     if !asked_for()
         || !descriptor
             .required_features
@@ -173,7 +175,7 @@ pub(crate) fn request_device(
     }
     #[cfg(windows)]
     {
-        vulkan::request_device(adapter, descriptor)
+        vulkan::wanted(adapter, descriptor)
     }
     #[cfg(not(windows))]
     {
@@ -340,7 +342,9 @@ pub struct TracedHit {
     pub primitive: u32,
     pub geometry: u32,
     pub position: [f32; 3],
-    pub pad0: f32,
+    /// The candidate hits the trace gave the shader's alpha test: hits on geometry that is not
+    /// marked opaque, less what an opacity micromap decided in the traversal (Phase 28h).
+    pub candidates: u32,
     pub normal: [f32; 3],
     pub pad1: f32,
 }
@@ -731,7 +735,6 @@ mod vulkan {
     //! the Vulkan headers (1.4.309 and later), and the prototype's builds and trace.
 
     use std::ffi::{CStr, c_void};
-    use std::sync::{Mutex, OnceLock};
 
     use ash::vk;
     use bytemuck::{Pod, Zeroable};
@@ -746,18 +749,20 @@ mod vulkan {
     mod scene;
     pub(crate) use scene::ClusterRays;
 
-    pub(super) const CLUSTER_EXTENSION: &CStr = c"VK_NV_cluster_acceleration_structure";
-    pub(super) const PARTITIONED_EXTENSION: &CStr = c"VK_NV_partitioned_acceleration_structure";
+    pub(super) use crate::vulkan_device::{
+        CLUSTER_EXTENSION, ClusterFeatures, PARTITIONED_EXTENSION, PartitionedFeatures,
+        ST_CLUSTER_FEATURES, ST_PARTITIONED_FEATURES,
+    };
+    use crate::vulkan_raw::RawContext;
+    pub(super) use crate::vulkan_raw::{RawBuffer, barrier, create_buffer, destroy_buffer};
 
     // VK_NV_cluster_acceleration_structure (extension 570).
-    const ST_CLUSTER_FEATURES: i32 = 1_000_569_000;
     const ST_CLUSTER_PROPERTIES: i32 = 1_000_569_001;
     const ST_CLUSTERS_BOTTOM_LEVEL_INPUT: i32 = 1_000_569_002;
     const ST_TRIANGLE_CLUSTER_INPUT: i32 = 1_000_569_003;
     const ST_CLUSTER_INPUT_INFO: i32 = 1_000_569_005;
     const ST_CLUSTER_COMMANDS_INFO: i32 = 1_000_569_006;
     // VK_NV_partitioned_acceleration_structure (extension 571).
-    const ST_PARTITIONED_FEATURES: i32 = 1_000_570_000;
     const ST_PARTITIONED_PROPERTIES: i32 = 1_000_570_001;
     const ST_WRITE_DESCRIPTOR_SET_PARTITIONED: i32 = 1_000_570_002;
     const ST_PARTITIONED_INSTANCES_INPUT: i32 = 1_000_570_003;
@@ -776,13 +781,6 @@ mod vulkan {
     const PARTITIONED_ALIGNMENT: u64 = 256;
 
     #[repr(C)]
-    struct ClusterFeatures {
-        s_type: vk::StructureType,
-        p_next: *mut c_void,
-        cluster_acceleration_structure: vk::Bool32,
-    }
-
-    #[repr(C)]
     struct ClusterPropertiesRaw {
         s_type: vk::StructureType,
         p_next: *mut c_void,
@@ -794,13 +792,6 @@ mod vulkan {
         cluster_bottom_level_byte_alignment: u32,
         cluster_template_bounds_byte_alignment: u32,
         max_cluster_geometry_index: u32,
-    }
-
-    #[repr(C)]
-    struct PartitionedFeatures {
-        s_type: vk::StructureType,
-        p_next: *mut c_void,
-        partitioned_acceleration_structure: vk::Bool32,
     }
 
     #[repr(C)]
@@ -1122,25 +1113,10 @@ mod vulkan {
         }
     }
 
-    /// wgpu-hal takes extension names as `&'static CStr`; NGX's arrive as `CString`s.
-    fn intern(name: &CStr) -> &'static CStr {
-        static NAMES: OnceLock<Mutex<Vec<&'static CStr>>> = OnceLock::new();
-        let mut names = NAMES
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(interned) = names.iter().find(|interned| **interned == name) {
-            return interned;
-        }
-        let interned: &'static CStr = Box::leak(name.to_owned().into_boxed_c_str());
-        names.push(interned);
-        interned
-    }
-
-    pub(super) fn request_device(
+    pub(super) fn wanted(
         adapter: &wgpu::Adapter,
         desc: &wgpu::DeviceDescriptor<'_>,
-    ) -> Option<(wgpu::Device, wgpu::Queue)> {
+    ) -> Option<(bool, wgpu::Limits)> {
         let support = probe(adapter);
         if !support.clusters() {
             tracing::info!(
@@ -1155,119 +1131,14 @@ mod vulkan {
         let wanted = super::TRACED_STORAGE_BUFFERS;
         if adapter.limits().max_storage_buffers_per_shader_stage < wanted {
             tracing::info!(
-                "RTX Mega Geometry was asked for; the adapter binds too few storage buffers, \
-                 creating the usual device"
+                "RTX Mega Geometry was asked for; the adapter binds too few storage buffers,                  creating the usual device"
             );
             return None;
         }
-        let mut raised = desc.clone();
-        raised.required_limits.max_storage_buffers_per_shader_stage = raised
-            .required_limits
-            .max_storage_buffers_per_shader_stage
-            .max(wanted);
-        let desc = &raised;
-        let partitioned = support.partitioned();
-        // Where DLSS was asked for too, NGX's device extensions come along, or the device made
-        // here would leave DLSS without them.
-        let ngx: Vec<&'static CStr> = crate::dlss_device::ngx_device_extensions(adapter)
-            .iter()
-            .map(|name| intern(name))
-            .collect();
-        // The feature structures are chained into the device's create info by the callback and
-        // read by `vkCreateDevice` after it returns, so they live here, outside it.
-        let mut cluster_features = ClusterFeatures {
-            s_type: structure(ST_CLUSTER_FEATURES),
-            p_next: std::ptr::null_mut(),
-            cluster_acceleration_structure: vk::TRUE,
-        };
-        let mut partitioned_features = PartitionedFeatures {
-            s_type: structure(ST_PARTITIONED_FEATURES),
-            p_next: std::ptr::null_mut(),
-            partitioned_acceleration_structure: vk::TRUE,
-        };
-        let cluster_pointer: *mut ClusterFeatures = &raw mut cluster_features;
-        let partitioned_pointer: *mut PartitionedFeatures = &raw mut partitioned_features;
-        let features = desc.required_features;
-        let open = {
-            // SAFETY: the adapter opens a device that is handed straight back to wgpu (below),
-            // as `create_device_from_hal` expects.
-            let hal = unsafe { adapter.as_hal::<Vulkan>() }?;
-            // Only the NGX extensions the device offers, as the DLSS path does.
-            // SAFETY: the physical device belongs to the instance.
-            let available = unsafe {
-                hal.shared_instance()
-                    .raw_instance()
-                    .enumerate_device_extension_properties(hal.raw_physical_device())
-            }
-            .unwrap_or_default();
-            let ngx: Vec<&'static CStr> = ngx
-                .into_iter()
-                .filter(|name| {
-                    available
-                        .iter()
-                        .any(|extension| extension.extension_name_as_c_str() == Ok(*name))
-                })
-                .collect();
-            let adapter_hal = &*hal;
-            let callback = move |args: wgpu::hal::vulkan::CreateDeviceCallbackArgs<'_, '_, '_>| {
-                let mut wanted = vec![CLUSTER_EXTENSION];
-                if partitioned {
-                    wanted.push(PARTITIONED_EXTENSION);
-                }
-                let ngx_added = !ngx.is_empty();
-                wanted.extend(ngx);
-                for name in wanted {
-                    if !args.extensions.contains(&name) {
-                        args.extensions.push(name);
-                    }
-                }
-                if ngx_added {
-                    // As the DLSS path does: wgpu chose the features from its own extensions,
-                    // and NGX's bring buffer device address's.
-                    *args.device_features =
-                        adapter_hal.physical_device_features(args.extensions, features);
-                }
-                // SAFETY: both structures outlive `vkCreateDevice` (they are the caller's
-                // locals) and are the features of extensions just enabled.
-                unsafe {
-                    if partitioned {
-                        (*partitioned_pointer).p_next = args.create_info.p_next.cast_mut();
-                        (*cluster_pointer).p_next = partitioned_pointer.cast();
-                    } else {
-                        (*cluster_pointer).p_next = args.create_info.p_next.cast_mut();
-                    }
-                }
-                args.create_info.p_next = cluster_pointer.cast_const().cast();
-            };
-            // SAFETY: the callback only adds extensions the physical device offers and their
-            // feature structures; the features and limits are the caller's.
-            unsafe {
-                hal.open_with_callback(
-                    desc.required_features,
-                    &desc.required_limits,
-                    &desc.memory_hints,
-                    Some(Box::new(callback)),
-                )
-            }
-            .map_err(|error| {
-                tracing::warn!(%error, "no device for RTX Mega Geometry; creating the usual one");
-            })
-            .ok()?
-        };
-        // SAFETY: the device was opened from this adapter with `desc`'s features.
-        match unsafe { adapter.create_device_from_hal::<Vulkan>(open, desc) } {
-            Ok(device) => {
-                tracing::info!(
-                    partitioned,
-                    "the Vulkan device carries RTX Mega Geometry's extensions"
-                );
-                Some(device)
-            }
-            Err(error) => {
-                tracing::warn!(%error, "wgpu could not adopt the RTX Mega Geometry device");
-                None
-            }
-        }
+        let mut limits = desc.required_limits.clone();
+        limits.max_storage_buffers_per_shader_stage =
+            limits.max_storage_buffers_per_shader_stage.max(wanted);
+        Some((support.partitioned(), limits))
     }
 
     // --- The prototype -----------------------------------------------------------------------
@@ -1397,15 +1268,6 @@ mod vulkan {
             })
         }
 
-        fn memory_type(&self, bits: u32, wanted: vk::MemoryPropertyFlags) -> Option<u32> {
-            (0..self.memory.memory_type_count).find(|&index| {
-                bits & (1 << index) != 0
-                    && self.memory.memory_types[index as usize]
-                        .property_flags
-                        .contains(wanted)
-            })
-        }
-
         fn wgpu_buffer_address(&self, buffer: &wgpu::Buffer) -> Result<vk::DeviceAddress, String> {
             // SAFETY: the buffer is only read for its handle, which is used while the caller
             // holds the buffer.
@@ -1422,133 +1284,15 @@ mod vulkan {
         }
     }
 
-    #[derive(Clone, Copy)]
-    struct RawBuffer {
-        buffer: vk::Buffer,
-        memory: vk::DeviceMemory,
-        size: u64,
-        address: vk::DeviceAddress,
-        mapped: *mut u8,
-    }
-
-    impl RawBuffer {
-        /// The first address at or past the buffer's start aligned to `alignment`.
-        fn aligned(&self, alignment: u64) -> vk::DeviceAddress {
-            self.address.next_multiple_of(alignment.max(1))
+    impl RawContext for Context {
+        fn device(&self) -> &ash::Device {
+            &self.device
         }
-
-        fn write<T: Pod>(&self, data: &[T]) {
-            let bytes: &[u8] = bytemuck::cast_slice(data);
-            assert!(!self.mapped.is_null() && bytes.len() as u64 <= self.size);
-            // SAFETY: the buffer is host-visible, coherent and mapped whole, and no GPU work
-            // is using it while the host writes.
-            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.mapped, bytes.len()) };
+        fn memory_properties(&self) -> &vk::PhysicalDeviceMemoryProperties {
+            &self.memory
         }
-
-        fn read<T: Pod>(&self, count: usize) -> Vec<T> {
-            assert!(!self.mapped.is_null());
-            let mut out = vec![T::zeroed(); count];
-            let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut out);
-            assert!(bytes.len() as u64 <= self.size);
-            // SAFETY: as for `write`, after the GPU work writing it has finished.
-            unsafe { std::ptr::copy_nonoverlapping(self.mapped, bytes.as_mut_ptr(), bytes.len()) };
-            out
-        }
-    }
-
-    /// A buffer of `size` bytes (plus `slack` for aligning an address inside it) with a device
-    /// address and its own dedicated allocation; host-visible, coherent and mapped whole where
-    /// `host` asks, device-local otherwise. Nothing is left behind when it fails.
-    fn create_buffer(
-        ctx: &Context,
-        size: u64,
-        slack: u64,
-        usage: vk::BufferUsageFlags,
-        host: bool,
-    ) -> Result<RawBuffer, String> {
-        let device = &ctx.device;
-        let size = (size + slack).max(16);
-        let info = vk::BufferCreateInfo::default()
-            .size(size)
-            .usage(usage | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        // SAFETY: a plain buffer creation on a live device.
-        let buffer = unsafe { device.create_buffer(&info, None) }
-            .map_err(|error| format!("vkCreateBuffer({size}): {error}"))?;
-        // SAFETY: the buffer was just created from this device.
-        let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
-        let wanted = if host {
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
-        } else {
-            vk::MemoryPropertyFlags::DEVICE_LOCAL
-        };
-        let Some(memory_type) = ctx.memory_type(requirements.memory_type_bits, wanted) else {
-            // SAFETY: nothing else holds the buffer.
-            unsafe { device.destroy_buffer(buffer, None) };
-            return Err(format!("no memory type with {wanted:?}"));
-        };
-        let mut flags =
-            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-        let allocate = vk::MemoryAllocateInfo::default()
-            .allocation_size(requirements.size)
-            .memory_type_index(memory_type)
-            .push_next(&mut flags);
-        // SAFETY: a dedicated allocation of a type the buffer accepts.
-        let memory = match unsafe { device.allocate_memory(&allocate, None) } {
-            Ok(memory) => memory,
-            Err(error) => {
-                // SAFETY: nothing else holds the buffer.
-                unsafe { device.destroy_buffer(buffer, None) };
-                return Err(format!("vkAllocateMemory({}): {error}", requirements.size));
-            }
-        };
-        let fail = |message: String| {
-            // SAFETY: nothing else holds the buffer or its memory yet.
-            unsafe {
-                device.destroy_buffer(buffer, None);
-                device.free_memory(memory, None);
-            }
-            Err(message)
-        };
-        // SAFETY: the memory is fresh, large enough and of an accepted type.
-        if let Err(error) = unsafe { device.bind_buffer_memory(buffer, memory, 0) } {
-            return fail(format!("vkBindBufferMemory: {error}"));
-        }
-        let mapped = if host {
-            // SAFETY: host-visible memory mapped whole, once.
-            match unsafe {
-                device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
-            } {
-                Ok(pointer) => pointer.cast::<u8>(),
-                Err(error) => return fail(format!("vkMapMemory: {error}")),
-            }
-        } else {
-            std::ptr::null_mut()
-        };
-        // SAFETY: the buffer is bound to memory allocated with DEVICE_ADDRESS.
-        let address = unsafe {
-            ctx.address
-                .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
-        };
-        Ok(RawBuffer {
-            buffer,
-            memory,
-            size,
-            address,
-            mapped,
-        })
-    }
-
-    /// Destroys a buffer [`create_buffer`] made, once nothing on the GPU uses it any more.
-    fn destroy_buffer(ctx: &Context, buffer: &RawBuffer) {
-        // SAFETY: the caller has waited for every submission that used the buffer, and it was
-        // made by `create_buffer` on this device and is destroyed once.
-        unsafe {
-            if !buffer.mapped.is_null() {
-                ctx.device.unmap_memory(buffer.memory);
-            }
-            ctx.device.destroy_buffer(buffer.buffer, None);
-            ctx.device.free_memory(buffer.memory, None);
+        fn buffer_address(&self) -> &ash::khr::buffer_device_address::Device {
+            &self.address
         }
     }
 
@@ -1854,26 +1598,6 @@ mod vulkan {
         fn ms(ctx: &Context, values: &[u64], from: usize, to: usize) -> f64 {
             values[to].saturating_sub(values[from]) as f64 * ctx.timestamp_period / 1.0e6
         }
-    }
-
-    /// Every write before it visible to every read and write after it, in any stage. Heavy, and
-    /// what a prototype that measures one step at a time wants.
-    fn barrier(ctx: &Context, cmd: vk::CommandBuffer) {
-        let memory = vk::MemoryBarrier::default()
-            .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
-            .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE);
-        // SAFETY: recording into an open command buffer, outside any pass.
-        unsafe {
-            ctx.device.cmd_pipeline_barrier(
-                cmd,
-                vk::PipelineStageFlags::ALL_COMMANDS,
-                vk::PipelineStageFlags::ALL_COMMANDS,
-                vk::DependencyFlags::empty(),
-                &[memory],
-                &[],
-                &[],
-            )
-        };
     }
 
     /// Device writes made visible to the host, for the readbacks.

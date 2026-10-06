@@ -603,6 +603,96 @@ fn dlss_draws_the_frames_on_d3d12() {
     dlss_draws_the_frames(ackee_render::wgpu::Backends::DX12, "Dx12");
 }
 
+/// 28e: DLSS spliced into the frame graph (NGX's evaluation in an encoder of its own between
+/// the frame's command buffers, nothing submitted early) draws the frames byte for byte as the
+/// older path does that submits the frame up to the upscaler first (`ACKEE_DLSS_SPLICE=off`).
+/// Two runs of the older path are compared first, so a difference is the path's alone.
+fn dlss_splices_and_draws_what_submitting_draws(
+    backends: ackee_render::wgpu::Backends,
+    backend_name: &str,
+) {
+    let _gpu = one_at_a_time();
+    let _dlss = DlssAllowed::new();
+    // The frames of one renderer drawing with splicing on or off, and whether each frame went
+    // to the GPU in more than one submission.
+    let draw = |splice: bool| -> Option<(Vec<ImageData>, Vec<bool>)> {
+        ackee_upscale::dlss::set_splicing(Some(splice));
+        let made = dlss_renderer(backends);
+        let drawn = made.map(|(_instance, mut renderer)| {
+            let world = edge_scene(&mut renderer);
+            set(&mut renderer, |s| {
+                s.anti_aliasing = AntiAliasing::Dlss;
+                s.upscaler_quality = UpscalerQuality::Quality;
+            });
+            let mut early = Vec::new();
+            let frames = (0..12)
+                .map(|_| {
+                    let frame = render(&mut renderer, &world);
+                    early.push(renderer.frame_submitted_early());
+                    frame
+                })
+                .collect();
+            assert_eq!(renderer.active_upscaler(), Some("dlss"));
+            (frames, early)
+        });
+        ackee_upscale::dlss::set_splicing(None);
+        drawn
+    };
+    let Some((submitting, submitting_early)) = draw(false) else {
+        return;
+    };
+    assert!(
+        submitting_early.iter().all(|early| *early),
+        "{backend_name}: ACKEE_DLSS_SPLICE=off submits the frame up to DLSS early"
+    );
+    let (again, _) = draw(false).expect("the renderer is still there");
+    let deterministic = again == submitting;
+    let (spliced, spliced_early) = draw(true).expect("the renderer is still there");
+    let old_shim = spliced_early.iter().any(|early| *early);
+    if old_shim {
+        assert_ne!(
+            backends,
+            ackee_render::wgpu::Backends::VULKAN,
+            "Vulkan always splices"
+        );
+        eprintln!(
+            "{backend_name}: this ackee_ngx.dll is older than interface 6, so D3D12 keeps the \
+             submitting path"
+        );
+    }
+    let differing = spliced
+        .iter()
+        .zip(&submitting)
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!(
+        "{backend_name}: two submitting runs {}; spliced against submitting: {differing} of {} \
+         frames differ",
+        if deterministic {
+            "are byte-identical"
+        } else {
+            "DIFFER"
+        },
+        spliced.len()
+    );
+    if deterministic {
+        assert_eq!(differing, 0, "{backend_name}: splicing changes no frame");
+    }
+}
+
+#[test]
+fn dlss_splices_and_draws_what_submitting_draws_on_vulkan() {
+    dlss_splices_and_draws_what_submitting_draws(ackee_render::wgpu::Backends::VULKAN, "Vulkan");
+}
+
+#[test]
+fn dlss_splices_and_draws_what_submitting_draws_on_d3d12() {
+    if !cfg!(windows) {
+        return;
+    }
+    dlss_splices_and_draws_what_submitting_draws(ackee_render::wgpu::Backends::DX12, "Dx12");
+}
+
 /// With DLSS turned off -- `ACKEE_DLSS=off` for the process, `set_dlss(false)` for one
 /// renderer -- asking for it draws with the portable FSR at FSR's scale, and the setting by
 /// name reads 0. On a machine without DLSS this is simply what it always does.
@@ -872,6 +962,12 @@ fn upscale_cost_at_1080p() {
 /// Transformer, and for CNN the CNN model where NGX takes it (a driver-side override such as
 /// the NVIDIA app's model presets can refuse it, which reads as the Transformer model). Every
 /// frame after a switch is still close to native TAA.
+///
+/// Whether NGX takes CNN is the driver's setting, not the engine's, and NGX has no query that
+/// says an override is on (only its log does: "Using DRS Overridden Preset K"). So
+/// `ACKEE_REQUIRE_DLSS` holds DLSS to running and the asked-for model to be kept, and only
+/// `ACKEE_DLSS_EXPECT_CNN=1`, set on a machine whose driver overrides no DLSS model, holds NGX
+/// to running CNN when asked.
 fn the_dlss_model_switches_while_drawing(backends: ackee_render::wgpu::Backends) {
     use ackee_render::DlssModel;
     let _gpu = one_at_a_time();
@@ -938,10 +1034,19 @@ fn the_dlss_model_switches_while_drawing(backends: ackee_render::wgpu::Backends)
             steady.as_secs_f64() * 1e3
         );
         match model {
-            DlssModel::Cnn => assert!(
-                active == DlssModel::Cnn || std::env::var_os("ACKEE_REQUIRE_DLSS").is_none(),
-                "NGX did not take the CNN preset"
-            ),
+            DlssModel::Cnn => {
+                if active != DlssModel::Cnn {
+                    assert!(
+                        std::env::var_os("ACKEE_DLSS_EXPECT_CNN").is_none(),
+                        "NGX did not take the CNN preset, and ACKEE_DLSS_EXPECT_CNN says this \
+                         machine's driver overrides no DLSS model"
+                    );
+                    eprintln!(
+                        "{backends:?}: NGX ran {active:?} for CNN: a driver-side override (the \
+                         NVIDIA app's DLSS model preset) is the usual reason"
+                    );
+                }
+            }
             _ => assert_eq!(active, DlssModel::Transformer),
         }
         assert!(similarity > 0.9, "SSIM against native TAA: {similarity}");

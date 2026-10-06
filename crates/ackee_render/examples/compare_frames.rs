@@ -3,10 +3,17 @@
 //!
 //! ```text
 //! cargo run -p ackee_render --example compare_frames -- <dir a> <dir b>
-//!     [--identical]          every PNG byte for byte the same (a backend against itself)
+//!     [--identical]          every PNG byte for byte the same (a backend against itself, or a
+//!                            run against its baseline); one that is not is reported with its
+//!                            SSIM and mean error, so a change can be told from noise
 //!     [--min-ssim 0.97]      otherwise, each PNG's SSIM at least this (default 0.97)
 //!     [--max-mean-error 3]   and its mean error at most this many 8-bit levels (default 3)
+//!     [--new-ok]             a file only in <dir b> is reported as new rather than failing:
+//!                            a sample added since <dir a>, the baseline, was made
 //! ```
+//!
+//! `scripts/ci-local.sh regress` (Phase 33c) runs it with `--identical --new-ok` between the
+//! baseline it keeps and the parity run it has just made.
 //!
 //! Two backends are two shader compilers and two drivers, so their frames are compared within a
 //! tolerance — the mean SSIM over 8×8 luminance windows the villa's tiers are held to, and the
@@ -24,12 +31,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut dirs = Vec::new();
     let mut identical = false;
+    let mut new_ok = false;
     let mut min_ssim = 0.97;
     let mut max_error = 3.0;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--identical" => identical = true,
+            "--new-ok" => new_ok = true,
             "--min-ssim" => match iter.next().and_then(|v| v.parse().ok()) {
                 Some(value) => min_ssim = value,
                 None => return usage("--min-ssim needs a number"),
@@ -64,9 +73,14 @@ fn main() -> ExitCode {
         failed = true;
     }
     for name in in_b.iter().filter(|name| !in_a.contains(name)) {
-        println!("FAIL  {name}: only in {}", b.display());
-        failed = true;
+        if new_ok {
+            println!("new   {name}: not in {}", a.display());
+        } else {
+            println!("FAIL  {name}: only in {}", b.display());
+            failed = true;
+        }
     }
+    let mut changed = 0usize;
     let (mut worst_ssim, mut worst_error) = (1.0f64, 0.0f64);
     for name in in_a.iter().filter(|name| in_b.contains(name)) {
         let (pa, pb) = (a.join(name), b.join(name));
@@ -78,14 +92,15 @@ fn main() -> ExitCode {
                 continue;
             }
         };
-        if name.ends_with(".json") || identical {
-            let same = bytes_a == bytes_b;
+        let same = bytes_a == bytes_b;
+        if name.ends_with(".json") || (identical && same) {
             println!(
                 "{}  {name}: {}",
                 if same { "ok  " } else { "FAIL" },
                 if same { "identical" } else { "differs" }
             );
             failed |= !same;
+            changed += usize::from(!same);
             continue;
         }
         let (image_a, image_b) = match (ackee_asset::load_image(&pa), ackee_asset::load_image(&pb))
@@ -100,10 +115,18 @@ fn main() -> ExitCode {
         if (image_a.width, image_a.height) != (image_b.width, image_b.height) {
             println!("FAIL  {name}: the frames are different sizes");
             failed = true;
+            changed += 1;
             continue;
         }
         let similarity = ssim(&image_a, &image_b);
         let error = mean_error(&image_a, &image_b);
+        if identical {
+            // Not the same bytes: how far apart, so a real change can be told from a pixel.
+            println!("FAIL  {name}: differs, SSIM {similarity:.4}, mean error {error:.3} levels");
+            failed = true;
+            changed += 1;
+            continue;
+        }
         worst_ssim = worst_ssim.min(similarity);
         worst_error = worst_error.max(error);
         let ok = similarity >= min_ssim && error <= max_error;
@@ -118,7 +141,12 @@ fn main() -> ExitCode {
         );
         failed |= !ok;
     }
-    if !identical {
+    if identical {
+        println!(
+            "{changed} of {} compared files differ",
+            in_a.iter().filter(|name| in_b.contains(name)).count()
+        );
+    } else {
         println!(
             "worst SSIM {worst_ssim:.4} (at least {min_ssim}), worst mean error {worst_error:.3} \
              (at most {max_error})"
@@ -134,7 +162,7 @@ fn main() -> ExitCode {
 fn usage(why: &str) -> ExitCode {
     eprintln!(
         "{why}\nusage: compare_frames <dir a> <dir b> [--identical] [--min-ssim S] \
-         [--max-mean-error E]"
+         [--max-mean-error E] [--new-ok]"
     );
     ExitCode::from(2)
 }

@@ -272,6 +272,11 @@ pub struct RenderStats {
     /// vertex pipeline, small ones through the compute rasterizer.
     pub vg_clusters_hardware: u32,
     pub vg_clusters_software: u32,
+    /// Whether the frame drew virtual geometry's clusters through mesh shaders rather than as
+    /// indirect draws through a vertex shader ([`crate::VirtualRasterPath`]); and whether a task
+    /// stage launched them. Both false for a frame without virtual geometry.
+    pub vg_raster_mesh: bool,
+    pub vg_raster_amplified: bool,
     /// Clusters drawn into the shadow cascades, summed over them. Coarser than the camera's
     /// cut, because a shadow edge is a few texels of blur wide.
     pub vg_shadow_clusters: u32,
@@ -320,6 +325,9 @@ pub struct RenderStats {
     /// through their clusters and through their proxies, CLAS and cluster BLAS built and held,
     /// and the GPU time of their builds.
     pub mega_geometry: crate::mega_geometry::MegaGeometryStats,
+    /// What the ray scene's opacity micromaps came to this frame: masked meshes traced through
+    /// one, micromaps and BLAS built, and the bytes they hold (Phase 28h).
+    pub opacity_micromaps: crate::opacity_micromap::MicromapStats,
 }
 
 /// Where per-object data lives on the GPU.

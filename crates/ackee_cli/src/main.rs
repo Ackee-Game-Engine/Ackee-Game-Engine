@@ -13,7 +13,7 @@
 //! ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
 //! ackee lipsync <audio.wav> [--rhubarb path] [--cues file.tsv] [--blend 0.06]
 //!               [--out file.facecap.ron]
-//! ackee bake [project-dir] [--scene level.ron]
+//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server]
 //! ackee parity [name...] [--samples dir] [--out dir]
@@ -78,7 +78,7 @@ USAGE:
         would have shown. Default: 1920x1080, 60 frames, 1 sample, into --out.
         Nothing here reads a clock, so two runs write the same files.
     ackee import <model.glb | character.character.ron> [--json]
-    ackee import <model.fbx|.obj|.gltf|.glb> --into <dir> [--name N] [--scale S]
+    ackee import <model.fbx|.obj|.bvh|.gltf|.glb> --into <dir> [--name N] [--scale S]
                  [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
     ackee import --reimport <model>
     ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
@@ -88,7 +88,7 @@ USAGE:
         the settings in <model>.model.ron. --reimport does it again from what that file
         records. Both print the model's report. --preset starts from a named import preset
         (maya_fbx, max_fbx, blender_fbx, blender_gltf, houdini, zbrush, substance_gltf,
-        substance_unreal, marmoset, or the project's own in import_presets/), and the
+        substance_unreal, marmoset, cmu_bvh, or the project's own in import_presets/), and the
         other flags apply on top. --batch imports every model under <dir> into --into,
         keeping its folders, for a build machine: a file that fails does not stop the
         rest, and the command exits non-zero if any did.
@@ -115,9 +115,13 @@ USAGE:
         then on PATH, and an error says where to get it. --cues converts a TSV somebody
         else produced and needs no executable. --blend is the cross-fade into each shape
         in seconds. The duration comes from the WAV header, or the last cue without one.
-    ackee bake [project-dir] [--scene level.ron]
+    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
+        --cpu (the default) traces on the CPU, the same bytes on every machine; --gpu
+        traces the same paths in a compute shader on the best GPU (Vulkan, Direct3D 12 or
+        Metal), the same bytes run to run on that GPU and within a small tolerance of the
+        CPU's. Prints the time taken and the probes baked a second.
     ackee nav bake [project-dir] [--scene level.ron]
         Bake the navigation of the startup scene (or --scene, relative to the project) for
         every agent type its environment.navigation names, and write <scene>.nav beside it:
@@ -371,8 +375,26 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.backend.is_auto() {
         command.args(["--backend", window.backend.name()]);
     }
+    // How the window covers the screen, and the monitor it opens on (ABI 1.20).
+    if !window.mode.is_windowed() {
+        command.args(["--window-mode", window.mode.name()]);
+    }
+    if let Some(monitor) = window.monitor {
+        command.args(["--monitor", &monitor.to_string()]);
+    }
     if project.manifest.physics.deterministic {
         command.arg("--require-deterministic");
+    }
+    // Where crash reports go (Phase 29c); sent only with the player's consent.
+    if let Some(dsn) = &project.manifest.crash.dsn {
+        command.args(["--crash-dsn", dsn]);
+    }
+    // Where opt-in telemetry goes (Phase 29d); sent only with the player's consent.
+    if let Some(endpoint) = &project.manifest.telemetry.endpoint {
+        command.args(["--telemetry-endpoint", endpoint]);
+    }
+    if project.manifest.privacy.prompt == ackee_project::PrivacyPrompt::Game {
+        command.arg("--game-asks-consent");
     }
     if !project.manifest.physics.layers.is_empty()
         || project.manifest.net != ackee_project::NetSection::default()
@@ -840,7 +862,14 @@ fn asset_root_for(file: &Path, root: Option<&Path>) -> PathBuf {
 }
 
 fn cmd_bake(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--scene"])?;
+    let parsed = parse(args, &["--cpu", "--gpu"], &["--scene"])?;
+    if parsed.has("--cpu") && parsed.has("--gpu") {
+        return Err("`ackee bake` takes --cpu or --gpu, not both".to_owned());
+    }
+    let device = match parsed.has("--gpu") {
+        true => ackee_bake::BakeDevice::Gpu,
+        false => ackee_bake::BakeDevice::Cpu,
+    };
     let dir = parsed.project_dir()?;
     let scene = match parsed.value("--scene") {
         Some(scene) => dir.join(scene),
@@ -855,7 +884,12 @@ fn cmd_bake(args: &[String]) -> Result<(), String> {
         }
     };
     let started = std::time::Instant::now();
-    let baked = ackee_bake::bake_scene_file(&scene)?;
+    // A GPU asked for and not there is an error, not a quiet CPU bake: whoever typed --gpu
+    // wants to know.
+    let mut baker = ackee_bake::Baker::new(device)
+        .map_err(|e| format!("{e}\n(leave out --gpu to bake on the CPU)"))?;
+    let opened = started.elapsed();
+    let baked = baker.bake_scene_file(&scene)?;
     if baked.is_empty() {
         return Err(format!(
             "`{}` has no light probe volumes; give an entity `light_probes`",
@@ -876,7 +910,22 @@ fn cmd_bake(args: &[String]) -> Result<(), String> {
             volume.path.display()
         );
     }
-    println!("baked in {:.1} s", started.elapsed().as_secs_f32());
+    let probes: usize = baked.iter().map(|volume| volume.data.probes.len()).sum();
+    let traced = baker.traced().as_secs_f64();
+    let opening = match baker.device() {
+        ackee_bake::BakeDevice::Gpu => format!(
+            ", {:.0} ms opening the GPU and building its shaders",
+            opened.as_secs_f64() * 1000.0
+        ),
+        ackee_bake::BakeDevice::Cpu => String::new(),
+    };
+    println!(
+        "baked {probes} probes on the {} in {:.0} ms: {:.0} ms tracing ({} probes/s){opening}",
+        baker.description(),
+        started.elapsed().as_secs_f64() * 1000.0,
+        traced * 1000.0,
+        ackee_bake::format_rate(probes as f64 / traced.max(1e-9)),
+    );
     Ok(())
 }
 
@@ -944,6 +993,12 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     println!("packaged {}", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
     println!("run it:  {}", packaged.executable.display());
+    if let Some(symbols) = &packaged.symbols {
+        println!(
+            "  debug symbols kept in {} (not shipped; upload them for crash reports)",
+            symbols.display()
+        );
+    }
     // Say which way the reflections will go, while there is still a chance to change it: a
     // game that quietly took the screen-space path on every player's machine is the failure
     // this line exists to prevent.
@@ -953,7 +1008,7 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         println!(
             "note: no dxcompiler.dll/dxil.dll beside this `ackee`, so the game will not trace \
              rays on D3D12 and its reflections will use the screen-space path. \
-             `scripts/fetch-dxc.ps1` copies them from the Windows SDK."
+             `scripts/fetch-dxc.ps1` puts them there."
         );
     }
     // The Agility SDK is optional equipment: worth a line when it travels, since it ships

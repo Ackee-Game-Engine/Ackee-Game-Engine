@@ -53,6 +53,21 @@ pub enum UiCommand {
         color: [f32; 4],
         path: String,
     },
+    /// Text in a font (ABI 1.22): broken at `\n` and wrapped at `max_width` UI units (none at
+    /// zero or less), each line aligned on its own. `font` is an id from the world's
+    /// `UiFonts` (`ackee_render::text`), 0 the default.
+    TextBox {
+        position: [f32; 2],
+        size: f32,
+        color: [f32; 4],
+        align: TextAlign,
+        font: u32,
+        max_width: f32,
+        text: String,
+    },
+    /// Clips every command after it to a rectangle (x, y, width, height), or stops clipping
+    /// (ABI 1.22).
+    Clip(Option<[f32; 4]>),
 }
 
 /// This frame's UI.
@@ -83,6 +98,34 @@ impl UiCanvas {
             align,
             text: text.into(),
         });
+    }
+
+    /// Text in a font, wrapped at `max_width` (see [`UiCommand::TextBox`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_box(
+        &mut self,
+        position: [f32; 2],
+        size: f32,
+        color: [f32; 4],
+        align: TextAlign,
+        font: u32,
+        max_width: f32,
+        text: impl Into<String>,
+    ) {
+        self.commands.push(UiCommand::TextBox {
+            position,
+            size,
+            color,
+            align,
+            font,
+            max_width,
+            text: text.into(),
+        });
+    }
+
+    /// Clips what is drawn after this to `rect`, or stops clipping.
+    pub fn set_clip(&mut self, rect: Option<[f32; 4]>) {
+        self.commands.push(UiCommand::Clip(rect));
     }
 
     pub fn image(&mut self, rect: [f32; 4], color: [f32; 4], path: impl Into<String>) {

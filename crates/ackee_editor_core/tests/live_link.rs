@@ -175,7 +175,7 @@ fn a_first_send_imports_and_places_and_a_second_reimports_where_it_stands() {
         editor.description(entity).unwrap().mesh,
         Some(MeshDesc::Gltf("models/blender/Crate.glb".into()))
     );
-    assert_eq!(editor.history().undo_label(), Some("Live Link Crate"));
+    assert_eq!(editor.history().undo_label(), Some("Live link Crate"));
 
     // Someone puts it where it belongs.
     let placed = Transform {

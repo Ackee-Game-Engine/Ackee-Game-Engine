@@ -20,6 +20,8 @@
 //! frame_generation = false   # true presents a generated frame between rendered ones
 //! pipelined_rendering = true # draw on a render thread (the windowed player only)
 //! backend = "auto"  # or "vulkan" or "dx12": the GPU backend the window renders with
+//! mode = "windowed" # or "borderless_window", "borderless_fullscreen" or "fullscreen"
+//! monitor = 1       # the monitor it opens on, from 0; leave it out for the platform's choice
 //! # Hold a GPU frame budget by moving the render scale (the windowed player only); `true`
 //! # takes the defaults shown, and `false` or leaving it out keeps the scale fixed.
 //! dynamic_resolution = { budget_ms = 16.6, min = 0.5, max = 1.0 }
@@ -75,6 +77,18 @@ pub struct Manifest {
     pub cook: CookSection,
     #[serde(default)]
     pub mcp: McpSection,
+    #[serde(default)]
+    pub crash: CrashSection,
+    #[serde(default)]
+    pub telemetry: TelemetrySection,
+    #[serde(default)]
+    pub privacy: PrivacySection,
+    /// `[ui]`: the in-game UI's fallback fonts (Phase 31b).
+    #[serde(default)]
+    pub ui: UiSection,
+    /// `[debug]`: gameplay's debug lines and the player's performance overlay (Phase 31).
+    #[serde(default)]
+    pub debug: DebugSection,
     /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
     /// module, in order.
     #[serde(default)]
@@ -139,6 +153,14 @@ pub struct CookSection {
     /// slightly different pose, which would fail that comparison for every sample that ships.
     /// A project with an hour of animation and a size budget turns it on knowingly.
     pub compress_animations: bool,
+    /// Split material textures for streaming (Phase 28i, ADR 0068): the levels above 128
+    /// texels a side become side entries a renderer with a texture budget
+    /// (`texture_budget_mb`) reads as its frames ask for them. On by default; a renderer
+    /// without a budget reads every level as the texture loads and draws what it always drew.
+    pub stream_textures: bool,
+    /// The smallest texture that streams, on its larger side (256 by default; a texture of
+    /// 128 or under is all tail).
+    pub stream_min_size: u32,
 }
 
 impl Default for CookSection {
@@ -147,6 +169,8 @@ impl Default for CookSection {
             compress_textures: true,
             quantize_meshes: true,
             compress_animations: false,
+            stream_textures: true,
+            stream_min_size: 256,
         }
     }
 }
@@ -277,6 +301,96 @@ pub struct McpSection {
     pub allow: Vec<String>,
 }
 
+/// `[crash]`: where a game's crash reports go (Phase 29, ADR 0074).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CrashSection {
+    /// A Sentry DSN (`https://<key>@<host>/<project>`): sentry.io, a self-hosted Sentry or
+    /// GlitchTip. Reports are sent there on the next start, and only with the player's
+    /// consent; without a DSN they stay on the player's disk.
+    pub dsn: Option<String>,
+}
+
+/// `[telemetry]`: where a game's opt-in telemetry goes (Phase 29d, ADR 0074).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelemetrySection {
+    /// An HTTPS URL that takes a POSTed JSON batch of events (the schema is in the book's
+    /// "Logs and crash reports"). Sent on the next start, and only with the player's consent.
+    pub endpoint: Option<String>,
+}
+
+/// `[ui]`: the in-game UI (Phase 31b).
+///
+/// ```toml
+/// [ui]
+/// fonts = ["fonts/NotoSansJP-Regular.otf", "fonts/NotoSansSC-Regular.otf"]
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiSection {
+    /// Font files, relative to the asset directory, that text falls back to in order for the
+    /// characters the font it asked for lacks (after it, before Hack). Text never depends on
+    /// the fonts installed on the machine.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<String>,
+}
+
+impl UiSection {
+    pub fn is_empty(&self) -> bool {
+        self.fonts.is_empty()
+    }
+}
+
+/// `[debug]`: what a game shows for debugging (Phase 31).
+///
+/// ```toml
+/// [debug]
+/// lines = false          # gameplay's debug lines dropped (they are drawn by default)
+/// overlay_key = "F10"    # the performance overlay's key, or "none"
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DebugSection {
+    /// Draw the debug lines gameplay asks for (ABI 1.22's `debug_line`).
+    pub lines: bool,
+    /// The key that opens the player's performance overlay: a key code's name (`F10`, `KeyP`,
+    /// `Backquote`), or `none`.
+    pub overlay_key: String,
+}
+
+impl Default for DebugSection {
+    fn default() -> Self {
+        Self {
+            lines: true,
+            overlay_key: "F10".to_owned(),
+        }
+    }
+}
+
+impl DebugSection {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `[privacy]`: who asks the player for consent to crash reports and telemetry (Phase 29e).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrivacySection {
+    pub prompt: PrivacyPrompt,
+}
+
+/// Who asks for consent: the engine's own first-launch prompt, or the game's screens through
+/// the consent calls (ABI 1.21).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrivacyPrompt {
+    #[default]
+    Engine,
+    Game,
+}
+
 impl Default for McpSection {
     fn default() -> Self {
         Self {
@@ -403,6 +517,15 @@ pub struct WindowSection {
     /// next start, and `WGPU_BACKEND` overrides both. Headless runs, parity and the editor keep
     /// what `WGPU_BACKEND` gives them.
     pub backend: GraphicsBackend,
+    /// How the window covers the screen (ABI 1.20): `windowed` (the default), a
+    /// `borderless_window` at the size above, `borderless_fullscreen` over its monitor at the
+    /// desktop's display mode, or exclusive `fullscreen`, which starts at the desktop's display
+    /// mode and is changed by gameplay. Only the windowed player has a window to set; a game's
+    /// own display options change it while it runs.
+    pub mode: WindowModeSetting,
+    /// The monitor the window opens on, as a place in the platform's list from 0. Left out, or
+    /// a monitor that is not there, is wherever the platform puts a new window.
+    pub monitor: Option<u32>,
 }
 
 impl Default for WindowSection {
@@ -418,7 +541,42 @@ impl Default for WindowSection {
             dynamic_resolution: DynamicResolutionSetting::default(),
             pipelined_rendering: true,
             backend: GraphicsBackend::Auto,
+            mode: WindowModeSetting::Windowed,
+            monitor: None,
         }
+    }
+}
+
+/// `[window] mode` (ABI 1.20): how the window covers the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowModeSetting {
+    /// A window with a title bar and borders.
+    #[default]
+    Windowed,
+    /// No title bar or borders, at the window's size, centred on its monitor.
+    BorderlessWindow,
+    /// A borderless window over its whole monitor, at the desktop's display mode.
+    BorderlessFullscreen,
+    /// The monitor's display mode the game's to choose; `exclusive_fullscreen` reads as the
+    /// same.
+    #[serde(alias = "exclusive_fullscreen")]
+    Fullscreen,
+}
+
+impl WindowModeSetting {
+    /// The name the file and the player's `--window-mode` take.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Windowed => "windowed",
+            Self::BorderlessWindow => "borderless_window",
+            Self::BorderlessFullscreen => "borderless_fullscreen",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
+
+    pub fn is_windowed(&self) -> bool {
+        *self == Self::Windowed
     }
 }
 
@@ -810,6 +968,17 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
     if !window.backend.is_auto() || table.contains_key("backend") {
         table["backend"] = value(window.backend.name());
     }
+    // The window mode and its monitor likewise: written where they are not the defaults or
+    // were already written, and a monitor taken back out of the file where it is left out.
+    if !window.mode.is_windowed() || table.contains_key("mode") {
+        table["mode"] = value(window.mode.name());
+    }
+    match window.monitor {
+        Some(monitor) => table["monitor"] = value(i64::from(monitor)),
+        None => {
+            table.remove("monitor");
+        }
+    }
 
     fn section<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut Table {
         if !document.get(name).is_some_and(Item::is_table) {
@@ -879,6 +1048,34 @@ mod tests {
         assert!(
             Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n[window]\nwidth = 0\n")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn ui_and_debug_sections_parse() {
+        let minimal = Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n").unwrap();
+        assert!(minimal.ui.fonts.is_empty());
+        assert!(
+            minimal.debug.lines,
+            "gameplay's debug lines are drawn unless switched off"
+        );
+        assert_eq!(minimal.debug.overlay_key, "F10");
+        let set = Manifest::parse(
+            "[project]\nname = \"x\"\nlanguage = \"rust\"\n\n[ui]\nfonts = [\"fonts/NotoSansJP.otf\", \"fonts/NotoSansSC.otf\"]\n\n[debug]\nlines = false\noverlay_key = \"Backquote\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            set.ui.fonts,
+            ["fonts/NotoSansJP.otf", "fonts/NotoSansSC.otf"]
+        );
+        assert!(!set.debug.lines);
+        assert_eq!(set.debug.overlay_key, "Backquote");
+        assert!(
+            Manifest::parse(
+                "[project]\nname = \"x\"\nlanguage = \"rust\"\n[debug]\nline = false\n"
+            )
+            .is_err(),
+            "a misspelt key is an error"
         );
     }
 
@@ -1053,6 +1250,53 @@ width = 800
         assert_eq!(Manifest::parse(&saved).unwrap(), d3d12);
         let saved = update_settings(&saved, &manifest).unwrap();
         assert!(saved.contains("backend = \"auto\""), "{saved}");
+    }
+
+    /// `[window] mode` and `monitor` (ABI 1.20): windowed on no monitor in particular unless a
+    /// file says otherwise, `exclusive_fullscreen` read as `fullscreen`, anything else refused,
+    /// and written back only where it is not the default or was there.
+    #[test]
+    fn window_mode_parses_and_round_trips() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n[window]\nwidth = 800\n";
+        let manifest = Manifest::parse(base).unwrap();
+        assert_eq!(manifest.window.mode, WindowModeSetting::Windowed);
+        assert_eq!(manifest.window.monitor, None);
+        let saved = update_settings(base, &manifest).unwrap();
+        assert!(
+            !saved.contains("mode") && !saved.contains("monitor"),
+            "{saved}"
+        );
+        for (text, mode) in [
+            ("windowed", WindowModeSetting::Windowed),
+            ("borderless_window", WindowModeSetting::BorderlessWindow),
+            (
+                "borderless_fullscreen",
+                WindowModeSetting::BorderlessFullscreen,
+            ),
+            ("fullscreen", WindowModeSetting::Fullscreen),
+            ("exclusive_fullscreen", WindowModeSetting::Fullscreen),
+        ] {
+            let file = format!("{base}mode = \"{text}\"\nmonitor = 1\n");
+            let parsed = Manifest::parse(&file).unwrap();
+            assert_eq!(parsed.window.mode, mode, "{text}");
+            assert_eq!(parsed.window.monitor, Some(1), "{text}");
+        }
+        assert!(Manifest::parse(&format!("{base}mode = \"borderless\"\n")).is_err());
+        assert!(Manifest::parse(&format!("{base}monitor = -1\n")).is_err());
+        let mut borderless = manifest.clone();
+        borderless.window.mode = WindowModeSetting::BorderlessFullscreen;
+        borderless.window.monitor = Some(2);
+        let saved = update_settings(base, &borderless).unwrap();
+        assert!(
+            saved.contains("mode = \"borderless_fullscreen\""),
+            "{saved}"
+        );
+        assert!(saved.contains("monitor = 2"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), borderless);
+        let saved = update_settings(&saved, &manifest).unwrap();
+        assert!(saved.contains("mode = \"windowed\""), "{saved}");
+        assert!(!saved.contains("monitor"), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
     }
 
     /// `[project] dlss_project_id`: optional, GUID-like when present, and every id

@@ -13,7 +13,7 @@
 //! # How the frame is timed
 //!
 //! Where the device has `TIMESTAMP_QUERY` and `TIMESTAMP_QUERY_INSIDE_ENCODERS`, a
-//! [`FrameTimer`] writes one timestamp when the frame's encoder is made and one after its graph
+//! `FrameTimer` writes one timestamp when the frame's encoder is made and one after its graph
 //! (before the generated frame, when frame generation draws one, so the budget is the real
 //! frame's). It runs whether or not the profiler records and costs two queries a frame. The
 //! pair is resolved into a small readback buffer that maps when the GPU is done; the next

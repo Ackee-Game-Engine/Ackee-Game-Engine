@@ -2,7 +2,7 @@
 //!
 //! A `*.creator.ron` is not a character — it is the *instructions* for one. It names the base
 //! and the pack's grooms and outfits by name and gives the sliders their values, and
-//! [`crate::bake`] turns it into a character. Keeping the two apart is what lets a character be
+//! [`fn@crate::bake`] turns it into a character. Keeping the two apart is what lets a character be
 //! rebuilt when the base improves, and what makes a saved character a hundred bytes rather
 //! than eight megabytes.
 //!

@@ -4,7 +4,9 @@
 //! 3ds Max, ZBrush, Substance Painter, Marmoset Toolbag and Houdini — and every one of them
 //! exports with habits of its own: Maya in centimetres, Max with Z up, Substance's Unreal
 //! preset with DirectX normal maps. A preset says once what a tool's files need, so an
-//! artist picks "Maya (FBX)" instead of remembering it. The engine ships one for each tool
+//! artist picks "Maya (FBX)" instead of remembering it. The same goes for a source of data
+//! rather than a tool: the CMU motion-capture database's BVH files are in a unit of their own.
+//! The engine ships one for each tool
 //! (compiled in, so they are there however the editor was installed), and a project adds
 //! or overrides its own in an `import_presets` folder beside `ackee.toml` or in the asset
 //! directory: a text file that goes in version control with everything else.
@@ -145,6 +147,10 @@ pub const BUILT_IN: &[(&str, &str)] = &[
         "marmoset",
         include_str!("../presets/marmoset.importpreset.ron"),
     ),
+    (
+        "cmu_bvh",
+        include_str!("../presets/cmu_bvh.importpreset.ron"),
+    ),
 ];
 
 /// Every preset a project can use: the engine's, then the project's own from
@@ -245,6 +251,9 @@ mod tests {
         assert_eq!(get("marmoset").settings.tangents, TangentImport::Regenerate);
         assert_eq!(get("zbrush").settings.lods.unwrap().count, 4);
         assert!(get("houdini").settings.merge_meshes);
+        // The CMU database's BVH unit, 1/0.45 inch, over the centimetre a BVH is read in.
+        assert_eq!(get("cmu_bvh").settings.scale, 5.644);
+        assert!(get("cmu_bvh").suits(Path::new("02_01.bvh")));
         // The file's own units and axes are honoured: no preset overrides them.
         assert!(
             list(None, None)

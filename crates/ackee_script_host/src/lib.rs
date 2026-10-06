@@ -5,7 +5,7 @@
 //!
 //! # Object model
 //! Script components live on the heap. The host allocates each object and the
-//! module constructs it in place; the ECS stores only a small [`ScriptSlot`]
+//! module constructs it in place; the ECS stores only a small `ScriptSlot`
 //! (object pointer + type record). Objects are therefore never moved by byte
 //! copies, which keeps C++ classes with vtables or self-referential members safe,
 //! and lets a reload replace an object's code while its entity stays put.
@@ -15,10 +15,16 @@
 //! 2. Capture every instance's reflected properties, then destroy the old objects.
 //! 3. Swap the type records to the new code and unload the old library.
 //! 4. Construct new objects and restore properties by name and type.
+#![expect(
+    unsafe_code,
+    reason = "loads game modules and calls them through the C ABI"
+)]
 
 mod api;
 mod api_audio;
 mod api_characters;
+mod api_debug;
+mod api_display;
 mod api_gameplay;
 mod api_graphics;
 mod api_hierarchy;
@@ -27,9 +33,11 @@ mod api_media;
 mod api_nav;
 mod api_net;
 mod api_physics;
+mod api_privacy;
 mod api_ragdoll;
 mod api_reflect;
 mod api_terrain;
+mod api_time;
 mod api_weather;
 mod error;
 mod graph;
@@ -137,6 +145,9 @@ pub struct ScriptHost {
     character_api: Option<Box<dyn CharacterApi>>,
     /// Answers the ABI 1.15 weather, clock and looping-sound calls (see [`WeatherApi`]).
     weather_api: Option<Box<dyn WeatherApi>>,
+    /// What the engine frees for each entity a script despawns (see
+    /// [`ScriptHost::set_despawn_cleanup`]).
+    despawn_cleanup: Option<DespawnCleanup>,
     /// Function libraries of graph modules, by name.
     graph_libraries: HashMap<String, Arc<ackee_graph::vm::Program>>,
     /// The assets of loaded graph modules by the name graphs use for them, with their module.
@@ -198,6 +209,21 @@ pub enum CharacterParameter {
     Vec3([f32; 3]),
     /// Text, and the name of an enumerator.
     Text(String),
+}
+
+/// What one of a character's feet is doing (ABI 1.24's `foot_state`), in the engine's terms.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FootState {
+    /// Pinned where it planted.
+    pub locked: bool,
+    /// Where it is pinned, in world space; zero while it is not.
+    pub pinned_at: Vec3,
+    /// How far it rolled onto its ball at the last fixed step, radians.
+    pub toe_roll: f32,
+    /// The ratio its stride is scaled by along the direction of travel.
+    pub stride_ratio: f32,
+    /// The `ACKEE_FOOT_*` features on for it.
+    pub features: u32,
 }
 
 /// The character systems (animation graphs, rigs, sockets, blendshapes, faces and variants) and
@@ -283,6 +309,26 @@ pub trait CharacterApi: Send + Sync + std::fmt::Debug {
     ) -> bool;
     fn clear_look_at(&self, world: &mut World, entity: Entity, chain: &str) -> bool;
     fn set_foot_placement(&self, world: &mut World, entity: Entity, enabled: bool) -> bool;
+    /// Turns `ACKEE_FOOT_*` features on or off for the foot on the leg `foot` names, or for
+    /// every foot when it is `None` (ABI 1.24). False, changing nothing, for an entity with no
+    /// rig, a foot it has not got, unknown bits, and toe roll where there are no toes.
+    fn set_foot_features(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        foot: Option<&str>,
+        features: u32,
+        enabled: bool,
+    ) -> bool {
+        let _ = (world, entity, foot, features, enabled);
+        false
+    }
+    /// What the foot on the leg `foot` names is doing. `None` for an entity with no rig and a
+    /// foot the rig has not got.
+    fn foot_state(&self, world: &World, entity: Entity, foot: &str) -> Option<FootState> {
+        let _ = (world, entity, foot);
+        None
+    }
     /// A socket's world-space position and rotation, from the pose after everything that
     /// changes it. The name is a joint of the skeleton or a socket the character file names.
     fn socket_transform(&self, world: &World, entity: Entity, name: &str) -> Option<(Vec3, Quat)>;
@@ -393,6 +439,9 @@ pub struct WeatherEventValues {
     pub distance: f32,
     pub tick: u64,
 }
+
+/// What the engine frees for an entity a script despawns ([`ScriptHost::set_despawn_cleanup`]).
+pub type DespawnCleanup = fn(&mut World, Entity);
 
 /// Answers the ABI 1.15 weather, clock and looping-sound calls.
 ///
@@ -529,6 +578,7 @@ impl ScriptHost {
             function_router: None,
             character_api: None,
             weather_api: None,
+            despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
             graph_events: Vec::new(),
@@ -575,6 +625,14 @@ impl ScriptHost {
     /// Answers the ABI 1.14 character calls through `api` (see [`CharacterApi`]). The engine
     /// installs one once, when it starts the scripts; `None` makes every one of those calls
     /// answer as it does for an entity with none of the character components.
+    /// Sets what runs for each entity a script despawns, after its `on_end_play` and before it
+    /// goes: the engine's own cleanup (`ackee_engine::game::release_entity`), which gives back
+    /// materials, terrain, foliage and grooms. Without it, a script despawn frees only the
+    /// entity's components.
+    pub fn set_despawn_cleanup(&mut self, cleanup: Option<DespawnCleanup>) {
+        self.despawn_cleanup = cleanup;
+    }
+
     pub fn set_character_api(&mut self, api: Option<Box<dyn CharacterApi>>) {
         self.character_api = api;
     }
@@ -1926,18 +1984,31 @@ impl ScriptHost {
                 report_failure(status, "on_end_play", ty, entity);
             }
         }
-        // Despawns requested from on_end_play are applied too (without recursion limits
-        // they could cascade forever, so only direct requests are honoured).
+        // Despawns requested from on_end_play are applied too, with their children, but
+        // without running theirs: without a limit they could cascade forever, so only direct
+        // requests are honoured.
         let events = std::mem::take(&mut state.events);
         let extra = state.take_despawns();
+        self.release(world, entity);
         let despawned = world.despawn(entity);
         for other in extra {
-            if other != entity {
-                world.despawn(other);
+            if other != entity && world.is_alive(other) {
+                let family = ackee_scene::hierarchy::with_descendants(world, other);
+                ackee_scene::hierarchy::detach(world, other);
+                for &member in family.iter().rev() {
+                    self.release(world, member);
+                    world.despawn(member);
+                }
             }
         }
         self.deliver(events);
         despawned
+    }
+
+    fn release(&self, world: &mut World, entity: Entity) {
+        if let Some(cleanup) = self.despawn_cleanup {
+            cleanup(world, entity);
+        }
     }
 
     // ----- Hot reload --------------------------------------------------------------------

@@ -10,6 +10,7 @@
 //! Features are written against two capability tiers ([`RenderCaps`]), and shaders go
 //! through a small preprocessor ([`shader`]) that also reloads them from disk in
 //! development.
+#![expect(unsafe_code, reason = "raw Vulkan and D3D12 through wgpu-hal")]
 
 pub mod animation;
 pub mod appearance;
@@ -26,6 +27,7 @@ mod components;
 pub mod ddgi;
 pub mod debug_lines;
 pub mod decals;
+mod device_health;
 mod dlss_device;
 pub mod dynamic_resolution;
 mod environment;
@@ -47,6 +49,7 @@ pub mod mega_geometry;
 pub mod meshlets;
 mod morphs;
 pub mod native_caps;
+pub mod opacity_micromap;
 mod overlay;
 mod parameters;
 pub mod particles;
@@ -73,6 +76,9 @@ mod subsurface;
 pub mod surface_state;
 pub mod terrain;
 pub mod testing;
+pub mod text;
+mod texture_feedback;
+mod texture_streaming;
 pub mod toon;
 pub mod ui;
 mod upscaling;
@@ -83,6 +89,10 @@ mod virtual_raster;
 mod virtual_software;
 pub mod visibility;
 pub mod voxel;
+#[cfg(windows)]
+mod vulkan_device;
+#[cfg(windows)]
+mod vulkan_raw;
 
 /// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
 pub use ackee_upscale::Quality as UpscalerQuality;
@@ -134,6 +144,7 @@ pub use hair::{
 };
 pub use morphs::VERTEX_MORPH_SLOTS;
 pub use native_caps::NativeCaps;
+pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
 pub use particles::{Particle, ParticleEmitter};
 pub use pipeline_cache::set_pipeline_cache_directory;
@@ -153,13 +164,16 @@ pub use presence::{insert_renderer, remove_renderer};
 pub use presentation::VsyncMode;
 pub use ray_reconstruction::RayReconstructionGuideImages;
 pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLECTION_PROBE_SIZE};
+#[doc(hidden)]
+pub use renderer::set_parallel_pipelines;
 pub use renderer::{
     DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
     WIND_REFERENCE_SPEED, WindFrame,
 };
 pub use renderer::{
-    GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback, Renderer, RendererInfo,
-    TextureOptions, read_texture, read_texture_async,
+    GeometryMemoryReport, GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback,
+    Renderer, RendererInfo, TextureOptions, TextureStreamingStats, read_texture,
+    read_texture_async,
 };
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::Scalability;
@@ -175,7 +189,8 @@ pub use terrain::{
 };
 pub use toon::{OutlineSettings, ToonSettings};
 pub use virtual_geometry::{
-    PAGE_BYTES, PAGE_WORDS, StreamingSettings, VirtualMesh, VirtualSettings,
+    PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,
+    VirtualSettings,
 };
 pub use visibility::Visibility;
 

@@ -155,6 +155,10 @@ it). The renderer draws nearby ground in full detail and distant ground coarser:
   geometry has.
 - Terrain casts and receives shadows (cascades use coarser patches), is lit by local lights,
   light probes and the sky, and works with ambient occlusion and TAA.
+- [Decals](rendering.md#decals) paint it like any other surface, on the Full tier: a track, a
+  scorch or a puddle is a decal entity over the ground rather than a layer painted into it. A
+  decal's normal image leans the ground along world X and -Z, as a layer's normal map does, and
+  rain and snow lie on top of what it painted.
 - Both render tiers draw it the same way: heights are read in the vertex shader with
   `textureLoad`, which the Downlevel tier supports.
 

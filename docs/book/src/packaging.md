@@ -13,6 +13,7 @@ samples/blaster_rust/dist/blaster_rust/
   blaster_rust.dll        the gameplay module, built in release mode
   blaster_rust.ackpak     the cooked assets
   game.toml               how the player starts the game
+  THIRD-PARTY-NOTICES.txt the licences of what the game contains that is not Ackee's own
   dxcompiler.dll          Windows: the shader compiler D3D12 traces rays with
   dxil.dll                Windows: what signs its shaders
   DXC-LICENSE.txt         Windows: the terms those two are redistributed under
@@ -52,6 +53,14 @@ they are there too, and `DLSS-LICENSE.txt`, and `ackee package` names what it ca
 them the game upscales with FSR. A game that carries them needs the Visual C++ Redistributable on
 players' machines for DLSS to load, and NVIDIA's licence has conditions of its own; [Setting up
 DLSS](upscaling.md#setting-up-dlss) explains both.
+
+Every package carries `THIRD-PARTY-NOTICES.txt`: the licence texts of the fonts, the ported code
+(AMD's FidelityFX, the AgX tonemapper's fit) and the Rust crates compiled into the player, the
+server and the SDK. Most of those licences are only met when their text travels with the program,
+so keep the file in whatever you ship, and add your own game's third-party credits beside it. It
+is generated from `Cargo.lock` by `scripts/third_party_notices.py`; the engine's own programs have
+theirs in `licenses/engine-notices.txt`, and `THIRD-PARTY-NOTICES.md` at the repository's root
+lists everything else.
 
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.
@@ -139,6 +148,13 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
   See [Importing assets](importing.md#textures-and-texture-sets).
 - **Baked light probes** (`.probes`) are checked and packed. A scene whose volume hasn't been
   baked fails to cook; run `ackee bake` first.
+- **Masked models** — a glTF material with `alphaMode: MASK`, on a mesh that is neither skinned
+  nor morphed — get their **opacity micromaps** baked once, stored next to the model as
+  `<model>.omm`: the alpha test the ray-traced reflections and probes run on every leaf, decided
+  in advance wherever the texture leaves no doubt (see
+  [Leaves and other cut-outs](rendering.md#leaves-and-other-cut-outs)). The bake reads the
+  textures as they were just cooked, so it decides from the texels the GPU will sample, and it is
+  cached with the cook's other builds. A loose run bakes them when the model loads instead.
 - **Convex hull colliders** get their hull computed once, stored next to the model as
   `<model>.hull`. **Physics materials** (`*.physmat.ron`) are parsed, and the files colliders
   name must exist.
@@ -170,7 +186,15 @@ uncompressed textures, which render exactly like the loose files, set this in `a
 compress_textures = false
 quantize_meshes = true      # snap character meshes onto the cooked format's 16-bit grids
 compress_animations = false # drop animation keys nobody can see; lossy, so off by default
+stream_textures = true      # split large textures so a texture budget can stream them
+stream_min_size = 256       # the smallest texture split, on its larger side
 ```
+
+`stream_textures` writes every material texture at least `stream_min_size` texels on its larger
+side as its small levels plus one pack entry per level above them, which a game with a texture
+budget reads as its frames need them ([Texture streaming](texture-streaming.md)); without a budget
+the game reads every level as the texture loads, and draws what it always drew. The pack stores
+identical entries once, however many textures or models name them.
 
 `quantize_meshes` touches only character meshes — those with morph targets or more than four
 influences — and is most of what makes a character small. `compress_animations` is lossy in the
@@ -200,6 +224,13 @@ target/debug/ackee_player --module blaster_rust.dll --pack blaster_rust.ackpak -
 Command-line options still work on a packaged game, for example
 `blaster_rust.exe --replay run.ron --report report.json --simulate`. The engine's tests use
 this to check that a packaged game plays and renders exactly like the loose files.
+
+A packaged game loads models already cooked, so the first spawn of a prefab costs what reading
+and decoding its files costs, then uploading them -- for a 40 MB boss about 100 ms of decoding and
+70 ms of uploading and drawing it the first time (see `docs/perf.md`, *Preloading*). Preloading
+the prefab (`preload` in either SDK) takes the decoding off that frame. A loose run imports each
+model at load as well (its meshlets, levels of detail and skin sections), so measure first
+spawns in a packaged build.
 
 ## The pack format
 

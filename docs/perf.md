@@ -3320,3 +3320,45 @@ Where the GPU's time goes, summed over the dispatches (ms):
 - **Agreement with the CPU** (`crates/ackee_bake/tests/gpu.rs`, on the test scenes): the worst
   SH coefficient 7e-7 of its probe's brightness without an atmosphere, 2.2e-3 under one at
   sunset (the table), distances within 2.2 paths' worth, validity never different.
+
+## Decals on terrain (Phase 35f)
+
+What the decal loop in the terrain's shader costs the pass that draws the ground. Taken with
+`cargo run --release -p ackee_render --example terrain_decal_bench -- --decals N [--image]`: a
+512 m hilly terrain (16 tiles, one layer, macro variation on) filling a 1920×1080 headless frame
+from 12 m over it, a shadowed sun, nothing else in the scene, so the forward pass is the
+terrain's. The decals are 4 m squares projecting straight down, laid on a grid over the 60 m of
+ground in front of the camera: 64 of them every 7.5 m (about a quarter of that ground under a
+decal), or 256 every 3.75 m (all of it, with the strips where neighbours overlap under two).
+`--image` gives them a 64² colour image with alpha and a normal image, which is what a track or
+a scorch has; the image is a round mark, so it paints about three-quarters of its square. The
+median of 300 frames after 60, on the RTX 4070 (driver as of 2026-10-05), three runs each; the
+pass times did not move between runs by more than 0.015 ms but for the one run noted below.
+Other GPU work was running on the machine, so the
+whole-frame times are noisier than the pass times.
+
+| Backend | Decals over the ground | Forward pass (the terrain) | Light cull | Frame |
+|---|---|---:|---:|---:|
+| Vulkan | none, before 35f | 0.458 ms (2,185 fps) | — | 1.07–1.14 ms (876–933 fps) |
+| Vulkan | none | 0.458 ms (2,185 fps) | — | 1.08–1.10 ms (912–927 fps) |
+| Vulkan | 64, colour only | 0.537 ms (1,864 fps) | 0.019 ms | 1.21–1.28 ms (782–829 fps) |
+| Vulkan | 64, with images | 0.543 ms (1,843 fps) | 0.019 ms | 1.23–1.25 ms (798–814 fps) |
+| Vulkan | 256, with images | 0.739 ms (1,353 fps) | 0.058 ms | 1.54–1.57 ms (636–650 fps) |
+| D3D12 | none, before 35f | 0.756 ms (1,323 fps) | — | 1.70–2.02 ms (496–587 fps) |
+| D3D12 | none | 0.754 ms (1,327 fps) | — | 1.59–1.64 ms (609–628 fps) |
+| D3D12 | 64, colour only | 0.886 ms (1,129 fps) | 0.018 ms | 1.88–2.01 ms (498–532 fps) |
+| D3D12 | 64, with images | 0.891 ms (1,122 fps) | 0.018 ms | 1.85–1.96 ms (510–541 fps) |
+| D3D12 | 256, with images | 1.204 ms (830 fps) | 0.057 ms | 2.25–2.33 ms (429–445 fps) |
+
+- **Ground without decals costs what it did.** The loop sits behind the frame's decal count, so
+  a scene with none takes the branch it always took; with decals elsewhere, a fragment whose
+  cluster lists none walks an empty list. The "before 35f" rows are the same bench on the same
+  branch with the old `terrain.wgsl`. (One of the three D3D12 runs before 35f took 0.853 ms
+  while something else used the GPU; the other two are shown.)
+- **Decals cost by the ground they are near.** Every pixel whose cluster lists a decal runs its
+  box test, and the ones inside it the painting. A quarter of the near ground under a decal adds
+  0.08 ms on Vulkan and 0.13 ms on D3D12; all of it, twice over in strips, adds 0.28 ms and
+  0.45 ms. The images cost little over a plain colour (two more samples per painted pixel). The light cull bins the decals as it bins lights, 0.02–0.06 ms here, and that cost is
+  the same whatever surface they land on.
+- **D3D12's terrain pass is 1.6× Vulkan's** with or without decals, on this driver; the decals
+  scale it by the same ratio, so the gap is the pass's and not the loop's.

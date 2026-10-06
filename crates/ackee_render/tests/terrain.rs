@@ -8,11 +8,14 @@
 use std::path::PathBuf;
 
 use ackee_asset::{CookedTexture, ImageData, TextureData, TextureUsage};
+use ackee_core::Handle;
 use ackee_core::math::{Vec3, Vec4};
 use ackee_ecs::World;
+use ackee_render::decals::DecalDesc;
 use ackee_render::{
-    AmbientOcclusion, AntiAliasing, Camera, DirectionalLight, RenderError, Renderer, TerrainDesc,
-    TerrainLayerLook, TerrainLayerTextures, TerrainRenderer, TerrainTextureMisfit, Tier,
+    AmbientOcclusion, AntiAliasing, Camera, Decal, DirectionalLight, GpuTerrain, PostSettings,
+    RenderError, Renderer, TerrainDesc, TerrainLayerLook, TerrainLayerTextures, TerrainRenderer,
+    TerrainTextureMisfit, Tier,
 };
 use ackee_scene::Transform;
 use ackee_terrain::{TerrainAsset, TerrainLayer, TextureKind};
@@ -1050,4 +1053,245 @@ fn macro_variation_varies_brightness_across_the_terrain() {
     let varied = spread(1.0, &mut renderer);
     assert!(even < 8, "no variation: brightness spread {even}");
     assert!(varied > 40, "full variation: brightness spread {varied}");
+}
+
+/// The decal tests' ground: a flat 64 m terrain at y = 0 in a mid grey, seen at a slant so its
+/// far side is in other clusters than its near side, with no bloom to carry a change from one
+/// pixel to the next.
+struct DecalGround {
+    terrain: Handle<GpuTerrain>,
+    camera: Transform,
+}
+
+impl DecalGround {
+    fn new(renderer: &mut Renderer) -> Self {
+        renderer.set_post_settings(PostSettings {
+            bloom_intensity: 0.0,
+            ..Default::default()
+        });
+        let asset = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("ground")], |_, _| 0);
+        let terrain = renderer.create_terrain(&TerrainDesc {
+            tiles: (1, 1),
+            world_size: 64.0,
+            height_scale: 10.0,
+            layers: vec![TerrainLayerLook {
+                albedo: [0.5; 3],
+                roughness: 0.8,
+                ..Default::default()
+            }],
+            height_blend: 0.2,
+            macro_variation: 0.0,
+            detail: 2.0,
+            slots: 1,
+        });
+        assert!(renderer.upload_terrain_tile(terrain, 0, 0, asset.tile(0, 0)));
+        Self {
+            terrain,
+            camera: Transform::from_xyz(0.0, 12.0, 20.0)
+                .looking_at(Vec3::new(0.0, 0.0, -4.0), Vec3::Y),
+        }
+    }
+
+    /// The ground under a sun shining along `sun`, and the decal `transform` places if there
+    /// is one.
+    fn render(
+        &self,
+        renderer: &mut Renderer,
+        sun: Vec3,
+        decal: Option<(Transform, Decal)>,
+    ) -> ImageData {
+        let mut world = World::new();
+        world.spawn_bundle((
+            self.camera,
+            Camera {
+                far: 3000.0,
+                clear_color: RED,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default().looking_to(sun, Vec3::Y),
+            DirectionalLight {
+                shadows: false,
+                ..Default::default()
+            },
+        ));
+        world.spawn_bundle((
+            Transform::default(),
+            TerrainRenderer {
+                terrain: self.terrain,
+            },
+        ));
+        if let Some(decal) = decal {
+            world.spawn_bundle(decal);
+        }
+        renderer.render_world(&world).unwrap();
+        renderer.read_pixels().unwrap()
+    }
+}
+
+/// A box over the ground projecting straight down: centred at (`x`, `y`, `z`), `half` metres
+/// either way across and `depth` metres up and down.
+fn decal_box(x: f32, y: f32, z: f32, half: f32, depth: f32) -> Transform {
+    Transform::from_xyz(x, y, z)
+        .looking_to(Vec3::NEG_Y, Vec3::NEG_Z)
+        .with_scale(Vec3::new(half, half, depth))
+}
+
+fn green_decal() -> Decal {
+    Decal {
+        desc: DecalDesc {
+            base_color: [0.1, 0.9, 0.1, 1.0],
+            edge_fade: 0.05,
+            ..Default::default()
+        },
+    }
+}
+
+const SUN_FROM_ABOVE: Vec3 = Vec3::new(-0.3, -1.0, -0.4);
+
+/// Phase 35f: a decal over the ground paints the ground inside its box, and only there. Every
+/// pixel whose ground is outside the box is byte for byte what it was without the decal, and
+/// every one well inside it has changed.
+#[test]
+fn a_decal_paints_the_ground_inside_its_box_and_nothing_outside_it() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.info().tier != Tier::Full {
+        eprintln!("skipping: decals are the Full tier's");
+        return;
+    }
+    let ground = DecalGround::new(&mut renderer);
+    let (centre, half) = (Vec3::new(4.0, 0.0, -3.0), 3.0);
+    let plain = ground.render(&mut renderer, SUN_FROM_ABOVE, None);
+    let painted = ground.render(
+        &mut renderer,
+        SUN_FROM_ABOVE,
+        Some((decal_box(centre.x, 0.0, centre.z, half, 1.0), green_decal())),
+    );
+    save(&plain, "terrain_decal_none.png");
+    save(&painted, "terrain_decal.png");
+
+    // A pixel's ground is where its centre's ray meets y = 0. Half a metre either way of the
+    // box's edge is left out of both counts: the pixels the edge crosses, and its fade.
+    let (mut inside, mut outside) = (0, 0);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let hit = ground_hit(&ground.camera, (x, y), 0.0)
+                .filter(|hit| hit.x.abs() < 32.0 && hit.z.abs() < 32.0);
+            let distance = hit.map_or(f32::INFINITY, |hit| {
+                (hit.x - centre.x).abs().max((hit.z - centre.z).abs())
+            });
+            let (was, now) = (plain.pixel(x, y), painted.pixel(x, y));
+            if distance > half + 0.5 {
+                outside += 1;
+                assert_eq!(
+                    was, now,
+                    "pixel ({x}, {y}) is outside the decal's box and changed"
+                );
+            } else if distance < half - 0.5 {
+                inside += 1;
+                assert!(
+                    i32::from(now[1]) - i32::from(now[0]) > 40 && was[1].abs_diff(was[0]) < 8,
+                    "pixel ({x}, {y}) is inside the decal's box and not painted: {was:?} -> {now:?}",
+                );
+            }
+        }
+    }
+    assert!(
+        inside > 300 && outside > 20_000,
+        "{inside} pixels inside, {outside} outside"
+    );
+}
+
+/// A frame whose decals do not reach the ground draws the ground byte for byte as a frame
+/// with no decals: a box hovering over it is in the ground's clusters and tested by its
+/// fragments, and paints none of them. And the Downlevel tier, which has no decals, draws the
+/// ground under a decal as it draws it without one.
+#[test]
+fn ground_no_decal_reaches_is_unchanged_and_downlevel_ignores_decals() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let ground = DecalGround::new(&mut renderer);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let plain = ground.render(&mut renderer, SUN_FROM_ABOVE, None);
+        let hovering = ground.render(
+            &mut renderer,
+            SUN_FROM_ABOVE,
+            Some((decal_box(4.0, 6.0, -3.0, 3.0, 1.0), green_decal())),
+        );
+        assert!(
+            plain.rgba8 == hovering.rgba8,
+            "a decal clear of the ground changed it on {tier:?}"
+        );
+        if tier == Tier::Downlevel {
+            let over = ground.render(
+                &mut renderer,
+                SUN_FROM_ABOVE,
+                Some((decal_box(4.0, 0.0, -3.0, 3.0, 1.0), green_decal())),
+            );
+            assert!(
+                plain.rgba8 == over.rgba8,
+                "the Downlevel tier painted a decal on the ground"
+            );
+        }
+    }
+}
+
+/// A decal's normal map leans the ground along the axes the terrain's own layers' normal maps
+/// do (`normal_maps_tilt_the_ground_toward_their_red_and_green_axes`): red towards +X and
+/// green towards −Z, on ground facing up.
+#[test]
+fn a_decal_normal_map_leans_the_ground_along_the_layers_axes() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.info().tier != Tier::Full {
+        eprintln!("skipping: decals are the Full tier's");
+        return;
+    }
+    let ground = DecalGround::new(&mut renderer);
+    let solid_image = |texel: [u8; 4]| ImageData {
+        width: 8,
+        height: 8,
+        rgba8: texel.repeat(64),
+    };
+    let white = solid_image([255; 4]);
+    let toward_x = renderer
+        .decal_image(&white, Some(&solid_image([230, 128, 255, 255])))
+        .expect("a decal image");
+    let toward_neg_z = renderer
+        .decal_image(&white, Some(&solid_image([128, 230, 255, 255])))
+        .expect("a decal image");
+    // A grey decal over the middle of the frame, so the light is all that differs.
+    let centre = Vec3::new(0.0, 0.0, -4.0);
+    let mut brightness = |image: u32, sun: Vec3| {
+        let decal = Decal {
+            desc: DecalDesc {
+                base_color: [0.5, 0.5, 0.5, 1.0],
+                image: Some(image),
+                ..Default::default()
+            },
+        };
+        let frame = ground.render(
+            &mut renderer,
+            sun,
+            Some((decal_box(centre.x, 0.0, centre.z, 3.0, 1.0), decal)),
+        );
+        luminance(frame.pixel(WIDTH / 2, HEIGHT / 2))
+    };
+    // Suns shining down and along −X (from +X), +X, +Z (from −Z) and −Z.
+    let from_pos_x = Vec3::new(-1.0, -1.0, 0.0);
+    let from_neg_x = Vec3::new(1.0, -1.0, 0.0);
+    let from_neg_z = Vec3::new(0.0, -1.0, 1.0);
+    let from_pos_z = Vec3::new(0.0, -1.0, -1.0);
+    let lit = brightness(toward_x, from_pos_x);
+    let away = brightness(toward_x, from_neg_x);
+    assert!(lit > away + 30, "red: {away} < {lit}");
+    let lit = brightness(toward_neg_z, from_neg_z);
+    let away = brightness(toward_neg_z, from_pos_z);
+    assert!(lit > away + 30, "green: {away} < {lit}");
 }

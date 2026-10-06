@@ -713,6 +713,13 @@ the entity's -Z. `angle_fade` is what keeps a mark on a floor off the skirting b
 `edge_fade` is what keeps the box from having a visible edge. A puddle changes the roughness and
 leaves the colour where it was, which is `surface_blend: 1.0` with a low `color_blend`.
 
+Decals paint [terrain](terrain.md#rendering) too, so a tyre track, a scorch or a puddle on the
+ground is a decal rather than a layer painted into the terrain. On the ground a decal's normal
+image is read along world X (its red) and -Z (its green), the way the terrain's own layers read
+theirs, and the weather lies on top of it as it does on a mesh: a decal's track fills with rain
+like the mud around it. A view model takes none, and neither do traced reflections, on meshes
+or on the ground.
+
 Up to 4,096 decals a frame, on Full-tier GPUs, sorted into the same clusters as the lights so a
 pixel only tests the decals near it; where more than 64 overlap one cluster, the first 64 in the
 scene's order paint. A scene can use sixteen different decal images, and a decal whose image did

@@ -489,7 +489,14 @@ pub fn check_feet(host: &mut ScriptHost, world: &mut World, type_name: &str) -> 
         host.get_property(world, hero, type_name, name)
             .unwrap_or_else(|| panic!("{type_name}.{name} missing"))
     };
-    for flag in ["has", "all_on", "stride_on", "lock_off", "refused", "missing"] {
+    for flag in [
+        "has",
+        "all_on",
+        "stride_on",
+        "lock_off",
+        "refused",
+        "missing",
+    ] {
         assert_eq!(
             get(host, world, flag),
             PropertyValue::Bool(true),
@@ -515,7 +522,10 @@ pub fn check_feet(host: &mut ScriptHost, world: &mut World, type_name: &str) -> 
     host.call_function(world, hero, type_name, "observe", &[])
         .unwrap_or_else(|error| panic!("{type_name}.observe: {error}"));
     let report = rigs::foot_report(world, hero, "left_leg").unwrap();
-    assert!(report.locked, "{type_name}: the engine pinned the left foot");
+    assert!(
+        report.locked,
+        "{type_name}: the engine pinned the left foot"
+    );
     assert_eq!(get(host, world, "locked"), PropertyValue::Bool(true));
     for (name, value) in [
         ("pinned_x", report.pinned_at.x),
@@ -530,7 +540,10 @@ pub fn check_feet(host: &mut ScriptHost, world: &mut World, type_name: &str) -> 
             "{type_name}.{name}"
         );
     }
-    assert!(report.pinned_at.y > 0.1, "{type_name}: pinned above the ground");
+    assert!(
+        report.pinned_at.y > 0.1,
+        "{type_name}: pinned above the ground"
+    );
 
     let names = [
         "has",

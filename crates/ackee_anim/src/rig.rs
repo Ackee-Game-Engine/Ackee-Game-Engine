@@ -769,9 +769,11 @@ mod tests {
             "{text}"
         );
         let rig = Rig::new(&asset, &skeleton).unwrap();
-        assert!(rig.feet.iter().all(|foot| !foot.lock.enabled
-            && !foot.toe_roll.enabled
-            && !foot.stride.enabled));
+        assert!(
+            rig.feet
+                .iter()
+                .all(|foot| !foot.lock.enabled && !foot.toe_roll.enabled && !foot.stride.enabled)
+        );
         // The ball of the test figure's foot is 1 cm above the floor at rest, with its ankle
         // 6 cm up: 3 cm above a sole 8 cm under the ankle.
         assert!((rig.feet[0].ball_height - 0.03).abs() < 1e-5);
@@ -806,7 +808,10 @@ mod tests {
         let mut toeless = on.clone();
         toeless.feet[0].toes = None;
         let error = Rig::new(&toeless, &skeleton).unwrap_err();
-        assert!(error.contains("`left_leg`") && error.contains("toes"), "{error}");
+        assert!(
+            error.contains("`left_leg`") && error.contains("toes"),
+            "{error}"
+        );
         // A rig that names toes and does not roll loads whatever they are.
         let mut odd = asset.clone();
         odd.feet[0].toes = Some("head".into());

@@ -7,20 +7,20 @@
 
 use std::path::{Path, PathBuf};
 
+use ackee_engine::anim::RigAsset;
 use ackee_engine::animation::Animator;
+use ackee_engine::asset::animation::{AnimationClip, Channel, Keyframes, Skeleton};
 use ackee_engine::asset::export_glb;
 use ackee_engine::asset::test_human::{TestHumanOptions, test_human};
+use ackee_engine::core::math::Quat;
 use ackee_engine::core::{FixedTime, math::Vec3};
 use ackee_engine::game::spawn_scene;
 use ackee_engine::physics::Physics;
 use ackee_engine::prelude::*;
-use ackee_engine::anim::RigAsset;
-use ackee_engine::asset::animation::{AnimationClip, Channel, Keyframes, Skeleton};
-use ackee_engine::core::math::Quat;
 use ackee_engine::rigs::{
     CharacterRig, FOOT_FEATURES, FOOT_LOCK, FOOT_STRIDE_WARP, FOOT_TOE_ROLL, foot_features,
-    foot_report, ik_clear_target, ik_set_target, ik_set_target_socket, look_at,
-    set_foot_features, set_foot_placement, update_rigs,
+    foot_report, ik_clear_target, ik_set_target, ik_set_target_socket, look_at, set_foot_features,
+    set_foot_placement, update_rigs,
 };
 use ackee_engine::scene::format::SceneFile;
 
@@ -378,6 +378,14 @@ fn write_character_with(dir: &Path, extra: &str, edit: impl Fn(&mut RigAsset)) {
     .unwrap();
 }
 
+/// Stands the figure in its rest pose, both feet flat under its hips: the `Talk` clip moves no
+/// joints. (The figure's `Walk`, held, would leave its legs thirty degrees apart.)
+fn stand(world: &mut World, hero: Entity) {
+    let animator = world.get_mut::<Animator>(hero).unwrap();
+    assert!(animator.play("Talk", 0.0, true));
+    animator.playing = false;
+}
+
 /// One fixed step with the physics world stepped first, so the colliders the feet look for
 /// exist and stay where they are.
 fn physics_step(world: &mut World) {
@@ -417,15 +425,15 @@ fn turning_replay(
     ])"#;
     let mut world = world_with(&dir, scene, true);
     let hero = named(&world, "Hero");
-    world.get_mut::<Animator>(hero).unwrap().playing = false;
+    stand(&mut world, hero);
     for _ in 0..60 {
         physics_step(&mut world);
     }
     let mut out = Vec::with_capacity(steps);
     for _ in 0..steps {
         let transform = world.get_mut::<Transform>(hero).unwrap();
-        transform.rotation = (Quat::from_rotation_y(degrees.to_radians()) * transform.rotation)
-            .normalize();
+        transform.rotation =
+            (Quat::from_rotation_y(degrees.to_radians()) * transform.rotation).normalize();
         physics_step(&mut world);
         let sample = |foot: &str, joint: &str| {
             let locked = foot_report(&world, hero, foot).is_some_and(|report| report.locked);
@@ -463,7 +471,10 @@ fn a_locked_foot_stays_put_while_the_character_turns_on_the_spot() {
         assert!(free.iter().all(|step| !step[side].1));
         let moved = free[39][side].0.distance(free[0][side].0);
         println!("{name} foot, free: moved {:.1} mm", moved * 1000.0);
-        assert!(moved > 0.03, "the {name} foot turned with the body: {moved} m");
+        assert!(
+            moved > 0.03,
+            "the {name} foot turned with the body: {moved} m"
+        );
     }
     // A replay repeats to the bit.
     assert_eq!(turning_replay(true, 0.3, 40, 0.75), locked);
@@ -517,7 +528,7 @@ fn standing_at_a_step(name: &str, drop: f32, roll: bool) -> (World, Entity) {
     );
     let mut world = world_with(&dir, &scene, true);
     let hero = named(&world, "Hero");
-    world.get_mut::<Animator>(hero).unwrap().playing = false;
+    stand(&mut world, hero);
     for _ in 0..60 {
         physics_step(&mut world);
     }
@@ -582,7 +593,10 @@ fn a_toe_rolls_off_a_step_and_stays_within_its_limit() {
         let bend = toe_bend(&world, hero, ankle, toes);
         println!("{foot}: rolled {roll:.4} rad, toes bent {bend:.4} rad, limit 0.5");
         assert!(roll <= 0.5 && roll > 0.49, "{foot}: at its limit: {roll}");
-        assert!(bend <= 0.5 + 1e-3 && bend > 0.48, "{foot}: toes bent {bend}");
+        assert!(
+            bend <= 0.5 + 1e-3 && bend > 0.48,
+            "{foot}: toes bent {bend}"
+        );
     }
 
     // Off, the foot stays flat over the drop.
@@ -606,7 +620,7 @@ const HIP_HEIGHT: f32 = 0.88;
 /// Both legs are solved for every key, so the planted ankle is where the clip says.
 fn walk(skeleton: &Skeleton) -> AnimationClip {
     let joint = |name: &str| skeleton.joint_index(name).expect("a joint of the figure");
-    let keys = 40;
+    let keys = 120;
     let times: Vec<f32> = (0..=keys).map(|k| k as f32 / keys as f32).collect();
     // Where an ankle is relative to the hips at time `t` for a leg planted from `start`.
     let ankle = |t: f32, start: f32| {
@@ -659,14 +673,14 @@ fn walk(skeleton: &Skeleton) -> AnimationClip {
         step: false,
     });
     AnimationClip {
-        name: "Walk".into(),
+        name: "Stride".into(),
         duration: 1.0,
         channels,
         morph_channels: Vec::new(),
     }
 }
 
-/// The graph: one clip, the walk.
+/// The graph: one clip, the walk (named `Stride`, because the figure has a `Walk` of its own).
 const WALK_GRAPH: &str = r#"(
     version: 1,
     kind: Animation,
@@ -675,7 +689,7 @@ const WALK_GRAPH: &str = r#"(
             name: "EventGraph",
             nodes: [
                 (id: 1, key: "event.Evaluate", pos: (0.0, 0.0)),
-                (id: 2, key: "anim.Clip", pos: (240.0, 120.0), pins: {"Clip": "Walk"}),
+                (id: 2, key: "anim.Clip", pos: (240.0, 120.0), pins: {"Clip": "Stride"}),
                 (id: 3, key: "anim.Output", pos: (600.0, 0.0)),
             ],
             links: [
@@ -689,7 +703,9 @@ const WALK_GRAPH: &str = r#"(
 
 /// Walks the character for three seconds with the entity moved at `ratio` times the clip's
 /// speed by the test rather than by the root motion, and returns the furthest the left ankle
-/// moved in the world over the middle of each of its last two stances.
+/// slid over the ground (horizontally) in the middle of each of its last two stances. Its
+/// height is foot placement's: the ground filter is still settling from the swing as the foot
+/// lands, and lifts the ankle by a few millimetres over the stance, warped or not.
 fn planted_drift(ratio: f32, warp: bool) -> f32 {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/ackee-test-scratch/rigs")
@@ -756,7 +772,7 @@ fn planted_drift(ratio: f32, warp: bool) -> f32 {
             let stance = &left[second + 9..second + 24];
             stance
                 .iter()
-                .map(|p| p.distance(stance[0]))
+                .map(|p| (*p - stance[0]).with_y(0.0).length())
                 .fold(0.0f32, f32::max)
         })
         .fold(0.0f32, f32::max)
@@ -776,8 +792,14 @@ fn a_warped_stride_keeps_its_planted_foot_still_at_other_speeds() {
             warped * 1000.0,
             sliding * 1000.0
         );
-        assert!(warped < 0.01, "{ratio}x: the planted foot drifts {warped} m");
-        assert!(sliding > 0.03, "{ratio}x: without warping it slides {sliding} m");
+        assert!(
+            warped < 0.01,
+            "{ratio}x: the planted foot drifts {warped} m"
+        );
+        assert!(
+            sliding > 0.03,
+            "{ratio}x: without warping it slides {sliding} m"
+        );
     }
 }
 
@@ -818,15 +840,27 @@ fn foot_features_switch_at_run_time_and_say_what_they_are() {
         false
     ));
     assert_eq!(foot_features(&world, hero, "left_leg"), Some(FOOT_FEATURES));
-    assert_eq!(foot_features(&world, hero, "right_leg"), Some(FOOT_TOE_ROLL));
+    assert_eq!(
+        foot_features(&world, hero, "right_leg"),
+        Some(FOOT_TOE_ROLL)
+    );
     // Refused, and nothing changed: a foot it has not got, bits it does not know, an entity
     // with no rig.
-    assert!(!set_foot_features(&mut world, hero, Some("tail"), FOOT_LOCK, true));
+    assert!(!set_foot_features(
+        &mut world,
+        hero,
+        Some("tail"),
+        FOOT_LOCK,
+        true
+    ));
     assert!(!set_foot_features(&mut world, hero, None, 8, true));
     assert!(!set_foot_features(&mut world, prop, None, FOOT_LOCK, true));
     assert_eq!(foot_features(&world, hero, "tail"), None);
     assert_eq!(foot_features(&world, prop, "left_leg"), None);
-    assert_eq!(foot_features(&world, hero, "right_leg"), Some(FOOT_TOE_ROLL));
+    assert_eq!(
+        foot_features(&world, hero, "right_leg"),
+        Some(FOOT_TOE_ROLL)
+    );
     let report = foot_report(&world, hero, "left_leg").unwrap();
     assert!(!report.locked && report.toe_roll == 0.0 && report.stride_ratio == 1.0);
 }

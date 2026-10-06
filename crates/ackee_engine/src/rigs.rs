@@ -825,10 +825,8 @@ fn apply_foot_placement(
         // target the leg is about to reach.
         if foot.toe_roll.enabled
             && let Some(toes) = foot.toes
-            && let (Some(ball), Some(animated)) = (
-                model.positions.get(toes),
-                model.rotations.get(foot.ankle),
-            )
+            && let (Some(ball), Some(animated)) =
+                (model.positions.get(toes), model.rotations.get(foot.ankle))
         {
             let from_ankle = *ball - model.positions[foot.ankle];
             let turned = target.rotation.unwrap_or(*animated) * animated.inverse();

@@ -627,10 +627,16 @@ mod tests {
 
         // Flat ground: the ball is on it already, and nothing moves.
         let mut pose = skeleton.rest_pose();
-        assert_eq!(toe_roll(&skeleton, &mut pose, 2, 3, plane(0.0), 0.6, 1.0), 0.0);
+        assert_eq!(
+            toe_roll(&skeleton, &mut pose, 2, 3, plane(0.0), 0.6, 1.0),
+            0.0
+        );
         assert_eq!(pose, skeleton.rest_pose());
         // Ground that rises under the toes is not a roll either.
-        assert_eq!(toe_roll(&skeleton, &mut pose, 2, 3, plane(-0.02), 0.6, 1.0), 0.0);
+        assert_eq!(
+            toe_roll(&skeleton, &mut pose, 2, 3, plane(-0.02), 0.6, 1.0),
+            0.0
+        );
         assert_eq!(pose, skeleton.rest_pose());
 
         // The heel on a step and the ball over a 3 cm drop: the foot pivots about the ankle
@@ -650,7 +656,10 @@ mod tests {
             "the toes keep their rotation"
         );
         let foot_turn = rolled.rotations[2].angle_between(rest.rotations[2]);
-        assert!((foot_turn - angle).abs() < 1e-4, "{foot_turn} against {angle}");
+        assert!(
+            (foot_turn - angle).abs() < 1e-4,
+            "{foot_turn} against {angle}"
+        );
         // Pitched toes-down: the ball went down and stayed in front of the ankle.
         assert!(rolled.positions[3].y < rest.positions[3].y);
         assert!(rolled.positions[3].z < rest.positions[2].z);
@@ -663,14 +672,20 @@ mod tests {
         let bend = (rolled.rotations[2].inverse() * rolled.rotations[3])
             .angle_between(rest.rotations[2].inverse() * rest.rotations[3]);
         assert!(bend <= 0.6 + 1e-4, "the toes bend {bend}");
-        assert!(height_above(&pose, 0.3) > ball_height, "short of the ground");
+        assert!(
+            height_above(&pose, 0.3) > ball_height,
+            "short of the ground"
+        );
 
         // Half weight, half the roll; no weight, none.
         let mut pose = skeleton.rest_pose();
         let half = toe_roll(&skeleton, &mut pose, 2, 3, plane(0.3), 0.6, 0.5);
         assert!((half - 0.3).abs() < 1e-6, "{half}");
         let mut pose = skeleton.rest_pose();
-        assert_eq!(toe_roll(&skeleton, &mut pose, 2, 3, plane(0.3), 0.6, 0.0), 0.0);
+        assert_eq!(
+            toe_roll(&skeleton, &mut pose, 2, 3, plane(0.3), 0.6, 0.0),
+            0.0
+        );
         assert_eq!(pose, skeleton.rest_pose());
     }
 

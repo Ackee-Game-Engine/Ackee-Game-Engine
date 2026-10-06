@@ -195,7 +195,8 @@ fn cpp_feet_from_gameplay_code() {
     let rust = {
         let mut world = World::new();
         let mut host = ScriptHost::new();
-        host.load_module(&mut world, common::probe_rust("a")).unwrap();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
         let run = common::check_feet(&mut host, &mut world, "probe_rust.Strider");
         host.unload_all(&mut world);
         run

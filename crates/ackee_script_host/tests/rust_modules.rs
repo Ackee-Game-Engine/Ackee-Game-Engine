@@ -241,7 +241,9 @@ fn frozen_abi_1_23_module_still_loads() {
     assert_eq!(get("scale"), Some(PropertyValue::F32(0.25)));
     assert_eq!(
         get("state"),
-        Some(PropertyValue::I32(ackee_script_api::ACKEE_ASSET_NONE as i32))
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_ASSET_NONE as i32
+        ))
     );
     assert_eq!(translation(&world, entity).y, 5.0);
     host.unload_all(&mut world);

@@ -104,11 +104,12 @@ pub mod prelude {
     pub use crate::{
         AArray, AString, Align, AnimationParameter, AssetPath, AssetState, Behaviour, Bus,
         CharacterMove, Color, Component, Consent, Context, DisplayMode, Ease, Entity, Font,
-        FootFeatures, FootState, InputDevice, IntoAnimationParameter, JointAxis, Key, LayerMask, LogLevel, Mat4, Monitor,
-        MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint, NetMode, NetOwner, Pad,
-        PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat, RagdollMode, RayHit, Rect,
-        Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial, TerrainLayer, Transform, Value,
-        Vec2, Vec3, Vec4, Weather, WeatherEvent, WindowMode, WindowState,
+        FootFeatures, FootState, InputDevice, IntoAnimationParameter, JointAxis, Key, LayerMask,
+        LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
+        NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat,
+        RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
+        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, Weather, WeatherEvent, WindowMode,
+        WindowState,
     };
 }
 

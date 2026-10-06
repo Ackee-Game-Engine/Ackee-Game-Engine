@@ -1094,9 +1094,13 @@ fn models_in_every_mode(gpu: &Gpu) {
                 quality.label()
             ),
             DlssModel::Transformer => {
+                // Whether NGX takes CNN is the driver's setting (the NVIDIA app's DLSS model
+                // override replaces every preset, and nothing says so but NGX's log), so only a
+                // machine that declares it has no override holds NGX to it.
                 assert!(
-                    !required(),
-                    "NGX did not take the CNN preset in {}",
+                    std::env::var_os("ACKEE_DLSS_EXPECT_CNN").is_none(),
+                    "NGX did not take the CNN preset in {}, and ACKEE_DLSS_EXPECT_CNN says this \
+                     machine's driver overrides no DLSS model",
                     quality.label()
                 );
                 assert_eq!(
@@ -1164,9 +1168,11 @@ fn models_switch_while_drawing(gpu: &Gpu) {
             reference.whole
         );
         match model {
+            // The driver's call, as in `models_in_every_mode`.
             DlssModel::Cnn => assert!(
-                active == DlssModel::Cnn || !required(),
-                "NGX did not take the CNN preset"
+                active == DlssModel::Cnn || std::env::var_os("ACKEE_DLSS_EXPECT_CNN").is_none(),
+                "NGX did not take the CNN preset, and ACKEE_DLSS_EXPECT_CNN says this machine's \
+                 driver overrides no DLSS model"
             ),
             _ => assert_eq!(active, DlssModel::Transformer),
         }

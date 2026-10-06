@@ -35,12 +35,27 @@ fn a_d3d12_renderer_finds_dxc_and_has_shader_model_6_5() {
     };
     eprintln!("DXC {} ({})", found.dir.display(), found.source.describe());
     assert!(backend::has_dxc(&found.dir));
-    if found.source != DxcSource::BesideExecutable {
-        // Beside a test binary is where `scripts/fetch-dxc.ps1` may have put it; anywhere else
-        // it is not on PATH, which is the point: the renderer names it.
+    // The directories cargo and cargo-nextest put on a test's PATH themselves: the test binary's
+    // own (`target/debug/deps`) and the one above it (`target/debug`), where
+    // `scripts/fetch-dxc.ps1` puts DXC for the tools. Anywhere else DXC must be off PATH, which
+    // is the point: the renderer names it.
+    let exe = std::env::current_exe().ok();
+    let cargo_dirs: Vec<&std::path::Path> = exe
+        .iter()
+        .flat_map(|exe| exe.ancestors().skip(1).take(2))
+        .collect();
+    let same = |a: &std::path::Path, b: &std::path::Path| {
+        a == b
+            || a.canonicalize()
+                .ok()
+                .is_some_and(|a| b.canonicalize().ok() == Some(a))
+    };
+    if found.source != DxcSource::BesideExecutable
+        && !cargo_dirs.iter().any(|dir| same(dir, &found.dir))
+    {
         let path = std::env::var_os("PATH").unwrap_or_default();
         assert!(
-            !std::env::split_paths(&path).any(|dir| dir == found.dir),
+            !std::env::split_paths(&path).any(|dir| same(&dir, &found.dir)),
             "the test runs with DXC's directory off PATH"
         );
     }

@@ -445,17 +445,26 @@ void retire_d3d12(ID3D12Device *device) {
             }
         }
     }
-    NVSDK_NGX_D3D12_Shutdown1(device);
-    device->Release();
-    if (g_d3d12_live == 0) {
+    bool any_parked = false;
+    for (ID3D12Device *parked : g_d3d12_parked) {
+        any_parked = any_parked || parked != nullptr;
+    }
+    if (g_d3d12_live == 0 && any_parked) {
+        // Devices that shared NGX: one shutdown for all of them. Shutting each down in turn
+        // shuts down the instance they share again and again, and the process then faults as
+        // it exits (Agility SDK, a renderer and its reference renderer on one GPU).
+        NVSDK_NGX_D3D12_Shutdown1(nullptr);
+        device->Release();
         for (ID3D12Device *&parked : g_d3d12_parked) {
             if (parked != nullptr) {
-                NVSDK_NGX_D3D12_Shutdown1(parked);
                 parked->Release();
                 parked = nullptr;
             }
         }
+        return;
     }
+    NVSDK_NGX_D3D12_Shutdown1(device);
+    device->Release();
 }
 
 struct D3d12Context : Context {

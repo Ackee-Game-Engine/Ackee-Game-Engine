@@ -216,6 +216,8 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     time_scale: crate::api_time::time_scale,
     asset_preload: crate::api_time::asset_preload,
     asset_state: crate::api_time::asset_state,
+    foot_features_set: crate::api_characters::foot_features_set,
+    foot_state: crate::api_characters::foot_state,
 };
 
 /// State behind the opaque `host` pointer during script callbacks.

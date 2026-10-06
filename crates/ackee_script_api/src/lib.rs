@@ -64,7 +64,9 @@
 //! clip rectangle; the text the player typed, the IME while a text field has focus and the
 //! names a keyboard layout prints on its keys; and debug lines from gameplay. 1.23 adds holding
 //! still and loading ahead (Phase 32): the game's clock paused or scaled, the real frame time
-//! for menus, and assets preloaded on the I/O workers with how far each has got.
+//! for menus, and assets preloaded on the I/O workers with how far each has got. 1.24 adds feet
+//! that stay put (Phase 35): foot locking, toe roll and stride warping switched per foot at run
+//! time, and what each foot is doing (pinned and where, how far it rolled, its stride ratio).
 
 #![allow(non_camel_case_types)]
 
@@ -73,7 +75,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 23;
+pub const ACKEE_API_VERSION_MINOR: u32 = 24;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -113,6 +115,18 @@ pub const ACKEE_DEBUG_LINE_MINOR: u32 = 22;
 pub const ACKEE_TIME_CONTROL_MINOR: u32 = 23;
 /// The first minor version with [`AckeeApi::asset_preload`] and [`AckeeApi::asset_state`].
 pub const ACKEE_PRELOAD_MINOR: u32 = 23;
+/// The first minor version with [`AckeeApi::foot_features_set`] and [`AckeeApi::foot_state`].
+pub const ACKEE_FOOT_FEATURES_MINOR: u32 = 24;
+
+/// [`AckeeApi::foot_features_set`]: foot locking, a planted foot pinned where it landed until
+/// the animation lifts it.
+pub const ACKEE_FOOT_LOCK: u32 = 1;
+/// [`AckeeApi::foot_features_set`]: toe roll, the foot pivoting onto its ball where the heel is
+/// higher than the ground under the toes.
+pub const ACKEE_FOOT_TOE_ROLL: u32 = 2;
+/// [`AckeeApi::foot_features_set`]: stride warping, the stride scaled to the speed the character
+/// actually moves at over its root motion's.
+pub const ACKEE_FOOT_STRIDE_WARP: u32 = 4;
 
 /// [`AckeeApi::asset_state`]: nothing has asked for the asset, or it is not one a preload knows.
 pub const ACKEE_ASSET_NONE: u32 = 0;
@@ -2437,6 +2451,34 @@ pub struct AckeeApi {
     /// an asset nothing preloaded.
     pub asset_state:
         unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u32,
+
+    // ----- ABI 1.24 -------------------------------------------------------------------------
+    /// Turns foot features on or off (ABI 1.24): any of [`ACKEE_FOOT_LOCK`],
+    /// [`ACKEE_FOOT_TOE_ROLL`] and [`ACKEE_FOOT_STRIDE_WARP`] in `features`, for the foot on the
+    /// leg `foot` names (`left_leg`), or for every foot when `length` is zero. The rest of each
+    /// setting stays as the rig file has it; all three act while foot placement is on.
+    ///
+    /// Fails, changing nothing, for an entity with no rig, a foot the rig has not got, bits it
+    /// does not know, and toe roll on a named foot without toes; for every foot, toe roll goes to
+    /// the feet that have toes and fails only where none has.
+    pub foot_features_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        foot: *const c_char,
+        length: usize,
+        features: u32,
+        enabled: bool,
+    ) -> AckeeStatus,
+    /// What the foot on the leg `foot` names is doing: whether it is pinned and where, how far
+    /// it rolled onto its ball, its stride ratio, and which features are on. Fails for an entity
+    /// with no rig, a foot the rig has not got, and a null `out`.
+    pub foot_state: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        foot: *const c_char,
+        length: usize,
+        out: *mut AckeeFootState,
+    ) -> AckeeStatus,
 }
 
 /// [`AckeeApi::nav_find_path`]: no path.
@@ -2608,6 +2650,23 @@ pub struct AckeeWeatherEvent {
     pub tick: u64,
 }
 
+/// What one of a character's feet is doing ([`AckeeApi::foot_state`], ABI 1.24).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeFootState {
+    /// Where the foot is pinned, in world space; zero while it is not.
+    pub pinned_at: AckeeVec3,
+    /// How far the foot rolled onto its ball at the last fixed step, radians.
+    pub toe_roll: f32,
+    /// The ratio its stride is scaled by along the direction of travel: one unless stride
+    /// warping is on and the character outpaces or lags its root motion.
+    pub stride_ratio: f32,
+    /// The `ACKEE_FOOT_*` features on for the foot.
+    pub features: u32,
+    /// Whether the foot is pinned where it planted.
+    pub locked: bool,
+}
+
 /// Result of [`AckeeApi::ragdoll_get_state`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -2634,6 +2693,10 @@ const _: () = {
     assert!(size_of::<AckeeShape>() == 24);
     assert!(size_of::<AckeeShapeHit>() == 40);
     assert!(size_of::<AckeeRagdollState>() == 16);
+    assert!(size_of::<AckeeFootState>() == 28);
+    assert!(std::mem::offset_of!(AckeeFootState, toe_roll) == 12);
+    assert!(std::mem::offset_of!(AckeeFootState, features) == 20);
+    assert!(std::mem::offset_of!(AckeeFootState, locked) == 24);
     assert!(size_of::<AckeeWeather>() == 80);
     assert!(std::mem::offset_of!(AckeeWeather, cloud_cover) == 16);
     assert!(std::mem::offset_of!(AckeeWeather, temperature) == 56);
@@ -2690,7 +2753,10 @@ const _: () = {
     // ABI 1.22's last entry, and where 1.23's begin.
     assert!(std::mem::offset_of!(AckeeApi, debug_line) == 1520);
     assert!(std::mem::offset_of!(AckeeApi, time_set_paused) == ACKEE_API_1_22_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_22_SIZE + 7 * 8);
+    // ABI 1.23's last entry, and where 1.24's begin.
+    assert!(std::mem::offset_of!(AckeeApi, asset_state) == 1576);
+    assert!(std::mem::offset_of!(AckeeApi, foot_features_set) == ACKEE_API_1_23_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_23_SIZE + 2 * 8);
 };
 
 /// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
@@ -2702,6 +2768,11 @@ pub const ACKEE_API_1_21_SIZE: usize = 1448;
 /// module built against 1.22 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_22_SIZE: usize = 1528;
+
+/// The size of [`AckeeApi`] as ABI 1.23 laid it out, which is where the 1.24 entries begin: a
+/// module built against 1.23 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_23_SIZE: usize = 1584;
 
 #[cfg(test)]
 mod tests {

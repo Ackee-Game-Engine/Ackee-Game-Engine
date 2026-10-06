@@ -67,7 +67,9 @@ use std::ffi::CStr;
 
 pub use ackee_macros::{Component, Enum, Struct, functions};
 pub use audio::{Bus, Reverb};
-pub use characters::{AnimationEvent, AnimationParameter, IntoAnimationParameter};
+pub use characters::{
+    AnimationEvent, AnimationParameter, FootFeatures, FootState, IntoAnimationParameter,
+};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
@@ -102,11 +104,12 @@ pub mod prelude {
     pub use crate::{
         AArray, AString, Align, AnimationParameter, AssetPath, AssetState, Behaviour, Bus,
         CharacterMove, Color, Component, Consent, Context, DisplayMode, Ease, Entity, Font,
-        InputDevice, IntoAnimationParameter, JointAxis, Key, LayerMask, LogLevel, Mat4, Monitor,
-        MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint, NetMode, NetOwner, Pad,
-        PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat, RagdollMode, RayHit, Rect,
-        Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial, TerrainLayer, Transform, Value,
-        Vec2, Vec3, Vec4, Weather, WeatherEvent, WindowMode, WindowState,
+        FootFeatures, FootState, InputDevice, IntoAnimationParameter, JointAxis, Key, LayerMask,
+        LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
+        NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat,
+        RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
+        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, Weather, WeatherEvent, WindowMode,
+        WindowState,
     };
 }
 

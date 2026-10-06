@@ -367,6 +367,8 @@ They answer nothing off the terrain, over holes, or where a tile hasn't streamed
 | `ctx.ik_target_socket(e, chain, other, "Grip", weight)` | `ik_target_socket(e, chain, other, "Grip", weight)` | A hand on another character's socket, resolved every step |
 | `ctx.look_at(e, "Head", target, weight)` / `ctx.clear_look_at(e, "Head")` | `look_at(...)` / `clear_look_at(...)` | A look-at chain, within its own limits |
 | `ctx.set_foot_placement(e, true)` | `set_foot_placement(e, true)` | The feet follow the ground under them |
+| `ctx.set_foot_features(e, "left_leg", FootFeatures::LOCK, true)` | `set_foot_features(e, "left_leg", ackee::FootFeatures::lock(), true)` | Foot locking, toe roll and stride warping, for one foot or (an empty name) every foot (ABI 1.24); see [Rigs and IK](rigs-and-ik.md#feet-that-stay-put) |
+| `ctx.foot_state(e, "left_leg")` | `foot_state(e, "left_leg")` | Whether the foot is pinned and where, how far it rolled onto its ball, its stride ratio and its features (ABI 1.24) |
 | `ctx.socket_transform(e, "Grip")` | `socket_transform(e, "Grip")` | A socket's world position and rotation, after everything that changes the pose |
 | `ctx.set_morph_weight(e, name, w)` / `ctx.morph_weight(e, name)` | `set_morph_weight(e, name, w)` / `morph_weight(e, name)` | A blendshape by target name; a negative weight releases it |
 | `ctx.set_face_weight(e, "jawOpen", 0.8)` | `set_face_weight(e, "jawOpen", 0.8)` | One of the fifty-two ARKit shapes, over whatever is playing |

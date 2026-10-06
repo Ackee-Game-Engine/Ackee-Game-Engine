@@ -47,6 +47,9 @@ using ackee::TransformRef;
 using ackee::AnimationEvent;
 using ackee::AnimationParameter;
 using ackee::SocketTransform;
+// Feet that stay put (ABI 1.24).
+using ackee::FootFeatures;
+using ackee::FootState;
 
 // The weather, the clock and looping sounds (ABI 1.15).
 using ackee::Precipitation;

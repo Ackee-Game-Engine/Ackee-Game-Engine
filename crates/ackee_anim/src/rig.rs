@@ -43,6 +43,7 @@ pub struct LimbDesc {
 pub struct FootDesc {
     /// The name of the leg's limb.
     pub limb: String,
+    /// The joint at the ball of the foot, which toe roll bends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toes: Option<String>,
     /// How far the ankle joint sits above the sole, metres.
@@ -54,6 +55,15 @@ pub struct FootDesc {
     /// The steepest slope the foot tilts to, radians.
     #[serde(default = "default_max_slope")]
     pub max_slope: f32,
+    /// Pinning the foot where it planted (Phase 35a). Off unless the file turns it on.
+    #[serde(default, skip_serializing_if = "FootLockDesc::is_default")]
+    pub lock: FootLockDesc,
+    /// Rolling onto the ball of the foot where the heel is above the ground under the toes.
+    #[serde(default, skip_serializing_if = "ToeRollDesc::is_default")]
+    pub toe_roll: ToeRollDesc,
+    /// Stretching or shortening the stride to the speed the character actually moves at.
+    #[serde(default, skip_serializing_if = "StrideDesc::is_default")]
+    pub stride: StrideDesc,
 }
 
 fn default_ankle_height() -> f32 {
@@ -64,6 +74,100 @@ fn default_max_step() -> f32 {
 }
 fn default_max_slope() -> f32 {
     0.7
+}
+
+/// Foot locking: a planted foot is pinned at its world position until the animation lifts it,
+/// then blends back to the animation, so a turning or slowing character does not skate.
+///
+/// A foot plants when its planted weight (how close the animated ankle is to the lowest foot's)
+/// is at least `weight` and the animated ankle moves over the ground no faster than `speed`.
+/// That speed leaves out the character's own turn, so a character turning on the spot plants
+/// its feet rather than spinning them with it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FootLockDesc {
+    pub enabled: bool,
+    /// The fastest the animated ankle may move over the ground and still plant, m/s.
+    pub speed: f32,
+    /// The planted weight (0 to 1) a foot must reach to plant; it lifts when it falls below.
+    pub weight: f32,
+    /// How long a lifted foot takes to blend from where it was pinned back to the animation,
+    /// seconds.
+    pub release_time: f32,
+    /// The furthest the pinned point may fall from where the animation has the foot before
+    /// the foot lets go, metres: a turn past what a leg can twist steps instead of tearing.
+    pub max_distance: f32,
+}
+
+impl Default for FootLockDesc {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            speed: 0.2,
+            weight: 0.95,
+            release_time: 0.15,
+            max_distance: 0.3,
+        }
+    }
+}
+
+impl FootLockDesc {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Toe roll: a second ground probe under the ball of the foot; where the heel is higher than
+/// the ground under the toes, the foot pivots down onto the ball and the toes bend back to lie
+/// flat, by at most `max_angle`. Needs the foot's `toes`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToeRollDesc {
+    pub enabled: bool,
+    /// The furthest the foot rolls (and the toes bend), radians.
+    pub max_angle: f32,
+}
+
+impl Default for ToeRollDesc {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_angle: 0.6,
+        }
+    }
+}
+
+impl ToeRollDesc {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Stride warping: where the character moves faster or slower than its root motion, the foot's
+/// distance from the pelvis along the direction of travel is scaled by the ratio of the two
+/// speeds, held between `min_ratio` and `max_ratio`, and the leg solved to it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StrideDesc {
+    pub enabled: bool,
+    pub min_ratio: f32,
+    pub max_ratio: f32,
+}
+
+impl Default for StrideDesc {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_ratio: 0.5,
+            max_ratio: 2.0,
+        }
+    }
+}
+
+impl StrideDesc {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,6 +306,9 @@ impl RigAsset {
                     ankle_height: default_ankle_height(),
                     max_step: default_max_step(),
                     max_slope: default_max_slope(),
+                    lock: FootLockDesc::default(),
+                    toe_roll: ToeRollDesc::default(),
+                    stride: StrideDesc::default(),
                 });
             }
             if let Some(eye) = joint(HumanoidRole::Eye(side)) {
@@ -268,6 +375,9 @@ struct LookAt {
 }
 
 /// A foot's chain, for the engine's foot placement to read.
+///
+/// `lock`, `toe_roll` and `stride` start as the file has them and are what the run-time
+/// switches change.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Foot {
     pub limb: String,
@@ -276,6 +386,23 @@ pub struct Foot {
     pub ankle_height: f32,
     pub max_step: f32,
     pub max_slope: f32,
+    /// How far the ball joint (`toes`) sits above the sole, metres: from the rest pose, where
+    /// the foot is flat and its sole is `ankle_height` under the ankle.
+    pub ball_height: f32,
+    pub lock: FootLockDesc,
+    pub toe_roll: ToeRollDesc,
+    pub stride: StrideDesc,
+}
+
+/// The ground under the ball of a foot, which toe roll lays the toes on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToeGround {
+    /// A point of the ground, in the character's model space.
+    pub point: Vec3,
+    /// Its normal, in model space.
+    pub normal: Vec3,
+    /// How much of the roll applies: the foot's planted weight.
+    pub weight: f32,
 }
 
 /// A rig resolved against a skeleton, with its targets and its springs' motion.
@@ -294,6 +421,11 @@ pub struct Rig {
     pub look_targets: BTreeMap<String, (Vec3, f32)>,
     /// How far the pelvis is lowered this tick, metres (zero or negative).
     pub pelvis_offset: f32,
+    /// The ground under each foot's ball, by the foot's index; `None` (or an empty list) rolls
+    /// nothing. Foot placement sets it each tick for the feet with toe roll on.
+    pub toe_grounds: Vec<Option<ToeGround>>,
+    /// The angle each foot rolled onto its ball in the last [`Rig::apply`], radians.
+    pub toe_rolls: Vec<f32>,
 }
 
 impl std::fmt::Debug for Rig {
@@ -344,21 +476,50 @@ impl Rig {
             );
         }
         let mut feet = Vec::new();
+        let rest = ModelPose::new(skeleton, &skeleton.rest_pose());
         for foot in &asset.feet {
             let limb = limbs.get(&foot.limb).ok_or_else(|| {
                 format!("a foot names a limb `{}` the rig does not have", foot.limb)
             })?;
+            let toes = foot
+                .toes
+                .as_deref()
+                .map(|t| find(&foot.limb, t))
+                .transpose()?;
+            // Only checked where toe roll asks for them: a rig written before toe roll existed
+            // loads as it did, whatever its `toes` say.
+            if foot.toe_roll.enabled {
+                match toes {
+                    Some(toes) if skeleton.is_below(toes, limb.chain.end) => {}
+                    Some(_) => {
+                        return Err(format!(
+                            "rig foot `{}`: toe roll needs its `toes` under its ankle",
+                            foot.limb
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "rig foot `{}`: toe roll needs the foot's `toes`",
+                            foot.limb
+                        ));
+                    }
+                }
+            }
+            let ankle = limb.chain.end;
+            let ball_height = toes.map_or(0.0, |toes| {
+                (rest.positions[toes].y - (rest.positions[ankle].y - foot.ankle_height)).max(0.0)
+            });
             feet.push(Foot {
                 limb: foot.limb.clone(),
-                ankle: limb.chain.end,
-                toes: foot
-                    .toes
-                    .as_deref()
-                    .map(|t| find(&foot.limb, t))
-                    .transpose()?,
+                ankle,
+                toes,
                 ankle_height: foot.ankle_height,
                 max_step: foot.max_step,
                 max_slope: foot.max_slope,
+                ball_height,
+                lock: foot.lock,
+                toe_roll: foot.toe_roll,
+                stride: foot.stride,
             });
         }
         let mut look_ats = BTreeMap::new();
@@ -420,6 +581,21 @@ impl Rig {
             targets: BTreeMap::new(),
             look_targets: BTreeMap::new(),
             pelvis_offset: 0.0,
+            toe_grounds: Vec::new(),
+            toe_rolls: Vec::new(),
+        })
+    }
+
+    /// The index of the foot on a limb of this name.
+    pub fn foot_index(&self, limb: &str) -> Option<usize> {
+        self.feet.iter().position(|foot| foot.limb == limb)
+    }
+
+    /// Whether a foot can roll onto its toes: it has them, under its ankle.
+    pub fn can_toe_roll(&self, skeleton: &Skeleton, foot: usize) -> bool {
+        self.feet.get(foot).is_some_and(|foot| {
+            foot.toes
+                .is_some_and(|toes| skeleton.is_below(toes, foot.ankle))
         })
     }
 
@@ -436,6 +612,7 @@ impl Rig {
             || !self.springs.is_empty()
             || self.targets.values().any(|t| t.weight > 0.0)
             || self.look_targets.values().any(|(_, weight)| *weight > 0.0)
+            || self.toe_grounds.iter().flatten().any(|g| g.weight > 0.0)
     }
 
     /// Forgets the springs' motion (after a teleport).
@@ -495,6 +672,33 @@ impl Rig {
                 );
             }
         }
+        // Toe roll after the legs: it pivots the foot the leg has just placed.
+        self.toe_rolls.clear();
+        if !self.toe_grounds.is_empty() {
+            self.toe_rolls.resize(self.feet.len(), 0.0);
+            for (index, foot) in self.feet.iter().enumerate() {
+                let (Some(toes), Some(Some(ground))) = (foot.toes, self.toe_grounds.get(index))
+                else {
+                    continue;
+                };
+                if !foot.toe_roll.enabled || ground.weight <= 0.0 {
+                    continue;
+                }
+                self.toe_rolls[index] = ik::toe_roll(
+                    skeleton,
+                    pose,
+                    foot.ankle,
+                    toes,
+                    ik::ToePlane {
+                        point: ground.point,
+                        normal: ground.normal,
+                        ball_height: foot.ball_height,
+                    },
+                    foot.toe_roll.max_angle,
+                    ground.weight,
+                );
+            }
+        }
         for spring in &mut self.springs {
             spring.step(skeleton, pose, world, delta);
         }
@@ -551,6 +755,67 @@ mod tests {
             "turned towards it, within its limits"
         );
         assert!(facing.dot(wanted) > Vec3::NEG_Z.dot(wanted));
+    }
+
+    #[test]
+    fn feet_lock_roll_and_stride_only_where_the_file_says_so() {
+        let model = test_human(TestHumanOptions::default());
+        let skeleton = model.skeleton.unwrap();
+        let asset = RigAsset::detect(&skeleton);
+        // A detected rig, and so every rig written before Phase 35, says nothing of them.
+        let text = asset.to_ron();
+        assert!(
+            !text.contains("lock") && !text.contains("toe_roll") && !text.contains("stride"),
+            "{text}"
+        );
+        let rig = Rig::new(&asset, &skeleton).unwrap();
+        assert!(
+            rig.feet
+                .iter()
+                .all(|foot| !foot.lock.enabled && !foot.toe_roll.enabled && !foot.stride.enabled)
+        );
+        // The ball of the test figure's foot is 1 cm above the floor at rest, with its ankle
+        // 6 cm up: 3 cm above a sole 8 cm under the ankle.
+        assert!((rig.feet[0].ball_height - 0.03).abs() < 1e-5);
+        assert_eq!(rig.foot_index("right_leg"), Some(1));
+        assert!(rig.can_toe_roll(&skeleton, 0));
+
+        // Turned on in the file, with a setting or two of their own.
+        let mut on = asset.clone();
+        on.feet[0].lock = FootLockDesc {
+            enabled: true,
+            speed: 0.3,
+            ..Default::default()
+        };
+        on.feet[0].toe_roll.enabled = true;
+        on.feet[1].stride = StrideDesc {
+            enabled: true,
+            min_ratio: 0.6,
+            max_ratio: 1.6,
+        };
+        let path = Path::new("hero.rig.ron");
+        assert_eq!(RigAsset::parse(&on.to_ron(), path).unwrap(), on);
+        let parsed = RigAsset::parse(
+            r#"(feet: [(limb: "left_leg", lock: (enabled: true), toe_roll: (max_angle: 0.4))])"#,
+            path,
+        )
+        .unwrap();
+        assert_eq!(parsed.feet[0].lock.release_time, 0.15);
+        assert!(!parsed.feet[0].toe_roll.enabled);
+        assert_eq!(parsed.feet[0].toe_roll.max_angle, 0.4);
+
+        // Toe roll without toes is an error that says which foot.
+        let mut toeless = on.clone();
+        toeless.feet[0].toes = None;
+        let error = Rig::new(&toeless, &skeleton).unwrap_err();
+        assert!(
+            error.contains("`left_leg`") && error.contains("toes"),
+            "{error}"
+        );
+        // A rig that names toes and does not roll loads whatever they are.
+        let mut odd = asset.clone();
+        odd.feet[0].toes = Some("head".into());
+        assert!(Rig::new(&odd, &skeleton).is_ok());
     }
 
     #[test]

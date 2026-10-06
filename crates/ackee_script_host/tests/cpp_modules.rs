@@ -50,6 +50,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppRig",
             "probe_cpp20.CppScreener",
             "probe_cpp20.CppSteward",
+            "probe_cpp20.CppStrider",
             "probe_cpp20.CppSurveyor",
             "probe_cpp20.CppThruster",
             "probe_cpp20.CppTimekeeper",
@@ -67,6 +68,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppRig",
             "probe_cpp23.CppScreener",
             "probe_cpp23.CppSteward",
+            "probe_cpp23.CppStrider",
             "probe_cpp23.CppSurveyor",
             "probe_cpp23.CppThruster",
             "probe_cpp23.CppTimekeeper",
@@ -180,6 +182,40 @@ fn cpp_characters_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_character(&mut host, &mut world, &format!("{target}.CppActor"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.24 from C++ gameplay code, through the same check the Rust probe runs; and what the two
+/// did is the same, to the bit: the same answers, the same features left on each foot and the
+/// same pinned point read back.
+#[test]
+fn cpp_feet_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    let rust = {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
+        let run = common::check_feet(&mut host, &mut world, "probe_rust.Strider");
+        host.unload_all(&mut world);
+        run
+    };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        let cpp = common::check_feet(&mut host, &mut world, &format!("{target}.CppStrider"));
+        assert_eq!(cpp.features, rust.features, "{target}");
+        for ((name, a), (_, b)) in cpp.properties.iter().zip(&rust.properties) {
+            match (a, b) {
+                (PropertyValue::F32(a), PropertyValue::F32(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{target}.{name}")
+                }
+                _ => assert_eq!(a, b, "{target}.{name}"),
+            }
+        }
         host.unload_all(&mut world);
     }
 }

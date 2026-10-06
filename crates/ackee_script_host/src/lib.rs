@@ -211,6 +211,21 @@ pub enum CharacterParameter {
     Text(String),
 }
 
+/// What one of a character's feet is doing (ABI 1.24's `foot_state`), in the engine's terms.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FootState {
+    /// Pinned where it planted.
+    pub locked: bool,
+    /// Where it is pinned, in world space; zero while it is not.
+    pub pinned_at: Vec3,
+    /// How far it rolled onto its ball at the last fixed step, radians.
+    pub toe_roll: f32,
+    /// The ratio its stride is scaled by along the direction of travel.
+    pub stride_ratio: f32,
+    /// The `ACKEE_FOOT_*` features on for it.
+    pub features: u32,
+}
+
 /// The character systems (animation graphs, rigs, sockets, blendshapes, faces and variants) and
 /// the weather their hair and clothes feel, as the ABI 1.14 calls need them.
 ///
@@ -294,6 +309,26 @@ pub trait CharacterApi: Send + Sync + std::fmt::Debug {
     ) -> bool;
     fn clear_look_at(&self, world: &mut World, entity: Entity, chain: &str) -> bool;
     fn set_foot_placement(&self, world: &mut World, entity: Entity, enabled: bool) -> bool;
+    /// Turns `ACKEE_FOOT_*` features on or off for the foot on the leg `foot` names, or for
+    /// every foot when it is `None` (ABI 1.24). False, changing nothing, for an entity with no
+    /// rig, a foot it has not got, unknown bits, and toe roll where there are no toes.
+    fn set_foot_features(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        foot: Option<&str>,
+        features: u32,
+        enabled: bool,
+    ) -> bool {
+        let _ = (world, entity, foot, features, enabled);
+        false
+    }
+    /// What the foot on the leg `foot` names is doing. `None` for an entity with no rig and a
+    /// foot the rig has not got.
+    fn foot_state(&self, world: &World, entity: Entity, foot: &str) -> Option<FootState> {
+        let _ = (world, entity, foot);
+        None
+    }
     /// A socket's world-space position and rotation, from the pose after everything that
     /// changes it. The name is a joint of the skeleton or a socket the character file names.
     fn socket_transform(&self, world: &World, entity: Entity, name: &str) -> Option<(Vec3, Quat)>;

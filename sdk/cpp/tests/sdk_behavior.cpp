@@ -1492,6 +1492,54 @@ std::uint32_t fake_asset_state(void*, const char* path, std::size_t length) {
     return ACKEE_ASSET_NONE;
 }
 
+// ABI 1.24: the character's two feet, `left_leg` (which has toes) and `right_leg` (which has
+// not), and what the switches set on them.
+struct FakeFoot {
+    std::uint32_t features = 0;
+    bool toes = false;
+};
+std::map<std::string, FakeFoot, std::less<>> g_feet{{"left_leg", {0, true}}, {"right_leg", {0, false}}};
+AckeeStatus fake_foot_features_set(void*, AckeeEntity e, const char* foot, std::size_t length, std::uint32_t features,
+                                   bool enabled) {
+    const std::uint32_t known = ACKEE_FOOT_LOCK | ACKEE_FOOT_TOE_ROLL | ACKEE_FOOT_STRIDE_WARP;
+    if (!is_character(e) || (features & ~known) != 0) {
+        return ACKEE_ERROR;
+    }
+    std::vector<FakeFoot*> feet;
+    if (length == 0) {
+        for (auto& [name, state] : g_feet) {
+            feet.push_back(&state);
+        }
+    } else {
+        const auto found = g_feet.find(std::string_view(foot, length));
+        if (found == g_feet.end()) {
+            return ACKEE_ERROR;
+        }
+        feet.push_back(&found->second);
+    }
+    if (length != 0 && enabled && (features & ACKEE_FOOT_TOE_ROLL) != 0 && !feet[0]->toes) {
+        return ACKEE_ERROR;
+    }
+    for (FakeFoot* state : feet) {
+        std::uint32_t bits = features;
+        if (!state->toes) {
+            bits &= ~ACKEE_FOOT_TOE_ROLL;
+        }
+        state->features = enabled ? (state->features | bits) : (state->features & ~bits);
+    }
+    return ACKEE_OK;
+}
+AckeeStatus fake_foot_state(void*, AckeeEntity e, const char* foot, std::size_t length, AckeeFootState* out) {
+    const auto found = g_feet.find(std::string_view(foot, length));
+    if (!is_character(e) || found == g_feet.end() || out == nullptr) {
+        return ACKEE_ERROR;
+    }
+    const bool locked = (found->second.features & ACKEE_FOOT_LOCK) != 0;
+    *out = AckeeFootState{locked ? AckeeVec3{1.0f, 0.0f, -2.0f} : AckeeVec3{}, 0.25f, 1.4f, found->second.features,
+                          locked};
+    return ACKEE_OK;
+}
+
 // A component of its own, unregistered: every engine call on `ackee::Component` is
 // protected, because only a component's own code has a context to make one with. A derived
 // class is how gameplay reaches them and so is how a test does.
@@ -1521,6 +1569,13 @@ struct FrontEndProbe : ackee::Component {
     using ackee::Component::set_resolution;
     using ackee::Component::set_setting;
     using ackee::Component::setting;
+};
+
+// ABI 1.24: the per-foot switches.
+struct FeetProbe : ackee::Component {
+    using ackee::Component::foot_state;
+    using ackee::Component::has_foot_features;
+    using ackee::Component::set_foot_features;
 };
 
 // ABI 1.23: the pause, the time scale and preloading.
@@ -1865,6 +1920,8 @@ const AckeeApi g_api{
     fake_time_scale,
     fake_asset_preload,
     fake_asset_state,
+    fake_foot_features_set,
+    fake_foot_state,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2795,6 +2852,51 @@ int main() {
                   probe.preload({"ready.ron"}) == 0 && probe.asset_state("ready.ron") == ackee::AssetState::None &&
                   probe.preload_progress({"ready.ron"}) == 0.0f,
               "an older host has none of the 1.23 calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.24: foot locking, toe roll and stride warping per foot, on this host and on one from
+    // before them.
+    {
+        FeetProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity hero{AckeeEntity{7, 3}};
+        const ackee::Entity nobody{AckeeEntity{8, 1}};
+        using ackee::FootFeatures;
+        check(probe.has_foot_features(), "the fake host is ABI 1.24 or newer");
+        check(probe.set_foot_features(hero, {}, FootFeatures::lock() | FootFeatures::toe_roll(), true) &&
+                  g_feet["left_leg"].features == (ACKEE_FOOT_LOCK | ACKEE_FOOT_TOE_ROLL) &&
+                  g_feet["right_leg"].features == ACKEE_FOOT_LOCK,
+              "every foot, toe roll where there are toes");
+        check(probe.set_foot_features(hero, "right_leg", FootFeatures::stride_warp(), true) &&
+                  !probe.set_foot_features(hero, "right_leg", FootFeatures::toe_roll(), true) &&
+                  !probe.set_foot_features(hero, "tail", FootFeatures::lock(), true) &&
+                  !probe.set_foot_features(hero, {}, FootFeatures{8}, true) &&
+                  !probe.set_foot_features(nobody, {}, FootFeatures::lock(), true),
+              "a foot, and what is refused");
+        const auto left = probe.foot_state(hero, "left_leg");
+        check(left && left->locked && left->pinned_at.x == 1.0f && left->pinned_at.z == -2.0f &&
+                  left->toe_roll == 0.25f && left->stride_ratio == 1.4f &&
+                  left->features == (FootFeatures::lock() | FootFeatures::toe_roll()) &&
+                  left->features.contains(FootFeatures::lock()) && !left->features.contains(FootFeatures::all()),
+              "what the left foot is doing");
+        check(probe.set_foot_features(hero, "left_leg", FootFeatures::lock(), false) &&
+                  !probe.foot_state(hero, "left_leg")->locked &&
+                  probe.foot_state(hero, "right_leg")->features ==
+                      (FootFeatures::lock() | FootFeatures::stride_warp()),
+              "switched off again");
+        check(!probe.foot_state(hero, "tail") && !probe.foot_state(nobody, "left_leg"), "no such foot");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_FOOT_FEATURES_MINOR - 1;
+        old_api.foot_features_set = nullptr;
+        old_api.foot_state = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_foot_features() && !probe.set_foot_features(hero, {}, FootFeatures::all(), true) &&
+                  !probe.foot_state(hero, "left_leg"),
+              "an older host has none of the 1.24 calls");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

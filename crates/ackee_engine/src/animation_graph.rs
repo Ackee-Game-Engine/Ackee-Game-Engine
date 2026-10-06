@@ -226,6 +226,14 @@ impl AnimationGraph {
         &self.pose
     }
 
+    /// The travel the last tick's clips took out of the pose, in the character's space: what
+    /// root motion moves the entity by when [`Self::root_motion`] is on, and what stride
+    /// warping compares the entity's own movement with either way. Zero for a graph whose
+    /// character does not extract root motion.
+    pub fn root_travel(&self) -> RootMotion {
+        self.root
+    }
+
     /// Every parameter, in name order. What replication walks, so that a client reading the
     /// values back matches them to the names the same way without the names being sent.
     pub fn parameters(&self) -> Vec<(String, ParameterValue)> {

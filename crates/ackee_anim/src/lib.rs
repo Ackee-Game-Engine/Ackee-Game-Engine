@@ -42,5 +42,7 @@ pub use graph::{
 pub use humanoid::HumanoidRole;
 pub use pose::{Pose, RootMotion};
 pub use retarget::{RETARGET_SUFFIX, RetargetProfile, retarget_clip};
-pub use rig::{IkTarget, RIG_SUFFIX, Rig, RigAsset};
+pub use rig::{
+    FootDesc, FootLockDesc, IkTarget, RIG_SUFFIX, Rig, RigAsset, StrideDesc, ToeGround, ToeRollDesc,
+};
 pub use state_machine::{MachineState, StateMachineDef, TransitionDef};

@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.23**). A module records the version it was built
+The API version is `major.minor` (currently **1.24**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -30,10 +30,13 @@ ones, so modules built against earlier minors keep working with a newer engine. 
 modules written by hand against frozen layouts check this: `test_modules/probe_abi_1_1` (the 1.1
 description and the first entries of the table), `test_modules/probe_abi_1_21` (a 1.21
 description with its extension pointer left null, a table it knows to be 1,448 bytes long, and
-the 1.21 consent calls read from where 1.21 put them) and `test_modules/probe_abi_1_22` (a 1.22
+the 1.21 consent calls read from where 1.21 put them), `test_modules/probe_abi_1_22` (a 1.22
 description, a table of 1,528 bytes, and `input_key_label` and `debug_line` called where 1.22 put
-them). `ackee_script_api` asserts at compile time that 1.22's entries begin where 1.21's table
-ended (`ACKEE_API_1_21_SIZE`) and 1.23's where 1.22's ended (`ACKEE_API_1_22_SIZE`).
+them) and `test_modules/probe_abi_1_23` (a 1.23 description, a table of 1,584 bytes, and
+`time_paused`, `time_scale` and `asset_state` called where 1.23 put them). `ackee_script_api`
+asserts at compile time that 1.22's entries begin where 1.21's table ended
+(`ACKEE_API_1_21_SIZE`), 1.23's where 1.22's ended (`ACKEE_API_1_22_SIZE`) and 1.24's where
+1.23's ended (`ACKEE_API_1_23_SIZE`).
 
 Key codes (`ACKEE_KEY_*`) are appended the same way, without a minor of their own: an engine
 that does not know a code reports that key as never down or pressed. Codes 52 to 56 (`Backquote`,
@@ -83,6 +86,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.21 | Consent: `consent_get(kind)` answers `ACKEE_CONSENT_GRANTED`, `ACKEE_CONSENT_REFUSED` or `ACKEE_CONSENT_UNSET` for `ACKEE_CONSENT_CRASH_REPORTS` or `ACKEE_CONSENT_TELEMETRY`; `consent_set(kind, granted)` records the player's answer in their settings (`privacy.crash_reports`, `privacy.telemetry`), acted on from the end of the frame and refused in a parallel tick; `crash_reports_pending()` counts the reports earlier runs left. The SDKs add `Sharing` and `Consent`. See [Logs, crash reports and telemetry](../crash-reports.md) and [ADR 0074](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0074-crash-reports-and-telemetry.md) |
 | 1.22 | What a shipped game needs from the engine for its players (Phase 31). Positional sounds: `sound_play_at(path, position, volume, spatial)` returns a handle and plays a sound heard from the active camera, panned by side and quieter with distance (`AckeeSoundSpatial`: a minimum and maximum distance, `ACKEE_ROLLOFF_INVERSE` or `ACKEE_ROLLOFF_LINEAR`, a bus, `ACKEE_SOUND_LOOP`); `sound_attach(handle, entity)` makes it follow an entity. Fonts and text: `ui_font(path)` loads a font file (`ACKEE_FONT_DEFAULT` is Hack with the project's `[ui] fonts` after it), `ui_text_box` draws kerned text broken at `\n` and wrapped at a width, `ui_measure_text` measures it the same way, and `ui_set_clip` clips what is drawn after it. Typed text: `input_text` (this frame's text from the keyboard and the IME, recorded in format 3), `input_text_capture(on)` (the IME, off unless a text field asks), `input_key_label(key)` (what the player's layout prints on a key). `debug_line(from, to, color, on_top)` draws a line this frame. The sounds, the clip and the lines are refused in a parallel tick. The SDKs add `Spatial`, `Rolloff`, `Font`, the debug shapes (`debug_box`, `debug_sphere`, `debug_capsule`, `debug_arrow`) and, without an ABI change, `ease`. See [Audio](../audio.md), [In-game UI](../ui.md), [Input](../input.md) and [Profiling](../profiling.md) |
 | 1.23 | Holding still and loading ahead (Phase 32). `time_set_paused(paused)` stops the game's clock from the next frame on -- `dt` is zero, no fixed ticks run, and physics, animators, particles, weather, wind, hair and cloth hold still -- and `time_set_scale(scale)` runs it at a multiple of real time in [0, 100], the fixed tick keeping its length; both answer `ACKEE_ERROR` in a network session and in a parallel tick, and `time_paused`, `time_scale` and `time_real_delta` (the frame's real seconds, for a pause menu) read them. `time_elapsed` is the game's clock and stands still while paused. `asset_preload(path)` decodes an asset and what it names (a prefab, a scene, a character, a material file, a model or an image) on the engine's I/O workers into its cache; `asset_state(path)` answers `ACKEE_ASSET_NONE`, `ACKEE_ASSET_LOADING`, `ACKEE_ASSET_READY` or `ACKEE_ASSET_FAILED`. A spawn of something preloading waits for it; preloads are kept until the scene that asked is replaced. The SDKs add `AssetState` and `preload_progress` over a list. See [Pausing, slow motion and preloading](../gameplay-api.md#pausing-slow-motion-and-preloading) |
+| 1.24 | Feet that stay put (Phase 35). `foot_features_set(entity, foot, features, enabled)` turns `ACKEE_FOOT_LOCK` (a planted foot pinned where it landed until the animation lifts it), `ACKEE_FOOT_TOE_ROLL` (the foot pivoting onto its ball where the heel is above the ground under the toes) and `ACKEE_FOOT_STRIDE_WARP` (the stride scaled to the speed the character moves at over its root motion's) on or off for the foot on the leg `foot` names, or for every foot when the name is empty; it fails, changing nothing, for an entity with no rig, a foot it has not got, unknown bits, and toe roll on a named foot without toes. `foot_state(entity, foot, out)` fills an `AckeeFootState`: whether the foot is pinned and where, how far it rolled onto its ball, its stride ratio and its features. All three act while foot placement is on. The SDKs add `FootFeatures` and `FootState`. See [Rigs and IK](../rigs-and-ik.md#feet-that-stay-put) |
 
 ### Engine events are polled, not delivered
 

@@ -390,6 +390,49 @@ struct SocketTransform {
     Quat rotation;
 };
 
+/// Foot features a character switches per foot at run time (ABI 1.24), for
+/// `Component::set_foot_features`; combine them with `|`.
+struct FootFeatures {
+    std::uint32_t bits = 0;
+
+    [[nodiscard]] static constexpr FootFeatures none() noexcept { return FootFeatures{0}; }
+    /// A planted foot is pinned where it landed until the animation lifts it.
+    [[nodiscard]] static constexpr FootFeatures lock() noexcept { return FootFeatures{ACKEE_FOOT_LOCK}; }
+    /// The foot pivots onto its ball where the heel is higher than the ground under the toes.
+    [[nodiscard]] static constexpr FootFeatures toe_roll() noexcept { return FootFeatures{ACKEE_FOOT_TOE_ROLL}; }
+    /// The stride is scaled to the speed the character moves at over its root motion's.
+    [[nodiscard]] static constexpr FootFeatures stride_warp() noexcept {
+        return FootFeatures{ACKEE_FOOT_STRIDE_WARP};
+    }
+    [[nodiscard]] static constexpr FootFeatures all() noexcept {
+        return FootFeatures{ACKEE_FOOT_LOCK | ACKEE_FOOT_TOE_ROLL | ACKEE_FOOT_STRIDE_WARP};
+    }
+    /// Whether every feature in `other` is in this set.
+    [[nodiscard]] constexpr bool contains(FootFeatures other) const noexcept {
+        return (bits & other.bits) == other.bits;
+    }
+
+    friend constexpr bool operator==(FootFeatures a, FootFeatures b) noexcept { return a.bits == b.bits; }
+    friend constexpr FootFeatures operator|(FootFeatures a, FootFeatures b) noexcept {
+        return FootFeatures{a.bits | b.bits};
+    }
+};
+
+/// Result of `Component::foot_state`: what one of a character's feet is doing.
+struct FootState {
+    /// Pinned where it planted.
+    bool locked = false;
+    /// Where it is pinned, in world space; zero while it is not.
+    Vec3 pinned_at;
+    /// How far it rolled onto its ball at the last fixed step, radians.
+    float toe_roll = 0.0f;
+    /// The ratio its stride is scaled by along the direction of travel: one unless stride
+    /// warping is on and the character outpaces or lags its root motion.
+    float stride_ratio = 1.0f;
+    /// The features on for the foot.
+    FootFeatures features;
+};
+
 /// Rain or snow. A switch, not a dial: there is nothing between the two to walk through.
 enum class Precipitation : std::uint32_t {
     Rain = ACKEE_PRECIPITATION_RAIN,
@@ -2235,6 +2278,34 @@ protected:
             return false;
         }
         return api().foot_placement_set(context().host, e.raw(), enabled) == ACKEE_OK;
+    }
+    /// Whether the engine has the per-foot switches (ABI 1.24).
+    [[nodiscard]] bool has_foot_features() const { return api().abi_minor >= ACKEE_FOOT_FEATURES_MINOR; }
+    /// Turns foot locking, toe roll or stride warping on or off for the foot on the leg `foot`
+    /// names ("left_leg"), or for every foot when `foot` is empty. The rest of each setting stays
+    /// as the rig file has it, and all three act while foot placement is on. False, changing
+    /// nothing, for an entity with no rig, a foot it has not got, and toe roll on a foot without
+    /// toes (for every foot, only where no foot has them), and on an engine older than 1.24.
+    bool set_foot_features(Entity e, std::string_view foot, FootFeatures features, bool enabled) {
+        if (!has_foot_features()) {
+            return false;
+        }
+        return api().foot_features_set(context().host, e.raw(), foot.data(), foot.size(), features.bits,
+                                       enabled) == ACKEE_OK;
+    }
+    /// What the foot on the leg `foot` names is doing: pinned or not and where, how far it rolled
+    /// onto its ball, its stride ratio and its features. Empty for an entity with no rig, a foot
+    /// it has not got, and on an engine older than 1.24.
+    [[nodiscard]] std::optional<FootState> foot_state(Entity e, std::string_view foot) const {
+        if (!has_foot_features()) {
+            return std::nullopt;
+        }
+        AckeeFootState out{};
+        if (api().foot_state(context().host, e.raw(), foot.data(), foot.size(), &out) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return FootState{out.locked, {out.pinned_at.x, out.pinned_at.y, out.pinned_at.z}, out.toe_roll,
+                         out.stride_ratio, FootFeatures{out.features}};
     }
     /// Where one of the entity's sockets is in world space, from the pose after everything that
     /// changes it. The name is a joint of the skeleton or a socket the character file names: what

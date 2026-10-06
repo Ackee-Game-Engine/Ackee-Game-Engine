@@ -2,7 +2,7 @@
 //! device of its own.
 //!
 //! It runs the CPU's algorithm and draws the CPU's random numbers -- the same SplitMix64 stream
-//! per probe, each path taking the same draws ([`random`]) -- so a GPU bake differs from a CPU
+//! per probe, each path taking the same draws (`random`) -- so a GPU bake differs from a CPU
 //! one only where GPU floating point rounds differently (and, for the atmosphere, by the
 //! table it samples instead of the model; see [`sky`]). The BVH, materials, lights and sky go
 //! up as storage buffers and are traversed in software, which every GPU of the Full tier can
@@ -17,7 +17,7 @@
 //! [`WORK_BUDGET`], which a 4 GB card can spare beside a running editor; and the two heavy
 //! passes of a group go in dispatches sized as the bake goes so that each takes about
 //! [`TARGET_DISPATCH_MS`] -- far inside the two seconds Windows gives a GPU before it resets
-//! the driver (TDR) -- starting from a guess of [`FIRST_DISPATCH_RAYS`] rays that counts the
+//! the driver (TDR) -- starting from a guess of `FIRST_DISPATCH_RAYS` rays that counts the
 //! scene's lights.
 
 pub(crate) mod random;

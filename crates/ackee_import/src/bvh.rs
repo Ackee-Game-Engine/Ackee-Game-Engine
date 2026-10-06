@@ -57,7 +57,7 @@
 //!   zero rotation (its ASF does) and every frame takes the splay out again, so its rest is
 //!   shorter than it stands and a target would float by the difference. The rest rotations of
 //!   each leg the humanoid names find — thigh, shin and foot, where all three are turned by the
-//!   motion — are set so the leg points straight down and the foot as it did ([`stand_legs`]).
+//!   motion — are set so the leg points straight down and the foot as it did (`stand_legs`).
 //!   Every key of those joints is a whole rotation, so the clip itself is unchanged.
 //!
 //! An `End Site` becomes a joint named after its parent with `_end`, so the last bone of a

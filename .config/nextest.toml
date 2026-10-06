@@ -43,7 +43,10 @@ retries = 2
 # Tests that allocate GPU memory up to the device's limits (the ray scene's buffers and bind
 # groups at the whole bindless limit; an arena past 256 MiB) run alone: beside them, another
 # test's allocation can fail, and a renderer that falls back as designed then draws what that
-# test is not checking (an opacity micromap left unbuilt, found by the first run under nextest).
+# test is not checking (an opacity micromap left unbuilt, found by the first runs under nextest).
+# The opacity micromap tests run alone for the same reason from the other side: each micromap is
+# a handful of raw Vulkan allocations, and where one fails the mesh is traced alpha-tested, as it
+# should be in a game but not in a test that counts the candidates.
 [[profile.default.overrides]]
-filter = 'test(/memory_at_the_sizes_tested/) | binary(large_arena) | binary(large_skeletons)'
+filter = 'test(/memory_at_the_sizes_tested/) | binary(large_arena) | binary(large_skeletons) | binary(opacity_micromaps)'
 threads-required = 'num-test-threads'

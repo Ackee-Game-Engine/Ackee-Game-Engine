@@ -166,6 +166,8 @@ fn pattern(triangle: usize, micro: u32) -> MicroState {
 /// bird-curve order, the barycentrics read the wrong way round, a descriptor's offset misread or
 /// a driver ignoring the micromap in a ray query all fail it.
 fn layout_proof(levels: &[u32]) {
+    // So the renderer's warning says why, where a micromap could not be made.
+    ackee_core::log::init();
     let _lock = lock();
     let Some(mut renderer) = renderer(true) else {
         return;

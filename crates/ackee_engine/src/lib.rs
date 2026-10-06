@@ -77,6 +77,7 @@ pub use ackee_ragdoll as ragdoll;
 pub use ackee_reflect as reflect;
 pub use ackee_render as render;
 pub use ackee_render::animation;
+pub use ackee_report as report;
 pub use ackee_scene as scene;
 pub use ackee_script_host as script_host;
 pub use ackee_terrain as terrain;

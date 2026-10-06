@@ -280,6 +280,7 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--capture dir [--capture-samples N]]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
              [--listen addr:port | --connect host:port]
+             [--crash-test panic]
 ackee_player [--game game.toml] [options]
 ackee_player --build-features
 ```
@@ -295,6 +296,9 @@ with.
 
 `--physics-debug` starts with collider outlines and joints drawn over the game; **F3** toggles
 them in any running game.
+
+`--crash-test panic` crashes on purpose as soon as the crash reporter is set up, so a packaged
+game's crash reports can be checked end to end (see [Logs and crash reports](../crash-reports.md)).
 
 `--simulate` runs without a window or GPU (physics, gameplay and audio bookkeeping only), which
 is how tests compare games quickly. With `--pack`, `--scene` and `--input` are names inside the

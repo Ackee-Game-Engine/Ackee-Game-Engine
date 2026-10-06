@@ -63,13 +63,20 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
 #[derive(Debug, Default)]
 struct Args {
+    /// The packaged game's name from `game.toml`; a loose run has none.
+    game_name: Option<String>,
+    /// Started from a packaged game's `game.toml`.
+    packaged: bool,
+    /// `--crash-test panic`: crash on purpose once the crash reporter is set up, to check
+    /// that a game's reports arrive.
+    crash_test: Option<String>,
     modules: Vec<PathBuf>,
     /// Graph modules by name, with their directories.
     graphs: Vec<(String, PathBuf)>,
@@ -191,6 +198,7 @@ fn parse_args() -> Result<Args, String> {
             "--report" => args.report = Some(value("--report")?.into()),
             "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),
             "--simulate" => args.simulate = true,
+            "--crash-test" => args.crash_test = Some(value("--crash-test")?),
             "--mute" => args.mute = true,
             "--title" => args.title = Some(value("--title")?),
             "--window-size" => {
@@ -334,6 +342,8 @@ fn launcher_path(args: &Args) -> Option<PathBuf> {
 fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     let config = LauncherConfig::load(path)?;
     let base = path.parent().unwrap_or(Path::new("."));
+    args.game_name = Some(config.game.name.clone());
+    args.packaged = true;
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
@@ -810,6 +820,12 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     if let Some(path) = launcher_path(&args) {
         apply_launcher(&mut args, &path)?;
     }
+    start_reporting(&args);
+    match args.crash_test.as_deref() {
+        None => {}
+        Some("panic") => panic!("a crash test asked for with --crash-test panic"),
+        Some(other) => return Err(format!("--crash-test takes `panic`, not `{other}`")),
+    }
     if args.modules.is_empty() && args.graphs.is_empty() && static_modules.is_empty() {
         return Err(format!("no gameplay modules given\n{USAGE}"));
     }
@@ -866,14 +882,18 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         .world()
         .resource::<ScriptHost>()
         .expect("load_module adds the host");
+    let mut loaded = Vec::new();
     for (_, info) in host.modules() {
-        println!(
-            "loaded {} ({}, {})",
+        let module = format!(
+            "{} ({}, {})",
             info.name,
             info.language_label(),
             info.toolchain
         );
+        println!("loaded {module}");
+        loaded.push(module);
     }
+    ackee_engine::report::set_modules(loaded);
     let components = args
         .components
         .iter()
@@ -1149,12 +1169,80 @@ fn normalize(path: &std::path::Path) -> Result<PathBuf, String> {
 
 /// Runs the player with the given linked modules (none for the stock player) and the process's
 /// command line.
+///
+/// A panic that ends the run leaves a crash report (Phase 29) and a failing exit code rather
+/// than unwinding out of `main`.
 pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
-    match run(static_modules) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
+    match ackee_engine::report::run_guarded(|| run(static_modules)) {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(message)) => {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
+        Err(crash) => {
+            match crash.report {
+                Some(dir) => eprintln!(
+                    "the game crashed: {}\na report is in `{}`",
+                    crash.message,
+                    dir.display()
+                ),
+                None => eprintln!("the game crashed: {}", crash.message),
+            }
+            ExitCode::FAILURE
+        }
     }
+}
+
+/// Starts the log and crash reports (Phase 29).
+///
+/// A packaged game keeps both beside its save directory and never in it, because a store's
+/// cloud sync takes the save directory whole; a loose run keeps them in its save directory,
+/// which the cook and git already leave alone. Only a windowed run writes a log file:
+/// screenshot, capture and simulation runs are run by the hundred by parity and the tests,
+/// and say what they did on the console.
+fn start_reporting(args: &Args) {
+    use ackee_engine::core::log::{GameLog, init_game};
+    let save_dir = args
+        .save_dir
+        .clone()
+        .or_else(|| {
+            args.scene
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|dir| dir.join("saves"))
+        })
+        .unwrap_or_else(|| PathBuf::from("saves"));
+    let home = match args.packaged {
+        true => save_dir
+            .parent()
+            .map_or_else(|| save_dir.clone(), Path::to_path_buf),
+        false => save_dir,
+    };
+    let windowed = args.screenshot.is_none() && args.capture.is_none() && !args.simulate;
+    let log = init_game(&GameLog {
+        dir: windowed.then(|| home.join("logs")),
+        ..GameLog::default()
+    });
+    let tail = log.map(|(tail, file)| {
+        if let Some(file) = file {
+            ackee_engine::core::log::info!(file = %file.display(), "logging to a file");
+        }
+        tail
+    });
+    ackee_engine::report::install(ackee_engine::report::Settings {
+        dir: home.join("crashes"),
+        log: tail,
+    });
+    let name = args
+        .game_name
+        .clone()
+        .or_else(|| args.title.clone())
+        .or_else(|| {
+            args.scene
+                .as_deref()
+                .and_then(Path::file_stem)
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "ackee game".to_owned());
+    ackee_engine::report::set_game(&name, None);
 }

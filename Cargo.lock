@@ -196,6 +196,7 @@ dependencies = [
  "ackee_ragdoll",
  "ackee_reflect",
  "ackee_render",
+ "ackee_report",
  "ackee_scene",
  "ackee_script_host",
  "ackee_terrain",
@@ -337,6 +338,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_engine",
  "ackee_project",
+ "serde_json",
 ]
 
 [[package]]
@@ -389,6 +391,7 @@ dependencies = [
  "ackee_core",
  "ackee_ecs",
  "ackee_geometry",
+ "ackee_report",
  "ackee_scene",
  "ackee_terrain",
  "ackee_upscale",
@@ -402,6 +405,16 @@ dependencies = [
  "pollster",
  "tracing",
  "wgpu",
+ "windows",
+]
+
+[[package]]
+name = "ackee_report"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "serde",
+ "serde_json",
  "windows",
 ]
 

@@ -4618,6 +4618,15 @@ impl Renderer {
         // The hardware's own tiers, asked once of the device underneath (Phase 28d);
         // descriptive only.
         caps.native = crate::native_caps::query(&adapter, &device);
+        // What a crash report says about the GPU (Phase 29).
+        ackee_report::set_gpu(ackee_report::GpuInfo {
+            adapter: adapter_info.name.clone(),
+            backend: format!("{:?}", adapter_info.backend),
+            device_type: format!("{:?}", adapter_info.device_type),
+            driver: adapter_info.driver.clone(),
+            driver_info: adapter_info.driver_info.clone(),
+            tier: caps.tier.name().to_owned(),
+        });
         let info = RendererInfo {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),

@@ -186,7 +186,12 @@ fn the_systems_that_reach_the_renderer_say_so() {
 {text}"
         );
     }
-    for label in [labels::PHYSICS, labels::NET_IDS, labels::NET_SEND, labels::TRANSFORMS] {
+    for label in [
+        labels::PHYSICS,
+        labels::NET_IDS,
+        labels::NET_SEND,
+        labels::TRANSFORMS,
+    ] {
         assert!(
             text.contains(&format!("{label} [exclusive]")),
             "{label} does not reach the renderer:

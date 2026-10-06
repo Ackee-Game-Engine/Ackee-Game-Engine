@@ -217,6 +217,11 @@ fn render(renderer: &mut Renderer, world: &World) -> ImageData {
 /// `frames` of them; returns the last frame and how many were drawn. Every frame is checked
 /// against the budget.
 fn settle(renderer: &mut Renderer, world: &World, frames: u32) -> (ImageData, u32) {
+    // Each frame waits for its own feedback and the reads it starts, as every headless capture
+    // does. Without it, the feedback lands whenever the GPU gets to it, and on a GPU busy with
+    // other work a few frames can pass with none: no swaps, so "settled", with the textures
+    // still on their tails (found by CI running the tests side by side under nextest).
+    renderer.set_deterministic_streaming(true);
     let mut quiet = 0;
     for frame in 1..=frames {
         renderer.render_world(world).unwrap();

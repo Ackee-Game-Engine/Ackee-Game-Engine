@@ -491,6 +491,8 @@ pub fn bake(
         sockets: Vec::new(),
         morphs: BTreeMap::new(),
         events: BTreeMap::new(),
+        sync_markers: BTreeMap::new(),
+        foot_sync_markers: false,
         root_motion: false,
         recipe: Some(recipe_file),
         shapes: Some(format!("{stem}{}", crate::arkit::SHAPES_SUFFIX)),

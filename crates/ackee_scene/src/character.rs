@@ -177,6 +177,15 @@ pub struct CharacterAsset {
     /// one graph plays many characters, and where a footstep falls is the clip's business.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub events: BTreeMap<String, Vec<ClipEvent>>,
+    /// Sync markers in the character's clips, by clip name: where each foot lands
+    /// (`LeftFoot`, `RightFoot`) or any other point clips should meet at. Blend spaces and
+    /// sync groups keep clips with the same markers in step, foot for foot.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sync_markers: BTreeMap<String, Vec<ClipEvent>>,
+    /// Finds `LeftFoot` and `RightFoot` markers from the feet's contacts for every clip that
+    /// `sync_markers` does not list. Off by default: markers change how blend spaces advance.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub foot_sync_markers: bool,
     /// Whether the travel the clips bake into the root joint moves the entity instead of the
     /// pose. Off by default, because a clip that walks on the spot is the older behaviour and
     /// turning this on for it would leave the character standing still.
@@ -241,6 +250,16 @@ impl CharacterAsset {
     pub fn validate(&self) -> Result<(), String> {
         if self.model.is_empty() {
             return Err("a character needs a `model`".into());
+        }
+        for (clip, markers) in &self.sync_markers {
+            for marker in markers {
+                if !(marker.time.is_finite() && marker.time >= 0.0) || marker.name.is_empty() {
+                    return Err(format!(
+                        "sync marker `{}` of `{clip}` at {} s: it needs a name and a time",
+                        marker.name, marker.time
+                    ));
+                }
+            }
         }
         let mut last = f32::INFINITY;
         for lod in &self.lods {
@@ -655,6 +674,20 @@ mod tests {
                     },
                 ],
             )]),
+            sync_markers: BTreeMap::from([(
+                "Walk".into(),
+                vec![
+                    ClipEvent {
+                        time: 0.1,
+                        name: "LeftFoot".into(),
+                    },
+                    ClipEvent {
+                        time: 0.6,
+                        name: "RightFoot".into(),
+                    },
+                ],
+            )]),
+            foot_sync_markers: true,
             root_motion: true,
             recipe: Some("hero.creator.ron".into()),
             shapes: Some("hero.shapes.ron".into()),
@@ -686,6 +719,8 @@ mod tests {
         assert!(error(hair).contains("not a `.ackhair`"), "{}", error(hair));
         let hair = "(model: \"a.glb\", hair: [(joint: \"head\")])";
         assert!(error(hair).contains("names no `.ackhair`"));
+        let markers = "(model: \"a.glb\", sync_markers: {\"Walk\": [(time: -1.0, name: \"L\")]})";
+        assert!(error(markers).contains("sync marker"), "{}", error(markers));
     }
 
     #[test]

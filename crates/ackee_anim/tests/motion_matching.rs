@@ -183,6 +183,31 @@ fn a_straight_run_picks_forward_clips_and_a_sharp_turn_picks_turning_ones() {
     }
 }
 
+#[test]
+fn a_clip_that_does_not_loop_is_searched_only_where_its_future_is_known() {
+    let set = small_set();
+    let mut clips = looping(&["Idle", "RunForward"]);
+    clips.push(DatabaseClip {
+        name: "TurnLeft".into(),
+        looping: false,
+    });
+    let database = MotionDatabase::build(&set, JOINTS, &clips, 30.0, FeatureWeights::default());
+    // Every frame plays, 0 to 1 s...
+    assert_eq!(database.clip_frames(2).len(), 31);
+    // ...but a turn asked for finds one no later than 0.6 s before the end.
+    for velocity in [[-3.0, 0.0], [-1.0, -2.0], [0.0, 0.0], [-2.0, 1.0]] {
+        for from in [None, Some(database.clip_frames(2).start + 25)] {
+            let moving = from.map_or([0.0, 0.0], |f| database.root_velocity[f]);
+            let trajectory = database.desired_trajectory(moving, velocity, [0.0, 0.0], 0.2);
+            let query = database.query(from, &trajectory);
+            let (best, _) = database.search(&query).unwrap();
+            assert_eq!(Some((best, database.cost(&query, best))), database.search_brute_force(&query));
+            let frame = database.frames[best];
+            assert!(frame.clip != 2 || frame.time <= 0.4 + 1e-4, "{frame:?}");
+        }
+    }
+}
+
 /// Plays a motion-matching node asking for `velocity(tick)`; the clip it plays each tick, the
 /// pose, and whether it is inertializing.
 fn play(ticks: u32, velocity: impl Fn(u32) -> [f32; 2]) -> Vec<(usize, Pose, bool)> {

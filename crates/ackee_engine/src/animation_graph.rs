@@ -28,6 +28,9 @@ use std::sync::Arc;
 
 use ackee_anim::graph::{ClipEvent, FiredEvent};
 use ackee_anim::{ClipSet, GraphState, Pose, PoseArena, PoseExpr, PoseHandle, REST, RootMotion};
+use ackee_anim::{
+    DatabaseClip, FeatureWeights, MatchJoints, MotionDatabase, SyncMarker, TransitionBlend,
+};
 use ackee_anim::{RetargetProfile, StateMachineDef, TransitionDef, retarget_clip};
 use ackee_asset::animation::{AnimationClip, JointPose, Skeleton};
 use ackee_core::FixedTime;
@@ -69,9 +72,13 @@ pub const HANDLED_NATIVES: &[&str] = &[
     "anim.layer",
     "anim.additive",
     "anim.state_machine",
+    "anim.motion_match",
     "anim.ragdoll_blend",
     "anim.output",
 ];
+
+/// The rate a motion-matching database samples its clips at, frames per second.
+pub const MATCH_RATE: f32 = 30.0;
 
 /// A value a graph parameter can hold, in the shapes an ABI shim can pass by value.
 #[derive(Debug, Clone, PartialEq)]
@@ -172,6 +179,14 @@ pub struct AnimationGraph {
     /// Whether the character's root travel moves the entity.
     pub root_motion: bool,
     ragdoll_weight: Option<f32>,
+    /// The motion-matching databases the graph's nodes asked for, by their clip lists.
+    databases: BTreeMap<String, Arc<MotionDatabase>>,
+    /// The joints a motion-matching database describes, if the skeleton has hips and feet.
+    match_joints: Option<MatchJoints>,
+    /// Where the entity was last tick and how fast it has been moving since, on the ground in
+    /// its own space: what a motion-matching node's `FromController` asks for.
+    last_position: Option<ackee_core::math::Vec3>,
+    velocity: [f32; 2],
     /// What the last evaluation fired, kept rather than drained so that gameplay can poll it (see
     /// [`animation_events`]). Each evaluation replaces the lot, so an event is offered for exactly
     /// one fixed step however many components read it, and a tick that failed leaves none.
@@ -202,6 +217,7 @@ impl AnimationGraph {
     ) -> Self {
         let machines = Arc::new(machine_definitions(program.graph()));
         let pose = Pose::rest(&clips.skeleton, clips.morphs);
+        let match_joints = match_joints(&clips);
         Self {
             path: path.into(),
             asset_root: asset_root.into(),
@@ -216,9 +232,31 @@ impl AnimationGraph {
             root: RootMotion::default(),
             root_motion: false,
             ragdoll_weight: None,
+            databases: BTreeMap::new(),
+            match_joints,
+            last_position: None,
+            velocity: [0.0, 0.0],
             events: Vec::new(),
             reported: false,
         }
+    }
+
+    /// Notes where the entity is, before a tick: its velocity since the last one, in its own
+    /// space, is what motion matching's `FromController` follows.
+    fn observe(&mut self, transform: Option<&Transform>, step: f32) {
+        let Some(transform) = transform else {
+            self.velocity = [0.0, 0.0];
+            return;
+        };
+        let here = transform.translation;
+        self.velocity = match self.last_position {
+            Some(last) if step > 0.0 => {
+                let local = transform.rotation.inverse() * ((here - last) / step);
+                [local.x, local.z]
+            }
+            _ => [0.0, 0.0],
+        };
+        self.last_position = Some(here);
     }
 
     /// The pose the last tick produced.
@@ -274,6 +312,10 @@ impl AnimationGraph {
         let mut host = ArenaHost {
             arena: &mut self.arena,
             machines: &mut self.machine_nodes,
+            clips: &self.clips,
+            databases: &mut self.databases,
+            match_joints: self.match_joints,
+            velocity: self.velocity,
         };
         let result = vm::evaluate(&program, &mut self.instance, &mut host, step);
         if let Err(error) = result {
@@ -318,6 +360,12 @@ fn machine_definitions(graph: &CompiledGraph) -> BTreeMap<String, StateMachineDe
                         duration: t.duration,
                         priority: t.priority,
                         automatic: t.automatic,
+                        blend: match t.blend {
+                            ackee_graph::TransitionBlend::CrossFade => TransitionBlend::CrossFade,
+                            ackee_graph::TransitionBlend::Inertialize => {
+                                TransitionBlend::Inertialize
+                            }
+                        },
                     })
                     .collect(),
                 states,
@@ -333,6 +381,100 @@ fn machine_definitions(graph: &CompiledGraph) -> BTreeMap<String, StateMachineDe
 struct ArenaHost<'a> {
     arena: &'a mut PoseArena,
     machines: &'a mut Vec<(String, u32)>,
+    clips: &'a ClipSet,
+    databases: &'a mut BTreeMap<String, Arc<MotionDatabase>>,
+    match_joints: Option<MatchJoints>,
+    /// The entity's velocity on the ground, in its own space.
+    velocity: [f32; 2],
+}
+
+/// The joints motion matching describes a frame by: the root-motion joint (or the hips), the
+/// hips and the feet, by the humanoid roles the skeleton's names play.
+fn match_joints(clips: &ClipSet) -> Option<MatchJoints> {
+    let profile = RetargetProfile::detect(&clips.skeleton);
+    let joint = |role: &str| {
+        profile
+            .roles
+            .get(role)
+            .and_then(|name| clips.skeleton.joint_index(name))
+    };
+    let hips = joint("hips")?;
+    Some(MatchJoints {
+        root: clips.root_joint.unwrap_or(hips),
+        hips,
+        left_foot: joint("leftFoot")?,
+        right_foot: joint("rightFoot")?,
+    })
+}
+
+/// A pin's sync group: empty text is none.
+fn sync_group(args: &[Value], at: usize) -> Option<Arc<str>> {
+    args.get(at)
+        .and_then(Value::as_str)
+        .filter(|group| !group.is_empty())
+        .map(Arc::from)
+}
+
+fn vec2(native: &str, args: &[Value], at: usize) -> Result<[f32; 2], String> {
+    match args.get(at) {
+        Some(Value::Vec2(v)) => Ok(*v),
+        _ => Err(wrong(native, "a value that is not a 2D vector")),
+    }
+}
+
+impl ArenaHost<'_> {
+    /// The database for a motion-matching node's clips, built the first time it is asked
+    /// for. No clips listed is every clip the character has, each looping.
+    fn database(&mut self, native: &str, args: &[Value]) -> Result<Arc<MotionDatabase>, String> {
+        let names: Vec<String> = items(native, args, 1)?
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let looping: Vec<bool> = items(native, args, 2)?
+            .iter()
+            .map(|v| v.as_bool().unwrap_or(true))
+            .collect();
+        let mut clips: Vec<DatabaseClip> = names
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| DatabaseClip {
+                name,
+                looping: looping.get(i).copied().unwrap_or(true),
+            })
+            .collect();
+        if clips.is_empty() {
+            let mut seen = std::collections::BTreeSet::new();
+            clips = self
+                .clips
+                .clips
+                .iter()
+                .filter(|clip| seen.insert(clip.name.clone()))
+                .map(|clip| DatabaseClip {
+                    name: clip.name.clone(),
+                    looping: true,
+                })
+                .collect();
+        }
+        let key: String = clips
+            .iter()
+            .map(|c| format!("{}:{}\n", c.name, u8::from(c.looping)))
+            .collect();
+        if let Some(database) = self.databases.get(&key) {
+            return Ok(database.clone());
+        }
+        let joints = self.match_joints.ok_or_else(|| {
+            format!("`{native}` needs a skeleton whose hips and feet can be told apart")
+        })?;
+        let database = Arc::new(MotionDatabase::build(
+            self.clips,
+            joints,
+            &clips,
+            MATCH_RATE,
+            FeatureWeights::default(),
+        ));
+        self.databases.insert(key, database.clone());
+        Ok(database)
+    }
 }
 
 fn wrong(native: &str, what: &str) -> String {
@@ -388,6 +530,7 @@ impl Host for ArenaHost<'_> {
                 speed: number(name, args, 2)?,
                 looping: flag(name, args, 3)?,
                 start: number(name, args, 4)?,
+                sync_group: sync_group(args, 5),
             }),
             "anim.blend_space_1d" => {
                 let clips: Vec<Arc<str>> = items(name, args, 1)?
@@ -398,13 +541,17 @@ impl Host for ArenaHost<'_> {
                     .iter()
                     .filter_map(Value::as_f32)
                     .collect();
-                self.arena.blend_space_1d(
+                let handle = self.arena.blend_space_1d(
                     node,
                     clips,
                     &positions,
                     number(name, args, 3)?,
                     number(name, args, 4)?,
-                )
+                );
+                if let Some(group) = sync_group(args, 5) {
+                    self.arena.set_sync_group(handle, &group);
+                }
+                handle
             }
             "anim.blend_space_2d" => {
                 let clips: Vec<Arc<str>> = items(name, args, 1)?
@@ -422,8 +569,34 @@ impl Host for ArenaHost<'_> {
                     Some(Value::Vec2(point)) => *point,
                     _ => return Err(wrong(name, "a sample point that is not a 2D vector")),
                 };
-                self.arena
-                    .blend_space_2d(node, clips, &positions, point, number(name, args, 4)?)
+                let handle = self.arena.blend_space_2d(
+                    node,
+                    clips,
+                    &positions,
+                    point,
+                    number(name, args, 4)?,
+                );
+                if let Some(group) = sync_group(args, 5) {
+                    self.arena.set_sync_group(handle, &group);
+                }
+                handle
+            }
+            "anim.motion_match" => {
+                let database = self.database(name, args)?;
+                let from_controller = flag(name, args, 5)?;
+                self.arena.push(PoseExpr::MotionMatch {
+                    node,
+                    database,
+                    velocity: if from_controller {
+                        self.velocity
+                    } else {
+                        vec2(name, args, 3)?
+                    },
+                    facing: vec2(name, args, 4)?,
+                    interval: number(name, args, 6)?,
+                    bias: number(name, args, 7)?,
+                    blend: number(name, args, 8)?,
+                })
             }
             "anim.blend" => self.arena.push(PoseExpr::Blend {
                 a: handle(name, args, 1)?,
@@ -591,6 +764,25 @@ pub fn build_clip_set(
                 .collect(),
         );
     }
+    for (clip, markers) in &asset.sync_markers {
+        let markers: Vec<SyncMarker> = markers
+            .iter()
+            .map(|marker| SyncMarker {
+                time: marker.time,
+                name: marker.name.clone(),
+            })
+            .collect();
+        set.set_markers(clip, &markers);
+    }
+    if asset.foot_sync_markers {
+        let foot = |role: &str| {
+            target_profile
+                .roles
+                .get(role)
+                .and_then(|joint| skeleton.joint_index(joint))
+        };
+        set.detect_foot_markers(foot("leftFoot"), foot("rightFoot"));
+    }
     if asset.root_motion {
         // The hips are what travels; a skeleton with no recognisable hips falls back to the
         // first joint, which is the root of every rig that has one.
@@ -648,9 +840,11 @@ pub fn update_animation_graphs(world: &mut World) {
 
     let mut results: Vec<TickResult> = Vec::with_capacity(entities.len());
     for &entity in &entities {
+        let transform = world.get::<Transform>(entity).copied();
         let Some(graph) = world.get_mut::<AnimationGraph>(entity) else {
             continue;
         };
+        graph.observe(transform.as_ref(), step);
         if let Err(error) = graph.tick(step)
             && !graph.reported
         {
@@ -904,6 +1098,7 @@ mod tests {
                     duration: 0.1,
                     priority: 0,
                     automatic: false,
+                    blend: ackee_graph::TransitionBlend::CrossFade,
                 },
                 Transition {
                     from: "Idle".into(),
@@ -912,6 +1107,7 @@ mod tests {
                     duration: 0.2,
                     priority: 0,
                     automatic: false,
+                    blend: ackee_graph::TransitionBlend::Inertialize,
                 },
             ],
         });
@@ -924,5 +1120,8 @@ mod tests {
         assert_eq!(def.transitions.len(), 2);
         assert_eq!(def.transitions[0].to, usize::MAX);
         assert_eq!((def.transitions[1].from, def.transitions[1].to), (0, 1));
+        // And says how each blends.
+        assert_eq!(def.transitions[0].blend, TransitionBlend::CrossFade);
+        assert_eq!(def.transitions[1].blend, TransitionBlend::Inertialize);
     }
 }

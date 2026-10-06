@@ -395,9 +395,23 @@ impl MotionDatabase {
             if let Some(range) = self.ranges.get_mut(clip as usize) {
                 *range = (start, end);
             }
+            // A clip that does not loop has no future past its end, so its last frames would
+            // all look like stopping dead: only frames whose whole trajectory is in the clip are
+            // searched (the first at least), though all of them play.
+            let looping = self.clips.get(clip as usize).is_none_or(|c| c.looping);
+            let searched = if looping {
+                end
+            } else {
+                let last = self.frames[end - 1].time;
+                let horizon = HORIZONS[HORIZONS.len() - 1];
+                let known = (start..end)
+                    .take_while(|&f| self.frames[f].time + horizon <= last + 1e-4)
+                    .count();
+                start + known.max(1)
+            };
             let mut run = start;
-            while run < end {
-                let stop = (run + RUN).min(end);
+            while run < searched {
+                let stop = (run + RUN).min(searched);
                 let mut min = [f32::INFINITY; FEATURES];
                 let mut max = [f32::NEG_INFINITY; FEATURES];
                 for f in &self.features[run..stop] {
@@ -517,7 +531,7 @@ impl MotionDatabase {
     /// Every frame tried in turn: what [`MotionDatabase::search`] must agree with.
     pub fn search_brute_force(&self, query: &[f32; FEATURES]) -> Option<(usize, f32)> {
         let mut best: Option<(usize, f32)> = None;
-        for frame in 0..self.features.len() {
+        for frame in self.bounds.iter().flat_map(|b| b.start..b.end) {
             let cost = self.cost(query, frame);
             if best.is_none_or(|(_, b)| cost < b) {
                 best = Some((frame, cost));
@@ -527,7 +541,8 @@ impl MotionDatabase {
     }
 
     /// The frame nearest `query` and its cost; the lowest index among equals. `None` for an
-    /// empty database.
+    /// empty database. Every frame of a looping clip is a candidate; of a clip that does not
+    /// loop, those at least the longest horizon (0.6 s) before its end.
     pub fn search(&self, query: &[f32; FEATURES]) -> Option<(usize, f32)> {
         let mut best: Option<(usize, f32)> = None;
         for bounds in &self.bounds {

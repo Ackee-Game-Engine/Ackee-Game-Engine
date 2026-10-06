@@ -1,0 +1,129 @@
+name: Release
+
+# Builds the tools in release mode on Windows and publishes them as a GitHub release:
+# ackee.exe (the CLI), ackee_editor.exe, ackee_player.exe and ackee_server.exe in one zip, with
+# the DirectX shader compiler beside them so D3D12 can trace rays.
+#
+# Push a tag to release it:
+#
+#     git tag v0.1.0 && git push origin v0.1.0
+#
+# or run it from the Actions tab with a tag name, which is created on the commit it runs on.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (v0.1.0). Created on this commit if it does not exist."
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the workspace version
+        shell: bash
+        run: |
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::'$TAG' is not a version tag (v0.1.0)"; exit 1 ;;
+          esac
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          # v0.1.0 and v0.1.0-rc.1 both release workspace version 0.1.0.
+          base=${TAG#v}
+          base=${base%%-*}
+          if [ "$base" != "$version" ]; then
+            echo "::error::tag $TAG does not match the workspace version $version in Cargo.toml"
+            exit 1
+          fi
+      - name: Install Rust (stable, as rust-toolchain.toml says)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Build the tools (release)
+        run: cargo build --release --locked -p ackee_cli -p ackee_editor -p ackee_player -p ackee_server
+      - name: DirectX shader compiler beside the tools (ray tracing on D3D12)
+        shell: pwsh
+        run: ./scripts/fetch-dxc.ps1 -Destination target/release
+      - name: The CLI runs
+        shell: bash
+        run: target/release/ackee --version
+      - name: Assemble the zip
+        id: zip
+        shell: bash
+        run: |
+          name=ackee-$TAG-windows-x64
+          mkdir -p "dist/$name"
+          for exe in ackee ackee_editor ackee_player ackee_server; do
+            cp "target/release/$exe.exe" "dist/$name/"
+          done
+          cp target/release/dxcompiler.dll target/release/dxil.dll target/release/DXC-LICENSE.txt "dist/$name/"
+          cp LICENSE THIRD-PARTY-NOTICES.md "dist/$name/"
+          cp -r licenses "dist/$name/licenses"
+          cat > "dist/$name/README.txt" <<EOF
+          Ackee Engine $TAG, Windows x64 (commit $GITHUB_SHA)
+
+            ackee.exe          the command-line tool: ackee --help
+            ackee_editor.exe   the editor: ackee edit <project-dir>
+            ackee_player.exe   the player ackee run and ackee package use
+            ackee_server.exe   the dedicated server
+            dxcompiler.dll, dxil.dll
+                               Microsoft's DirectX shader compiler (DXC-LICENSE.txt), which
+                               D3D12 needs for ray tracing; ackee package copies them into games
+
+          Keep the files together: the tools find each other in this directory.
+
+          Building a game's module (ackee new, build, run, edit, package) compiles it against
+          the engine's SDK, so it needs the engine's source at this tag and a Rust toolchain
+          (1.96 or newer, MSVC). Point the tools at the checkout:
+
+            set ACKEE_ENGINE_ROOT=C:\path\to\Ackee-Game-Engine
+
+          Third-party notices: THIRD-PARTY-NOTICES.md and licenses\.
+          EOF
+          (cd dist && 7z a -tzip -mx=9 "$name.zip" "$name" > /dev/null)
+          (cd dist && sha256sum "$name.zip" > "$name.zip.sha256")
+          ls -l dist "dist/$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.zip.outputs.name }}
+          path: dist/${{ steps.zip.outputs.name }}
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.zip.outputs.name }}
+        run: |
+          cat > notes.md <<EOF
+          Windows x64 release build of the Ackee tools, from commit $GITHUB_SHA.
+
+          **$NAME.zip** holds \`ackee.exe\` (the CLI), \`ackee_editor.exe\`, \`ackee_player.exe\` and \`ackee_server.exe\`, with the DirectX shader compiler (\`dxcompiler.dll\`, \`dxil.dll\`) beside them. Unzip it anywhere and keep the files together.
+
+          Building a game's module needs the engine's source at this tag and Rust 1.96 or newer (MSVC); set \`ACKEE_ENGINE_ROOT\` to the checkout. See \`README.txt\` in the zip.
+          EOF
+          prerelease=
+          case "$TAG" in *-*) prerelease=--prerelease ;; esac
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" "dist/$NAME.zip" "dist/$NAME.zip.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "dist/$NAME.zip" "dist/$NAME.zip.sha256" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Ackee Engine $TAG" --notes-file notes.md $prerelease
+          fi

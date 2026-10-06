@@ -39,3 +39,11 @@ slow-timeout = { period = "120s", terminate-after = 15 }
 [[profile.default.overrides]]
 filter = 'package(ackee_engine) & test(=frame_pacing::tests::the_wait_keeps_the_rate_on_the_real_clock)'
 retries = 2
+
+# Tests that allocate GPU memory up to the device's limits (the ray scene's buffers and bind
+# groups at the whole bindless limit; an arena past 256 MiB) run alone: beside them, another
+# test's allocation can fail, and a renderer that falls back as designed then draws what that
+# test is not checking (an opacity micromap left unbuilt, found by the first run under nextest).
+[[profile.default.overrides]]
+filter = 'test(/memory_at_the_sizes_tested/) | binary(large_arena) | binary(large_skeletons)'
+threads-required = 'num-test-threads'

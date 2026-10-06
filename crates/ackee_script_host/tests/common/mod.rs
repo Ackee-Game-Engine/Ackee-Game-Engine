@@ -630,6 +630,12 @@ pub fn probe_cpp_bin() -> Option<PathBuf> {
         let root = workspace_root();
         let source = root.join("crates/ackee_script_host/test_modules/probe_cpp");
         let build = root.join("target/ackee-test-modules/cpp");
+        // One build at a time across processes: under cargo-nextest every test is a process of
+        // its own, and two MSBuilds in one build directory trip over each other's files. The
+        // lock is held through configure and build; whoever waited finds the build up to date.
+        std::fs::create_dir_all(&build).unwrap();
+        let lock = std::fs::File::create(root.join("target/ackee-test-modules/cpp.lock")).unwrap();
+        lock.lock().unwrap();
         let configure = Command::new("cmake")
             .arg("-S")
             .arg(&source)

@@ -505,6 +505,11 @@ fn spinner_samples_share_behaviour() {
     // Build the C++ sample the way `ackee build` does, and the Rust sample with cargo.
     let root = common::workspace_root();
     let cpp_build = root.join("target/ackee-test-modules/spinner_cpp");
+    // One CMake build of a directory at a time across processes (cargo-nextest runs each test as
+    // a process of its own); whoever waited finds the build up to date.
+    std::fs::create_dir_all(&cpp_build).unwrap();
+    let lock = std::fs::File::create(cpp_build.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
     let ok = |cmd: &mut Command| assert!(cmd.status().unwrap().success(), "{cmd:?} failed");
     ok(Command::new("cmake")
         .arg("-S")

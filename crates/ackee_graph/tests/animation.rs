@@ -547,11 +547,15 @@ fn state_machines_are_checked_against_the_functions_they_name() {
     assert_eq!(inertialized(0.2), Vec::<String>::new());
     assert_eq!(
         inertialized(-1.0),
-        ["error: state machine `Machine`: the transition Idle -> Idle inertializes over `-1` seconds, which is not a length of time"]
+        [
+            "error: state machine `Machine`: the transition Idle -> Idle inertializes over `-1` seconds, which is not a length of time"
+        ]
     );
     assert_eq!(
         inertialized(0.0),
-        ["warning: state machine `Machine`: the transition Idle -> Idle inertializes over no time, which is a cut; give it a duration"]
+        [
+            "warning: state machine `Machine`: the transition Idle -> Idle inertializes over no time, which is a cut; give it a duration"
+        ]
     );
 }
 
@@ -592,7 +596,10 @@ fn a_transition_blends_by_cross_fade_unless_it_says_inertialize() {
     let written = asset.to_ron();
     assert_eq!(written.matches("blend: inertialize").count(), 1);
     assert!(!written.contains("cross_fade"));
-    assert_eq!(GraphAsset::parse(&written, Path::new("m.animgraph.ron")).unwrap(), asset);
+    assert_eq!(
+        GraphAsset::parse(&written, Path::new("m.animgraph.ron")).unwrap(),
+        asset
+    );
     assert!(
         GraphAsset::parse(
             &text.replace("blend: inertialize", "blend: snap"),

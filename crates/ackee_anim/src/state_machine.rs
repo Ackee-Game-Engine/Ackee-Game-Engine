@@ -295,7 +295,10 @@ mod tests {
         assert_eq!(blending.layers.len(), 2);
         assert_eq!((blending.layers[0].0, blending.layers[1]), (1, (2, 0.0)));
         let weights = blending.weights();
-        assert_eq!(weights.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(
+            weights.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
         let total: f32 = weights.iter().map(|(_, w)| w).sum();
         assert!((total - 1.0).abs() < 1e-6);
         assert_eq!(weights[2].1, 0.0, "the new fade starts at nothing");

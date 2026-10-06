@@ -63,7 +63,13 @@ impl SyncTrack {
             names: sorted.iter().map(|(_, name)| (*name).to_owned()).collect(),
             times: sorted
                 .iter()
-                .map(|(time, _)| if *time < start { time + duration } else { *time })
+                .map(|(time, _)| {
+                    if *time < start {
+                        time + duration
+                    } else {
+                        *time
+                    }
+                })
                 .collect(),
             duration,
         })
@@ -246,7 +252,10 @@ mod tests {
             assert!((back - time).abs() < 1e-5, "{time} -> {back}");
         }
         let segments: Vec<f32> = track.segments().collect();
-        assert!(segments.iter().all(|s| (s - 0.5).abs() < 1e-6), "{segments:?}");
+        assert!(
+            segments.iter().all(|s| (s - 0.5).abs() < 1e-6),
+            "{segments:?}"
+        );
         assert!(SyncTrack::new(&[], 1.0).is_none());
     }
 

@@ -80,7 +80,13 @@ impl Channels {
                 .map(|(a, b)| a.translation - b.translation)
                 .collect(),
             scale: joints.map(|(a, b)| a.scale - b.scale).collect(),
-            morphs: a.0.morphs.iter().zip(&b.0.morphs).map(|(a, b)| a - b).collect(),
+            morphs: a
+                .0
+                .morphs
+                .iter()
+                .zip(&b.0.morphs)
+                .map(|(a, b)| a - b)
+                .collect(),
             root_translation: a.1.translation - b.1.translation,
             root_rotation: rotation_between(a.1.rotation, b.1.rotation),
         }

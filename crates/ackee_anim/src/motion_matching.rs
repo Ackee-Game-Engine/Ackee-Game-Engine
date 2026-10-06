@@ -265,9 +265,14 @@ impl MotionDatabase {
         let mut frames = Vec::new();
         let mut raw: Vec<[f32; FEATURES]> = Vec::new();
         let mut root_velocity = Vec::new();
-        let all_valid = [joints.root, joints.hips, joints.left_foot, joints.right_foot]
-            .into_iter()
-            .all(valid);
+        let all_valid = [
+            joints.root,
+            joints.hips,
+            joints.left_foot,
+            joints.right_foot,
+        ]
+        .into_iter()
+        .all(valid);
         for (index, entry) in clips.iter().enumerate() {
             let Some(clip) = set.clip(&entry.name).filter(|c| c.duration > 0.0) else {
                 continue;
@@ -296,8 +301,7 @@ impl MotionDatabase {
                 let into = facing.inverse();
                 let position = |m: &Mat4| m.w_axis.truncate();
                 let local = |j: usize| into * (position(&now[j]) - origin);
-                let velocity =
-                    |j: usize| into * ((position(&now[j]) - position(&other[j])) / dt);
+                let velocity = |j: usize| into * ((position(&now[j]) - position(&other[j])) / dt);
                 let mut f = [0.0f32; FEATURES];
                 let mut put = |at: usize, v: Vec3| f[at..at + 3].copy_from_slice(&v.to_array());
                 put(0, local(joints.left_foot));
@@ -454,7 +458,14 @@ impl MotionDatabase {
         let offset = (time.max(0.0) * self.rate).round() as usize;
         let looping = self.clips.get(clip).is_some_and(|c| c.looping);
         let len = range.len();
-        Some(range.start + if looping { offset % len } else { offset.min(len - 1) })
+        Some(
+            range.start
+                + if looping {
+                    offset % len
+                } else {
+                    offset.min(len - 1)
+                },
+        )
     }
 
     /// The trajectory features gameplay asks for, before normalization: where the root
@@ -732,10 +743,12 @@ impl<'a> Reader<'a> {
     }
 
     fn u32(&mut self) -> Result<u32, String> {
-        self.take(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        self.take(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     fn f32(&mut self) -> Result<f32, String> {
-        self.take(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        self.take(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 }

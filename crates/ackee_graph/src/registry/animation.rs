@@ -416,9 +416,7 @@ fn clip_list(
                     None => true,
                     Some(PropertyLiteral::Bool(loops)) => *loops,
                     Some(_) => {
-                        return Err(invalid(format!(
-                            "`looping` in `{name}` is true or false"
-                        )));
+                        return Err(invalid(format!("`looping` in `{name}` is true or false")));
                     }
                 };
                 (clip.clone(), loops)

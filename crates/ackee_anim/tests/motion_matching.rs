@@ -201,7 +201,10 @@ fn a_clip_that_does_not_loop_is_searched_only_where_its_future_is_known() {
             let trajectory = database.desired_trajectory(moving, velocity, [0.0, 0.0], 0.2);
             let query = database.query(from, &trajectory);
             let (best, _) = database.search(&query).unwrap();
-            assert_eq!(Some((best, database.cost(&query, best))), database.search_brute_force(&query));
+            assert_eq!(
+                Some((best, database.cost(&query, best))),
+                database.search_brute_force(&query)
+            );
             let frame = database.frames[best];
             assert!(frame.clip != 2 || frame.time <= 0.4 + 1e-4, "{frame:?}");
         }
@@ -237,7 +240,10 @@ fn play(ticks: u32, velocity: impl Fn(u32) -> [f32; 2]) -> Vec<(usize, Pose, boo
 
 #[test]
 fn the_node_runs_on_then_turns_and_inertializes_into_the_turn() {
-    let ticks = play(120, |tick| if tick < 60 { [0.0, -4.0] } else { [-3.0, 0.0] });
+    let ticks = play(
+        120,
+        |tick| if tick < 60 { [0.0, -4.0] } else { [-3.0, 0.0] },
+    );
     assert!(ticks[..60].iter().all(|(clip, _, _)| *clip == 1), "it runs");
     let turned = ticks[60..]
         .iter()

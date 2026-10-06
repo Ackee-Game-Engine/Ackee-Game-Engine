@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ackee_anim::{
-    ClipSet, GraphState, Pose, PoseArena, PoseExpr, StateMachineDef, TransitionBlend,
-    TransitionDef,
+    ClipSet, GraphState, Pose, PoseArena, PoseExpr, StateMachineDef, TransitionBlend, TransitionDef,
 };
 use ackee_asset::animation::{AnimationClip, Channel, Joint, JointPose, Keyframes, Skeleton};
 use glam::{Mat4, Quat, Vec3};
@@ -173,7 +172,10 @@ fn an_interrupted_transition_is_continuous_in_position_and_velocity() {
     for blend in [TransitionBlend::CrossFade, TransitionBlend::Inertialize] {
         let coarse = run_at(blend, 0.3, &[(30, 0), (39, 1)], 90, 1.0 / 60.0);
         let fine = run_at(blend, 0.3, &[(120, 0), (156, 1)], 360, 1.0 / 240.0);
-        for (what, read) in [("rotation", angle as fn(&Pose) -> f32), ("translation", slide)] {
+        for (what, read) in [
+            ("rotation", angle as fn(&Pose) -> f32),
+            ("translation", slide),
+        ] {
             let values = |poses: &[Pose]| poses.iter().map(read).collect::<Vec<_>>();
             let (step, bend) = roughness(&values(&coarse), 2..80);
             let (fine_step, fine_bend) = roughness(&values(&fine), 8..320);

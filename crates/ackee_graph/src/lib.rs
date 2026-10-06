@@ -46,7 +46,8 @@ pub use ackee_scene::format::PropertyLiteral;
 pub use asset::{
     ANIMATION_GRAPH_EXTENSION, Comment, EventGraph, Function, FunctionFlag, GRAPH_EXTENSION,
     GRAPH_VERSION, GraphAsset, GraphBody, GraphError, GraphKind, Link, Local, Macro, Node, NodeId,
-    Param, PinRef, QuantizationDesc, State, StateMachine, Transition, TransitionBlend, Variable, VariableFlag,
+    Param, PinRef, QuantizationDesc, State, StateMachine, Transition, TransitionBlend, Variable,
+    VariableFlag,
 };
 pub use compile::{CompileOutput, CompiledGraph, compile};
 pub use diagnostic::{Diagnostic, Location, Section, Severity};

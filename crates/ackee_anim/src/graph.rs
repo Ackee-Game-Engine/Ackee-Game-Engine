@@ -308,14 +308,17 @@ impl ClipSet {
 
     /// Finds `LeftFoot` and `RightFoot` markers (see [`foot_markers`]) for every clip that has
     /// no markers yet, in name order. Returns how many clips got some.
-    pub fn detect_foot_markers(&mut self, left_foot: Option<usize>, right_foot: Option<usize>) -> usize {
+    pub fn detect_foot_markers(
+        &mut self,
+        left_foot: Option<usize>,
+        right_foot: Option<usize>,
+    ) -> usize {
         let found: Vec<(String, Vec<SyncMarker>)> = self
             .index
             .iter()
             .filter(|(name, _)| !self.markers.contains_key(*name))
             .map(|(name, &i)| {
-                let markers =
-                    foot_markers(&self.skeleton, &self.clips[i], [left_foot, right_foot]);
+                let markers = foot_markers(&self.skeleton, &self.clips[i], [left_foot, right_foot]);
                 (name.clone(), markers)
             })
             .filter(|(_, markers)| !markers.is_empty())
@@ -547,7 +550,9 @@ impl GraphState {
                         continue;
                     };
                     let duration = source.duration.max(0.0);
-                    let track = tracks.as_ref().and_then(|t| t.get(index).copied().flatten());
+                    let track = tracks
+                        .as_ref()
+                        .and_then(|t| t.get(index).copied().flatten());
                     let (t0, t1) = match track {
                         Some(track) => (track.time_at(from), track.time_at(to)),
                         None => (from * duration, to * duration),
@@ -623,9 +628,7 @@ impl GraphState {
                     None => (None, None),
                 };
                 let mut state = state.unwrap_or_else(|| MachineState::enter(def));
-                let mut inertia = def
-                    .inertializes()
-                    .then(|| inertia.unwrap_or_default());
+                let mut inertia = def.inertializes().then(|| inertia.unwrap_or_default());
                 // Whether the current state has played out, as far as last tick knew.
                 let remaining = states
                     .get(state.current)
@@ -685,7 +688,9 @@ impl GraphState {
                 interval,
                 bias,
                 blend,
-            } => self.motion_match_pose(e, node, &database, velocity, facing, interval, bias, blend, weight),
+            } => self.motion_match_pose(
+                e, node, &database, velocity, facing, interval, bias, blend, weight,
+            ),
         }
     }
 
@@ -714,10 +719,7 @@ impl GraphState {
             }
         }
         let (from, lead) = match self.groups.get(group).filter(|g| g.seen + 1 == tick) {
-            Some(g) => (
-                g.phase,
-                e.arena.member(group, g.leader.1).unwrap_or(handle),
-            ),
+            Some(g) => (g.phase, e.arena.member(group, g.leader.1).unwrap_or(handle)),
             None => (self.own_phase(e, handle), handle),
         };
         let to = self.advance_phase(e, lead, from);

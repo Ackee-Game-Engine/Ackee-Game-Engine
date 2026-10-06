@@ -106,7 +106,10 @@ fn set() -> ClipSet {
                     joint: 0,
                     times: times.clone(),
                     values: Keyframes::Rotation(
-                        times.iter().map(|t| Quat::from_rotation_y(turn * t)).collect(),
+                        times
+                            .iter()
+                            .map(|t| Quat::from_rotation_y(turn * t))
+                            .collect(),
                     ),
                     step: false,
                 },

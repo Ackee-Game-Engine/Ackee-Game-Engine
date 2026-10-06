@@ -39,7 +39,11 @@ fn skeleton() -> Skeleton {
     ];
     for i in 0..EXTRA {
         let parent = if i == 0 { 1 } else { joints.len() - 1 };
-        joints.push(joint(format!("j{i}"), Some(parent), Vec3::new(0.0, 0.02, 0.0)));
+        joints.push(joint(
+            format!("j{i}"),
+            Some(parent),
+            Vec3::new(0.0, 0.02, 0.0),
+        ));
     }
     let count = joints.len();
     Skeleton {
@@ -70,7 +74,11 @@ fn clip(name: String, duration: f32, speed: f32, turn: f32) -> AnimationClip {
     };
     let foot = |t: f32, side: f32| {
         let phase = TAU * t / duration + if side > 0.0 { 0.0 } else { 0.5 * TAU };
-        Vec3::new(0.1 * side, -1.0 + 0.1 * phase.sin().max(0.0), -0.3 * phase.cos())
+        Vec3::new(
+            0.1 * side,
+            -1.0 + 0.1 * phase.sin().max(0.0),
+            -0.3 * phase.cos(),
+        )
     };
     let mut channels = vec![
         channel(
@@ -141,7 +149,8 @@ fn main() {
         set.root_joint = Some(0);
 
         let start = Instant::now();
-        let database = MotionDatabase::build(&set, joints, &entries, 30.0, FeatureWeights::default());
+        let database =
+            MotionDatabase::build(&set, joints, &entries, 30.0, FeatureWeights::default());
         let build = start.elapsed().as_secs_f64() * 1000.0;
         let bytes = database.to_bytes().len();
 
@@ -165,7 +174,10 @@ fn main() {
                     sink = sink.wrapping_add(f(query).map_or(0, |(i, _)| i));
                 }
             }
-            (start.elapsed().as_secs_f64() * 1000.0 / (3 * queries.len()) as f64, sink)
+            (
+                start.elapsed().as_secs_f64() * 1000.0 / (3 * queries.len()) as f64,
+                sink,
+            )
         };
         let (pruned, a) = time(&|q| database.search(q));
         let (brute, b) = time(&|q| database.search_brute_force(q));

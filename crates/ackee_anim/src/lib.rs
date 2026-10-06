@@ -43,12 +43,12 @@ pub mod xpbd;
 
 pub use author::{RolePose, clip_from_poses};
 pub use graph::{
-    ClipEvent, ClipSet, FiredEvent, GraphState, MATCH_HALFLIFE, PoseArena, PoseExpr, PoseHandle, REST,
-    TickOutput,
+    ClipEvent, ClipSet, FiredEvent, GraphState, MATCH_HALFLIFE, PoseArena, PoseExpr, PoseHandle,
+    REST, TickOutput,
 };
+pub use humanoid::HumanoidRole;
 pub use inertialize::Inertializer;
 pub use motion_matching::{DatabaseClip, FeatureWeights, MatchJoints, MotionDatabase};
-pub use humanoid::HumanoidRole;
 pub use pose::{Pose, RootMotion};
 pub use retarget::{RETARGET_SUFFIX, RetargetProfile, retarget_clip};
 pub use rig::{IkTarget, RIG_SUFFIX, Rig, RigAsset};

@@ -809,10 +809,7 @@ fn an_inertialized_transition_leaves_smoothly_and_settles_where_a_cross_fade_doe
                 held(skeleton, "Sprint", "leftUpperLeg", 60.0),
             ]
         });
-        let graph = MACHINE.replace(
-            "duration: 0.0)",
-            &format!("duration: 0.3, blend: {blend})"),
-        );
+        let graph = MACHINE.replace("duration: 0.0)", &format!("duration: 0.3, blend: {blend})"));
         write(&dir, "hero.animgraph.ron", &graph);
         write(
             &dir,
@@ -947,7 +944,11 @@ fn motion_matching_follows_the_entity_gameplay_moves() {
     // the features do not look at and the test does.
     let dir = scratch("motion_matching");
     write_human(&dir, |skeleton| {
-        let arm = |degrees: f32| held(skeleton, "", "leftUpperArm", degrees).channels.remove(0);
+        let arm = |degrees: f32| {
+            held(skeleton, "", "leftUpperArm", degrees)
+                .channels
+                .remove(0)
+        };
         let mut march = travelling(skeleton, "March", 2.0);
         march.channels.push(arm(0.0));
         let hips = skeleton.joint_index("hips").unwrap();
@@ -959,10 +960,7 @@ fn motion_matching_follows_the_entity_gameplay_moves() {
                 Channel {
                     joint: hips,
                     values: Keyframes::Translation(
-                        times
-                            .iter()
-                            .map(|t| Vec3::new(0.0, 0.95, -t * t))
-                            .collect(),
+                        times.iter().map(|t| Vec3::new(0.0, 0.95, -t * t)).collect(),
                     ),
                     times,
                     step: false,

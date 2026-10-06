@@ -107,14 +107,8 @@ fn set(markers: bool) -> ClipSet {
             time,
             name: name.into(),
         };
-        set.set_markers(
-            "Early",
-            &[marker(0.1, LEFT_FOOT), marker(0.6, RIGHT_FOOT)],
-        );
-        set.set_markers(
-            "Late",
-            &[marker(0.72, LEFT_FOOT), marker(0.12, RIGHT_FOOT)],
-        );
+        set.set_markers("Early", &[marker(0.1, LEFT_FOOT), marker(0.6, RIGHT_FOOT)]);
+        set.set_markers("Late", &[marker(0.72, LEFT_FOOT), marker(0.12, RIGHT_FOOT)]);
     }
     set
 }
@@ -151,7 +145,10 @@ fn clips_whose_left_foot_lands_at_a_tenth_and_six_tenths_blend_without_the_feet_
         .iter()
         .map(|p| angle(p, 1).abs())
         .fold(0.0f32, f32::max);
-    assert!(reach > 0.97 * SWING, "the legs swing as far as either clip's: {reach}");
+    assert!(
+        reach > 0.97 * SWING,
+        "the legs swing as far as either clip's: {reach}"
+    );
     for (tick, pose) in synced.iter().enumerate() {
         let (left, right) = (angle(pose, 1), angle(pose, 2));
         // Each leg is where the other is half a stride on: always opposite, never passing
@@ -266,11 +263,21 @@ fn markers_are_found_where_the_feet_come_down() {
     let (left_early, right_early) = found(&walk("Early", 1.0, 0.1, SWING));
     let (left_late, right_late) = found(&walk("Late", 1.2, 0.6, SWING));
     for markers in [&left_early, &right_early, &left_late, &right_late] {
-        assert_eq!(markers.len(), 1, "one contact per foot per cycle: {markers:?}");
+        assert_eq!(
+            markers.len(),
+            1,
+            "one contact per foot per cycle: {markers:?}"
+        );
     }
     // Where the foot is set down, a little before the leg is at its furthest forward.
-    assert!((left_early[0] - 0.1).rem_euclid(1.0) > 0.9, "{left_early:?}");
-    assert!((left_early[0] - 0.1).rem_euclid(1.0) < 0.99, "{left_early:?}");
+    assert!(
+        (left_early[0] - 0.1).rem_euclid(1.0) > 0.9,
+        "{left_early:?}"
+    );
+    assert!(
+        (left_early[0] - 0.1).rem_euclid(1.0) < 0.99,
+        "{left_early:?}"
+    );
     // And the same in both clips, a tenth and six tenths into their cycles.
     let apart = (left_late[0] - left_early[0]).rem_euclid(1.0);
     assert!((apart - 0.5).abs() < 0.01, "{apart}");
@@ -282,5 +289,9 @@ fn markers_are_found_where_the_feet_come_down() {
     assert_eq!(set.detect_foot_markers(Some(3), Some(4)), 2);
     let (early, late) = (set.markers("Early").unwrap(), set.markers("Late").unwrap());
     assert_eq!(early.names(), late.names());
-    assert_eq!(set.detect_foot_markers(Some(3), Some(4)), 0, "they have some now");
+    assert_eq!(
+        set.detect_foot_markers(Some(3), Some(4)),
+        0,
+        "they have some now"
+    );
 }

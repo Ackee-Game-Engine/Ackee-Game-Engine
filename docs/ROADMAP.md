@@ -161,6 +161,12 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.29 | 44 (draft) | Platform services: achievements, stats, leaderboards, presence, cloud saves, lobbies; module tests |
 | 1.30 | 45 (draft) | Blackboards, perception and environment queries (behaviour graphs themselves need no minor) |
 | 1.31 | 46 (draft) | Vehicles: input, state and tuning |
+| 1.32 | 50 (draft) | Skies set and blended, their rotation and exposure |
+| 1.33 | 51 (draft) | Terrain biomes and runtime scatter queries |
+| 1.34 | 52 (draft) | Water height, depth and flow; buoyancy; swimming |
+| 1.35 | 53 (draft) | Weather at a position, weather volumes, storms, forecasts, seasons, new precipitation kinds |
+| 1.36 | 54 (draft) | Gameplay tags, attributes and effects, data tables, input contexts, smart objects |
+| 1.37 | 55 (draft) | World origin or double-precision positions, as 55a decides |
 | next free | 26 | ECS scripting: data component and system extension tables, chunked query iteration, per-system commands, module resources, typed data access and run-time insert and remove for behaviours, `Transform` as a query term with a C layout |
 | later | 11 (deferred) | Platform queries, save-store access |
 
@@ -255,10 +261,20 @@ graph TD
   P33 --> P48["48 Long Shadows (draft)<br/>shadow cost measured, then VSM or traced shadows"]
   P22 --> P49["49 Shipped with DLSS (draft)<br/>DLSS packaged into every Windows game, FSR fallback kept"]
   P28 -.->|DLSS on D3D12| P49
+  P21 --> P50["50 Any Sky (draft)<br/>sky assets, HDRI calibration and sun, backdrops, blending, night sky"]
+  P12 --> P51["51 Terraform (draft)<br/>layer stack, generator graph, erosion, splines, biomes, scatter, impostors"]
+  P34 -.->|GPU held to CPU| P51
+  P51 --> P52["52 High Water (draft)<br/>water bodies, waves, shading, underwater, buoyancy, swimming"]
+  P21 --> P53["53 Storm Front (draft)<br/>weather map, regions, storms, wind field, seasons, dynamic surfaces"]
+  P50 -.->|skies in presets| P53
+  P52 -.->|rain on water, swell| P53
+  P30 --> P54["54 Rules of Play (draft)<br/>tags, attributes and effects, data tables, input contexts, smart objects"]
+  P51 --> P55["55 Far Horizons (draft)<br/>large worlds, measured first"]
+  P16 --> P56["56 City Lights (draft)<br/>stochastic ray-traced direct lighting, measured first"]
 ```
 After Phase 6 there are three parallel tracks: rendering (7), physics then networking (8 → 9), and visual scripting (10). Dashed edges are soft: the phase can start first and adds the linked items when the other phase lands. Terrain and dynamic GI follow the rendering track. macOS and Web (11) is deferred: it comes after everything it would check, and picks up the browser-tier checks of terrain and GI when it starts.
 
-After Phase 13 the plan runs in numeric order: the MCP server (14) needs only the headless editor and the graph editor; the scheduler (15) is engine-wide and stands on its own; ray-traced reflections (16) take Phase 13's screen-space reflections as their fallback; mesh shaders (17) and virtual geometry (18) close the geometry track, sharing the geometry arena that 16 introduces (or 17, if it lands first). Photorealistic rendering (19) follows GI and reflections and models its settings on Unreal's and Unity's volumes; digital humans (20) build on its materials and on the graph VM; weather (21) drives 19's atmosphere and volumetrics and 20's hair and cloth from a simulated, replicated state. Upscaling and frame generation (22) come next: they replace TAA's resolve with FSR or DLSS, so every later frame is cheaper, and they need 19's exposure, 16's reflections and 21's particles to be settled before their masks and guide buffers can be. Pipelined rendering (23) was the second half of 15j, carried out when the work showed it to be a phase rather than a milestone; it can run whenever the renderer is quiet enough to take it, and the later rendering phases are easier to overlap with a frame once it has. It also takes two items that were added on 2026-09-29 because they live where its steps do: **room and portal culling**, which works during extraction and so follows the owned packet, and which Fogbound's city map (Downtown Ashford, six to eight times Main Street, with many enterable multi-storey buildings) needs before it can be built; and **RTX Mega Geometry**, cluster-level acceleration structures built from Phase 18's clusters so that ray-traced reflections, GI and shadows hit full-detail geometry, which lives in the frame half's BLAS caches and so lands after the renderer split. Its last milestone, added the same day, is **a deferred pipeline beside the forward one** — a G-buffer drawn on the pre-pass's depth, decals and weather applied over it, and a compute lighting pass over the same cluster lists — for scenes with many lights over dense geometry and for guide buffers Ray Reconstruction can trust; forward stays the default, and the Downlevel tier keeps only forward. Asset import (24) is a tools-side track beside 22 and 23 rather than after them: it touches the cook, the editor and a new tools-only crate, never the renderer or the runtime ABI, so it can start whenever someone is free to take it. Raising the limits (25) follows it, because it is what the first large imported asset runs into; it touches the skinning palette and the ray scene, which Phase 23's renderer split also touches, so it is done wholly before 23 or wholly after it. ECS scripting (26) is a gameplay-side track that touches the ECS, the script host, the ABI and both SDKs and never the renderer, so it can run beside 23 and 25; it needs only Phase 15's declared access and ordering. Navigation (27) was added when Fogbound's next three maps turned out to need floors over floors, ladders, lifts and a wall-crawler; it touches physics' colliders, the cook, the editor, the ABI and both SDKs and never the renderer beyond debug lines, so it runs beside 23 and 26 and takes its ABI minor ahead of 26. Phases 29–33 were added on 2026-10-03 from a review of the engine against Bevy, each item checked against the code and against what Fogbound and the samples actually do before it was kept (what was dropped, and why, is recorded after Phase 33). Crash reports and telemetry (29) come first because Fogbound is going to Steam and nothing today records why a player's game stopped; the small fixes and checks (30) follow because one of them is a resource leak on every script despawn; then the player-facing engine services games cannot write for themselves (31), pausing and preloading (32), and video memory (33), which waits for Phase 23's split. 29–32 never touch the renderer's passes and can run beside 23 and 26; their ABI minors are numbered ahead of 26's. Baking on the GPU (34) was added on 2026-10-04: like 24 it is tools-side — `ackee_bake`, `ackee bake` and the editor's Bake Lighting, never the renderer, the runtime or the ABI — so it ran beside the rest. Phases 36–49 are a draft added on 2026-10-07 from a review against Unity, Unreal and Godot; they are not yet in the sequence. The three graph phases (36–38) run in order and touch only the host, the graph crate and the editor; the rest are independent tracks apart from the edges drawn, and take their ABI minors in the order they merge.
+After Phase 13 the plan runs in numeric order: the MCP server (14) needs only the headless editor and the graph editor; the scheduler (15) is engine-wide and stands on its own; ray-traced reflections (16) take Phase 13's screen-space reflections as their fallback; mesh shaders (17) and virtual geometry (18) close the geometry track, sharing the geometry arena that 16 introduces (or 17, if it lands first). Photorealistic rendering (19) follows GI and reflections and models its settings on Unreal's and Unity's volumes; digital humans (20) build on its materials and on the graph VM; weather (21) drives 19's atmosphere and volumetrics and 20's hair and cloth from a simulated, replicated state. Upscaling and frame generation (22) come next: they replace TAA's resolve with FSR or DLSS, so every later frame is cheaper, and they need 19's exposure, 16's reflections and 21's particles to be settled before their masks and guide buffers can be. Pipelined rendering (23) was the second half of 15j, carried out when the work showed it to be a phase rather than a milestone; it can run whenever the renderer is quiet enough to take it, and the later rendering phases are easier to overlap with a frame once it has. It also takes two items that were added on 2026-09-29 because they live where its steps do: **room and portal culling**, which works during extraction and so follows the owned packet, and which Fogbound's city map (Downtown Ashford, six to eight times Main Street, with many enterable multi-storey buildings) needs before it can be built; and **RTX Mega Geometry**, cluster-level acceleration structures built from Phase 18's clusters so that ray-traced reflections, GI and shadows hit full-detail geometry, which lives in the frame half's BLAS caches and so lands after the renderer split. Its last milestone, added the same day, is **a deferred pipeline beside the forward one** — a G-buffer drawn on the pre-pass's depth, decals and weather applied over it, and a compute lighting pass over the same cluster lists — for scenes with many lights over dense geometry and for guide buffers Ray Reconstruction can trust; forward stays the default, and the Downlevel tier keeps only forward. Asset import (24) is a tools-side track beside 22 and 23 rather than after them: it touches the cook, the editor and a new tools-only crate, never the renderer or the runtime ABI, so it can start whenever someone is free to take it. Raising the limits (25) follows it, because it is what the first large imported asset runs into; it touches the skinning palette and the ray scene, which Phase 23's renderer split also touches, so it is done wholly before 23 or wholly after it. ECS scripting (26) is a gameplay-side track that touches the ECS, the script host, the ABI and both SDKs and never the renderer, so it can run beside 23 and 25; it needs only Phase 15's declared access and ordering. Navigation (27) was added when Fogbound's next three maps turned out to need floors over floors, ladders, lifts and a wall-crawler; it touches physics' colliders, the cook, the editor, the ABI and both SDKs and never the renderer beyond debug lines, so it runs beside 23 and 26 and takes its ABI minor ahead of 26. Phases 29–33 were added on 2026-10-03 from a review of the engine against Bevy, each item checked against the code and against what Fogbound and the samples actually do before it was kept (what was dropped, and why, is recorded after Phase 33). Crash reports and telemetry (29) come first because Fogbound is going to Steam and nothing today records why a player's game stopped; the small fixes and checks (30) follow because one of them is a resource leak on every script despawn; then the player-facing engine services games cannot write for themselves (31), pausing and preloading (32), and video memory (33), which waits for Phase 23's split. 29–32 never touch the renderer's passes and can run beside 23 and 26; their ABI minors are numbered ahead of 26's. Baking on the GPU (34) was added on 2026-10-04: like 24 it is tools-side — `ackee_bake`, `ackee bake` and the editor's Bake Lighting, never the renderer, the runtime or the ABI — so it ran beside the rest. Phases 36–56 are a draft added on 2026-10-07 from a review against Unity, Unreal and Godot; they are not yet in the sequence. The three graph phases (36–38) run in order and touch only the host, the graph crate and the editor; the rest are independent tracks apart from the edges drawn, and take their ABI minors in the order they merge.
 
 ## Phase 6: Engine foundations v2. Milestone: "Solid Ground"
 Internal work that networking, graphs, ragdolls, terrain and web would otherwise each redo on their own.
@@ -1585,8 +1601,8 @@ What a character's feet and transitions need at run time, found missing by a gam
 
 **Not in this phase:** full-body IK solvers beyond what 35a needs, learned (neural) motion matching, and retargeting non-humanoid skeletons.
 
-## Draft: Phases 36–49, proposed 2026-10-07
-*Proposed, not scheduled.* These phases come from reviewing the engine against Unity, Unreal and Godot after Phase 35: the visual scripting layer, gameplay and runtime systems, rendering, the editor and the pipeline. Every gap was checked in the code, not only in this file. Nothing below reopens an item in *Reviewed against Bevy and not planned*. User-written shaders, several cameras and render targets, and a retained UI stay where that section left them, and the items that would need them say so. Each phase keeps the rules for Phase 6 onward: both languages, an append-only ABI, both render tiers, and byte-identical parity. Where a phase is marked as waiting for a game, it is planned now so the design is ready, and built when a game asks for it. ABI minors are given in phase order from 1.25 and, as the *Planned ABI minors* table says, are taken in the order the phases merge. Phases 36–38 need no minor: they expose calls that already exist and change only the host, the graph crate and the editor. Neither does Phase 49, which changes packaging and tools.
+## Draft: Phases 36–56, proposed 2026-10-07
+*Proposed, not scheduled.* These phases come from reviewing the engine against Unity, Unreal, Godot and Bevy after Phase 35 (Phases 50–56 from a second review the same day, from those engines' public documentation and the papers behind them, never Unreal's source): the visual scripting layer, gameplay and runtime systems, rendering, the editor and the pipeline. Every gap was checked in the code, not only in this file. Nothing below reopens an item in *Reviewed against Bevy and not planned*. User-written shaders, several cameras and render targets, and a retained UI stay where that section left them, and the items that would need them say so. Each phase keeps the rules for Phase 6 onward: both languages, an append-only ABI, both render tiers, and byte-identical parity. Where a phase is marked as waiting for a game, it is planned now so the design is ready, and built when a game asks for it. ABI minors are given in phase order from 1.25 and, as the *Planned ABI minors* table says, are taken in the order the phases merge. Phases 36–38 need no minor: they expose calls that already exist and change only the host, the graph crate and the editor. Neither do Phase 49, which changes packaging and tools, or Phase 56.
 
 | Phase | Milestone | Depends on | Size |
 |---|---|---|---|
@@ -1604,6 +1620,13 @@ What a character's feet and transitions need at run time, found missing by a gam
 | 47 | Editor workflow and diagnostics | — | weeks |
 | 48 | Cheaper shadows | measured first | weeks to a phase |
 | 49 | DLSS in every game | the DLSS item in *Before a public release* | weeks |
+| 50 | Skies made easy | — | weeks |
+| 51 | Procedural terrain | — | a phase |
+| 52 | Water | 51a (carving); 53d soft | a phase |
+| 53 | Weather v2 | 50d (skies in presets); 52 soft | a phase |
+| 54 | Gameplay frameworks | 45 soft (smart objects) | weeks |
+| 55 | Large worlds | measured first; 51 | weeks to a phase |
+| 56 | Lights at scale | measured first | weeks |
 
 ## Phase 36: Graphs reach the engine. Milestone: "Every Call a Node" *(draft)*
 Graphs are a third gameplay language "on the same footing" as C++ and Rust, but they reach a fraction of the engine. Engine nodes are 72 hand-written entries in `ackee_script_host/src/natives.rs` and `natives_context.rs`, out of an API table of about 200 calls. A native returns at most one value, which is why `socket_position` and `socket_rotation` are two nodes and `raycast` returns only the entity it hit. No engine call can wait. Navigation, physics forces and velocity, the hierarchy, the gamepad and mouse, the clock, scene loading and preloading, 3D sound, sprites, terrain queries and ragdolls are absent. Phase 27 deferred graph nodes for navigation and Phase 32 deferred graph nodes for the clock. This phase pays both and makes the next gap impossible to open silently.
@@ -1869,13 +1892,326 @@ What changes is Phase 22's "optional": it was opt-in at packaging and is now opt
 
 **Not in this phase:** Streamline and Reflex (Phase 22 chose NGX without them); DLSS on the Downlevel tier, which has no DLSS; and making DLSS required at run time, which would end FSR's fallback for every player without an RTX GPU.
 
+## Phase 50: Skies made easy. Milestone: "Any Sky" *(proposed 2026-10-07)*
+A scene has one of two skies, and neither is easy to make look good.
+
+The **image sky** (`environment.skybox`) takes an equirectangular `.hdr`, but:
+- It is drawn from a cube of 256² a face, so a 16K HDRI from the Library looks no better than a 1K one. That size, the specular cube's 128² and the 128 samples are hard-coded in `ackee_asset/src/environment.rs`.
+- It cannot be rotated, tinted or exposed in EV.
+- It does not cook from `.exr` (`cook.rs` handles only `"hdr"`) and takes no cube-map or six-face input.
+- Its sun is not matched by the scene's directional light.
+- It has no clouds or time of day.
+
+The **computed sky** (`sky_atmosphere`, Hillaire's model, ADR 0040) has clouds, a clock, a moon and a hashed star field. It has no presets, no Milky Way, no moon phases, and no way to blend into an image.
+
+`RenderProfile` has no sky fields, so neither a render volume nor a weather preset can change the sky. The aim, taken from what Unreal's HDRI Backdrop, Unity HDRP's HDRI Sky and Godot's `Sky` resource offer and written fresh here: a developer picks an HDRI in the Library and gets a correctly exposed sky, a matching sun and a ground that catches shadows, in one click.
+
+- [ ] **50a — A sky asset.**
+  - **The asset:** `*.sky.ron` holds the image (`.hdr`, `.exr`, a cube-map `.ktx2` or `.dds`, or six faces), rotation, tint, saturation, exposure in EV or a target illuminance in lux, the backdrop's resolution, and the sun (50b).
+  - **Exposure in lux:** the cook integrates the upper hemisphere on the CPU, as Unity does, and stores the scale. An HDRI whose values run 0–5 and one that runs 0–100,000 then light a scene alike.
+  - **Cooking and drawing:** the cook writes the backdrop as BC6H at the chosen size, up to 4096² a face on Full, and the IBL at sizes the asset names, all deterministic on the CPU as today. `sky.wgsl` gains rotation and tint.
+  - **Existing scenes:** `environment.skybox: "x.hdr"` keeps working as a sky with defaults, and renders byte-identically.
+
+  Tests: a 4K sky's backdrop matches a reference render within tolerance; rotation by 90° equals the image rotated; the same HDRI at two exposure scales lights a grey sphere identically after calibration.
+- [ ] **50b — The sun from the image.**
+  - The cook finds the HDRI's sun: its brightest region by threshold and centroid, its direction, its colour, and its illuminance from the clipped energy.
+  - The scene gets (or updates) a directional light flagged `sun` to match, with a shadowing sun.
+  - The cook clamps the sun disk out of the IBL, so the light is not counted twice.
+  - The choice is per sky: `sun: extract | none | manual`.
+
+  Tests: on a synthetic HDRI with a known sun, the extracted direction is within 0.5° and the illuminance within 5%; a scene lit by extracted sun and clamped IBL matches the unclamped IBL's total within tolerance.
+- [ ] **50c — A backdrop with ground.**
+  - A sky can project onto a dome or cylinder with a ground plane, whose capture height and radius are set to match the camera that took the HDRI, as Unreal's HDRI Backdrop does.
+  - The ground receives the scene's shadows and blends into the image by distance.
+  - On Downlevel it is drawn without shadows.
+
+  Tests: a sphere on the ground casts a shadow in the backdrop; a camera at the capture height sees the image undistorted at the horizon.
+- [ ] **50d — Image and atmosphere together.**
+  - A scene can have an image sky *and* `sky_atmosphere`. The atmosphere's aerial perspective, clouds and fog are drawn over the image, and the image's lighting is blended with the atmosphere's by a weight. A clear-day HDRI can then gain moving clouds, or fade into the computed sky at dusk.
+  - Skies can blend: `sky_blend(from, to, seconds)` from gameplay, and a `sky` field in `RenderProfile`, so render volumes and weather presets can change the sky.
+  - The IBL for a blend is re-derived incrementally across frames on Full (each frame a fixed share of faces and mips, in a fixed order, so the result never depends on timing), and cross-faded between the two cooked IBLs on Downlevel.
+
+  Tests: a blend's frames are byte-identical across runs and at one thread and many; a scene without the new fields is unchanged.
+- [ ] **50e — Presets and the night.**
+  - Sky presets as assets: clear noon, golden hour, overcast, desert haze, polar, alien. Each is a parameter set for `sky_atmosphere` and clouds, and the editor previews them as thumbnails.
+  - The hashed star field is replaced, on request, by a public-domain star catalogue (for example the Yale Bright Star Catalogue) drawn as points by magnitude and colour, turned by latitude and sidereal time from the weather clock. A Milky Way texture, and a moon textured with its phase and earthshine.
+  - The sources pass the licence rules of 30d and are named in `THIRD-PARTY-NOTICES.md`.
+  - The hashed field stays the default, so the seasons sample's night is unchanged.
+
+  Tests: Polaris stays within 0.5° of the pole over a night at latitude 50°; the moon's lit fraction matches the date.
+- [ ] **50f — Captured cubes for Downlevel.** A reflection probe can be captured by rasterizing the scene from its position at cook time, giving baked cubes that the Downlevel tier, which has no voxel clipmap, can use. Tests: a captured probe's cube matches a reference render; a scene without captured probes is unchanged.
+- [ ] **50g — The tools.**
+  - The Library's HDRI results open in a 360° preview, and "Use as sky" makes a `*.sky.ron` with calibrated exposure and an extracted sun in one step.
+  - A Sky panel edits a sky asset with a live viewport.
+  - MCP has `sky.create`, `sky.set` and `sky.preview`, through the same undo history.
+- [ ] **50h — ABI 1.32 and both SDKs** for `sky_set`, `sky_blend` and the sky's rotation and exposure, with probe modules, a frozen 1.31 probe, and graph nodes through Phase 36's table.
+
+**Done when:** each item's tests pass; the villa can swap its computed sky for a Poly Haven HDRI with ground projection and an extracted sun from the editor in under a minute; every parity sample and screenshot is unchanged.
+
+## Phase 51: Procedural terrain. Milestone: "Terraform" *(proposed 2026-10-07)*
+Terrain today is sculpted and painted by hand, plus a value-noise brush. The island samples' fBm generators are offline example programs (`examples/make_terrain_assets`), not tools. There is:
+- no erosion, no rivers, no splines and no biome maps;
+- no automatic painting by slope or height;
+- no rule-based scattering (trees are painted one stroke at a time);
+- no import of float or resampled heightmaps;
+- no non-destructive layers, so a stroke is final once it is undone out of the history.
+
+Unreal (Landscape edit layers, spline brushes, Landmass, the PCG framework), Unity (Terrain Tools' noise and erosion) and dedicated tools such as Gaea and World Machine set the expectations. This phase builds those ideas in the engine's own terms. Generation is **an authoring-time tool that writes the same `ACKTTILE` tiles the runtime already streams**. The runtime format, the streaming and the physics stay as they are, and a generated terrain is just a terrain.
+
+- [ ] **51a — Layers that can be changed later.**
+  - The terrain manifest gains an ordered stack of layers. Each layer is a heightmap or splat delta with a blend mode (add, subtract, max, min, alpha) and an opacity, or a generator (51b) or a spline (51c).
+  - Sculpting writes into the selected layer. The tiles are the stack's evaluation, rebuilt for the regions a change touches.
+  - Collapsing the stack flattens it, as Unreal's edit layers do.
+  - A terrain without a stack is unchanged and loads as one base layer.
+
+  Tests: evaluating the stack twice gives identical tiles; hiding a layer and showing it again restores the tiles byte for byte; undo restores the stack.
+- [ ] **51b — A terrain generator graph.** A `*.terraingen.ron` node graph, edited in the graph editor widget (ADR 0027) but evaluated by its own evaluator over height and mask fields, with these nodes:
+  - **Noise:** fBm, ridged multifractal, billow and Worley, domain warp, and curl.
+  - **Shapes:** island falloff, mountain, crater, plateau, and image stamps from a stamp library.
+  - **Combine:** add, max, min, lerp, mask.
+  - **Filters:** terrace, curve, blur, clamp, level.
+  - **Erosion:**
+    - hydraulic erosion by the virtual-pipes model (Mei, Decaudin and Hu 2007) with sediment transport;
+    - thermal erosion to an angle of repose;
+    - a droplet-based erosion pass for fine gullies.
+  - **Hydrology:** flow accumulation, and river carving along the flow network.
+  - **Selectors:** slope, height, curvature, flow, wear and deposition masks.
+  - **Outputs:** height, splat weights, foliage density and a biome map.
+
+  The CPU evaluation is the reference and is deterministic for a seed. A GPU path for interactive previews is held to it as 34a's bake is held to the CPU baker. Graphs are evaluated in tiles with overlap, so a 16 km terrain fits in memory. Tests: a seed gives identical tiles on CPU and GPU within the stated tolerance and byte-identical on CPU across runs; erosion conserves material within a stated error; a tile evaluated alone matches the same tile evaluated with its neighbours.
+- [ ] **51c — Splines.**
+  - Spline layers for roads, paths, rivers and ridges. A spline flattens or carves a profile along its length, with falloff, and paints a splat layer under itself.
+  - A road can also lay a mesh along itself, deformed along the spline. This is the first spline mesh, shared later by rails and pipes.
+  - Rivers made by 51b's hydrology become splines that Phase 52's water can follow.
+
+  Tests: a road over a hill keeps its cross-slope within tolerance; moving a control point rebuilds only the tiles it touches.
+- [ ] **51d — Painting by rule.** Auto-material rules paint splat layers from slope, height, curvature, flow masks and the biome map, as a layer in the stack. Hand painting can still be layered above it. Tests: cliffs over 45° get the rock layer and nothing else; changing a rule repaints only its layer.
+- [ ] **51e — Biomes and scattering.**
+  - A biome map, painted or generated from altitude, moisture (from flow) and temperature, selects foliage and scatter rule sets.
+  - A scatter graph, inspired by Unreal's PCG, places trees, rocks and props:
+    - samplers over the surface, a spline or a volume;
+    - Poisson-disk sampling (Bridson 2007) with a radius per asset;
+    - density from masks;
+    - pruning against other scatter layers and against placed objects;
+    - random scale, yaw and tilt;
+    - deterministic seeds per cell, so editing one area never moves anything in another.
+  - Results are written into the tiles' stored trees and into prefab instances, so the runtime sees placed objects as today. A layer can also be marked *runtime* and grown around streaming sources, as grass already is.
+  - Scattered trees become navmesh obstacles. Today painted trees are not, because the nav input reads only ECS colliders.
+
+  Tests: a scatter is identical across runs and threads; changing a rule in one cell leaves its neighbours byte-identical; trees block the navmesh.
+- [ ] **51f — Heightmaps in and out.**
+  - Import 16- and 32-bit PNG, TIFF, EXR and RAW, with resampling and import into a region rather than requiring an exact size.
+  - Export height, splat and every mask from 51b, for round trips with Gaea, World Machine and World Creator.
+  - Tests: an import resampled up and back down returns within one step of `u16` height.
+- [ ] **51g — Impostors for distance.** Foliage and scattered props are drawn as octahedral impostors beyond a distance set per layer: baked at cook time from the mesh, lit with normal and depth, and cross-faded with the last mesh LOD. Full and Downlevel both get them. A scene with thousands of scattered trees then stays inside the draw budget. Tests: the cross-fade has no gap against a reference; a layer without impostors renders unchanged.
+- [ ] **51h — Tools.**
+  - The terrain panel gains the layer stack, the generator and scatter graph editors with a live preview, a decal-projected brush preview, and a seed field.
+  - The CLI gains `ackee terrain generate <graph> --seed N --out <terrain>`.
+  - MCP gains `terrain.layers`, `terrain.generate`, `terrain.scatter` and `terrain.rules`.
+- [ ] **51i — ABI 1.33 and both SDKs** for `terrain_biome_at` and runtime scatter queries (`terrain_scatter_near`), with probe modules and a frozen 1.32 probe.
+- [ ] **51j — A sample.** `samples/highlands_*`: a generated 8 × 8 km valley with eroded mountains, a river network, a road, three biomes, scattered forests with impostors and a character walking it. Every asset is CC0, and its generator graph and seed are committed instead of its tiles, which the cook builds.
+
+**Done when:** each item's tests pass; the highlands sample is in `samples/parity.toml` and identical in C++ and Rust, packaged and dynamic; regenerating its terrain from the committed graph gives the same tiles on Windows and Linux.
+
+**Not in this phase:** caves and overhangs (heightfields cannot hold them, and a voxel or mesh terrain is its own decision); virtual texturing of the splat layers; terrain larger than 64 × 64 tiles (Phase 55).
+
+## Phase 52: Water. Milestone: "High Water" *(proposed 2026-10-07)*
+The engine has puddles and wet surfaces (ADR 0046), and nothing else. The island and seasons samples fake their sea with a plane and a transparent material. There are:
+- no water bodies, waves, rivers or shorelines;
+- no refraction or depth colour, foam, caustics or underwater;
+- no buoyancy or swimming.
+
+"Water surfaces (rivers, lakes, ocean waves)" and buoyancy have sat in *Future and stretch*. This phase schedules them, with these references:
+- Unreal's Water plugin: spline water bodies that carve the landscape, a quadtree water mesh, and analytic Gerstner waves chosen so buoyancy can be computed on the CPU.
+- Unity HDRP's water system: FFT bands of swell, agitation and ripples, current maps, deformers and excluders, and a CPU height query.
+- Tessendorf's FFT ocean with a JONSWAP spectrum.
+
+Two rules from the engine shape it:
+- **Gameplay water is computed on the CPU in closed form**, a function of position, tick and seed, as rain's lattice is. So it is hashable, replayable and identical on every machine, and buoyancy and replication depend on nothing the GPU did.
+- **Every detail the GPU adds on top is visual only,** like precipitation's drops.
+
+- [ ] **52a — Water bodies.** `water_body` entities:
+  - **Ocean:** infinite, with a far skirt to the horizon.
+  - **Lake:** a closed spline at a level.
+  - **River:** a spline with width, depth and a flow speed, following terrain or a 51c river spline.
+  - **Custom:** a mesh, for pools and canals.
+
+  Each body carves the terrain through a layer in Phase 51's stack, with a shore profile. Each also exposes depth and flow, and becomes a nav area and a physics sensor volume. Tests: a lake's carve and its water level meet within tolerance all round its shore; a river's flow follows its spline's direction.
+- [ ] **52b — Waves.**
+  - The authoritative surface is a sum of Gerstner waves drawn from a JONSWAP spectrum. The spectrum is set by wind speed, fetch and direction (taken from the weather's wind by default) and seeded per body. It is evaluated in closed form on both CPU and GPU from the same constants, as rain is.
+  - On Full, FFT cascades (Tessendorf) at three patch sizes add choppiness, normals and foam detail on top. They are visual only and never queried.
+  - Downlevel draws the Gerstner surface alone.
+  - Rivers advect normals and foam along a flow map (two-phase UV advection), from the spline and painted corrections.
+
+  Tests: a CPU height query matches the GPU surface's Gerstner part within tolerance; the surface at a tick is byte-identical across runs; FFT detail never changes a report.
+- [ ] **52c — The water mesh and shading.**
+  - A camera-centred clipmap of the surface, culled by bodies, with a far skirt.
+  - Shading in a bind group of its own, since the Downlevel forward pass has no texture slots left (`tests/binding_budget.rs`). It covers:
+    - refraction through a copy of the scene colour;
+    - absorption and scattering by depth (Beer–Lambert, per-body colours);
+    - reflections through SSR or ray-traced reflections, falling back to the sky probe;
+    - a subsurface approximation at crests;
+    - foam from the FFT Jacobian (Full), the shore distance and flow divergence.
+  - Downlevel: no refraction copy, depth colour from the terrain height, and probe reflections.
+
+  Tests: headless images of a calm lake, a choppy ocean and a river on both tiers; a scene without water is unchanged.
+- [ ] **52d — Shores, caustics and underwater.**
+  - A wave-reach mask wets the shore through the surface state (sand darkens where the swash reaches).
+  - Projected procedural caustics light surfaces under water (Full).
+  - Under the surface: a waterline split, absorption fog (froxel fog on Full, analytic on Downlevel), a light shaft term, and muffled audio through Phase 40's low-pass if it has landed.
+
+  Tests: the camera crossing the surface has no frame with both or neither effect; caustics stay off on Downlevel.
+- [ ] **52e — Ripples and wakes.** On Full, a camera-local shallow-water simulation (virtual pipes) takes impulses from bodies, characters, projectiles and rain, and adds ripples, wakes and splash foam to the surface. It is visual only and never queried, so it can run on the GPU. Tests: a boat leaves a wake; a scene without movers draws no ripples.
+- [ ] **52f — Buoyancy and swimming.**
+  - A `Buoyancy` component floats a body on the CPU surface. It has pontoon points (or ones generated from the collider), displacement by submerged volume, linear and angular drag, and flow push, on `FixedUpdate` inside physics snapshots, so a networked boat predicts and rewinds like a vehicle.
+  - The character controller gains a swimming state: in a body deeper than a set depth, with surface and dive movement and an `in_water` query.
+  - Tests:
+    - a box of half the water's density floats at half depth within tolerance;
+    - a boat in waves replays to the same physics hash;
+    - the determinism hash is unchanged without water.
+- [ ] **52g — Weather and sound.**
+  - Wind drives the spectrum (Phase 53's regional wind where present). Storms raise swell, rain draws rings on the surface, and snow does not settle on water.
+  - Shores and rivers get ambience beds that follow wave height and flow.
+- [ ] **52h — Tools.** Water bodies are placed and edited in the editor, with spline handles, a wave preview and a preset library (calm lake, harbour, open ocean, mountain stream). MCP has `water.create` and `water.set`.
+- [ ] **52i — ABI 1.34 and both SDKs:** `water_height_at`, `water_depth_at`, `water_flow_at`, buoyancy settings and `in_water`. With probe modules, a frozen 1.33 probe and graph nodes.
+- [ ] **52j — A sample.** `samples/harbour_*`: a harbour with a breakwater, an ocean beyond it, a river into it, moored boats and one the player can push, a character who can swim, and a storm that raises the sea.
+
+**Done when:** each item's tests pass; the harbour sample is in `samples/parity.toml`, identical in C++ and Rust; the island and seasons samples replace their sea planes with an ocean body and stay identical between languages (their screenshots change once, by design, and the regression baseline is blessed); the harbour renders in budget at 1080p on the reference GPU (`docs/perf.md`).
+
+**Not in this phase:** volumetric fluid simulation (splashes as fluid, pouring, flooding), water that floods terrain dynamically, and ships' hull-wave interaction beyond the wake.
+
+## Phase 53: Weather v2. Milestone: "Storm Front" *(proposed 2026-10-07)*
+Weather today (ADR 0045) is one global state that eases between presets. That is right for a level, and too small for an open world:
+- it has no regional weather, no fronts and no moving storm cells;
+- wind is one vector plus static zones;
+- precipitation is rain or snow;
+- temperature only melts and dries, and nothing models humidity;
+- there are no seasons;
+- puddles fill but never spread or evaporate;
+- snow is an overlay with tracks on terrain only;
+- clouds are one deck of one type.
+
+References for what developers now expect:
+- Guerrilla's Nubis weather maps (a 2D field of coverage, type and precipitation over the world);
+- Rockstar's integrated sky and weather in *Red Dead Redemption 2*;
+- the wind of *Ghost of Tsushima*, one model that moves particles, grass and cloth alike;
+- Unreal's Ultra Dynamic Weather, with weather volumes, storm actors and puddle volumes.
+
+The rules from ADR 0045 stay: the simulation is on the CPU, on the fixed step, seeded per `[scene seed, domain, tick]`, hashed into reports and replicated by the server as state.
+
+- [ ] **53a — A weather map.**
+  - The global state becomes the value of a 2D weather field over the world at the listener. The field is coarse (a few hundred metres a cell) and holds cloud coverage and type, precipitation, temperature, humidity, wind and fog.
+  - Presets still set it everywhere, so a level with one preset behaves as today.
+  - `weather_at(position)` answers for any point, for gameplay, AI and audio.
+
+  Tests: a scene with only presets reports the same weather hash as today; `weather_at` is identical in both languages and at one thread and many.
+- [ ] **53b — Regions, fronts and storms.**
+  - Weather volumes (box, sphere or painted mask) override the field with a priority and falloff. A desert stays dry; a mountain top snows.
+  - Storm cells and fronts are moving entities that advect with the wind, grow and decay on a seeded schedule, and write into the field. A storm can be seen coming, and passes.
+  - A forecast asset (`*.forecast.ron`) sequences states and storms over days, scripted or seeded.
+  - The server replicates the field's state and the movers, never the cells.
+
+  Tests: a storm crossing a map replays identically; a client joining mid-storm sees the server's storm within one message.
+- [ ] **53c — Temperature, humidity and what falls.**
+  - Temperature follows the clock, the season (53e), altitude and weather. Humidity follows precipitation and evaporation.
+  - The precipitation kind comes from both: rain, sleet, snow and hail, each with its own particles, sounds and surface effect (hail bounces and gathers briefly).
+  - New particle weathers: dust and sandstorms, and ash, with visibility falling through fog density.
+
+  Tests: cooling through 0 °C turns rain to sleet to snow in order; a sandstorm's visibility matches its fog density.
+- [ ] **53d — A wind field.**
+  - Wind becomes a field: the weather map's wind, plus motors (directional, omni and vortex, as in Unity's and Unreal's wind sources), plus gust fronts that travel with the wind instead of flickering everywhere at once.
+  - It is sampled on the CPU for gameplay and physics, and baked on Full into a camera-centred 3D texture that grass, foliage, hair, cloth, clouds and GPU particles read every frame. Today particles read wind only at birth.
+  - Downlevel samples the field per object as today.
+
+  Tests: a gust front reaches a flag 100 m downwind at the expected tick; a vortex turns particles round its axis; the old zones produce the old wind exactly.
+- [ ] **53e — Seasons.**
+  - A season, from the date and the place, tints foliage and terrain layers (a `seasonal` tint per layer and foliage type), drops leaves through a particle layer, moves the snow line and changes the forecast's odds.
+  - It is set by the clock or by hand, and a scene without seasonal tints is unchanged.
+
+  Tests: the same scene in July and January differs only where tints and the snow line say; the seasons sample's forecast is unchanged when its season is pinned.
+- [ ] **53f — Surfaces that change.**
+  - Puddles fill from rain, spread to their mask's edge, and evaporate by temperature, wind and sun, rather than following wetness directly.
+  - Mud takes tracks as snow does.
+  - Snow settles on meshes' upward faces under the rain-occlusion map, not only on terrain, and drifts in the lee of walls by the wind field.
+  - Deep snow gets a depth heightfield around the camera that characters and vehicles plough, beyond today's track depression.
+  - Everything stays in the CPU surface grid (ADR 0046 rejected GPU-side surface state), and only its texture is uploaded.
+
+  Tests: a puddle empties at the rate its temperature and wind give; a footpath ploughed through 0.4 m of snow stays in the surface hash and in a save.
+- [ ] **53g — Clouds and sky events.**
+  - Cloud type from the weather map: stratus, cumulus, cumulonimbus. The type changes the density profile and the deck's height, in the Nubis manner.
+  - A high cirrus layer as a second, thin deck, a horizon band beyond the slab, and cloud base and top set by presets.
+  - Rainbows at 42° from the anti-solar point when it rains in front of the viewer with the sun behind.
+  - Thunder with variations by distance and a seeded choice.
+  - Drops on the camera lens, as a camera effect a game can switch off.
+
+  Tests: cumulonimbus reaches its stated top; a rainbow appears only when its condition holds; every existing cloud screenshot is unchanged with the new fields left out.
+- [ ] **53h — Tools.** A weather panel with the map drawn over the scene, volumes and storms placed with gizmos, and a timeline that scrubs the forecast. MCP has `weather.map`, `weather.volume` and `weather.storm`.
+- [ ] **53i — ABI 1.35 and both SDKs:** `weather_at`, volumes, storms, forecasts, seasons and the new precipitation kinds. With probe modules, a frozen 1.34 probe and graph nodes.
+
+**Done when:** each item's tests pass; the seasons sample gains a second map region (a hill that snows while the shore rains) and a storm that crosses the island, and stays identical in C++ and Rust; the weather and surface hashes of every existing sample are unchanged; a storm at 1080p stays inside the budget `docs/perf.md` sets for the current one.
+
+## Phase 54: Gameplay frameworks. Milestone: "Rules of Play" *(proposed 2026-10-07)*
+These are what Unreal and Unity ship for the game's own rules, and what both of the engine's games have written for themselves:
+- gameplay tags;
+- attributes and effects;
+- data tables;
+- input contexts;
+- objects that tell AI how to use them.
+
+- [ ] **54a — Gameplay tags.**
+  - Hierarchical tags (`Status.Burning`, `Weapon.Rifle`) declared in `tags.ron`, carried by entities, and queried with match-any and match-all, including parents.
+  - Replicated, saved, and usable as graph pins and scatter, behaviour and weather filters.
+
+  Tests: `Status` matches `Status.Burning`; tags survive a save and a replication round trip.
+- [ ] **54b — Attributes and effects.** Typed attributes (health, stamina, speed) with modifiers: add, multiply and override, timed or permanent, stacking by rule. Effects are assets that apply modifiers and tags, with the networking model's prediction and rollback so a client's predicted damage is corrected like movement. These are building blocks, not a whole ability system; abilities stay in game code. Tests: the order of applying modifiers is fixed and identical in both languages; a predicted effect that the server rejects is rolled back.
+- [ ] **54c — Data tables.**
+  - Typed tables whose rows are a reflected struct (weapons, enemies, loot), edited in the editor as a grid, imported from and exported to CSV, validated in the cook, and read from every gameplay language.
+  - This is a typed, cooked asset rather than the run-time `asset_read` the Bevy review set aside.
+
+  Tests: a CSV round trip is lossless; a row with a wrong type fails the cook with its line.
+- [ ] **54d — Input contexts.**
+  - Contexts that stack by priority (on foot, in a vehicle, in a menu).
+  - Modifiers: dead zone, invert, swizzle and response curves.
+  - Triggers: hold, tap, double tap, chord and combo.
+  - Rebinding at run time with a per-player override file. This is the "later, when a game asks" of Phase 31, brought forward because Phase 46's vehicles and local co-op both need it.
+
+  Tests: a hold trigger fires at its duration in a replay; a rebinding survives a restart and replays with the recording.
+- [ ] **54e — Smart objects.** World objects (a chair, a door, a cover point) that advertise interactions with slots, tags and an animation or task, which Phase 45's behaviour graphs and the player's interaction code can find and claim. Tests: two agents never claim one slot; a claimed slot is freed when its user despawns.
+- [ ] **54f — ABI 1.36 and both SDKs**, with probe modules, a frozen 1.35 probe and graph nodes.
+
+**Done when:** each item's tests pass; Breachline's health, damage and rebinding move onto 54a–54d and its parity with itself is unchanged.
+
+## Phase 55: Large worlds. Milestone: "Far Horizons" *(proposed 2026-10-07, measured first)*
+Terrain stops at 64 × 64 tiles with 64 resident (16 km at the samples' 250 m tiles). Transforms are `f32`, and there is no floating origin anywhere in `crates/`. Phase 51 makes worlds easy to generate, and so makes this limit easy to reach. Unreal 5 moved to double-precision world coordinates.
+
+- [ ] **55a — Measure first.** At 8, 16 and 32 km from the origin, measure the jitter of a walking character, a physics stack and shadow cascades, and the cost of the alternatives:
+  1. Origin rebasing: the world is shifted under the camera at a threshold, with physics, the ray scene, history buffers and replication handled in one step.
+  2. `f64` world positions with camera-relative `f32` rendering.
+
+  Write the numbers into `docs/perf.md` and the choice into an ADR. Build only what wins.
+- [ ] **55b — More terrain.** Lift the 64-resident and 64 × 64 limits (a sparse region table, as Godot's Terrain3D uses), and allow larger tiles. Tiles stay in today's format so existing terrains load unchanged.
+- [ ] **55c — The chosen precision,** with networking (positions in snapshots relative to a replicated origin, or `f64` on the wire), saves and the ABI (positions stay `f32` relative to an origin the module can read, so modules built against older ABIs keep working). ABI 1.37.
+
+**Done when:** a character walks 30 km from the origin in a replay with the same hash as at the origin, offset by the move; every existing sample is byte-identical.
+
+## Phase 56: Lights at scale. Milestone: "City Lights" *(proposed 2026-10-07, measured first)*
+Clustered forward shading handles hundreds of lights, but a shadowed light costs a shadow map. Unreal 5.5's MegaLights shows another way: stochastic, ray-traced direct lighting with denoising that handles more than a thousand shadowed lights. The ray scene, the bindless material table and the reflections' denoiser are already here.
+
+- [ ] **56a — Measure first.** On a scene of the night market's lanterns with a thousand shadowed lights, compare clustered lighting with shadow atlases against a stochastic ray-traced direct-lighting pass: a few light samples a pixel by reservoir resampling (ReSTIR DI), with shadow rays, denoised with the reflections' denoiser or Ray Reconstruction. Measure time, noise and stability. Write the result into `docs/perf.md` and an ADR, and build only if it wins on the RTX tier. Downlevel and GPUs without ray queries keep clustered shading.
+
+## Later, when a game asks (added 2026-10-07)
+- **Procedural audio:** a sound graph that synthesizes and sequences (in the manner of Unreal's MetaSounds), after Phase 40.
+- **Full-body IK and procedural rigs:** a node-based rig evaluated with the animation graph (Unreal's Control Rig is the reference), beyond Phase 35's feet.
+- **ECS reactivity:** required components and observers on entities, as Bevy has them. This waits for Phase 26 and respects the Bevy review's rejection of hook-maintained hierarchies.
+- **Massed agents:** a data-oriented crowd simulation with LOD'd updates for thousands of agents. It waits for Phase 26's systems and for a game with a crowd, as Phase 27 said.
+
 ## Later, when a game asks (proposed 2026-10-07)
 - **2D:** tilemaps with autotiling, an editor painter and generated colliders; 2D physics; 2D lights and normal-mapped sprites; sprite atlas packing at cook time.
 - **UI:** nine-slice images, rounded rectangles, borders and inline glyph spans ("Press [A]") as immediate-mode draws; world-space UI; subtitles, colour-blind filters and a UI scale. None of these needs the rejected retained UI.
-- **Input:** per-player action maps for local co-op, input contexts (on foot, vehicle, menu), and native Steam Input through 44b.
+- **Input:** per-player action maps for local co-op, and native Steam Input through 44b. (Input contexts are now Phase 54d.)
 - **Networking:** voice chat, host migration and reconnecting after a drop.
-- **Physics:** destruction from pre-fractured meshes, buoyancy with the water surfaces in Future and stretch, and soft bodies beyond characters' cloth.
-- **Rendering:** impostors for distant foliage and props, lens flares, vertex animation textures for crowds, and game-defined post effects at Phase 23's stages.
+- **Physics:** destruction from pre-fractured meshes, and soft bodies beyond characters' cloth. (Buoyancy is now Phase 52f.)
+- **Rendering:** lens flares (impostors are now Phase 51g), vertex animation textures for crowds, and game-defined post effects at Phase 23's stages.
 
 ## Deferred: Phase 11, macOS and Web. Milestone: "Everywhere"
 **Deferred (September 2026):** development is focused on Windows for now, so this phase is out of the sequence: Phase 12 follows Phase 10 directly, and nothing after it depends on this phase. It keeps its number so that the ADRs, branches and notes that mention Phase 11 stay right, and its plan is kept as written so it can be picked up later. Until then, the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.
@@ -1996,6 +2332,10 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 43 (draft) | Additive scenes and streaming | Scenes added and removed by handle with their `SceneId`s tracked; sub-levels in the editor; streaming volumes on 32b's preload, with spawns that wait so frames never depend on the disk. |
 | 44 (draft) | Platform services | One trait for achievements, stats, presence, cloud saves, lobbies and relay; Steamworks through a run-time loaded shim as NGX is, a null backend otherwise; layered packs for patches, DLC and mods. |
 | 49 (draft) | DLSS in every game (an amendment to ADR 0047) | DLSS carried by every Windows package unless the game opts out, from a pinned, hash-checked SDK fetched outside the tree; a shim that needs no Visual C++ Redistributable; still loaded at run time with FSR as the fallback, and never in the repository. |
+| 50 (draft) | Sky assets | `*.sky.ron` with calibrated exposure and an extracted sun, cooked at chosen sizes; image and atmosphere skies together and blended by deterministic incremental re-derivation; skies in render profiles. |
+| 51 (draft) | Procedural terrain | A layer stack and generator graph evaluated at authoring time into the existing tiles, CPU reference with a GPU preview held to it; splines; rule painting; seeded per-cell scatter written as placed objects; impostors. |
+| 52 (draft) | Water | Water bodies that carve terrain; a closed-form Gerstner surface from a JONSWAP spectrum as the CPU authority, with FFT cascades and a shallow-water ripple sim as visual detail only; water shading in its own bind group; CPU buoyancy in snapshots. |
+| 53 (draft) | Regional weather (an amendment to ADR 0045) | A coarse CPU weather field with volumes, moving storms and forecasts, replicated as state; a wind field with motors and travelling gusts baked to a 3D texture on Full; seasons; dynamic puddles and snow in the CPU surface grid. |
 | 45 (draft) | Behaviour graphs | A `Behaviour` graph kind on the VM with composites, decorators and latent tasks, typed blackboards, perception and environment queries, ticked deterministically on the fixed step. |
 | 11 (deferred) | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |
 | 11 (deferred) | C++ modules on the web | wasi-sdk objects statically linked into the Rust wasm. Rejected: Emscripten (toolchain friction with wgpu) and side modules (separate memory breaks the pointer-based ABI). |
@@ -2134,4 +2474,4 @@ A lawyer should read this section before the first public release. None of it is
 it is a list of clauses that were read in the licence files and the obligations they create.
 
 ## Future and stretch
-Mobile targets, exporting graphs to native code, a restricted C++→Rust conversion tool for porting math and utility code, an MCP transport over streamable HTTP for assistants on other machines, water surfaces (rivers, lakes, ocean waves), full-body motion capture, crowd simulation, USD and USDZ import, and signing in to marketplaces (Sketchfab, Fab) to import what a developer has bought there.
+Mobile targets, exporting graphs to native code, a restricted C++→Rust conversion tool for porting math and utility code, an MCP transport over streamable HTTP for assistants on other machines, water surfaces (rivers, lakes, ocean waves; now drafted as Phase 52), full-body motion capture, crowd simulation, USD and USDZ import, and signing in to marketplaces (Sketchfab, Fab) to import what a developer has bought there.

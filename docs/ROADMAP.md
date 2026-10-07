@@ -154,19 +154,19 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.22 | 31 | Front of house: sounds at a position and following an entity, fonts, measured, wrapped and clipped text, typed text and key labels, and debug lines |
 | 1.23 | 32 | Pausing and scaling time, real time, and preloading assets with their state |
 | 1.24 | 35 (done) | Feet that stay put: foot locking, toe roll and stride warping switched per foot, and each foot's state |
-| 1.25 | 39 (draft) | Bus volumes, overlap queries without a sensor, crouching and resizing the character's capsule |
-| 1.26 | 40 (draft) | Filters, named buses and snapshots, occlusion settings, sound containers, music transitions and stems |
-| 1.27 | 42 (draft) | Property animation, sequences played and stopped, montages into graph slots |
-| 1.28 | 43 (draft) | Scenes added and removed by handle, streaming volumes, loading-screen progress |
-| 1.29 | 44 (draft) | Platform services: achievements, stats, leaderboards, presence, cloud saves, lobbies; module tests |
-| 1.30 | 45 (draft) | Blackboards, perception and environment queries (behaviour graphs themselves need no minor) |
-| 1.31 | 46 (draft) | Vehicles: input, state and tuning |
-| 1.32 | 50 (draft) | Skies set and blended, their rotation and exposure |
-| 1.33 | 51 (draft) | Terrain biomes and runtime scatter queries |
-| 1.34 | 52 (draft) | Water height, depth and flow; buoyancy; swimming |
-| 1.35 | 53 (draft) | Weather at a position, weather volumes, storms, forecasts, seasons, new precipitation kinds |
-| 1.36 | 54 (draft) | Gameplay tags, attributes and effects, data tables, input contexts, smart objects |
-| 1.37 | 55 (draft) | World origin or double-precision positions, as 55a decides |
+| 1.25 | 39 | Bus volumes, overlap queries without a sensor, crouching and resizing the character's capsule |
+| 1.26 | 40 | Filters, named buses and snapshots, occlusion settings, sound containers, music transitions and stems |
+| 1.27 | 42 | Property animation, sequences played and stopped, montages into graph slots |
+| 1.28 | 43 | Scenes added and removed by handle, streaming volumes, loading-screen progress |
+| 1.29 | 44 | Platform services: achievements, stats, leaderboards, presence, cloud saves, lobbies; module tests |
+| 1.30 | 45 | Blackboards, perception and environment queries (behaviour graphs themselves need no minor) |
+| 1.31 | 46 | Vehicles: input, state and tuning |
+| 1.32 | 50 | Skies set and blended, their rotation and exposure |
+| 1.33 | 51 | Terrain biomes and runtime scatter queries |
+| 1.34 | 52 | Water height, depth and flow; buoyancy; swimming |
+| 1.35 | 53 | Weather at a position, weather volumes, storms, forecasts, seasons, new precipitation kinds |
+| 1.36 | 54 | Gameplay tags, attributes and effects, data tables, input contexts, smart objects |
+| 1.37 | 55 | World origin or double-precision positions, as 55a decides |
 | 1.38 | 58 (planned) | Tilemaps, 2D physics, 2D lights, 2D skeletal animation |
 | 1.39 | 59 (planned) | New UI draws, rich text, world canvases, localised strings, captions and accessibility settings |
 | 1.40 | 60 (planned) | Local players, their devices and bindings; Steam Input; gyro and haptics |
@@ -251,37 +251,37 @@ graph TD
   P23 --> P33["33 Lean<br/>one geometry copy, parallel pipelines, image regression"]
   P7 --> P34["34 Baked on the GPU<br/>the light baker's path tracer in a compute shader"]
   P20 -.-> P35["35 Sure Footing<br/>foot locking, toe roll, stride warping, inertialization, sync markers, motion matching, BVH, terrain decals"]
-  P10 --> P36["36 Every Call a Node (draft)<br/>generated graph bindings, latent and multi-result calls, navigation nodes"]
+  P10 --> P36["36 Every Call a Node<br/>generated graph bindings, latent and multi-result calls, navigation nodes"]
   P27 -.->|navigation nodes| P36
-  P36 --> P37["37 Batteries in the Graph (draft)<br/>arrays, structs, maths, strings, timers, events, graph-made types"]
-  P37 --> P38["38 Designer's Desk (draft)<br/>graph editor and debugger"]
-  P30 --> P39["39 Shipshape (draft)<br/>atomic saves, streaming music, bus volume, overlaps, platforms"]
-  P39 --> P40["40 Heard, Not Seen (draft)<br/>filters, occlusion, doppler, containers, music"]
-  P5 --> P41["41 Sparks (draft)<br/>particle curves, flipbooks, collision, trails, particle editor"]
-  P41 -->|curve widget| P42["42 Action (draft)<br/>property animation, sequences, montages"]
+  P36 --> P37["37 Batteries in the Graph<br/>arrays, structs, maths, strings, timers, events, graph-made types"]
+  P37 --> P38["38 Designer's Desk<br/>graph editor and debugger"]
+  P30 --> P39["39 Shipshape<br/>atomic saves, streaming music, bus volume, overlaps, platforms"]
+  P39 --> P40["40 Heard, Not Seen<br/>filters, occlusion, doppler, containers, music"]
+  P5 --> P41["41 Sparks<br/>particle curves, flipbooks, collision, trails, particle editor"]
+  P41 -->|curve widget| P42["42 Action<br/>property animation, sequences, montages"]
   P36 -.->|latent nodes| P42
-  P32 --> P43["43 Beyond the Horizon (draft)<br/>additive scenes, sub-levels, streaming volumes"]
-  P39 --> P44["44 Storefront (draft)<br/>layered packs, platform services, relay, ackee test"]
-  P37 --> P45["45 Thinking Machines (draft)<br/>behaviour graphs, blackboards, perception"]
+  P32 --> P43["43 Beyond the Horizon<br/>additive scenes, sub-levels, streaming volumes"]
+  P39 --> P44["44 Storefront<br/>layered packs, platform services, relay, ackee test"]
+  P37 --> P45["45 Thinking Machines<br/>behaviour graphs, blackboards, perception"]
   P40 -.->|hearing| P45
   P42 -.->|montage tasks| P45
-  P8 --> P46["46 Wheels (draft)<br/>vehicles"]
+  P8 --> P46["46 Wheels<br/>vehicles"]
   P40 -.->|tyre sounds| P46
-  P33 --> P47["47 Workbench (draft)<br/>prefab edit mode, memory profiler, frame debugger, extensions"]
-  P33 --> P48["48 Long Shadows (draft)<br/>shadow cost measured, then VSM or traced shadows"]
-  P22 --> P49["49 Shipped with DLSS (draft)<br/>DLSS packaged into every Windows game, FSR fallback kept"]
+  P33 --> P47["47 Workbench<br/>prefab edit mode, memory profiler, frame debugger, extensions"]
+  P33 --> P48["48 Long Shadows<br/>shadow cost measured, then VSM or traced shadows"]
+  P22 --> P49["49 Shipped with DLSS<br/>DLSS packaged into every Windows game, FSR fallback kept"]
   P28 -.->|DLSS on D3D12| P49
-  P21 --> P50["50 Any Sky (draft)<br/>sky assets, HDRI calibration and sun, backdrops, blending, night sky"]
-  P12 --> P51["51 Terraform (draft)<br/>layer stack, generator graph, erosion, splines, biomes, scatter, impostors"]
+  P21 --> P50["50 Any Sky<br/>sky assets, HDRI calibration and sun, backdrops, blending, night sky"]
+  P12 --> P51["51 Terraform<br/>layer stack, generator graph, erosion, splines, biomes, scatter, impostors"]
   P34 -.->|GPU held to CPU| P51
-  P51 --> P52["52 High Water (draft)<br/>water bodies, waves, shading, underwater, buoyancy, swimming"]
-  P21 --> P53["53 Storm Front (draft)<br/>weather map, regions, storms, wind field, seasons, dynamic surfaces"]
+  P51 --> P52["52 High Water<br/>water bodies, waves, shading, underwater, buoyancy, swimming"]
+  P21 --> P53["53 Storm Front<br/>weather map, regions, storms, wind field, seasons, dynamic surfaces"]
   P50 -.->|skies in presets| P53
   P52 -.->|rain on water, swell| P53
-  P30 --> P54["54 Rules of Play (draft)<br/>tags, attributes and effects, data tables, input contexts, smart objects"]
-  P51 --> P55["55 Far Horizons (draft)<br/>large worlds, measured first"]
-  P16 --> P56["56 City Lights (draft)<br/>stochastic ray-traced direct lighting, measured first"]
-  P34 --> P57["57 Cooked on the GPU (draft)<br/>GPU paths for textures, skies, visibility, navmesh, terrain, bakes"]
+  P30 --> P54["54 Rules of Play<br/>tags, attributes and effects, data tables, input contexts, smart objects"]
+  P51 --> P55["55 Far Horizons<br/>large worlds, measured first"]
+  P16 --> P56["56 City Lights<br/>stochastic ray-traced direct lighting, measured first"]
+  P34 --> P57["57 Cooked on the GPU<br/>GPU paths for textures, skies, visibility, navmesh, terrain, bakes"]
   P51 -.->|terrain, scatter, impostors| P57
   P5 --> P58["58 Flatland (planned)<br/>tilemaps, 2D physics, 2D lights, atlases"]
   P31 --> P59["59 Clear Signs (planned)<br/>UI draws, rich text, localisation, accessibility, widget kit"]
@@ -297,7 +297,7 @@ graph TD
 ```
 After Phase 6 there are three parallel tracks: rendering (7), physics then networking (8 → 9), and visual scripting (10). Dashed edges are soft: the phase can start first and adds the linked items when the other phase lands. Terrain and dynamic GI follow the rendering track. macOS and Web (11) is deferred: it comes after everything it would check, and picks up the browser-tier checks of terrain and GI when it starts.
 
-After Phase 13 the plan runs in numeric order: the MCP server (14) needs only the headless editor and the graph editor; the scheduler (15) is engine-wide and stands on its own; ray-traced reflections (16) take Phase 13's screen-space reflections as their fallback; mesh shaders (17) and virtual geometry (18) close the geometry track, sharing the geometry arena that 16 introduces (or 17, if it lands first). Photorealistic rendering (19) follows GI and reflections and models its settings on Unreal's and Unity's volumes; digital humans (20) build on its materials and on the graph VM; weather (21) drives 19's atmosphere and volumetrics and 20's hair and cloth from a simulated, replicated state. Upscaling and frame generation (22) come next: they replace TAA's resolve with FSR or DLSS, so every later frame is cheaper, and they need 19's exposure, 16's reflections and 21's particles to be settled before their masks and guide buffers can be. Pipelined rendering (23) was the second half of 15j, carried out when the work showed it to be a phase rather than a milestone; it can run whenever the renderer is quiet enough to take it, and the later rendering phases are easier to overlap with a frame once it has. It also takes two items that were added on 2026-09-29 because they live where its steps do: **room and portal culling**, which works during extraction and so follows the owned packet, and which Fogbound's city map (Downtown Ashford, six to eight times Main Street, with many enterable multi-storey buildings) needs before it can be built; and **RTX Mega Geometry**, cluster-level acceleration structures built from Phase 18's clusters so that ray-traced reflections, GI and shadows hit full-detail geometry, which lives in the frame half's BLAS caches and so lands after the renderer split. Its last milestone, added the same day, is **a deferred pipeline beside the forward one** — a G-buffer drawn on the pre-pass's depth, decals and weather applied over it, and a compute lighting pass over the same cluster lists — for scenes with many lights over dense geometry and for guide buffers Ray Reconstruction can trust; forward stays the default, and the Downlevel tier keeps only forward. Asset import (24) is a tools-side track beside 22 and 23 rather than after them: it touches the cook, the editor and a new tools-only crate, never the renderer or the runtime ABI, so it can start whenever someone is free to take it. Raising the limits (25) follows it, because it is what the first large imported asset runs into; it touches the skinning palette and the ray scene, which Phase 23's renderer split also touches, so it is done wholly before 23 or wholly after it. ECS scripting (26) is a gameplay-side track that touches the ECS, the script host, the ABI and both SDKs and never the renderer, so it can run beside 23 and 25; it needs only Phase 15's declared access and ordering. Navigation (27) was added when Fogbound's next three maps turned out to need floors over floors, ladders, lifts and a wall-crawler; it touches physics' colliders, the cook, the editor, the ABI and both SDKs and never the renderer beyond debug lines, so it runs beside 23 and 26 and takes its ABI minor ahead of 26. Phases 29–33 were added on 2026-10-03 from a review of the engine against Bevy, each item checked against the code and against what Fogbound and the samples actually do before it was kept (what was dropped, and why, is recorded after Phase 33). Crash reports and telemetry (29) come first because Fogbound is going to Steam and nothing today records why a player's game stopped; the small fixes and checks (30) follow because one of them is a resource leak on every script despawn; then the player-facing engine services games cannot write for themselves (31), pausing and preloading (32), and video memory (33), which waits for Phase 23's split. 29–32 never touch the renderer's passes and can run beside 23 and 26; their ABI minors are numbered ahead of 26's. Baking on the GPU (34) was added on 2026-10-04: like 24 it is tools-side — `ackee_bake`, `ackee bake` and the editor's Bake Lighting, never the renderer, the runtime or the ABI — so it ran beside the rest. Phases 36–67 are a draft added on 2026-10-07 from a review against Unity, Unreal and Godot; they are not yet in the sequence. The three graph phases (36–38) run in order and touch only the host, the graph crate and the editor; the rest are independent tracks apart from the edges drawn, and take their ABI minors in the order they merge.
+After Phase 13 the plan runs in numeric order: the MCP server (14) needs only the headless editor and the graph editor; the scheduler (15) is engine-wide and stands on its own; ray-traced reflections (16) take Phase 13's screen-space reflections as their fallback; mesh shaders (17) and virtual geometry (18) close the geometry track, sharing the geometry arena that 16 introduces (or 17, if it lands first). Photorealistic rendering (19) follows GI and reflections and models its settings on Unreal's and Unity's volumes; digital humans (20) build on its materials and on the graph VM; weather (21) drives 19's atmosphere and volumetrics and 20's hair and cloth from a simulated, replicated state. Upscaling and frame generation (22) come next: they replace TAA's resolve with FSR or DLSS, so every later frame is cheaper, and they need 19's exposure, 16's reflections and 21's particles to be settled before their masks and guide buffers can be. Pipelined rendering (23) was the second half of 15j, carried out when the work showed it to be a phase rather than a milestone; it can run whenever the renderer is quiet enough to take it, and the later rendering phases are easier to overlap with a frame once it has. It also takes two items that were added on 2026-09-29 because they live where its steps do: **room and portal culling**, which works during extraction and so follows the owned packet, and which Fogbound's city map (Downtown Ashford, six to eight times Main Street, with many enterable multi-storey buildings) needs before it can be built; and **RTX Mega Geometry**, cluster-level acceleration structures built from Phase 18's clusters so that ray-traced reflections, GI and shadows hit full-detail geometry, which lives in the frame half's BLAS caches and so lands after the renderer split. Its last milestone, added the same day, is **a deferred pipeline beside the forward one** — a G-buffer drawn on the pre-pass's depth, decals and weather applied over it, and a compute lighting pass over the same cluster lists — for scenes with many lights over dense geometry and for guide buffers Ray Reconstruction can trust; forward stays the default, and the Downlevel tier keeps only forward. Asset import (24) is a tools-side track beside 22 and 23 rather than after them: it touches the cook, the editor and a new tools-only crate, never the renderer or the runtime ABI, so it can start whenever someone is free to take it. Raising the limits (25) follows it, because it is what the first large imported asset runs into; it touches the skinning palette and the ray scene, which Phase 23's renderer split also touches, so it is done wholly before 23 or wholly after it. ECS scripting (26) is a gameplay-side track that touches the ECS, the script host, the ABI and both SDKs and never the renderer, so it can run beside 23 and 25; it needs only Phase 15's declared access and ordering. Navigation (27) was added when Fogbound's next three maps turned out to need floors over floors, ladders, lifts and a wall-crawler; it touches physics' colliders, the cook, the editor, the ABI and both SDKs and never the renderer beyond debug lines, so it runs beside 23 and 26 and takes its ABI minor ahead of 26. Phases 29–33 were added on 2026-10-03 from a review of the engine against Bevy, each item checked against the code and against what Fogbound and the samples actually do before it was kept (what was dropped, and why, is recorded after Phase 33). Crash reports and telemetry (29) come first because Fogbound is going to Steam and nothing today records why a player's game stopped; the small fixes and checks (30) follow because one of them is a resource leak on every script despawn; then the player-facing engine services games cannot write for themselves (31), pausing and preloading (32), and video memory (33), which waits for Phase 23's split. 29–32 never touch the renderer's passes and can run beside 23 and 26; their ABI minors are numbered ahead of 26's. Baking on the GPU (34) was added on 2026-10-04: like 24 it is tools-side — `ackee_bake`, `ackee bake` and the editor's Bake Lighting, never the renderer, the runtime or the ABI — so it ran beside the rest. Phases 36–67 were planned on 2026-10-07 from a review against Unity, Unreal and Godot; they are not yet in the sequence. The three graph phases (36–38) run in order and touch only the host, the graph crate and the editor; the rest are independent tracks apart from the edges drawn, and take their ABI minors in the order they merge.
 
 ## Phase 6: Engine foundations v2. Milestone: "Solid Ground"
 Internal work that networking, graphs, ragdolls, terrain and web would otherwise each redo on their own.
@@ -1624,8 +1624,8 @@ What a character's feet and transitions need at run time, found missing by a gam
 
 **Not in this phase:** full-body IK solvers beyond what 35a needs, learned (neural) motion matching, and retargeting non-humanoid skeletons.
 
-## Draft: Phases 36–67, proposed 2026-10-07
-*Proposed, not scheduled.* These phases come from reviewing the engine against Unity, Unreal, Godot and Bevy after Phase 35 (Phases 50–56 from a second review the same day, Phase 57 and the planned Phases 58–67 from a third, from those engines' public documentation and the papers behind them, never Unreal's source): the visual scripting layer, gameplay and runtime systems, rendering, the editor and the pipeline. Every gap was checked in the code, not only in this file. Nothing below reopens an item in *Reviewed against Bevy and not planned*. User-written shaders, several cameras and render targets, and a retained UI stay where that section left them, and the items that would need them say so. Each phase keeps the rules for Phase 6 onward: both languages, an append-only ABI, both render tiers, and byte-identical parity. Where a phase is marked as waiting for a game, it is planned now so the design is ready, and built when a game asks for it. ABI minors are given in phase order from 1.25 and, as the *Planned ABI minors* table says, are taken in the order the phases merge. Phases 36–38 need no minor: they expose calls that already exist and change only the host, the graph crate and the editor. Neither do Phase 49, which changes packaging and tools, Phase 56, or Phase 57, which changes only tools.
+## Phases 36–67, planned 2026-10-07
+*Not yet started.* These phases come from reviewing the engine against Unity, Unreal, Godot and Bevy after Phase 35 (Phases 50–56 from a second review the same day, Phase 57 and the planned Phases 58–67 from a third, from those engines' public documentation and the papers behind them, never Unreal's source): the visual scripting layer, gameplay and runtime systems, rendering, the editor and the pipeline. Every gap was checked in the code, not only in this file. Nothing below reopens an item in *Reviewed against Bevy and not planned*. User-written shaders, several cameras and render targets, and a retained UI stay where that section left them, and the items that would need them say so. Each phase keeps the rules for Phase 6 onward: both languages, an append-only ABI, both render tiers, and byte-identical parity. Where a phase is marked as waiting for a game, it is planned now so the design is ready, and built when a game asks for it. ABI minors are given in phase order from 1.25 and, as the *Planned ABI minors* table says, are taken in the order the phases merge. Phases 36–38 need no minor: they expose calls that already exist and change only the host, the graph crate and the editor. Neither do Phase 49, which changes packaging and tools, Phase 56, or Phase 57, which changes only tools.
 
 | Phase | Milestone | Depends on | Size |
 |---|---|---|---|
@@ -1662,7 +1662,7 @@ What a character's feet and transitions need at run time, found missing by a gam
 | 66 | ECS reactivity | 26 | weeks |
 | 67 | Crowds (when a game asks) | 26, 63b, 51g | weeks |
 
-## Phase 36: Graphs reach the engine. Milestone: "Every Call a Node" *(draft)*
+## Phase 36: Graphs reach the engine. Milestone: "Every Call a Node"
 Graphs are a third gameplay language "on the same footing" as C++ and Rust, but they reach a fraction of the engine. Engine nodes are 72 hand-written entries in `ackee_script_host/src/natives.rs` and `natives_context.rs`, out of an API table of about 200 calls. A native returns at most one value, which is why `socket_position` and `socket_rotation` are two nodes and `raycast` returns only the entity it hit. No engine call can wait. Navigation, physics forces and velocity, the hierarchy, the gamepad and mouse, the clock, scene loading and preloading, 3D sound, sprites, terrain queries and ragdolls are absent. Phase 27 deferred graph nodes for navigation and Phase 32 deferred graph nodes for the clock. This phase pays both and makes the next gap impossible to open silently.
 
 - [ ] **36a — One description per engine call.** A declarative table in `ackee_script_host` replaces the hand-written native entries. Each row gives:
@@ -1697,7 +1697,7 @@ Graphs are a third gameplay language "on the same footing" as C++ and Rust, but 
 
 **Not in this phase:** new ABI calls (the phase only exposes what exists), and engine components' functions and events as nodes (their fields already are).
 
-## Phase 37: The graph library. Milestone: "Batteries in the Graph" *(draft)*
+## Phase 37: The graph library. Milestone: "Batteries in the Graph"
 What a designer reaches for in Blueprints in the first hour and does not find here. Graphs can declare array and struct variables, but no node builds, reads or changes them, apart from `ForEach`. There are no string operations beyond append, length and contains, no frame-rate-independent interpolation, no bitwise operations, and no `bool` to `i32` conversion, so `Select` cannot take a branch condition. Graphs cannot declare events of their own. ADR 0025 records both this and the missing ClientConnected and ClientDisconnected events. Every new node computes exactly what the SDKs compute, as the generated math nodes already do.
 
 - [ ] **37a — Arrays.** New VM instructions behind the internal-only `ArrayGet`, `ArrayLen` and `MakeArray`:
@@ -1737,7 +1737,7 @@ What a designer reaches for in Blueprints in the first hour and does not find he
 
 **Done when:** each item's tests pass; `demo_graph` is rewritten where the new nodes make it shorter and still plays identically to `demo_rust` and `demo_cpp`; the book's visual-scripting chapter lists every node, generated from the registry.
 
-## Phase 38: Graph editor and debugger. Milestone: "Designer's Desk" *(draft)*
+## Phase 38: Graph editor and debugger. Milestone: "Designer's Desk"
 ADR 0027 left these out. The editor cannot create a macro, edit a function's inputs, outputs or flags (the core has `set_function_signature`, but only MCP calls it), or edit locals. Pin values are typed as RON text. There is no arranging, no minimap, and tabs are not reopened. The debugger has no conditions, counts or watches. ADR 0024 names superinstructions as the next performance step.
 
 - [ ] **38a — Macros, signatures and locals in the UI.** Add, rename and delete macros, with exec and wildcard pins. Edit a function's parameters, results and flags (pure, RPC kind, reliable). Edit locals. Collapse to Macro beside Collapse to Function. Each has an MCP tool as well (`graph.add_macro`, `graph.set_locals`). Tests: through the headless editor core, each edit undoes and redoes to the same file, and a graph built this way compiles to the bytecode of the same graph written by hand.
@@ -1758,7 +1758,7 @@ ADR 0027 left these out. The editor cannot create a macro, edit a function's inp
 
 **Not in this phase:** `ackee graph export` stays in Future and stretch.
 
-## Phase 39: Ready to ship. Milestone: "Shipshape" *(draft)*
+## Phase 39: Ready to ship. Milestone: "Shipshape"
 Small things that are wrong or missing today, found in the code rather than asked for by a game, and each a risk for a game that ships.
 
 - [ ] **39a — Saves that cannot be half written.** `SceneFile::save` is a plain `std::fs::write`, so a crash or power loss in the middle of a save leaves a corrupt slot. The fix:
@@ -1775,7 +1775,7 @@ Small things that are wrong or missing today, found in the code rather than aske
 
 **Done when:** each item's tests pass; Breachline's and Fogbound's save slots survive a killed write; every parity sample and the determinism hash are unchanged.
 
-## Phase 40: Sound design. Milestone: "Heard, Not Seen" *(draft)*
+## Phase 40: Sound design. Milestone: "Heard, Not Seen"
 Spatial sound today is a stereo pan with distance rolloff and per-bus reverb. kira ships the filters, EQ, compressor and clock that this phase needs; the work is wiring them up, determinism and the API.
 
 - [ ] **40a — Filters and ducking.** Low-pass, high-pass and EQ per bus and per voice, and a compressor and limiter on the master bus. Buses named in `ackee.toml` beyond the four fixed ones, with a parent each. Sidechain ducking (dialogue ducks music). Snapshots that blend bus settings by name (`pause`, `underwater`). Tests: a low-passed bus measures the set attenuation above its cutoff; a snapshot blended in over a second reaches its values on the frame it says.
@@ -1790,7 +1790,7 @@ Spatial sound today is a stereo pan with distance rolloff and per-bus reverb. ki
 
 **Not in this phase:** FMOD or Wwise. A shim loaded at run time, as `ackee_ngx` is, can come when a game licenses one.
 
-## Phase 41: Effects. Milestone: "Sparks" *(draft)*
+## Phase 41: Effects. Milestone: "Sparks"
 GPU particles run on the Full tier, but a particle's size and colour go linearly from start to end (`ParticlesDesc`, `ackee_scene/src/format.rs`). There are no curves, flipbooks, collision, sub-emitters, mesh particles, soft edges or trails, and particles can only be edited in the inspector.
 
 - [ ] **41a — Curves and gradients over a particle's life,** for size, colour, alpha, speed, rotation and drag, baked into a small lookup texture per emitter on Full and a uniform array on Downlevel.
@@ -1804,7 +1804,7 @@ Each item states its Downlevel behaviour, as every rendering feature must. Tests
 
 **Done when:** each item's tests pass; Blaster's and the night market's effects are rebuilt with curves, flipbooks and trails and still replay identically between languages; the particle editor is covered by the headless editor core's tests.
 
-## Phase 42: Sequencer and montages. Milestone: "Action" *(draft)*
+## Phase 42: Sequencer and montages. Milestone: "Action"
 The engine has no way to animate a door, a light's intensity or a camera on a timeline, or to play a cutscene. `ackee render --replay` captures a run but does not author one. The animation graph cannot play a one-shot (an attack, a reload) on an upper-body slot over a running state machine without replacing the whole clip.
 
 - [ ] **42a — Property animation.** A clip can key any reflected field (engine components through ADR 0013, module fields through reflection v2), evaluated on the fixed tick like the animator. This generalises `probe_keyframes.rs`. Tests: a keyed field reads the same value on the same tick in both languages; a clip keying a field that no longer exists loads with a warning, as unknown graph keys do.
@@ -1815,7 +1815,7 @@ The engine has no way to animate a door, a light's intensity or a camera on a ti
 
 **Done when:** a sequence plays identically in C++, Rust and a graph, down to the rendered frames.
 
-## Phase 43: Worlds that stream. Milestone: "Beyond the Horizon" *(draft)*
+## Phase 43: Worlds that stream. Milestone: "Beyond the Horizon"
 `scene_load` replaces the whole scene at the end of a frame. Only terrain tiles stream. Rooms and portals cull what is loaded, but nothing loads or unloads by where the player is.
 
 - [ ] **43a — Additive scenes.** `scene_add(path) -> handle` and `scene_remove(handle)`. Each added scene keeps its entities' `SceneId`s distinct and tracked, so removing it despawns exactly its own, through 30a's cleanup. Saves record which scenes are added. Tests: add then remove leaves the world exactly as before, through the same checks as 30a's; a save with added scenes loads them back.
@@ -1828,7 +1828,7 @@ The engine has no way to animate a door, a light's intensity or a camera on a ti
 
 **Not in this phase:** HLOD proxy meshes and a world-partition grid, which follow once a game's world needs them.
 
-## Phase 44: Shipping and platform services. Milestone: "Storefront" *(draft)*
+## Phase 44: Shipping and platform services. Milestone: "Storefront"
 Fogbound is heading for Steam, and the engine has no layer for platform services, no patches or DLC, and no tests for game code.
 
 - [ ] **44a — Packs that layer.** `game.toml` takes several packs, mounted most recent first through `ackee_vfs`'s existing priority mounts. `ackee package --chunk` splits content by a rule in `ackee.toml`, and `ackee package --patch <old>` writes a pack of only what changed. DLC packs are mounted when present. Mods are packs listed in a per-user load order. Per-world mounts stay rejected. Tests: a patch pack over the base gives the same file bytes as a full package of the new version; a mod pack overrides only what it contains.
@@ -1841,7 +1841,7 @@ Fogbound is heading for Steam, and the engine has no layer for platform services
 
 **Not in this phase:** consoles, which need their vendors' agreements, and Epic Online Services, which can follow as a second backend of 44b.
 
-## Phase 45: Behaviour graphs and perception. Milestone: "Thinking Machines" *(draft)*
+## Phase 45: Behaviour graphs and perception. Milestone: "Thinking Machines"
 Every game writes its own AI decision code, and Fogbound has seven creatures' worth of it. The graph VM already has latent nodes, a debugger and an animation graph kind. A behaviour graph kind reuses all three.
 
 - [ ] **45a — A `Behaviour` graph kind.** A tree of composites (selector, sequence, parallel), decorators (condition, cooldown, loop, time limit, blackboard-key observers that abort lower branches) and tasks. A task is a graph function or a latent engine node (36c: `MoveTo`, `Wait`, `PlayMontage` from 42d). The tree is ticked on the fixed step and is deterministic. The debugger highlights the running branch. Tests: a tree runs the same branches on the same ticks in a replay; an observer abort ends a running latent task without running its completion.
@@ -1854,7 +1854,7 @@ Every game writes its own AI decision code, and Fogbound has seven creatures' wo
 
 **Not in this phase:** crowds and reciprocal avoidance, which stay "its own milestone once a game has one" (Phase 27).
 
-## Phase 46: Vehicles. Milestone: "Wheels" *(draft)*
+## Phase 46: Vehicles. Milestone: "Wheels"
 None of Unity, Unreal or Godot ships without a vehicle, and rapier has `DynamicRayCastVehicleController`.
 
 - [ ] **46a — A `Vehicle` component.** Wheels as ray or shape casts with suspension, friction curves, steering, an engine torque curve, gears and brakes, on the fixed step and inside physics snapshots, so a networked vehicle predicts and rewinds like a character. Tests: a vehicle driven by a recorded input replays to the same physics hash; a predicted client vehicle reconciles to the server's within the arena's existing tolerance.
@@ -1862,7 +1862,7 @@ None of Unity, Unreal or Godot ships without a vehicle, and rapier has `DynamicR
 
 **Done when:** both tests pass; the buggy sample is in `samples/parity.toml` and replays identically in C++ and Rust, packaged and dynamic.
 
-## Phase 47: Editor workflow and diagnostics. Milestone: "Workbench" *(draft)*
+## Phase 47: Editor workflow and diagnostics. Milestone: "Workbench"
 What a team needs from the editor day to day, and what finding a performance or memory problem needs from the tools. None of it changes a frame or the ABI.
 
 - [ ] **47a — Prefab edit mode.** Open a prefab on its own and edit it. Instances show which components override the prefab, with apply and revert per component, and prefab variants (a prefab based on another with component overrides). All of this stays within the per-component merge that scenes already use, since field-level overrides stay rejected. Tests: apply and revert undo through the headless editor core; a variant of a variant resolves its components in order; every existing scene resolves to the same entities.
@@ -1874,7 +1874,7 @@ What a team needs from the editor day to day, and what finding a performance or 
 
 **Done when:** each item's tests pass; the Phase 33 memory investigation can be repeated in the editor without leaving it.
 
-## Phase 48: Cheaper shadows. Milestone: "Long Shadows" *(draft, measured first)*
+## Phase 48: Cheaper shadows. Milestone: "Long Shadows" *(measured first)*
 The Veilwood's cascades cost 9–30 ms (Phase 33d), and 33d showed they are not bound by vertex fetch. The ray scene, virtual geometry and its visibility buffer are already in place.
 
 - [ ] **48a — Measure first.** On the Veilwood and the villa, compare cascades as built against (1) ray-traced sun shadows from the ray scene, where the device has ray queries, and (2) virtual shadow maps that cache pages and redraw only those a moving object or the sun's movement invalidates. Measure time, memory and differences from the current images. Write what was measured into `docs/perf.md` and the decision into an ADR. Build only what wins, as 33d did.
@@ -1882,7 +1882,7 @@ The Veilwood's cascades cost 9–30 ms (Phase 33d), and 33d showed they are not 
 
 **Done when:** the measurements and the ADR are written; if a technique is built, the Veilwood's shadow cost falls by what the measurement promised, every parity sample's images are unchanged where the technique is off, and the Downlevel tier keeps cascades.
 
-## Phase 49: DLSS in every game. Milestone: "Shipped with DLSS" *(proposed 2026-10-07)*
+## Phase 49: DLSS in every game. Milestone: "Shipped with DLSS"
 FSR is part of every game the engine makes: it is WGSL compiled into the renderer, so a packaged game upscales with it on any Full GPU without a file of its own. DLSS is in a game only by luck of the machine that packaged it:
 - The shim `ackee_ngx` is compiled against NVIDIA's code only when `DLSS_SDK` is set at build time (`crates/ackee_ngx/build.rs`); otherwise it is a stub.
 - NVIDIA's libraries are next to `ackee` only if someone ran `scripts/fetch-dlss.ps1` with an SDK they downloaded themselves.
@@ -1926,7 +1926,7 @@ What changes is Phase 22's "optional": it was opt-in at packaging and is now opt
 
 **Not in this phase:** Streamline and Reflex (Phase 22 chose NGX without them); DLSS on the Downlevel tier, which has no DLSS; and making DLSS required at run time, which would end FSR's fallback for every player without an RTX GPU.
 
-## Phase 50: Skies made easy. Milestone: "Any Sky" *(proposed 2026-10-07)*
+## Phase 50: Skies made easy. Milestone: "Any Sky"
 A scene has one of two skies, and neither is easy to make look good.
 
 The **image sky** (`environment.skybox`) takes an equirectangular `.hdr`, but:
@@ -1982,7 +1982,7 @@ The **computed sky** (`sky_atmosphere`, Hillaire's model, ADR 0040) has clouds, 
 
 **Done when:** each item's tests pass; the villa can swap its computed sky for a Poly Haven HDRI with ground projection and an extracted sun from the editor in under a minute; every parity sample and screenshot is unchanged.
 
-## Phase 51: Procedural terrain. Milestone: "Terraform" *(proposed 2026-10-07)*
+## Phase 51: Procedural terrain. Milestone: "Terraform"
 Terrain today is sculpted and painted by hand, plus a value-noise brush. The island samples' fBm generators are offline example programs (`examples/make_terrain_assets`), not tools. There is:
 - no erosion, no rivers, no splines and no biome maps;
 - no automatic painting by slope or height;
@@ -2049,7 +2049,7 @@ Unreal (Landscape edit layers, spline brushes, Landmass, the PCG framework), Uni
 
 **Not in this phase:** caves and overhangs (heightfields cannot hold them, and a voxel or mesh terrain is its own decision); virtual texturing of the splat layers; terrain larger than 64 × 64 tiles (Phase 55).
 
-## Phase 52: Water. Milestone: "High Water" *(proposed 2026-10-07)*
+## Phase 52: Water. Milestone: "High Water"
 The engine has puddles and wet surfaces (ADR 0046), and nothing else. The island and seasons samples fake their sea with a plane and a transparent material. There are:
 - no water bodies, waves, rivers or shorelines;
 - no refraction or depth colour, foam, caustics or underwater;
@@ -2114,7 +2114,7 @@ Two rules from the engine shape it:
 
 **Not in this phase:** volumetric fluid simulation (splashes as fluid, pouring, flooding), water that floods terrain dynamically, and ships' hull-wave interaction beyond the wake.
 
-## Phase 53: Weather v2. Milestone: "Storm Front" *(proposed 2026-10-07)*
+## Phase 53: Weather v2. Milestone: "Storm Front"
 Weather today (ADR 0045) is one global state that eases between presets. That is right for a level, and too small for an open world:
 - it has no regional weather, no fronts and no moving storm cells;
 - wind is one vector plus static zones;
@@ -2184,7 +2184,7 @@ The rules from ADR 0045 stay: the simulation is on the CPU, on the fixed step, s
 
 **Done when:** each item's tests pass; the seasons sample gains a second map region (a hill that snows while the shore rains) and a storm that crosses the island, and stays identical in C++ and Rust; the weather and surface hashes of every existing sample are unchanged; a storm at 1080p stays inside the budget `docs/perf.md` sets for the current one.
 
-## Phase 54: Gameplay frameworks. Milestone: "Rules of Play" *(proposed 2026-10-07)*
+## Phase 54: Gameplay frameworks. Milestone: "Rules of Play"
 These are what Unreal and Unity ship for the game's own rules, and what both of the engine's games have written for themselves:
 - gameplay tags;
 - attributes and effects;
@@ -2215,7 +2215,7 @@ These are what Unreal and Unity ship for the game's own rules, and what both of 
 
 **Done when:** each item's tests pass; Breachline's health, damage and rebinding move onto 54a–54d and its parity with itself is unchanged.
 
-## Phase 55: Large worlds. Milestone: "Far Horizons" *(proposed 2026-10-07, measured first)*
+## Phase 55: Large worlds. Milestone: "Far Horizons" *(measured first)*
 Terrain stops at 64 × 64 tiles with 64 resident (16 km at the samples' 250 m tiles). Transforms are `f32`, and there is no floating origin anywhere in `crates/`. Phase 51 makes worlds easy to generate, and so makes this limit easy to reach. Unreal 5 moved to double-precision world coordinates.
 
 - [ ] **55a — Measure first.** At 8, 16 and 32 km from the origin, measure the jitter of a walking character, a physics stack and shadow cascades, and the cost of the alternatives:
@@ -2228,12 +2228,12 @@ Terrain stops at 64 × 64 tiles with 64 resident (16 km at the samples' 250 m ti
 
 **Done when:** a character walks 30 km from the origin in a replay with the same hash as at the origin, offset by the move; every existing sample is byte-identical.
 
-## Phase 56: Lights at scale. Milestone: "City Lights" *(proposed 2026-10-07, measured first)*
+## Phase 56: Lights at scale. Milestone: "City Lights" *(measured first)*
 Clustered forward shading handles hundreds of lights, but a shadowed light costs a shadow map. Unreal 5.5's MegaLights shows another way: stochastic, ray-traced direct lighting with denoising that handles more than a thousand shadowed lights. The ray scene, the bindless material table and the reflections' denoiser are already here.
 
 - [ ] **56a — Measure first.** On a scene of the night market's lanterns with a thousand shadowed lights, compare clustered lighting with shadow atlases against a stochastic ray-traced direct-lighting pass: a few light samples a pixel by reservoir resampling (ReSTIR DI), with shadow rays, denoised with the reflections' denoiser or Ray Reconstruction. Measure time, noise and stability. Write the result into `docs/perf.md` and an ADR, and build only if it wins on the RTX tier. Downlevel and GPUs without ray queries keep clustered shading.
 
-## Phase 57: The GPU toolbelt. Milestone: "Cooked on the GPU" *(proposed 2026-10-07)*
+## Phase 57: The GPU toolbelt. Milestone: "Cooked on the GPU"
 Phase 34 put the light baker's path tracer on the GPU. Its own headless device and the CPU stay the default, and the GPU path is held to the CPU. Every other heavy tool task still runs on CPU cores:
 - block compression to BC1–BC7 and BC6H (`ackee_asset/src/cooked_texture.rs`, through `block_compression` built without its wgpu feature);
 - mip generation;
@@ -2282,8 +2282,8 @@ This phase gives every such task a GPU path through one framework, under Phase 3
 
 **Not in this phase:** GPU physics, GPU audio, or any GPU work at run time whose result enters a report. Those stay on the CPU for determinism, and that is what keeps C++ and Rust identical.
 
-## Phases 58–67: the "later" entries, planned *(proposed 2026-10-07; each is built when a game asks for it)*
-These are the entries the earlier drafts put under *Later, when a game asks*, written out as phases so the design is ready. As with every phase planned that way, each starts when a game needs it, not before. Together they cover 2D, UI and accessibility, local players, connections, destruction, rendering extras, procedural audio, rigs, ECS reactivity and crowds.
+## Phases 58–67: the "later" entries, planned *(each is built when a game asks for it)*
+These are the entries the earlier plans put under *Later, when a game asks*, written out as phases so the design is ready. As with every phase planned that way, each starts when a game needs it, not before. Together they cover 2D, UI and accessibility, local players, connections, destruction, rendering extras, procedural audio, rigs, ECS reactivity and crowds.
 
 ## Phase 58: 2D. Milestone: "Flatland" *(planned, waits for a 2D game)*
 The engine draws sprites with sheets, flips, layers and frame animation, and Blaster is a 2D game. There is no tilemap, no 2D physics (the book says to use 3D rapier on a plane), no 2D lighting and no atlas packing.
@@ -2480,21 +2480,21 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 29 | Crash reports and telemetry ([ADR 0074](adr/0074-crash-reports-and-telemetry.md)) | Log files per run; a panic hook and an out-of-process minidump writer that leave a report beside the saves; reports sent on the next start through the Sentry protocol to an endpoint each game names, never from the crashing process and never without the player's consent; opt-in telemetry of hardware, settings, frame times and load times to an endpoint each game names; nothing personal, and nothing that feeds the simulation. |
 | 31 | Engine services for players | Positional audio through kira's listener and spatial tracks; project fonts with a fallback chain, kerning, wrapping, clipping and measuring, Hack staying the default; typed text and key labels with the IME off during play; debug lines from gameplay; a player-only performance overlay. |
 | 33 | One copy of geometry | On devices with the geometry arena, the vertex path draws from the arena's slices and meshes keep no buffers of their own; a frame-half cache serves meshes past the arena's ceiling and the Downlevel tier. |
-| 36 (draft) | Generated graph bindings and latent engine calls | One description per engine call generates the graph nodes and their binding, with a test that every ABI call is a node or excluded with a reason; struct results split into pins; latent calls as host handles the VM suspends on and resumes in a fixed order. |
-| 37 (draft) | Graph containers, events and graph-made types | Array instructions in the VM; events declared by graph components in the reflection registry, with bind and unbind across entities; a `Types` graph asset for structs and enums; maps and sets limited to locals and unreplicated, unsaved variables. |
-| 42 (draft) | Property animation and sequences | Any reflected field keyed in a clip on the fixed tick; `*.sequence.ron` with transform, property, camera, animation, audio, particle and event tracks; montages into named graph slots. |
-| 43 (draft) | Additive scenes and streaming | Scenes added and removed by handle with their `SceneId`s tracked; sub-levels in the editor; streaming volumes on 32b's preload, with spawns that wait so frames never depend on the disk. |
-| 44 (draft) | Platform services | One trait for achievements, stats, presence, cloud saves, lobbies and relay; Steamworks through a run-time loaded shim as NGX is, a null backend otherwise; layered packs for patches, DLC and mods. |
-| 49 (draft) | DLSS in every game (an amendment to ADR 0047) | DLSS carried by every Windows package unless the game opts out, from a pinned, hash-checked SDK fetched outside the tree; a shim that needs no Visual C++ Redistributable; still loaded at run time with FSR as the fallback, and never in the repository. |
-| 50 (draft) | Sky assets | `*.sky.ron` with calibrated exposure and an extracted sun, cooked at chosen sizes; image and atmosphere skies together and blended by deterministic incremental re-derivation; skies in render profiles. |
-| 51 (draft) | Procedural terrain | A layer stack and generator graph evaluated at authoring time into the existing tiles, CPU reference with a GPU preview held to it; splines; rule painting; seeded per-cell scatter written as placed objects; impostors. |
-| 52 (draft) | Water | Water bodies that carve terrain; a closed-form Gerstner surface from a JONSWAP spectrum as the CPU authority, with FFT cascades and a shallow-water ripple sim as visual detail only; water shading in its own bind group; CPU buoyancy in snapshots. |
-| 53 (draft) | Regional weather (an amendment to ADR 0045) | A coarse CPU weather field with volumes, moving storms and forecasts, replicated as state; a wind field with motors and travelling gusts baked to a 3D texture on Full; seasons; dynamic puddles and snow in the CPU surface grid. |
-| 57 (draft) | GPU tool jobs (Phase 34's bake rule, extended to every tool) | One headless device and job framework for the cook, editor and CLI; the CPU the reference and the default wherever output is committed or hashed; each GPU path declared byte-identical or within a stated tolerance, checked by `--verify`; the cook cache keyed by device; nothing at run time depends on which ran. |
+| 36 | Generated graph bindings and latent engine calls | One description per engine call generates the graph nodes and their binding, with a test that every ABI call is a node or excluded with a reason; struct results split into pins; latent calls as host handles the VM suspends on and resumes in a fixed order. |
+| 37 | Graph containers, events and graph-made types | Array instructions in the VM; events declared by graph components in the reflection registry, with bind and unbind across entities; a `Types` graph asset for structs and enums; maps and sets limited to locals and unreplicated, unsaved variables. |
+| 42 | Property animation and sequences | Any reflected field keyed in a clip on the fixed tick; `*.sequence.ron` with transform, property, camera, animation, audio, particle and event tracks; montages into named graph slots. |
+| 43 | Additive scenes and streaming | Scenes added and removed by handle with their `SceneId`s tracked; sub-levels in the editor; streaming volumes on 32b's preload, with spawns that wait so frames never depend on the disk. |
+| 44 | Platform services | One trait for achievements, stats, presence, cloud saves, lobbies and relay; Steamworks through a run-time loaded shim as NGX is, a null backend otherwise; layered packs for patches, DLC and mods. |
+| 49 | DLSS in every game (an amendment to ADR 0047) | DLSS carried by every Windows package unless the game opts out, from a pinned, hash-checked SDK fetched outside the tree; a shim that needs no Visual C++ Redistributable; still loaded at run time with FSR as the fallback, and never in the repository. |
+| 50 | Sky assets | `*.sky.ron` with calibrated exposure and an extracted sun, cooked at chosen sizes; image and atmosphere skies together and blended by deterministic incremental re-derivation; skies in render profiles. |
+| 51 | Procedural terrain | A layer stack and generator graph evaluated at authoring time into the existing tiles, CPU reference with a GPU preview held to it; splines; rule painting; seeded per-cell scatter written as placed objects; impostors. |
+| 52 | Water | Water bodies that carve terrain; a closed-form Gerstner surface from a JONSWAP spectrum as the CPU authority, with FFT cascades and a shallow-water ripple sim as visual detail only; water shading in its own bind group; CPU buoyancy in snapshots. |
+| 53 | Regional weather (an amendment to ADR 0045) | A coarse CPU weather field with volumes, moving storms and forecasts, replicated as state; a wind field with motors and travelling gusts baked to a 3D texture on Full; seasons; dynamic puddles and snow in the CPU surface grid. |
+| 57 | GPU tool jobs (Phase 34's bake rule, extended to every tool) | One headless device and job framework for the cook, editor and CLI; the CPU the reference and the default wherever output is committed or hashed; each GPU path declared byte-identical or within a stated tolerance, checked by `--verify`; the cook cache keyed by device; nothing at run time depends on which ran. |
 | 58 (planned) | 2D | Tilemaps with rule autotiling and merged collider chains; rapier2d chosen per scene with its own determinism hash; polygon-shadowed 2D lights on both tiers; cook-time atlases. |
 | 62 (planned) | Destruction | Seeded fracture at cook time into geometry collections with strain-limited connectivity; breaking server-side, in snapshots and saves; pooled debris; XPBD tetrahedral soft bodies on the fixed step. |
 | 66 (planned) | ECS reactivity | Required components and observers run at the command flush in serial order, so no result depends on threads; hierarchy hooks stay rejected. |
-| 45 (draft) | Behaviour graphs | A `Behaviour` graph kind on the VM with composites, decorators and latent tasks, typed blackboards, perception and environment queries, ticked deterministically on the fixed step. |
+| 45 | Behaviour graphs | A `Behaviour` graph kind on the VM with composites, decorators and latent tasks, typed blackboards, perception and environment queries, ticked deterministically on the fixed step. |
 | 11 (deferred) | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |
 | 11 (deferred) | C++ modules on the web | wasi-sdk objects statically linked into the Rust wasm. Rejected: Emscripten (toolchain friction with wgpu) and side modules (separate memory breaks the pointer-based ABI). |
 | 11 (deferred) | macOS packaging and signing | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |
@@ -2590,7 +2590,7 @@ to people outside this repository.
     About box and Breachline's Game options credit both companies' trademarks, as does
     `THIRD-PARTY-NOTICES.md`. The licence's trademark and attribution terms, and NVIDIA's
     branding guidelines, have still not been read against that use.
-  - *Every game, if Phase 49 is taken.* The draft Phase 49 would carry these files in every
+  - *Every game, if Phase 49 is taken.* Phase 49 would carry these files in every
     Windows package by default, so this item blocks it.
 
   The FidelityFX code — the FSR 3.1 upscaler, FSR 1, and FSR 3's frame interpolation and optical
@@ -2632,4 +2632,4 @@ A lawyer should read this section before the first public release. None of it is
 it is a list of clauses that were read in the licence files and the obligations they create.
 
 ## Future and stretch
-Mobile targets, exporting graphs to native code, a restricted C++→Rust conversion tool for porting math and utility code, an MCP transport over streamable HTTP for assistants on other machines, water surfaces (rivers, lakes, ocean waves; now drafted as Phase 52), full-body motion capture, crowd simulation, USD and USDZ import, and signing in to marketplaces (Sketchfab, Fab) to import what a developer has bought there.
+Mobile targets, exporting graphs to native code, a restricted C++→Rust conversion tool for porting math and utility code, an MCP transport over streamable HTTP for assistants on other machines, water surfaces (rivers, lakes, ocean waves; now Phase 52), full-body motion capture, crowd simulation, USD and USDZ import, and signing in to marketplaces (Sketchfab, Fab) to import what a developer has bought there.

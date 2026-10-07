@@ -1557,6 +1557,231 @@ What a character's feet and transitions need at run time, found missing by a gam
 
 **Not in this phase:** full-body IK solvers beyond what 35a needs, learned (neural) motion matching, and retargeting non-humanoid skeletons.
 
+## Draft: Phases 36–48, proposed 2026-10-07
+*Proposed, not scheduled.* These phases come from reviewing the engine against Unity, Unreal and Godot after Phase 35: the visual scripting layer, gameplay and runtime systems, rendering, the editor and the pipeline. Every gap was checked in the code, not only in this file. Nothing below reopens an item in *Reviewed against Bevy and not planned*. User-written shaders, several cameras and render targets, and a retained UI stay where that section left them, and the items that would need them say so. Each phase keeps the rules for Phase 6 onward: both languages, an append-only ABI, both render tiers, and byte-identical parity. Where a phase is marked as waiting for a game, it is planned now so the design is ready, and built when a game asks for it.
+
+| Phase | Milestone | Depends on | Size |
+|---|---|---|---|
+| 36 | Graphs reach the engine | — | weeks |
+| 37 | The graph library | 36a | weeks |
+| 38 | Graph editor and debugger | 36, 37 | weeks |
+| 39 | Ready to ship (small fixes) | — | days each |
+| 40 | Sound design | 39b | weeks |
+| 41 | Effects | — | weeks |
+| 42 | Sequencer and montages | 41f (curve widget) | a phase |
+| 43 | Worlds that stream | — | a phase |
+| 44 | Shipping and platform services | 39a | weeks |
+| 45 | Behaviour graphs and perception | 36c, 37 | weeks |
+| 46 | Vehicles | — | weeks |
+| 47 | Editor workflow and diagnostics | — | weeks |
+| 48 | Cheaper shadows | measured first | weeks to a phase |
+
+## Phase 36: Graphs reach the engine. Milestone: "Every Call a Node" *(draft)*
+Graphs are a third gameplay language "on the same footing" as C++ and Rust, but they reach a fraction of the engine. Engine nodes are 72 hand-written entries in `ackee_script_host/src/natives.rs` and `natives_context.rs`, out of an API table of several hundred calls. A native returns at most one value, which is why `socket_position` and `socket_rotation` are two nodes and `raycast` returns only the entity it hit. No engine call can wait. Navigation, physics forces and velocity, the hierarchy, the gamepad and mouse, the clock, scene loading and preloading, 3D sound, sprites, terrain queries and ragdolls are absent. Phase 27 deferred graph nodes for navigation and Phase 32 deferred graph nodes for the clock. This phase pays both and makes the next gap impossible to open silently.
+
+- [ ] **36a — One description per engine call.** A declarative table in `ackee_script_host` replaces the hand-written native entries. Each row gives:
+  - the call's name, its parameters and results as reflection v2 types, and a category and display name
+  - whether graphs may call it and whether it is refused in a parallel tick
+  - an optional `latent` marker (36c)
+
+  The table generates the graph registry's `FunctionDesc`s and the binding glue from the VM's `Value`s to the call. A test walks the `AckeeApi` table and requires every call to be either in the description table or on an explicit list of calls that are not for graphs, with a reason. Calls on that list include the ABI's own bookkeeping, the parallel-tick variants and consent calls. Existing node keys stay as they are, so every graph asset loads unchanged. Tests: the 72 existing natives come out of the table with identical keys and pins; `demo_graph` and `graph_interop` replay byte-identically.
+- [ ] **36b — Nodes with several results.** A native can return a struct, which the registry splits into output pins, as library functions with several outputs already are (`.Outputs`). `raycast` gains a hit struct (`hit`, `entity`, `position`, `normal`, `distance`) under a new key, with the old key kept. `socket_transform` returns position and rotation together. Tests: a graph and both SDKs read the same hit on the same frame.
+- [ ] **36c — Latent engine calls.** A latent row in 36a's table gives a node with `Completed` and `Failed` exec outputs. The host starts the call and returns a handle; the VM suspends the event as `WaitSeconds` does and resumes it in a fixed, documented order once the host reports the handle finished. The first users are `LoadScene`, `Preload` (completes when `asset_state` reports ready), `MoveTo` (36e) and `WaitForAnimationEvent`. Latent nodes stay legal only in event graphs, and retriggering follows `latent.Delay`'s rule. Tests: completion order is the same at one thread and many; a replay that preloads is byte-identical; an entity despawned while waiting ends its waits without running them.
+- [ ] **36d — The rest of the API as nodes.** Through 36a's table:
+  - **Physics:** velocity and angular velocity, impulses, forces and torques, layer-masked raycasts and overlaps, shape casts, and the eight ragdoll calls
+  - **Hierarchy:** local transforms, get and set parent, children
+  - **Entities:** `spawn` and `entity_is_alive`. `entity.IsValid` also checks liveness under a new key.
+  - **Input:** keys, mouse, the ten `pad_*` calls, the last-used device, binding names and key labels
+  - **Clock:** pause, time scale and real delta, refused in a networked session as the calls already are
+  - **Scenes and assets:** load, reload, preload, preload state, `save_peek` and quit
+  - **Audio:** `sound_play_at` and `sound_attach`
+  - **UI:** image, font, text box, measure text and clip
+  - **Sprites and particles:** sprite play, frame, colour and flip; particle burst and emitting on or off; animation speed and time
+  - **Terrain:** height, normal and layer at a point
+  - **Characters:** `foot_features_set`, `foot_state`, and a vec2 animation parameter
+  - **Camera:** focus and exposure
+  - **Networking:** `net_mode`, `net_owner`, `net_set_owner` and `net_spawn`
+  - **Debug:** box, sphere, capsule, circle and arrow shapes, from the SDKs' shared table
+
+  Tests: each category has a probe graph whose report matches the Rust and C++ probes' reports.
+- [ ] **36e — Navigation nodes.** These are the nodes Phase 27 left out: find path (an array of points), nearest point, random reachable point, nav raycast, height, area cost and link toggles, and a latent `MoveTo(agent, goal, acceptance)` that follows the path through `move_character`. Steering beyond the path stays in the game, as Phase 27 decided. Tests: a graph agent reaches the same point on the same frame as the Rust sample's agent.
+- [ ] **36f — Coverage that stays.** The MCP `graph.catalog` reports, for every ABI call, its node key or its reason for being left out. The book's native table is generated from 36a's table, so it can no longer omit a node as it omits `debug_line` today.
+
+**Done when:** every call in the API table is a node or on the reasoned exclusion list; the parity samples and graph samples replay byte-identically; a new graph-only probe sample is in `samples/parity.toml` against its Rust and C++ twins.
+
+**Not in this phase:** new ABI calls (the phase only exposes what exists), and engine components' functions and events as nodes (their fields already are).
+
+## Phase 37: The graph library. Milestone: "Batteries in the Graph" *(draft)*
+What a designer reaches for in Blueprints in the first hour and does not find here. Graphs can declare array and struct variables, but no node builds, reads or changes them, apart from `ForEach`. There are no string operations beyond append, length and contains, no frame-rate-independent interpolation, no bitwise operations, and no `bool` to `i32` conversion, so `Select` cannot take a branch condition. Graphs cannot declare events of their own. ADR 0025 records both this and the missing ClientConnected and ClientDisconnected events. Every new node computes exactly what the SDKs compute, as the generated math nodes already do.
+
+- [ ] **37a — Arrays.** New VM instructions behind the internal-only `ArrayGet`, `ArrayLen` and `MakeArray`:
+  - Make, Get, Set, Length, IsEmpty, Last
+  - Add, Insert, RemoveAt, RemoveItem, Clear
+  - Find, Contains
+  - Shuffle (through the game's seeded random numbers), Sort (stable, on numbers and strings)
+  - `flow.ForEachWithBreak` and `flow.ReverseForEach`
+
+  Arrays still cannot be RPC parameters, as `registry/check.rs` already rules. Tests: each node against `Vec` in Rust and `std::vector` in C++; a sort of equal keys keeps its order.
+- [ ] **37b — Structs and enums.** For any reflected struct: Make, Break and Set Members nodes, plus a split-pin form of Break. For enums: ToString, FromString, and `flow.ForEachEnum`. Also `convert.bool.i32`. Tests: round trips through every struct in the graph samples' modules.
+- [ ] **37c — Maths.**
+  - **Scalars:** Sign, Frac, Wrap, MapRange (clamped and unclamped), InRange, NearlyEqual, SmoothStep, Step, Log, Log2
+  - **Integers:** And, Or, Xor, Not and shifts
+  - **Interpolation that does not depend on the frame rate:** FInterpTo, VInterpTo, QInterpTo
+  - **Vectors:** Reflect, Project, ProjectOnPlane, Angle, ClampLength, RotateAround
+  - **Rotations:** quat from and to Euler, quat forward, right and up, FindLookAt
+  - **Random:** int and float in a range, bool, unit vector, point in a box, and seeded streams that a graph owns, kept apart from the game's stream so adding a random call to one graph does not shift another
+
+  Generated in `math.rs` alongside the existing 275, with the same operation order as glam and the C++ SDK. Tests: a fingerprint over every new node's outputs, pinned in the VM and both SDKs as 31f's easing fingerprint is.
+- [ ] **37d — Strings.** Substring, Split, Join, Replace, Find, Upper, Lower (ASCII only, so the result never depends on locale tables), Trim, StartsWith, EndsWith, Compare, ParseInt and ParseFloat (with a `Success` output), and `string.Format` with `{0}` placeholders. Tests: against the SDKs' string helpers, byte for byte.
+- [ ] **37e — Flow.**
+  - `flow.ForLoopWithBreak` and `flow.MultiGate`
+  - A retriggerable delay, `latent.RetriggerableDelay`, which restarts instead of ending the new run
+  - `latent.WaitUntil` (a condition checked once per fixed tick)
+  - Named timers: Set Timer by Event with a handle, plus clear, pause and query nodes, kept in the instance and saved with it
+
+  Tests: a timer that fires and is cleared on the same tick behaves the same in the VM and as a hand-written Rust timer.
+- [ ] **37f — Events and dispatchers.** A graph component declares events (name and parameters) in its asset. They appear in its reflection registry entry, so C++, Rust and other graphs can listen, which ends the `events: Vec::new()` in `graph.rs` and the registry. The new nodes are:
+  - `event.Emit.<name>`
+  - `Bind` and `Unbind` on *another* entity's event, so a listener no longer has to sit on the same entity
+  - `event.Destroyed`, `event.ClientConnected` and `event.ClientDisconnected`
+  - Has, Get, Add and Remove component by type, and Find All With Component
+
+  Tests: a C++ component hears a graph's event and a graph hears a C++ event; binding order decides call order in both languages; a despawned listener is unbound without a dangling call.
+- [ ] **37g — Types made in graphs.** A `Types` graph asset kind declares structs and enums that the reflection registry treats like a module's. Variables and pins can use them, and replication and saves see them through reflection v2 unchanged. Maps and sets (`map<K,V>` and `set<T>`, with keys limited to integers, strings, entities and enums) are allowed for locals and non-replicated, non-saved variables only. Allowing them more widely is a change to reflection v2 and the replication schema, and waits for a game.
+
+**Done when:** each item's tests pass; `demo_graph` is rewritten where the new nodes make it shorter and still plays identically to `demo_rust` and `demo_cpp`; the book's visual-scripting chapter lists every node, generated from the registry.
+
+## Phase 38: Graph editor and debugger. Milestone: "Designer's Desk" *(draft)*
+ADR 0027 left these out. The editor cannot create a macro, edit a function's inputs, outputs or flags (the core has `set_function_signature`, but only MCP calls it), or edit locals. Pin values are typed as RON text. There is no arranging, no minimap, and tabs are not reopened. The debugger has no conditions, counts or watches. ADR 0024 names superinstructions as the next performance step.
+
+- [ ] **38a — Macros, signatures and locals in the UI.** Add, rename and delete macros, with exec and wildcard pins. Edit a function's parameters, results and flags (pure, RPC kind, reliable). Edit locals. Collapse to Macro beside Collapse to Function. Each has an MCP tool as well (`graph.add_macro`, `graph.set_locals`).
+- [ ] **38b — Typed pin editors.** A checkbox, number fields with the variable's `range` and `step`, vector and quaternion fields (quaternions shown as Euler), a colour picker, enum dropdowns, an asset picker filtered by type, and an entity picker from the open scene. The file is unchanged: these write the same RON.
+- [ ] **38c — Arranging and finding.**
+  - Align and straighten for the selection, and auto-arrange for the whole graph
+  - A minimap, Ctrl+D to duplicate, Promote to Variable, and split and recombine struct pins
+  - Bookmarks
+  - Search across every graph in the project (nodes, variables, comments)
+  - Favourites in the palette
+  - Tabs reopened from `.ackee/user.ron`
+- [ ] **38d — The debugger.** Breakpoints with a condition (an expression over pins and variables, written in the VM's own maths), hit counts, and data breakpoints on a variable. A watch panel. Stepping into a graph function called from C++ or Rust, which today counts as a missed stop. Time per node in the Profiler tab.
+- [ ] **38e — Faster graphs, measured first.** Superinstructions for the commonest pairs found by profiling `demo_graph` and the Phase 37 probes. Pure nodes cached per event run rather than re-run for every consumer. Stale ubergraph registers cleared. Tests: every graph sample byte-identical; the ratio to native in `docs/perf.md` updated (about 9× today).
+
+**Done when:** a designer can build the Phase 37 probe graphs without hand-editing RON or using MCP; the debugger's new stops are tested headless as ADR 0026's are.
+
+**Not in this phase:** `ackee graph export` stays in Future and stretch.
+
+## Phase 39: Ready to ship. Milestone: "Shipshape" *(draft)*
+Small things that are wrong or missing today, found in the code rather than asked for by a game, and each a risk for a game that ships.
+
+- [ ] **39a — Saves that cannot be half written.** `SceneFile::save` is a plain `std::fs::write`, so a crash or power loss in the middle of a save leaves a corrupt slot. The fix:
+  - Write to a temporary file in the same directory, flush it, and rename it over the slot.
+  - Keep the previous slot as `<slot>.bak` until the new one is read back.
+  - Add a `save_version` from `ackee.toml` to each save, which `save_peek` reports so a game can migrate or refuse.
+  - Add a checksum, checked on load. A slot that fails it falls back to `.bak`, and the Problems output says why.
+
+  Tests: a write killed at every step leaves a loadable slot; a flipped byte is caught.
+- [ ] **39b — Music that streams, and buses gameplay can set.** Sounds over a size set in `ackee.toml` (`[audio] stream_over_kb`), or marked in a side-car, play through kira's `StreamingSoundData` instead of being decoded whole. Bus volume becomes an ABI call (`audio_bus_volume_set` and `_get`) and is saved in `PlayerSettings`, so an options menu has music and effects sliders. kira's `mp3` and `flac` features are switched on after the licence gate (30d) passes them. Tests: a streamed track's memory stays flat; the volumes survive a restart.
+- [ ] **39c — Overlaps without a sensor.** `overlap_sphere`, `overlap_box` and `overlap_capsule` with a layer mask, answering at once from rapier's query pipeline. Today an overlap needs a sensor collider on an entity and a step.
+- [ ] **39d — A controller that rides and crouches.** The character controller inherits the velocity of a kinematic body it stands on (lifts, trains, moving platforms) and resizes its capsule, refusing to grow into a ceiling.
+- [ ] **39e — ABI 1.25 and both SDKs** for 39b–39d, with probe modules, `sdk_behavior.cpp`, and a frozen 1.24 probe that still loads. The graph nodes come through Phase 36's table.
+
+## Phase 40: Sound design. Milestone: "Heard, Not Seen" *(draft)*
+Spatial sound today is a stereo pan with distance rolloff and per-bus reverb. kira ships the filters, EQ, compressor and clock that this phase needs; the work is wiring them up, determinism and the API.
+
+- [ ] **40a — Filters and ducking.** Low-pass, high-pass and EQ per bus and per voice, and a compressor and limiter on the master bus. Buses named in `ackee.toml` beyond the four fixed ones, with a parent each. Sidechain ducking (dialogue ducks music). Snapshots that blend bus settings by name (`pause`, `underwater`).
+- [ ] **40b — Occlusion.** A ray from the listener to each audible source on a fixed tick, against a layer the project names. A blocked source is attenuated and low-passed, eased over a short time. A source in another room (ADR 0064) is heard through the nearest open portal. Tests: a wall between listener and source lowers its level by the set amount; the result is the same at one thread and many.
+- [ ] **40c — Doppler and a better pan.** Doppler from the listener's and source's velocities, clamped. An equal-power pan with a rear cue in place of the sine pan. HRTF waits until a headphone setting or VR asks for it.
+- [ ] **40d — Sound containers.** A `*.sound.ron` asset with random or sequence variations, pitch and volume ranges drawn from the game's seeded random numbers, a voice limit per container and a priority, and voices made virtual (kept in time but not mixed) past the limit, replacing the flat 256 one-shot cap.
+- [ ] **40e — Music on the beat.** Transitions on the next beat or bar from kira's clock, stingers, and stems faded by a parameter (combat intensity).
+- [ ] **40f — Impact sounds.** A sound container per pair of physics materials, played from contact force events above a threshold, rate-limited per body.
+- [ ] **40g — ABI 1.26 and both SDKs**, with graph nodes through Phase 36's table.
+
+**Not in this phase:** FMOD or Wwise. A shim loaded at run time, as `ackee_ngx` is, can come when a game licenses one.
+
+## Phase 41: Effects. Milestone: "Sparks" *(draft)*
+GPU particles run on the Full tier, but a particle's size and colour go linearly from start to end (`ParticlesDesc`, `ackee_scene/src/format.rs`). There are no curves, flipbooks, collision, sub-emitters, mesh particles, soft edges or trails, and particles can only be edited in the inspector.
+
+- [ ] **41a — Curves and gradients over a particle's life,** for size, colour, alpha, speed, rotation and drag, baked into a small lookup texture per emitter on Full and a uniform array on Downlevel.
+- [ ] **41b — Flipbooks and soft particles.** Sprite-sheet animation with frame blending, and depth fade against the scene's depth on both lit and unlit particles.
+- [ ] **41c — Collision and events.** Collision against the depth buffer on Full (bounce, stick or die) and against the physics scene on the CPU path. Sub-emitters on birth, death and collision.
+- [ ] **41d — Mesh particles and velocity stretch.** Instanced meshes as particles, through the vertex path. Billboards stretched along velocity.
+- [ ] **41e — Trails and ribbons,** from a particle or from an entity (a sword, a car's lights), drawn through the ribbon expansion hair already uses. Width and colour follow 41a's curves.
+- [ ] **41f — A curve and gradient widget, and a particle editor.** One egui widget for curves and gradients, shared later by Phase 42. An editor with a live preview, restart, a timeline and the emitter's bounds.
+
+Each item states its Downlevel behaviour, as every rendering feature must. Tests: a seeded emitter renders byte-identically in C++ and Rust; each item has a headless image test.
+
+## Phase 42: Sequencer and montages. Milestone: "Action" *(draft)*
+The engine has no way to animate a door, a light's intensity or a camera on a timeline, or to play a cutscene. `ackee render --replay` captures a run but does not author one. The animation graph cannot play a one-shot (an attack, a reload) on an upper-body slot over a running state machine without replacing the whole clip.
+
+- [ ] **42a — Property animation.** A clip can key any reflected field (engine components through ADR 0013, module fields through reflection v2), evaluated on the fixed tick like the animator. This generalises `probe_keyframes.rs`.
+- [ ] **42b — Sequences.** A `*.sequence.ron` asset with tracks for transforms, properties, the active camera (with cuts and blends), animation clips on a character, audio, particles, and events that call a module or graph function. Sequences play from gameplay (`sequence_play`, `_stop`, `_time`) and from a latent graph node (Phase 36c).
+- [ ] **42c — A sequencer in the editor.** Tracks, keys, scrubbing in the viewport, and the Phase 41 curve widget for keys' interpolation. `ackee render` can take a sequence instead of a replay.
+- [ ] **42d — Montages.** One-shots played into a named slot of an animation graph, with sections, blend in and out, and an `interrupted` result, so gameplay plays an attack without owning the state machine.
+- [ ] **42e — ABI and both SDKs**, with a sample: the villa's doors and lights on a sequence, or a short cutscene in Breachline.
+
+**Done when:** a sequence plays identically in C++, Rust and a graph, down to the rendered frames.
+
+## Phase 43: Worlds that stream. Milestone: "Beyond the Horizon" *(draft)*
+`scene_load` replaces the whole scene at the end of a frame. Only terrain tiles stream. Rooms and portals cull what is loaded, but nothing loads or unloads by where the player is.
+
+- [ ] **43a — Additive scenes.** `scene_add(path) -> handle` and `scene_remove(handle)`. Each added scene keeps its entities' `SceneId`s distinct and tracked, so removing it despawns exactly its own, through 30a's cleanup. Saves record which scenes are added.
+- [ ] **43b — Sub-levels in the editor.** A persistent scene with sub-levels opened together, each saved to its own file, with the active level named in the outliner.
+- [ ] **43c — Streaming volumes.** Volumes that add and remove sub-levels by the camera's or `StreamingSource`'s position, on the I/O workers through 32b's preload. A spawn waits for what it needs, as 32b's does, so frames do not depend on the disk.
+- [ ] **43d — Loading screens.** A scene change that keeps a module-drawn loading screen up while it loads, with `asset_state` progress.
+- [ ] **43e — ABI and both SDKs**, with the net arena or seasons sample split into sub-levels and replaying identically to the whole scene.
+
+**Not in this phase:** HLOD proxy meshes and a world-partition grid, which follow once a game's world needs them.
+
+## Phase 44: Shipping and platform services. Milestone: "Storefront" *(draft)*
+Fogbound is heading for Steam, and the engine has no layer for platform services, no patches or DLC, and no tests for game code.
+
+- [ ] **44a — Packs that layer.** `game.toml` takes several packs, mounted most recent first through `ackee_vfs`'s existing priority mounts. `ackee package --chunk` splits content by a rule in `ackee.toml`, and `ackee package --patch <old>` writes a pack of only what changed. DLC packs are mounted when present. Mods are packs listed in a per-user load order. Per-world mounts stay rejected.
+- [ ] **44b — Platform services.** An `ackee_platform_services` trait covering achievements, stats, leaderboards, rich presence, cloud saves (39a's slots) and the overlay. Steamworks sits behind a shim loaded at run time, as NGX is, so no proprietary SDK is in the tree and a game without Steam runs the null backend. Achievements and stats are written into the game report, so replays check them.
+- [ ] **44c — Finding each other.** Lobbies and invites through the same trait, and a relay transport (Steam Datagram Relay) beside renet2 behind ADR 0019's `Transport` trait, so a listen server works behind NAT.
+- [ ] **44d — `ackee test`.** Tests written in a module (`#[ackee::test]` in Rust, `ACKEE_TEST` in C++) that load a scene headless, run frames or a replay, and assert on the world. Discovered by `ackee test`, reported per test, and run through MCP.
+- [ ] **44e — ABI and both SDKs**, with Breachline's achievements as the sample.
+
+**Not in this phase:** consoles, which need their vendors' agreements, and Epic Online Services, which can follow as a second backend of 44b.
+
+## Phase 45: Behaviour graphs and perception. Milestone: "Thinking Machines" *(draft)*
+Every game writes its own AI decision code, and Fogbound has seven creatures' worth of it. The graph VM already has latent nodes, a debugger and an animation graph kind. A behaviour graph kind reuses all three.
+
+- [ ] **45a — A `Behaviour` graph kind.** A tree of composites (selector, sequence, parallel), decorators (condition, cooldown, loop, time limit, blackboard-key observers that abort lower branches) and tasks. A task is a graph function or a latent engine node (36c: `MoveTo`, `Wait`, `PlayMontage` from 42d). The tree is ticked on the fixed step and is deterministic. The debugger highlights the running branch.
+- [ ] **45b — Blackboards.** Typed keys per agent, read and written by every gameplay language, and replicated when flagged, as graph variables are.
+- [ ] **45c — Perception.** Sight (a cone, a range and a line-of-sight ray on a layer), hearing (sounds played with a loudness, from Phase 40's calls) and damage events, remembered for a set time and handed to the blackboard.
+- [ ] **45d — Environment queries.** Points generated around an agent or target (rings, grids, navmesh samples) and scored by tests (distance, line of sight, path length, dot product), for cover and flanking.
+- [ ] **45e — ABI, both SDKs and a sample**, ported from one of Fogbound's creatures.
+
+**Not in this phase:** crowds and reciprocal avoidance, which stay "its own milestone once a game has one" (Phase 27).
+
+## Phase 46: Vehicles. Milestone: "Wheels" *(draft)*
+None of Unity, Unreal or Godot ships without a vehicle, and rapier has `DynamicRayCastVehicleController`.
+
+- [ ] **46a — A `Vehicle` component.** Wheels as ray or shape casts with suspension, friction curves, steering, an engine torque curve, gears and brakes, on the fixed step and inside physics snapshots, so a networked vehicle predicts and rewinds like a character.
+- [ ] **46b — ABI, both SDKs, graph nodes and a sample**, a buggy on the island's terrain with tyre sounds through Phase 40.
+
+## Phase 47: Editor workflow and diagnostics. Milestone: "Workbench" *(draft)*
+- [ ] **47a — Prefab edit mode.** Open a prefab on its own and edit it. Instances show which components override the prefab, with apply and revert per component, and prefab variants (a prefab based on another with component overrides). All of this stays within the per-component merge that scenes already use, since field-level overrides stay rejected.
+- [ ] **47b — A memory profiler.** CPU allocations by tag, video memory by resource kind and by asset, and the texture streaming budget's state, in the Profiler tab and in a packaged build's report. Phase 33 showed how much a budget overrun costs to find.
+- [ ] **47c — A frame debugger.** The frame's passes in order with their timings, their attachments and buffers viewable at any pass, and a RenderDoc capture button when RenderDoc is loaded.
+- [ ] **47d — Profiling a running game.** The player can serve the profiler's stream on localhost (off in a shipping build), and the editor's Profiler attaches to it, instead of reading a trace only after exit.
+- [ ] **47e — Editor extensions.** A project can register panels, inspectors for its component types, gizmos and menu items from an editor-only module, loaded and hot-reloaded as gameplay modules are. MCP stays the automation path.
+- [ ] **47f — Debugging native code.** `ackee new` and `ackee edit` write VS Code and Visual Studio launch configurations that attach to the editor's Play or the player with the module's symbols.
+
+## Phase 48: Cheaper shadows. Milestone: "Long Shadows" *(draft, measured first)*
+The Veilwood's cascades cost 9–30 ms (Phase 33d), and 33d showed they are not bound by vertex fetch. The ray scene, virtual geometry and its visibility buffer are already in place.
+
+- [ ] **48a — Measure first.** On the Veilwood and the villa, compare cascades as built against (1) ray-traced sun shadows from the ray scene, where the device has ray queries, and (2) virtual shadow maps that cache pages and redraw only those a moving object or the sun's movement invalidates. Measure time, memory and differences from the current images. Write what was measured into `docs/perf.md` and the decision into an ADR. Build only what wins, as 33d did.
+- [ ] **48b — A path-traced reference view.** `ackee_bake`'s GPU tracer accumulated in the editor viewport as a debug view, for checking lighting against ground truth.
+
+## Later, when a game asks (proposed 2026-10-07)
+- **2D:** tilemaps with autotiling, an editor painter and generated colliders; 2D physics; 2D lights and normal-mapped sprites; sprite atlas packing at cook time.
+- **UI:** nine-slice images, rounded rectangles, borders and inline glyph spans ("Press [A]") as immediate-mode draws; world-space UI; subtitles, colour-blind filters and a UI scale. None of these needs the rejected retained UI.
+- **Input:** per-player action maps for local co-op, input contexts (on foot, vehicle, menu), and native Steam Input through 44b.
+- **Networking:** voice chat, host migration and reconnecting after a drop.
+- **Physics:** destruction from pre-fractured meshes, buoyancy with the water surfaces in Future and stretch, and soft bodies beyond characters' cloth.
+- **Rendering:** impostors for distant foliage and props, lens flares, vertex animation textures for crowds, and game-defined post effects at Phase 23's stages.
+
 ## Deferred: Phase 11, macOS and Web. Milestone: "Everywhere"
 **Deferred (September 2026):** development is focused on Windows for now, so this phase is out of the sequence: Phase 12 follows Phase 10 directly, and nothing after it depends on this phase. It keeps its number so that the ADRs, branches and notes that mention Phase 11 stay right, and its plan is kept as written so it can be picked up later. Until then, the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.
 
@@ -1670,6 +1895,12 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 29 | Crash reports and telemetry ([ADR 0074](adr/0074-crash-reports-and-telemetry.md)) | Log files per run; a panic hook and an out-of-process minidump writer that leave a report beside the saves; reports sent on the next start through the Sentry protocol to an endpoint each game names, never from the crashing process and never without the player's consent; opt-in telemetry of hardware, settings, frame times and load times to an endpoint each game names; nothing personal, and nothing that feeds the simulation. |
 | 31 | Engine services for players | Positional audio through kira's listener and spatial tracks; project fonts with a fallback chain, kerning, wrapping, clipping and measuring, Hack staying the default; typed text and key labels with the IME off during play; debug lines from gameplay; a player-only performance overlay. |
 | 33 | One copy of geometry | On devices with the geometry arena, the vertex path draws from the arena's slices and meshes keep no buffers of their own; a frame-half cache serves meshes past the arena's ceiling and the Downlevel tier. |
+| 36 (draft) | Generated graph bindings and latent engine calls | One description per engine call generates the graph nodes and their binding, with a test that every ABI call is a node or excluded with a reason; struct results split into pins; latent calls as host handles the VM suspends on and resumes in a fixed order. |
+| 37 (draft) | Graph containers, events and graph-made types | Array instructions in the VM; events declared by graph components in the reflection registry, with bind and unbind across entities; a `Types` graph asset for structs and enums; maps and sets limited to locals and unreplicated, unsaved variables. |
+| 42 (draft) | Property animation and sequences | Any reflected field keyed in a clip on the fixed tick; `*.sequence.ron` with transform, property, camera, animation, audio, particle and event tracks; montages into named graph slots. |
+| 43 (draft) | Additive scenes and streaming | Scenes added and removed by handle with their `SceneId`s tracked; sub-levels in the editor; streaming volumes on 32b's preload, with spawns that wait so frames never depend on the disk. |
+| 44 (draft) | Platform services | One trait for achievements, stats, presence, cloud saves, lobbies and relay; Steamworks through a run-time loaded shim as NGX is, a null backend otherwise; layered packs for patches, DLC and mods. |
+| 45 (draft) | Behaviour graphs | A `Behaviour` graph kind on the VM with composites, decorators and latent tasks, typed blackboards, perception and environment queries, ticked deterministically on the fixed step. |
 | 11 (deferred) | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |
 | 11 (deferred) | C++ modules on the web | wasi-sdk objects statically linked into the Rust wasm. Rejected: Emscripten (toolchain friction with wgpu) and side modules (separate memory breaks the pointer-based ABI). |
 | 11 (deferred) | macOS packaging and signing | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |

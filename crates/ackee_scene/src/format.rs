@@ -3489,6 +3489,40 @@ pub struct ParticlesDesc {
     /// Other emitters fired by this one's particles' births, deaths and collisions.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sub_emitters: Vec<SubEmitterDesc>,
+    /// Each particle drawn as a mesh rather than a billboard (Phase 41d): debris, leaves,
+    /// shell casings.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<ParticleMeshDesc>,
+    /// Seconds of its velocity a billboard is stretched along (Phase 41d): its length grows
+    /// by its speed times this, trailing behind it, so sparks and rain streak. 0 for none.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    #[reflect(range(0.0, 1.0))]
+    pub stretch: f32,
+}
+
+/// Particles drawn as meshes (Phase 41d): each live particle an instance of `mesh` in
+/// `material`, through the vertex path, scaled by its size, tinted by its colour and faded by
+/// its alpha as an appearance override fades a model (ADR 0070).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParticleMeshDesc {
+    pub mesh: MeshDesc,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<MaterialDesc>,
+    /// How each mesh is turned.
+    #[serde(default)]
+    pub orient: ParticleOrient,
+}
+
+/// How a mesh particle is turned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParticleOrient {
+    /// By its turn ([`ParticlesDesc::rotation`] and its curve), about an axis across the way
+    /// it was thrown: a tumble.
+    #[default]
+    Tumble,
+    /// Its +Y along its velocity: arrows, shell casings, streaks.
+    Velocity,
 }
 
 /// What a particle does where it meets a surface.
@@ -3783,6 +3817,8 @@ impl Default for ParticlesDesc {
             soft: 0.0,
             collision: None,
             sub_emitters: Vec::new(),
+            mesh: None,
+            stretch: 0.0,
         }
     }
 }

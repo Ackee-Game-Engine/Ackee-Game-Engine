@@ -1104,7 +1104,11 @@ fn build_emitter(
                             .texture
                             .as_ref()
                             .and_then(|file| load_texture(world, &asset_root.join(file)));
-                        Some((sub.clone(), child, texture))
+                        let mesh = child
+                            .mesh
+                            .as_ref()
+                            .and_then(|m| particle_mesh(world, asset_root, m));
+                        Some((sub.clone(), child, texture, mesh))
                     }
                     Err(error) => {
                         ackee_core::log::error!(%error, path = %path.display(), "sub-emitter not loaded");
@@ -1116,10 +1120,23 @@ fn build_emitter(
     } else {
         Vec::new()
     };
+    let mesh = desc
+        .mesh
+        .as_ref()
+        .and_then(|m| particle_mesh(world, asset_root, m));
     let mut emitter = ParticleEmitter::new(desc, texture, seed);
+    emitter.mesh = mesh;
     let child_descs: Vec<ackee_scene::format::ParticlesDesc> =
-        subs.iter().map(|(_, d, _)| d.clone()).collect();
-    emitter.set_sub_emitters(subs);
+        subs.iter().map(|(_, d, ..)| d.clone()).collect();
+    let child_meshes: Vec<_> = subs.iter().map(|(.., mesh)| *mesh).collect();
+    emitter.set_sub_emitters(
+        subs.into_iter()
+            .map(|(sub, desc, texture, _)| (sub, desc, texture))
+            .collect(),
+    );
+    for ((_, child), mesh) in emitter.children.iter_mut().zip(child_meshes) {
+        child.mesh = mesh;
+    }
     // A sub-emitter's own sub-emitters, built the same way one level down.
     for ((_, child), desc) in emitter.children.iter_mut().zip(child_descs) {
         if !desc.sub_emitters.is_empty() {
@@ -4348,6 +4365,71 @@ fn attach_terrain_renderer(
         }
     }
     let _ = world.insert(entity, TerrainRenderer { terrain: handle });
+}
+
+/// The mesh and material a mesh particle is drawn as (Phase 41d), shared with every other
+/// user of them. `None` headless, and where the mesh does not load (the emitter then draws
+/// billboards, which is the error showing).
+fn particle_mesh(
+    world: &mut World,
+    asset_root: &Path,
+    desc: &ackee_scene::format::ParticleMeshDesc,
+) -> Option<MeshRenderer> {
+    if ackee_render::is_headless(world) {
+        return None;
+    }
+    world.resource::<Renderer>()?;
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .expect("inserted above");
+    let renderer = world.resource_mut::<Renderer>().expect("checked above");
+    let key = format!("{:?}", desc.mesh);
+    let model_path = mesh_desc_path(&desc.mesh).map(|path| asset_root.join(path));
+    let mesh = match cache.meshes.get(&key) {
+        Some(handle) => Some(*handle),
+        None => {
+            let data = match &desc.mesh {
+                MeshDesc::Cube => Some(MeshData::cube(1.0)),
+                MeshDesc::Sphere => Some(MeshData::sphere(0.5, 32, 16)),
+                MeshDesc::Plane { uv_repeat } => Some(MeshData::plane(1.0, *uv_repeat)),
+                MeshDesc::Capsule {
+                    radius,
+                    half_height,
+                } => Some(MeshData::capsule(*radius, *half_height, 24, 8)),
+                MeshDesc::Gltf(_) | MeshDesc::Virtual(_) => model_path
+                    .as_deref()
+                    .and_then(|path| load_model(&mut cache, path))
+                    .map(|m| m.primitives[0].mesh.clone()),
+            };
+            data.map(|data| {
+                let handle = renderer.upload_mesh(&data);
+                cache.meshes.insert(key, handle);
+                if let Some(path) = model_path.as_deref() {
+                    cache.model_meshes.insert(path.to_owned(), handle);
+                }
+                handle
+            })
+        }
+    };
+    let result = mesh.map(|mesh| MeshRenderer {
+        mesh,
+        material: shared_material(
+            &mut cache,
+            renderer,
+            asset_root,
+            desc.material.as_ref(),
+            model_path.as_deref(),
+            ModelMaterial::First,
+        ),
+    });
+    if result.is_none() {
+        ackee_core::log::error!(mesh = ?desc.mesh, "particle mesh not loaded; drawing billboards");
+    }
+    world.insert_resource(cache);
+    result
 }
 
 /// A foliage level's mesh and material: a glTF file's first primitive and its material,

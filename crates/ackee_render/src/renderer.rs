@@ -1702,6 +1702,9 @@ type SceneEntry = (
     // Whether rooms culled it: then it goes only into the sun's views, the ray scene and the
     // clipmap (ADR 0064).
     bool,
+    // The appearance override the draw carries itself rather than finds by its entity: a
+    // mesh particle's colour (Phase 41d).
+    Option<crate::Appearance>,
 );
 
 /// What shadow draws must share: masked, skinned, morphing, the material (masked only), mesh,
@@ -1960,6 +1963,9 @@ pub(crate) struct FrameContent {
     sprites: Vec<(Mat4, Sprite)>,
     /// The emitters with anything alive, copied: an empty one draws nothing and counts nothing.
     particles: Vec<ParticleEmitter>,
+    /// Mesh particles (Phase 41d): each live particle of an emitter drawn as a mesh, where it
+    /// is and the appearance override its colour became. Drawn as static meshes are.
+    particle_meshes: Vec<(Mat4, MeshRenderer, crate::Appearance)>,
     /// The UI's commands, copied before the canvas is cleared for the next frame.
     ui: Option<ackee_scene::ui::UiCanvas>,
     /// The images the UI names, resolved to their views while the texture pool was at hand.
@@ -9647,6 +9653,15 @@ impl Renderer {
         let mut used = std::collections::HashSet::new();
         used.extend(world.query_ref::<&MeshRenderer>().map(|r| r.mesh));
         used.extend(world.query_ref::<&SkinnedMeshRenderer>().map(|r| r.mesh));
+        // Mesh particles' meshes (Phase 41d), sub-emitters' included.
+        for emitter in world.query_ref::<&ParticleEmitter>() {
+            used.extend(
+                emitter
+                    .with_children()
+                    .filter_map(|e| e.mesh)
+                    .map(|r| r.mesh),
+            );
+        }
         for parts in world.query_ref::<&MeshParts>() {
             used.extend(parts.parts.iter().map(|part| part.mesh));
         }
@@ -10771,7 +10786,7 @@ impl RenderFrame {
             // What the frame actually asks for, gathered before any copy is made or written.
             let wanted: Vec<(Entity, u32, Handle<GpuMesh>, Mat4)> = entries
                 .iter()
-                .filter_map(|(entity, model, mesh, _, _, _, slot, _)| {
+                .filter_map(|(entity, model, mesh, _, _, _, slot, _, _)| {
                     let entity = (*entity)?;
                     let renderer = cloth_for(cloth, entity, *slot)?;
                     let positions = renderer.positions.as_ref()?;
@@ -12843,6 +12858,27 @@ impl Renderer {
                 kept
             })
             .collect();
+        // Mesh particles (Phase 41d): every live particle of an emitter that has a mesh, as
+        // that mesh, culled by the rooms as the emitter is.
+        let particle_meshes: Vec<(Mat4, MeshRenderer, crate::Appearance)> = world
+            .query_ref::<(Entity, &ParticleEmitter)>()
+            .filter(|(e, _)| !self.assets.hidden.contains(e))
+            .flat_map(|(_, emitter)| emitter.with_children())
+            .filter(|emitter| !emitter.particles.is_empty())
+            .filter_map(|emitter| Some((emitter, emitter.mesh?)))
+            .filter(|(emitter, _)| {
+                let kept = !rooms.active || keeps(Some(crate::rooms::particle_bounds(emitter)));
+                culled.emitters += u32::from(!kept);
+                kept
+            })
+            .flat_map(|(emitter, mesh)| {
+                emitter
+                    .mesh_instances()
+                    .into_iter()
+                    .filter(|(_, look)| !look.is_invisible())
+                    .map(move |(model, look)| (model, mesh, look))
+            })
+            .collect();
         let content = FrameContent {
             appearances: self.assets.appearances.clone(),
             meshes,
@@ -12904,8 +12940,11 @@ impl Renderer {
                     culled.emitters += u32::from(!kept);
                     kept
                 })
+                // Mesh particles are drawn with the meshes, below.
+                .filter(|emitter| emitter.mesh.is_none())
                 .map(ParticleEmitter::without_children)
                 .collect(),
+            particle_meshes,
             ui,
             ui_images,
             ui_fonts,
@@ -14635,9 +14674,32 @@ impl RenderFrame {
                     at
                 });
                 (
-                    *entity, *model, r.mesh, r.material, None, *fade, slot, *behind,
+                    *entity, *model, r.mesh, r.material, None, *fade, slot, *behind, None,
                 )
             })
+            // Mesh particles: static meshes without an entity, each with its own colour.
+            .chain(
+                content
+                    .particle_meshes
+                    .iter()
+                    .filter(|(_, r, _)| {
+                        self.drawn.meshes.contains(r.mesh)
+                            && self.drawn.materials.contains(r.material)
+                    })
+                    .map(|(model, r, look)| {
+                        (
+                            None,
+                            *model,
+                            r.mesh,
+                            r.material,
+                            None,
+                            1.0,
+                            0,
+                            false,
+                            Some(*look),
+                        )
+                    }),
+            )
             .chain(
                 skinned
                     .iter()
@@ -14665,6 +14727,7 @@ impl RenderFrame {
                                             *fade,
                                             slot,
                                             false,
+                                            None,
                                         )
                                     })
                             })
@@ -14686,7 +14749,7 @@ impl RenderFrame {
             entries
                 .into_iter()
                 .flat_map(|entry| {
-                    let (entity, model, mesh, material, skin, fade, slot, behind) = entry;
+                    let (entity, model, mesh, material, skin, fade, slot, behind, look) = entry;
                     let supplied = entity.is_some_and(|e| cloth_copies.contains_key(&(e, slot)));
                     let sections: Vec<Handle<GpuMesh>> = match (skin, supplied) {
                         (Some(_), false) => self.drawn.meshes.get(mesh).map_or(Vec::new(), |m| {
@@ -14699,12 +14762,16 @@ impl RenderFrame {
                     }
                     sections
                         .into_iter()
-                        .map(|section| (entity, model, section, material, skin, fade, slot, behind))
+                        .map(|section| {
+                            (
+                                entity, model, section, material, skin, fade, slot, behind, look,
+                            )
+                        })
                         .collect()
                 })
                 .collect()
         };
-        for (entity, model, mesh, material, skin, fade, slot, behind) in entries {
+        for (entity, model, mesh, material, skin, fade, slot, behind, look) in entries {
             // A garment drawn from an engine's own particles is an ordinary unskinned mesh by
             // the time it gets here: the deformation is already in the vertices, so the copy
             // replaces the mesh and the palette has nothing left to do.
@@ -14865,8 +14932,9 @@ impl RenderFrame {
                 view_model: desc.view_model,
                 behind,
                 driven: false,
-                appearance: entity
-                    .and_then(|e| content.appearances.get(&e))
+                appearance: look
+                    .as_ref()
+                    .or_else(|| entity.and_then(|e| content.appearances.get(&e)))
                     .map(crate::appearance::ObjectAppearance::new)
                     .unwrap_or_default(),
             };
@@ -14940,9 +15008,11 @@ impl RenderFrame {
             // A posed copy never goes to the GPU-driven path, whatever its material says: the
             // meshlets in the arena describe the mesh as it was uploaded, and the copy is the
             // same mesh somewhere else in a different shape.
+            // A mesh particle is drawn through the vertex path too (Phase 41d): it is a
+            // different instance every frame, with a colour of its own.
             let driven = draw.posed.is_none()
                 && meshlet_path(
-                    draw.needs_vertex_path(),
+                    draw.needs_vertex_path() || look.is_some(),
                     draw.key,
                     mesh,
                     self.geometry.as_ref(),
@@ -15928,7 +15998,8 @@ impl RenderFrame {
                 .particles
                 .iter()
                 .map(|e| e.particles.len() as u32)
-                .sum(),
+                .sum::<u32>()
+                + content.particle_meshes.len() as u32,
             gpu_particles: self.particle_compute.is_some(),
             debug_lines: 0,
             // Filled in below, once the ray scene has been laid out for the frame.

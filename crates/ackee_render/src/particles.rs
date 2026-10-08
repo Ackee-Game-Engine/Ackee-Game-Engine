@@ -22,7 +22,8 @@ use ackee_core::Handle;
 use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::Component;
 use ackee_scene::format::{
-    CollisionResponse, ParticleCollisionDesc, ParticlesDesc, SubEmitterDesc, SubEmitterEvent,
+    CollisionResponse, ParticleCollisionDesc, ParticleOrient, ParticlesDesc, SubEmitterDesc,
+    SubEmitterEvent,
 };
 use ackee_scene::{Rng, Transform};
 
@@ -155,6 +156,9 @@ pub struct ParticleEmitter {
     /// The sub-emitters this one's particles fire (Phase 41c): each one's settings and the
     /// emitter its particles live in, drawn beside this one.
     pub children: Vec<(SubEmitterDesc, ParticleEmitter)>,
+    /// The mesh and material each particle is drawn as, when [`ParticlesDesc::mesh`] names
+    /// one and the engine has loaded it (Phase 41d); `None` draws billboards.
+    pub mesh: Option<crate::components::MeshRenderer>,
 }
 
 impl Component for ParticleEmitter {}
@@ -171,6 +175,7 @@ impl ParticleEmitter {
             rng: Rng::new(seed),
             tables: None,
             children: Vec::new(),
+            mesh: None,
             texture,
             desc,
         }
@@ -210,6 +215,7 @@ impl ParticleEmitter {
             rng: self.rng,
             tables: self.tables.clone(),
             children: Vec::new(),
+            mesh: self.mesh,
         }
     }
 
@@ -581,9 +587,71 @@ impl ParticleEmitter {
                 frame,
                 sheet,
                 soft: self.desc.soft.max(0.0),
-                ..Default::default()
+                stretch: self.stretch_of(p).to_array(),
             }
         })
+    }
+
+    /// How far a particle's billboard stretches behind it (Phase 41d).
+    fn stretch_of(&self, particle: &Particle) -> Vec3 {
+        let stretch = self.desc.stretch.max(0.0);
+        if stretch == 0.0 {
+            return Vec3::ZERO;
+        }
+        self.velocity_of(particle) * stretch
+    }
+
+    /// Each live particle as a mesh (Phase 41d): its model matrix and the appearance override
+    /// its colour becomes. Both tiers place these on the CPU and draw them through the vertex
+    /// path, so they are the same on both.
+    pub fn mesh_instances(&self) -> Vec<(ackee_core::math::Mat4, crate::Appearance)> {
+        let orient = self
+            .desc
+            .mesh
+            .as_ref()
+            .map(|m| m.orient)
+            .unwrap_or_default();
+        self.particles
+            .iter()
+            .zip(self.instances())
+            .enumerate()
+            .map(|(i, (p, instance))| {
+                let turn = match orient {
+                    ParticleOrient::Tumble => {
+                        // Across the way it was thrown, so a piece of debris tumbles end over
+                        // end as it flies.
+                        let axis = p.velocity.cross(Vec3::Y);
+                        let axis = if axis.length_squared() > 1e-8 {
+                            axis.normalize()
+                        } else {
+                            Vec3::X
+                        };
+                        Quat::from_axis_angle(axis, instance.rotation)
+                    }
+                    ParticleOrient::Velocity => {
+                        let velocity = self.velocity_of(p);
+                        if velocity.length_squared() > 1e-8 {
+                            Quat::from_rotation_arc(Vec3::Y, velocity.normalize())
+                        } else {
+                            Quat::IDENTITY
+                        }
+                    }
+                };
+                let model = ackee_core::math::Mat4::from_scale_rotation_translation(
+                    Vec3::splat(instance.size),
+                    turn,
+                    Vec3::from(instance.center),
+                );
+                let [r, g, b, a] = instance.color;
+                let look = crate::Appearance {
+                    tint: [r, g, b, 0.0],
+                    opacity: a,
+                    // Neighbours fading together keep different pixels.
+                    dither: i as u32 % 16,
+                };
+                (model, look)
+            })
+            .collect()
     }
 
     /// Each live particle's birth state and age, for the compute pass, with `emitter` as its
@@ -638,7 +706,7 @@ impl ParticleEmitter {
                     .collision
                     .as_ref()
                     .map_or(0.0, |c| c.bounce.clamp(0.0, 1.0)),
-                0.0,
+                self.desc.stretch.max(0.0),
             ],
         }
     }
@@ -689,7 +757,8 @@ pub(crate) struct EmitterParams {
     /// (negative when it loops), z frames a second, w 1 to crossfade; all 0 for none.
     pub flipbook: [f32; 4],
     /// x: the soft fade's depth in metres (Phase 41b); y: the depth collision's response (1
-    /// bounce, 2 stick, 3 die; 0 none) and z its bounce (Phase 41c).
+    /// bounce, 2 stick, 3 die; 0 none) and z its bounce (Phase 41c); w: seconds of velocity
+    /// the billboard stretches along (Phase 41d).
     pub look: [f32; 4],
 }
 
@@ -735,7 +804,9 @@ pub struct ParticleInstance {
     pub sheet: [f32; 2],
     /// Metres of soft fade where the particle meets the scene; 0 for none.
     pub soft: f32,
-    pub _pad: [f32; 3],
+    /// How far the billboard stretches behind the particle, in metres and in the world: its
+    /// velocity times [`ParticlesDesc::stretch`] (Phase 41d); zero for none.
+    pub stretch: [f32; 3],
 }
 
 /// The Full tier's particle simulation: a compute pass that turns every live particle's birth
@@ -1261,6 +1332,60 @@ mod tests {
         for _ in 0..frames {
             emitter.update(1.0 / 60.0, &at);
             emitter.collide(&floor);
+        }
+    }
+
+    #[test]
+    fn stretch_and_mesh_particles_follow_the_velocity() {
+        use ackee_scene::format::{MeshDesc, ParticleMeshDesc};
+        let thrown = |stretch, orient| ParticlesDesc {
+            rate: 0.0,
+            burst: 4,
+            max_particles: 4,
+            lifetime: [5.0, 5.0],
+            speed: [3.0, 3.0],
+            direction: [1.0, 0.0, 0.0],
+            spread_degrees: 0.0,
+            gravity: [0.0, -2.0, 0.0],
+            size: [0.5, 0.5],
+            stretch,
+            mesh: Some(ParticleMeshDesc {
+                mesh: MeshDesc::Cube,
+                material: None,
+                orient,
+            }),
+            ..Default::default()
+        };
+        let run = |desc| {
+            let mut emitter = ParticleEmitter::new(desc, None, 3);
+            for _ in 0..30 {
+                emitter.update(1.0 / 60.0, &Transform::default());
+            }
+            emitter
+        };
+        // Without a stretch nothing is: an emitter as it always was.
+        let plain = run(thrown(0.0, ParticleOrient::Tumble));
+        assert!(plain.instances().all(|i| i.stretch == [0.0; 3]));
+        // With one, the velocity times it.
+        let streaked = run(thrown(0.25, ParticleOrient::Tumble));
+        for (p, instance) in streaked.particles.iter().zip(streaked.instances()) {
+            let want = streaked.velocity_of(p) * 0.25;
+            assert!((Vec3::from(instance.stretch) - want).length() < 1e-6);
+        }
+        // A mesh along its velocity has its +Y there, at its size, where the billboard is.
+        let along = run(thrown(0.0, ParticleOrient::Velocity));
+        let meshes = along.mesh_instances();
+        assert_eq!(meshes.len(), 4);
+        for ((model, look), (p, instance)) in meshes
+            .iter()
+            .zip(along.particles.iter().zip(along.instances()))
+        {
+            let up = model.transform_vector3(Vec3::Y);
+            let velocity = along.velocity_of(p);
+            assert!((up.normalize() - velocity.normalize()).length() < 1e-4);
+            assert!((up.length() - 0.5).abs() < 1e-5, "scaled by its size");
+            assert!((model.w_axis.truncate() - Vec3::from(instance.center)).length() < 1e-6);
+            assert_eq!(look.opacity, instance.color[3]);
         }
     }
 

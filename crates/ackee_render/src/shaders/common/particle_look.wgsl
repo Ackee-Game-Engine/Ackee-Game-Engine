@@ -72,3 +72,33 @@ fn soft_fade(depth: texture_2d<f32>, clip_position: vec4<f32>, soft: f32) -> f32
     let gap = view_distance(scene) - view_distance(clip_position.z);
     return clamp(gap / soft, 0.0, 1.0);
 }
+
+// Where corner `corner` (each of x and y -1 or 1) of a particle's billboard is, with `right` and
+// `up` the camera's. Without a stretch the square is `size` across, turned by `rotation`. With
+// one (Phase 41d: the particle's velocity times `ParticlesDesc::stretch`, in metres in the
+// world) it lies along the stretch as the screen sees it instead, unturned: `size` wide, and
+// `size` plus the stretch long with its head at the particle and the rest trailing behind.
+fn billboard_corner(
+    center: vec3<f32>,
+    size: f32,
+    rotation: f32,
+    stretch: vec3<f32>,
+    corner: vec2<f32>,
+    right: vec3<f32>,
+    up: vec3<f32>,
+) -> vec3<f32> {
+    let along = vec2<f32>(dot(stretch, right), dot(stretch, up));
+    let streak = length(along);
+    if streak > 1e-5 {
+        let d = along / streak;
+        let x = right * d.x + up * d.y;
+        let y = up * d.x - right * d.y;
+        let half_length = (size + streak) * 0.5;
+        return center - x * (streak * 0.5) + x * (corner.x * half_length)
+            + y * (corner.y * size * 0.5);
+    }
+    let c = cos(rotation);
+    let s = sin(rotation);
+    let turned = vec2<f32>(corner.x * c - corner.y * s, corner.x * s + corner.y * c);
+    return center + (right * turned.x + up * turned.y) * (size * 0.5);
+}

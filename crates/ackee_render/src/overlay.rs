@@ -190,9 +190,9 @@ impl Overlay {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4],
         };
-        const PARTICLE_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+        const PARTICLE_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32, 2 => Float32x4, 3 => Float32, 4 => Float32,
-            5 => Float32x2, 6 => Float32
+            5 => Float32x2, 6 => Float32, 7 => Float32x3
         ];
         let particle_layout = || wgpu::VertexBufferLayout {
             array_stride: size_of::<ParticleInstance>() as u64,

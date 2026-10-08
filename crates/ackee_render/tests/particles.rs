@@ -500,3 +500,186 @@ fn depth_collision_keeps_particles_on_the_floor() {
     );
     assert!(lit(&stuck) > 200, "on the floor, drawn: {}", lit(&stuck));
 }
+
+/// The columns a picture's lit pixels span, left and right, and how many there are.
+fn lit_span(image: &ImageData, width: usize) -> (usize, usize, usize) {
+    let lit: Vec<usize> = image
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p[0] > 60)
+        .map(|(i, _)| i % width)
+        .collect();
+    let left = lit.iter().copied().min().unwrap_or(0);
+    let right = lit.iter().copied().max().unwrap_or(0);
+    (left, right, lit.len())
+}
+
+/// Phase 41d: a billboard with a stretch is drawn along its velocity, its head where the
+/// particle is and its length trailing behind, the same on both tiers.
+#[test]
+fn stretched_particles_streak_behind_their_velocity() {
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let desc = |stretch| ParticlesDesc {
+        rate: 0.0,
+        burst: 12,
+        max_particles: 12,
+        lifetime: [10.0, 10.0],
+        speed: [6.0, 6.0],
+        direction: [1.0, 0.0, 0.0],
+        spread_degrees: 0.0,
+        area: [0.0, 1.5, 0.0],
+        gravity: [0.0, 0.0, 0.0],
+        size: [0.12, 0.12],
+        color_start: [1.0; 4],
+        color_end: [1.0; 4],
+        additive: false,
+        stretch,
+        ..Default::default()
+    };
+    quiet(&mut renderer);
+    // A fifth of a second at six metres a second: 1.2 m to the right of the emitter.
+    let (plain_world, _) = scene(desc(0.0), 0.2);
+    let (streak_world, _) = scene(desc(0.15), 0.2);
+    let plain = render(&mut renderer, &plain_world);
+    let streak = render(&mut renderer, &streak_world);
+    save(&plain, "particles_stretch_plain.png");
+    save(&streak, "particles_stretch_streak.png");
+    let (plain_left, plain_right, plain_lit) = lit_span(&plain, 160);
+    let (streak_left, streak_right, streak_lit) = lit_span(&streak, 160);
+    assert!(plain_lit > 20, "the particles are drawn: {plain_lit}");
+    assert!(
+        streak_lit > plain_lit * 3,
+        "a streak covers more: {streak_lit} against {plain_lit}"
+    );
+    assert!(
+        streak_left + 8 < plain_left,
+        "it trails behind (to the left): {streak_left} against {plain_left}"
+    );
+    assert!(
+        streak_right.abs_diff(plain_right) <= 2,
+        "its head is where the particle is: {streak_right} against {plain_right}"
+    );
+    if renderer.caps().tier != Tier::Full {
+        return;
+    }
+    renderer.set_tier(Tier::Downlevel).unwrap();
+    quiet(&mut renderer);
+    let cpu = render(&mut renderer, &streak_world);
+    save(&cpu, "particles_stretch_cpu.png");
+    let differing = streak
+        .rgba8
+        .iter()
+        .zip(&cpu.rgba8)
+        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .count();
+    assert_eq!(differing, 0, "compute and CPU streaks differ");
+}
+
+/// Phase 41d: an emitter with a mesh draws each particle as that mesh, through the vertex
+/// path, scaled by its size, tinted by its colour and dithered by its alpha, the same on both
+/// tiers.
+#[test]
+fn mesh_particles_draw_as_tinted_meshes() {
+    use ackee_render::MaterialTemplate;
+    use ackee_scene::format::{MeshDesc, ParticleMeshDesc};
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let cube = renderer.upload_mesh(&MeshData::cube(1.0));
+    let white = renderer.create_material(MaterialDesc {
+        base_color: [1.0, 1.0, 1.0, 1.0],
+        template: MaterialTemplate::Unlit,
+        ..Default::default()
+    });
+    let desc = |alpha: f32| ParticlesDesc {
+        rate: 0.0,
+        burst: 10,
+        max_particles: 10,
+        lifetime: [10.0, 10.0],
+        speed: [0.0, 0.0],
+        area: [2.5, 1.0, 0.0],
+        gravity: [0.0, 0.0, 0.0],
+        size: [0.4, 0.4],
+        rotation: [0.0, 90.0],
+        color_start: [1.0, 0.1, 0.1, alpha],
+        color_end: [1.0, 0.1, 0.1, alpha],
+        additive: false,
+        mesh: Some(ParticleMeshDesc {
+            mesh: MeshDesc::Cube,
+            material: None,
+            orient: Default::default(),
+        }),
+        ..Default::default()
+    };
+    let place = |alpha, mesh: bool| {
+        let (mut world, entity) = scene(desc(alpha), 0.5);
+        if mesh {
+            world.get_mut::<ParticleEmitter>(entity).unwrap().mesh = Some(MeshRenderer {
+                mesh: cube,
+                material: white,
+            });
+        }
+        world
+    };
+    let red = |image: &ImageData| {
+        image
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 150 && p[1] < 70 && p[2] < 70)
+            .count()
+    };
+    quiet(&mut renderer);
+    let billboards = render(&mut renderer, &place(1.0, false));
+    let meshes_world = place(1.0, true);
+    let meshes = render(&mut renderer, &meshes_world);
+    let faded = render(&mut renderer, &place(0.5, true));
+    save(&billboards, "particles_mesh_billboards.png");
+    save(&meshes, "particles_mesh_cubes.png");
+    save(&faded, "particles_mesh_faded.png");
+    assert!(
+        red(&meshes) > 400,
+        "the cubes are drawn, tinted red: {}",
+        red(&meshes)
+    );
+    assert!(
+        red(&meshes) > red(&billboards) * 2,
+        "cubes of 0.4 m cover more than soft dots: {} against {}",
+        red(&meshes),
+        red(&billboards)
+    );
+    assert!(
+        renderer.stats().particles >= 10,
+        "mesh particles count as particles"
+    );
+    let share = red(&faded) as f32 / red(&meshes) as f32;
+    assert!(
+        (0.3..0.7).contains(&share),
+        "half the alpha draws about half the pixels: {share}"
+    );
+    if renderer.caps().tier != Tier::Full {
+        return;
+    }
+    renderer.set_tier(Tier::Downlevel).unwrap();
+    quiet(&mut renderer);
+    let cpu = render(&mut renderer, &meshes_world);
+    save(&cpu, "particles_mesh_downlevel.png");
+    let differing = meshes
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(cpu.rgba8.as_chunks::<4>().0)
+        .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 8))
+        .count();
+    assert!(
+        differing < 160 * 120 / 100,
+        "both tiers draw the same cubes: {differing} pixels differ"
+    );
+}

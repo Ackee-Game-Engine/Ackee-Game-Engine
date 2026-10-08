@@ -30,7 +30,8 @@ struct EmitterParams {
     // x: the sheet's columns * 256 + rows, y: frames (negative when looping), z: frames a
     // second, w: 1 to crossfade; all 0 without a flipbook (Phase 41b)
     flipbook: vec4<f32>,
-    // x: the soft fade's depth in metres
+    // x: the soft fade's depth in metres; y, z: the depth collision's response and bounce
+    // (Phase 41c); w: seconds of velocity a billboard stretches along (Phase 41d)
     look: vec4<f32>,
 };
 
@@ -44,7 +45,8 @@ struct Instance {
     frame: f32,
     sheet: vec2<f32>,
     soft: f32,
-    pad: vec3<f32>,
+    // metres behind the particle its billboard stretches (Phase 41d)
+    stretch: vec3<f32>,
 };
 
 const NO_CURVES: u32 = 0xffffffffu;
@@ -149,6 +151,17 @@ fn offset(velocity: vec3<f32>, gravity: vec3<f32>, drag: f32, wind: vec3<f32>, a
     return terminal * age + (velocity - terminal) * ((1.0 - decay) / drag) + drift;
 }
 
+// How fast a particle born with `velocity` is going after `age` seconds: what `offset` is the
+// distance of, as `ParticleEmitter::motion` has it.
+fn velocity_at(velocity: vec3<f32>, gravity: vec3<f32>, drag: f32, wind: vec3<f32>, age: f32)
+    -> vec3<f32> {
+    if drag <= 1e-4 {
+        return velocity + gravity * age + wind;
+    }
+    let terminal = gravity / drag;
+    return terminal + (velocity - terminal) * exp(-drag * age) + wind;
+}
+
 @compute @workgroup_size(64)
 fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.x;
@@ -161,7 +174,15 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {
     let lifetime = state.velocity_lifetime.w;
     let t = clamp(age / lifetime, 0.0, 1.0);
     var position = state.position_age.xyz;
+    var velocity = state.velocity_lifetime.xyz;
     if state.emitter.y == 0u {
+        velocity = velocity_at(
+            state.velocity_lifetime.xyz,
+            emitter.gravity_drag.xyz,
+            emitter.gravity_drag.w,
+            state.wind.xyz,
+            age,
+        );
         position += offset(
             state.velocity_lifetime.xyz,
             emitter.gravity_drag.xyz,
@@ -203,6 +224,6 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     instance.soft = emitter.look.x;
     instance.color.a *= collided.w;
-    instance.pad = vec3<f32>(0.0);
+    instance.stretch = velocity * emitter.look.w;
     instances[index] = instance;
 }

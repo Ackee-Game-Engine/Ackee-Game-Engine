@@ -1366,3 +1366,274 @@ fn string_nodes_cut_join_format_and_parse() {
     assert_eq!(var("parsed"), Value::Bool(true));
     assert_eq!(var("bad"), Value::Bool(true));
 }
+
+#[test]
+fn multigate_runs_each_output_once_and_resets() {
+    let text = asset(
+        r#"(name: "order", type: "string")"#,
+        r#"
+        (id: 1, key: "event.Tick"),
+        (id: 2, key: "flow.MultiGate", settings: {"outputs": 3.0}, pins: {"StartIndex": 1.0}),
+        (id: 3, key: "self.set.order"),
+        (id: 4, key: "string.Append", pins: {"B": "0"}),
+        (id: 5, key: "self.get.order"),
+        (id: 6, key: "self.set.order"),
+        (id: 7, key: "string.Append", pins: {"B": "1"}),
+        (id: 8, key: "self.set.order"),
+        (id: 9, key: "string.Append", pins: {"B": "2"}),
+        (id: 10, key: "event.BeginPlay"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (2, "Out_0"), to: (3, "exec")),
+        (from: (5, "Value"), to: (4, "A")),
+        (from: (4, "Result"), to: (3, "Value")),
+        (from: (2, "Out_1"), to: (6, "exec")),
+        (from: (5, "Value"), to: (7, "A")),
+        (from: (7, "Result"), to: (6, "Value")),
+        (from: (2, "Out_2"), to: (8, "exec")),
+        (from: (5, "Value"), to: (9, "A")),
+        (from: (9, "Result"), to: (8, "Value")),
+        (from: (10, "then"), to: (2, "Reset")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    for _ in 0..4 {
+        fire(
+            &program,
+            &mut instance,
+            &mut host,
+            EventOp::Tick,
+            &[Value::F32(0.1)],
+        );
+    }
+    let order = |instance: &Instance| instance.variable(&program, "order").unwrap().clone();
+    assert_eq!(
+        order(&instance),
+        Value::String("120".into()),
+        "shut after each ran once"
+    );
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    fire(
+        &program,
+        &mut instance,
+        &mut host,
+        EventOp::Tick,
+        &[Value::F32(0.1)],
+    );
+    assert_eq!(
+        order(&instance),
+        Value::String("1201".into()),
+        "a reset starts at StartIndex"
+    );
+}
+
+#[test]
+fn a_retriggerable_delay_starts_over_and_wait_until_asks_each_fixed_tick() {
+    let text = asset(
+        r#"(name: "fired", type: "i32"), (name: "open", type: "bool"), (name: "passed", type: "bool")"#,
+        r#"
+        (id: 1, key: "event.Tick"),
+        (id: 2, key: "latent.RetriggerableDelay", pins: {"Duration": 1.0}),
+        (id: 3, key: "self.set.fired"),
+        (id: 4, key: "math.Add.i32", pins: {"B": 1.0}),
+        (id: 5, key: "self.get.fired"),
+        (id: 6, key: "event.BeginPlay"),
+        (id: 7, key: "latent.WaitUntil"),
+        (id: 8, key: "self.get.open"),
+        (id: 9, key: "self.set.passed", pins: {"Value": true}),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (2, "then"), to: (3, "exec")),
+        (from: (5, "Value"), to: (4, "A")),
+        (from: (4, "Result"), to: (3, "Value")),
+        (from: (6, "then"), to: (7, "exec")),
+        (from: (8, "Value"), to: (7, "Condition")),
+        (from: (7, "then"), to: (9, "exec")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    let var = |instance: &Instance, name: &str| instance.variable(&program, name).unwrap().clone();
+
+    // Each Tick event retriggers the delay before a second has passed since the last one.
+    for _ in 0..3 {
+        fire(
+            &program,
+            &mut instance,
+            &mut host,
+            EventOp::Tick,
+            &[Value::F32(0.6)],
+        );
+        assert!(vm::tick(&program, &mut instance, &mut host, 0.6).is_empty());
+    }
+    assert_eq!(
+        var(&instance, "fired"),
+        Value::I32(0),
+        "restarted each time"
+    );
+    assert!(vm::tick(&program, &mut instance, &mut host, 0.6).is_empty());
+    assert_eq!(
+        var(&instance, "fired"),
+        Value::I32(1),
+        "a second after the last trigger"
+    );
+
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    assert_eq!(var(&instance, "passed"), Value::Bool(false));
+    instance
+        .set_variable(&program, "open", &PropertyValue::Bool(true))
+        .unwrap();
+    assert!(vm::tick(&program, &mut instance, &mut host, 0.1).is_empty());
+    assert_eq!(
+        var(&instance, "passed"),
+        Value::Bool(false),
+        "frames don't ask"
+    );
+    assert!(vm::fixed_tick(&program, &mut instance, &mut host).is_empty());
+    assert_eq!(
+        var(&instance, "passed"),
+        Value::Bool(true),
+        "the fixed tick does"
+    );
+}
+
+/// What the timer test's graph does, written by hand: a looping half-second timer whose
+/// event counts, cleared by the event's third run.
+struct HandTimer {
+    left: f32,
+    runs: i32,
+    active: bool,
+}
+
+impl HandTimer {
+    fn tick(&mut self, dt: f32) {
+        if !self.active {
+            return;
+        }
+        self.left -= dt;
+        if self.left <= 0.0 {
+            let left = self.left + 0.5;
+            self.left = if left > 0.0 { left } else { 0.5 };
+            self.runs += 1;
+            if self.runs == 3 {
+                self.active = false;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_timer_that_fires_and_is_cleared_on_the_same_tick_matches_a_hand_written_one() {
+    let text = asset(
+        r#"(name: "handle", type: "i32"), (name: "runs", type: "i32"), (name: "left", type: "f32"),
+           (name: "active", type: "bool")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "timer.Set", settings: {"event": "Ring"}, pins: {"Time": 0.5, "Looping": true}),
+        (id: 3, key: "self.set.handle"),
+        (id: 4, key: "event.Custom", settings: {"name": "Ring"}),
+        (id: 5, key: "self.set.runs"),
+        (id: 6, key: "math.Add.i32", pins: {"B": 1.0}),
+        (id: 7, key: "self.get.runs"),
+        (id: 8, key: "flow.Branch"),
+        (id: 9, key: "math.Equal.i32", pins: {"B": 3.0}),
+        (id: 10, key: "timer.Clear"),
+        (id: 11, key: "self.get.handle"),
+        (id: 12, key: "event.Tick"),
+        (id: 13, key: "self.set.left"),
+        (id: 14, key: "timer.Remaining"),
+        (id: 15, key: "self.set.active"),
+        (id: 16, key: "timer.IsActive"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (2, "then"), to: (3, "exec")),
+        (from: (2, "Handle"), to: (3, "Value")),
+        (from: (4, "then"), to: (5, "exec")),
+        (from: (7, "Value"), to: (6, "A")),
+        (from: (6, "Result"), to: (5, "Value")),
+        (from: (5, "then"), to: (8, "exec")),
+        (from: (5, "Value"), to: (9, "A")),
+        (from: (9, "Result"), to: (8, "Condition")),
+        (from: (8, "True"), to: (10, "exec")),
+        (from: (11, "Value"), to: (10, "Handle")),
+        (from: (12, "then"), to: (13, "exec")),
+        (from: (11, "Value"), to: (14, "Handle")),
+        (from: (14, "Result"), to: (13, "Value")),
+        (from: (13, "then"), to: (15, "exec")),
+        (from: (11, "Value"), to: (16, "Handle")),
+        (from: (16, "Result"), to: (15, "Value")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    assert!(
+        program
+            .graph()
+            .variables
+            .iter()
+            .any(|v| v.name == "__timers"),
+        "the compiler added the timer table"
+    );
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    let mut hand = HandTimer {
+        left: 0.5,
+        runs: 0,
+        active: true,
+    };
+    // Uneven frames, as a real game has; the host ticks timers before the Tick event.
+    for (frame, dt) in [0.2f32, 0.35, 0.1, 0.4, 0.05, 0.6, 0.3, 0.3, 0.5, 0.2]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(vm::tick(&program, &mut instance, &mut host, dt).is_empty());
+        fire(
+            &program,
+            &mut instance,
+            &mut host,
+            EventOp::Tick,
+            &[Value::F32(dt)],
+        );
+        hand.tick(dt);
+        let var = |name: &str| instance.variable(&program, name).unwrap().clone();
+        assert_eq!(var("runs"), Value::I32(hand.runs), "frame {frame}");
+        assert_eq!(var("active"), Value::Bool(hand.active), "frame {frame}");
+        let left = if hand.active {
+            hand.left.max(0.0)
+        } else {
+            -1.0
+        };
+        assert_eq!(var("left"), Value::F32(left), "frame {frame}");
+    }
+    assert_eq!(hand.runs, 3);
+}
+
+#[test]
+fn timer_nodes_need_an_event_without_parameters() {
+    for (settings, message) in [
+        ("{}", "`event` names"),
+        (r#"{"event": "Nope"}"#, "no custom event `Nope`"),
+        (r#"{"event": "Takes"}"#, "takes parameters"),
+    ] {
+        let text = asset(
+            "",
+            &format!(
+                r#"(id: 1, key: "event.BeginPlay"), (id: 2, key: "timer.Set", settings: {settings}),
+                   (id: 3, key: "event.Custom", settings: {{"name": "Takes", "params": [{{"name": "x", "type": "i32"}}]}})"#
+            ),
+            r#"(from: (1, "then"), to: (2, "exec"))"#,
+            "",
+        );
+        let messages = support::messages(&support::compile(&text)).join("\n");
+        assert!(messages.contains(message), "{messages}");
+    }
+}

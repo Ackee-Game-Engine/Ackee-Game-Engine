@@ -31,6 +31,7 @@ mod builtins;
 mod check;
 mod math;
 mod structs;
+mod timers;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -75,6 +76,7 @@ pub(crate) fn ease_pin() -> PinDef {
 }
 pub use math::{MathFn, MathOp};
 pub use structs::{EnumOp, StructOp};
+pub use timers::{TIMERS_VARIABLE, TimerOp, timer_table_type, uses_timers};
 
 /// Which way a pin faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -242,6 +244,9 @@ pub enum FlowOp {
     ForEachWithBreak,
     /// [`FlowOp::ForEach`] from the last element to the first.
     ReverseForEach,
+    /// Runs its outputs one at a time, each once, in order or at random, until reset; then
+    /// stops or, with `Loop`, starts over.
+    MultiGate(usize),
     /// [`FlowOp::ForEach`] over every value an enum names, in declaration order.
     ForEachEnum(Arc<EnumDesc>),
     /// Passes a value or execution through, to tidy wires.
@@ -254,6 +259,11 @@ pub enum FlowOp {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LatentOp {
     Delay,
+    /// [`LatentOp::Delay`], except that a run reaching it while it waits starts the wait over
+    /// instead of ending there.
+    RetriggerableDelay,
+    /// Waits until `Condition` holds, asked once per fixed tick (at once first).
+    WaitUntil,
     NextTick,
     Tween,
     /// A latent engine function: the host starts it and the node waits, a tick at a time,
@@ -386,6 +396,11 @@ pub enum NodeOp {
     Random {
         func: MathFn,
         stream: String,
+    },
+    /// A timer of the graph's (`timer.*`); `event` is the custom event `Set` runs.
+    Timer {
+        op: TimerOp,
+        event: Option<String>,
     },
     /// An enum value to or from its name (`enum.*`).
     Enum {
@@ -917,6 +932,7 @@ impl NodeRegistry {
             "struct" => structs::struct_node(self, rest, &node.settings),
             "enum" => structs::enum_node(self, rest),
             "random" => math::random_node(rest, &node.settings, ctx),
+            "timer" => timers::node(rest, &node.settings, ctx),
             "string" if rest == "Format" => math::format_node(&node.settings),
             "event" => builtins::event(self, rest, &node.settings, ctx),
             "function" => builtins::function_end(self, rest, ctx),
@@ -1482,6 +1498,9 @@ impl NodeRegistry {
         }
         for def in &asset.macros {
             push(node(format!("self.macro.{}", def.name)));
+        }
+        for key in timers::catalog(asset) {
+            push(key);
         }
         if let Some(function) = ctx.function() {
             for local in &function.locals {

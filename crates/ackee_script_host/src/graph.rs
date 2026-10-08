@@ -371,11 +371,17 @@ fn component_def(
     let fields: Vec<FieldDesc> = compiled
         .variables
         .iter()
-        .zip(&asset.variables)
-        .map(|(slot, variable)| {
+        .map(|slot| {
             let field_align = slot.ty.align();
             offset = offset.next_multiple_of(field_align);
-            let mut meta = variable.meta();
+            // The compiler's own variables (the timer table) are saved but not shown.
+            let mut meta = match asset.variable(&slot.name) {
+                Some(variable) => variable.meta(),
+                None => ackee_reflect::FieldMeta {
+                    flags: FieldFlags::SAVE_GAME | FieldFlags::HIDDEN,
+                    ..Default::default()
+                },
+            };
             if notified.contains(&slot.name.as_str()) {
                 meta.flags = meta.flags | FieldFlags::REP_NOTIFY;
             }
@@ -707,6 +713,12 @@ pub(crate) unsafe fn run_lifecycle(
             Lifecycle::BeginPlay => fire(state, &mut vm_host, graph.begin_play, &[]),
             Lifecycle::EndPlay => fire(state, &mut vm_host, graph.end_play, &[]),
             Lifecycle::FixedTick(step) => {
+                // Waits for the fixed step (`latent.WaitUntil`) resume first.
+                report(
+                    graph,
+                    entity,
+                    vm::fixed_tick(program, &mut state.instance, &mut vm_host),
+                );
                 fire(state, &mut vm_host, graph.fixed_tick, &[Value::F32(step)]);
             }
             Lifecycle::Tick(delta) => {

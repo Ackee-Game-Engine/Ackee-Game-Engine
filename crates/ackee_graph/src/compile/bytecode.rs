@@ -16,7 +16,7 @@ use ackee_reflect::{EnumDesc, PropertyType, PropertyValue, TypeDesc};
 
 use crate::asset::{NodeId, StateMachine};
 use crate::diagnostic::Section;
-use crate::registry::{EnumOp, EventOp, MathFn, NetQuery, StructOp};
+use crate::registry::{EnumOp, EventOp, MathFn, NetQuery, StructOp, TimerOp};
 
 /// What a register or a function output holds. Nearly everything is a reflected value; a
 /// pose is a handle into the host's arena, which reflection has no type for.
@@ -241,6 +241,34 @@ pub enum Instr {
     },
     /// Suspends the event until the next tick.
     WaitTick,
+    /// A timer of the graph's, in the table in variable `slot`: `event` is the custom event
+    /// `Set` runs; `args` are the node's inputs; `dst` its output.
+    Timer {
+        op: TimerOp,
+        slot: u16,
+        event: u16,
+        args: Box<[Operand]>,
+        dst: Option<Reg>,
+    },
+    /// Waits for the next fixed tick ([`crate::vm::fixed_tick`]).
+    WaitFixedTick,
+    /// [`Instr::WaitSeconds`], except that a run reaching it while another waits there starts
+    /// that wait over rather than ending.
+    WaitSecondsRetrigger {
+        seconds: Operand,
+    },
+    /// A MultiGate's choice: the output to run next (or -1 for none), updating the node's
+    /// state (the outputs run, the next in order, its random stream).
+    MultiGate {
+        count: u8,
+        fired: Reg,
+        next: Reg,
+        stream: Reg,
+        random: Operand,
+        looped: Operand,
+        start: Operand,
+        dst: Reg,
+    },
     /// The seconds between the last suspension and resuming.
     WaitElapsed {
         dst: Reg,
@@ -639,6 +667,42 @@ impl fmt::Display for Disasm<'_> {
             Instr::Return { values } => write!(f, "Return ({})", self.operands(values)),
             Instr::WaitSeconds { seconds } => write!(f, "WaitSeconds {}", self.operand(seconds)),
             Instr::WaitTick => f.write_str("WaitTick"),
+            Instr::WaitFixedTick => f.write_str("WaitFixedTick"),
+            Instr::Timer {
+                op,
+                slot,
+                event,
+                args,
+                dst,
+            } => write!(
+                f,
+                "Timer{op:?} {} <- table v{slot} event {event} [{}]",
+                dst.map_or_else(|| "-".to_owned(), |d| r(&d).to_string()),
+                self.operands(args)
+            ),
+            Instr::WaitSecondsRetrigger { seconds } => {
+                write!(f, "WaitSecondsRetrigger {}", self.operand(seconds))
+            }
+            Instr::MultiGate {
+                count,
+                fired,
+                next,
+                stream,
+                random,
+                looped,
+                start,
+                dst,
+            } => write!(
+                f,
+                "MultiGate {} <- of {count} fired {} next {} stream {} random {} loop {} start {}",
+                r(dst),
+                r(fired),
+                r(next),
+                r(stream),
+                self.operand(random),
+                self.operand(looped),
+                self.operand(start)
+            ),
             Instr::WaitElapsed { dst } => write!(f, "WaitElapsed {}", r(dst)),
         }
     }

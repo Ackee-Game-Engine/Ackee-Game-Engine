@@ -18,10 +18,12 @@
 
 mod arrays;
 pub mod debug;
+mod flow;
 mod math;
 mod mathf;
 mod strings;
 mod structs;
+mod timers;
 mod value;
 
 use std::fmt;
@@ -200,6 +202,8 @@ impl std::error::Error for RuntimeError {}
 #[derive(Debug, Clone)]
 pub struct Program {
     graph: CompiledGraph,
+    /// The slot of the timer table, for a graph with timers.
+    timers: Option<usize>,
     constants: Vec<Value>,
     registers: Vec<Vec<Value>>,
     /// Per body, per instruction: the node whose code starts there.
@@ -228,6 +232,7 @@ impl Program {
             })
             .collect();
         Self {
+            timers: timers::slot(&graph),
             graph,
             constants,
             registers,
@@ -266,6 +271,7 @@ impl Program {
             suspended: Vec::new(),
             time: 0.0,
             ticks: 0,
+            fixed_ticks: 0,
             debug: None,
             spare: Vec::new(),
         }
@@ -279,6 +285,8 @@ enum Resume {
     At(f64),
     /// On the next tick after the one it suspended in.
     NextTick(u64),
+    /// On the next fixed tick after the one it suspended in ([`fixed_tick`]).
+    NextFixedTick(u64),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -314,6 +322,7 @@ pub struct Instance {
     suspended: Vec<Suspended>,
     time: f64,
     ticks: u64,
+    fixed_ticks: u64,
     debug: Option<Box<Debugger>>,
     /// A call stack kept between runs, so running an event doesn't allocate one.
     spare: Vec<Frame>,
@@ -395,8 +404,13 @@ enum Transfer {
     Call(Box<Call>),
     /// It finished.
     Return(Vec<Value>),
-    /// A latent node: continue at `next` later.
-    Wait { next: u32, resume: Resume },
+    /// A latent node: continue at `next` later. `retrigger`: a run already waiting there
+    /// starts its wait over (instead of this run ending).
+    Wait {
+        next: u32,
+        resume: Resume,
+        retrigger: bool,
+    },
     /// The debugger stops here.
     Pause,
 }
@@ -551,6 +565,31 @@ pub fn tick(
 ) -> Vec<RuntimeError> {
     instance.ticks += 1;
     instance.time += f64::from(delta_seconds.max(0.0));
+    let mut errors = resume_ready(program, instance, host, false);
+    errors.extend(timers::run(program, instance, host, delta_seconds.max(0.0)));
+    errors
+}
+
+/// Counts a fixed tick and resumes every event waiting for one (`latent.WaitUntil` asks its
+/// condition once per fixed tick), in the order they suspended. The host calls it on each
+/// fixed step, before the graph's `FixedTick` event.
+pub fn fixed_tick(
+    program: &Program,
+    instance: &mut Instance,
+    host: &mut dyn Host,
+) -> Vec<RuntimeError> {
+    instance.fixed_ticks += 1;
+    resume_ready(program, instance, host, true)
+}
+
+/// Resumes the suspended events whose wait is over: those waiting for a fixed tick when
+/// `fixed`, every other kind otherwise.
+fn resume_ready(
+    program: &Program,
+    instance: &mut Instance,
+    host: &mut dyn Host,
+    fixed: bool,
+) -> Vec<RuntimeError> {
     if instance.suspended.is_empty() {
         return Vec::new();
     }
@@ -559,8 +598,9 @@ pub fn tick(
     let mut errors = Vec::new();
     for mut suspended in waiting {
         let ready = match suspended.resume {
-            Resume::At(time) => instance.time >= time,
-            Resume::NextTick(tick) => instance.ticks > tick,
+            Resume::At(time) => !fixed && instance.time >= time,
+            Resume::NextTick(tick) => !fixed && instance.ticks > tick,
+            Resume::NextFixedTick(tick) => fixed && instance.fixed_ticks > tick,
         };
         if !ready {
             still.push(suspended);
@@ -963,7 +1003,11 @@ impl Exec<'_> {
                         }
                     }
                 }
-                Transfer::Wait { next, resume } => {
+                Transfer::Wait {
+                    next,
+                    resume,
+                    retrigger,
+                } => {
                     let frame = frames.last().expect("running");
                     if !self.is_graph(frame.body) {
                         return Err(self.error(
@@ -973,7 +1017,7 @@ impl Exec<'_> {
                     }
                     let mut waiting = frames.pop().expect("running");
                     Self::release(instance, &mut waiting);
-                    Self::suspend(instance, waiting, next, resume);
+                    Self::suspend(instance, waiting, next, resume, retrigger);
                     if frames.is_empty() {
                         return Ok(Outcome::Suspended);
                     }
@@ -1461,11 +1505,85 @@ impl Exec<'_> {
                 } else {
                     Resume::NextTick(instance.ticks)
                 };
-                return Ok(Flow::Transfer(Transfer::Wait { next, resume }));
+                return Ok(Flow::Transfer(Transfer::Wait {
+                    next,
+                    resume,
+                    retrigger: false,
+                }));
+            }
+            Instr::WaitSecondsRetrigger { seconds } => {
+                let seconds = self.get(frame, *seconds).as_f32().unwrap_or(0.0);
+                let resume = if seconds > 0.0 {
+                    Resume::At(instance.time + f64::from(seconds))
+                } else {
+                    Resume::NextTick(instance.ticks)
+                };
+                return Ok(Flow::Transfer(Transfer::Wait {
+                    next,
+                    resume,
+                    retrigger: true,
+                }));
             }
             Instr::WaitTick => {
                 let resume = Resume::NextTick(instance.ticks);
-                return Ok(Flow::Transfer(Transfer::Wait { next, resume }));
+                return Ok(Flow::Transfer(Transfer::Wait {
+                    next,
+                    resume,
+                    retrigger: false,
+                }));
+            }
+            Instr::Timer {
+                op,
+                slot,
+                event,
+                args,
+                dst,
+            } => {
+                let values = self.args(frame, args);
+                let (table, out) = timers::op(
+                    *op,
+                    &instance.variables[usize::from(*slot)],
+                    *event,
+                    &values,
+                );
+                if let Some(table) = table {
+                    instance.variables[usize::from(*slot)] = table;
+                }
+                if let (Some(dst), Some(out)) = (dst, out) {
+                    Self::set(frame, *dst, out);
+                }
+            }
+            Instr::WaitFixedTick => {
+                let resume = Resume::NextFixedTick(instance.fixed_ticks);
+                return Ok(Flow::Transfer(Transfer::Wait {
+                    next,
+                    resume,
+                    retrigger: false,
+                }));
+            }
+            Instr::MultiGate {
+                count,
+                fired,
+                next: order,
+                stream,
+                random,
+                looped,
+                start,
+                dst,
+            } => {
+                let state = flow::MultiGate {
+                    fired: self.get(frame, Operand::Reg(*fired)).as_u64().unwrap_or(0),
+                    next: self.get(frame, Operand::Reg(*order)).as_i32().unwrap_or(-1),
+                    stream: self.get(frame, Operand::Reg(*stream)).as_u64().unwrap_or(0),
+                };
+                let random = self.get(frame, *random).as_bool().unwrap_or(false);
+                let looped = self.get(frame, *looped).as_bool().unwrap_or(false);
+                let start = self.get(frame, *start).as_i32().unwrap_or(-1);
+                let (state, pick) = state.pick(*count, random, looped, start);
+                Self::set(frame, *fired, Value::U64(state.fired));
+                Self::set(frame, *order, Value::I32(state.next));
+                Self::set(frame, *stream, Value::U64(state.stream));
+                Self::set(frame, *dst, Value::I32(pick));
             }
             Instr::WaitElapsed { dst } => {
                 let elapsed = Value::F32(frame.elapsed);
@@ -1535,12 +1653,24 @@ impl Exec<'_> {
     /// Suspends the frame (which holds no registers) to continue at `next`. An event that
     /// reaches a wait another run of the same event is already suspended at ends there instead
     /// (like Unreal's Delay, a pending wait isn't restarted or doubled).
-    fn suspend(instance: &mut Instance, mut frame: Frame, next: u32, resume: Resume) {
+    fn suspend(
+        instance: &mut Instance,
+        mut frame: Frame,
+        next: u32,
+        resume: Resume,
+        retrigger: bool,
+    ) {
         let waiting_here = instance
             .suspended
-            .iter()
-            .any(|s| s.frame.body == frame.body && s.frame.pc == next);
-        if !waiting_here {
+            .iter_mut()
+            .find(|s| s.frame.body == frame.body && s.frame.pc == next);
+        if let Some(waiting) = waiting_here {
+            // A retriggerable delay starts over; any other wait ends the new run here.
+            if retrigger {
+                waiting.resume = resume;
+                waiting.since = instance.time;
+            }
+        } else {
             frame.pc = next;
             instance.suspended.push(Suspended {
                 frame,

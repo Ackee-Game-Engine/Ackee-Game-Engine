@@ -18,7 +18,7 @@ use crate::asset::{NodeId, StateMachine};
 use crate::diagnostic::{Diagnostic, Location, Section};
 use crate::registry::{
     AnimOp, EventOp, FlowOp, LatentOp, MathFn, NetQuery, NodeKind, NodeOp, PinDir, PinKind,
-    StructOp,
+    StructOp, TimerOp,
 };
 
 /// The constants, names and indices shared by all bodies of a graph.
@@ -437,6 +437,19 @@ impl<'a> Codegen<'a> {
                     outs,
                 });
             }
+            NodeOp::Timer { op, .. } => {
+                let op = *op;
+                let slot = self.pools.variables[crate::registry::TIMERS_VARIABLE];
+                let args = self.value_inputs(id).into_boxed_slice();
+                let dst = Some(self.output_named(id, "Result"));
+                self.emit(Instr::Timer {
+                    op,
+                    slot,
+                    event: 0,
+                    args,
+                    dst,
+                });
+            }
             NodeOp::Enum { op, desc } => {
                 let (op, desc) = (*op, desc.clone());
                 let src = self.value_inputs(id)[0];
@@ -805,6 +818,23 @@ impl<'a> Codegen<'a> {
                 let values = self.value_inputs(id).into_boxed_slice();
                 self.emit(Instr::Return { values });
                 Tail::Done
+            }
+            NodeOp::Timer { op, event } => {
+                let op = *op;
+                let slot = self.pools.variables[crate::registry::TIMERS_VARIABLE];
+                let event = event
+                    .as_ref()
+                    .map_or(0, |name| self.pools.custom_events[name]);
+                let args = self.value_inputs(id).into_boxed_slice();
+                let dst = (op == TimerOp::Set).then(|| self.output_named(id, "Handle"));
+                self.emit(Instr::Timer {
+                    op,
+                    slot,
+                    event,
+                    args,
+                    dst,
+                });
+                self.tail(id, "then")
             }
             NodeOp::Random { func, stream } => {
                 let func = *func;
@@ -1302,6 +1332,73 @@ impl<'a> Codegen<'a> {
                 *slot = default;
                 self.tail(id, "Default")
             }
+            FlowOp::MultiGate(count) => {
+                let count = *count;
+                let fired = self.state(id, "fired", TypeDesc::U64);
+                let next = self.state(id, "next", TypeDesc::I32);
+                let stream = self.state(id, "stream", TypeDesc::U64);
+                let unset = self.constant(PropertyValue::I32(-1));
+                if pin == "Reset" {
+                    let none = self.constant(PropertyValue::U64(0));
+                    self.emit(Instr::Copy {
+                        dst: fired,
+                        src: none,
+                    });
+                    self.emit(Instr::Copy {
+                        dst: next,
+                        src: unset,
+                    });
+                    return Tail::Ret;
+                }
+                self.init_once(id, |this| {
+                    this.emit(Instr::Copy {
+                        dst: next,
+                        src: unset,
+                    });
+                });
+                let random = self.input_named(id, "IsRandom");
+                let looped = self.input_named(id, "Loop");
+                let start = self.input_named(id, "StartIndex");
+                let pick = self.register(TypeDesc::I32);
+                self.emit(Instr::MultiGate {
+                    count: count as u8,
+                    fired,
+                    next,
+                    stream,
+                    random,
+                    looped,
+                    start,
+                    dst: pick,
+                });
+                let consts: Vec<ConstId> = (0..count)
+                    .map(|i| self.pools.constant(PropertyValue::I32(i as i32)))
+                    .collect();
+                let switch = self.emit(Instr::Switch {
+                    value: Operand::Reg(pick),
+                    cases: consts.iter().map(|c| (*c, PLACEHOLDER)).collect(),
+                    default: PLACEHOLDER,
+                });
+                let mut labels = Vec::new();
+                for i in 0..count {
+                    labels.push(self.here());
+                    self.branch_to(id, &format!("Out_{i}"));
+                }
+                let default = self.here();
+                self.emit(Instr::Ret);
+                let Instr::Switch {
+                    cases: slots,
+                    default: slot,
+                    ..
+                } = &mut self.code[switch]
+                else {
+                    unreachable!()
+                };
+                for ((_, target), label) in slots.iter_mut().zip(labels) {
+                    *target = label;
+                }
+                *slot = default;
+                Tail::Done
+            }
             FlowOp::Reroute { .. } => self.tail(id, "Out"),
             FlowOp::Select(_) => unreachable!("Select is pure"),
         }
@@ -1332,6 +1429,26 @@ impl<'a> Codegen<'a> {
             LatentOp::Delay => {
                 let seconds = self.input_named(id, "Duration");
                 self.emit(Instr::WaitSeconds { seconds });
+                self.tail(id, "then")
+            }
+            LatentOp::RetriggerableDelay => {
+                let seconds = self.input_named(id, "Duration");
+                self.emit(Instr::WaitSecondsRetrigger { seconds });
+                self.tail(id, "then")
+            }
+            LatentOp::WaitUntil => {
+                // Asked at once, then once per fixed tick, with its pure inputs evaluated
+                // afresh each time.
+                let head = self.here();
+                self.evaluated.clear();
+                let cond = self.input_named(id, "Condition");
+                let done = self.emit(Instr::JumpIf {
+                    cond,
+                    target: PLACEHOLDER,
+                });
+                self.emit(Instr::WaitFixedTick);
+                self.emit(Instr::Jump { target: head });
+                self.land(done);
                 self.tail(id, "then")
             }
             LatentOp::NextTick => {

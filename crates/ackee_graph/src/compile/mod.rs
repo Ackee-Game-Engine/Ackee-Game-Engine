@@ -20,7 +20,7 @@ mod typing;
 
 use std::collections::BTreeMap;
 
-use ackee_reflect::FunctionFlags;
+use ackee_reflect::{FunctionFlags, PropertyValue};
 
 pub use bytecode::{
     AnimNode, Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, LocalCall, NameId,
@@ -119,6 +119,28 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
             ty,
             default,
             notify: variable.notify.clone(),
+        });
+    }
+    // A graph with timers keeps them in a hidden variable of its own, after the asset's.
+    if let Some(variable) = asset
+        .variables
+        .iter()
+        .find(|v| v.name == crate::registry::TIMERS_VARIABLE)
+    {
+        diagnostics.push(Diagnostic::error(
+            Location::section(Section::Variable(variable.name.clone())),
+            "the name is reserved for the graph's timers",
+        ));
+    } else if crate::registry::uses_timers(asset) {
+        pools.variables.insert(
+            crate::registry::TIMERS_VARIABLE.to_owned(),
+            graph.variables.len() as u16,
+        );
+        graph.variables.push(VariableSlot {
+            name: crate::registry::TIMERS_VARIABLE.to_owned(),
+            ty: crate::registry::timer_table_type(),
+            default: PropertyValue::Array(Vec::new()),
+            notify: None,
         });
     }
     for (index, function) in asset.functions.iter().enumerate() {

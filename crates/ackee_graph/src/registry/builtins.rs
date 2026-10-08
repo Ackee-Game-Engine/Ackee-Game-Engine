@@ -178,6 +178,30 @@ pub(super) fn fixed() -> Vec<NodeDef> {
         NodeOp::Latent(LatentOp::Delay),
     ));
     nodes.push(def(
+        "latent.RetriggerableDelay",
+        "Retriggerable Delay",
+        "Flow|Latent",
+        NodeKind::Latent,
+        vec![
+            PinDef::exec_in("exec"),
+            f32_in("Duration", 1.0),
+            PinDef::exec_out("then"),
+        ],
+        NodeOp::Latent(LatentOp::RetriggerableDelay),
+    ));
+    nodes.push(def(
+        "latent.WaitUntil",
+        "Wait Until",
+        "Flow|Latent",
+        NodeKind::Latent,
+        vec![
+            PinDef::exec_in("exec"),
+            PinDef::input("Condition", TypeDesc::Bool).with_default(PropertyValue::Bool(false)),
+            PinDef::exec_out("then"),
+        ],
+        NodeOp::Latent(LatentOp::WaitUntil),
+    ));
+    nodes.push(def(
         "latent.NextTick",
         "Next Tick",
         "Flow|Latent",
@@ -223,6 +247,7 @@ pub(super) fn parametric_defaults() -> Vec<(&'static str, BTreeMap<String, Prope
         ("flow.ForEachWithBreak", BTreeMap::new()),
         ("flow.ReverseForEach", BTreeMap::new()),
         ("flow.ForLoopWithBreak", BTreeMap::new()),
+        ("flow.MultiGate", BTreeMap::new()),
         ("array.Make", BTreeMap::new()),
         ("string.Format", BTreeMap::new()),
         ("flow.While", BTreeMap::new()),
@@ -315,6 +340,23 @@ pub(super) fn flow(
                 NodeKind::Impure,
                 pins,
                 FlowOp::Sequence(outputs),
+            )
+        }
+        "MultiGate" => {
+            let outputs = count_setting(settings, "outputs", 2, 1)?;
+            let mut pins = vec![
+                exec,
+                PinDef::exec_in("Reset"),
+                flag("IsRandom"),
+                flag("Loop"),
+                int("StartIndex", -1),
+            ];
+            pins.extend((0..outputs).map(|i| PinDef::exec_out(&format!("Out_{i}"))));
+            node(
+                "MultiGate",
+                NodeKind::Impure,
+                pins,
+                FlowOp::MultiGate(outputs),
             )
         }
         "ForLoop" => node(

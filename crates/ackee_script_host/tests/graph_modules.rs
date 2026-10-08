@@ -1450,3 +1450,96 @@ fn graphs_round_trip_a_modules_structs_and_name_its_enums() {
         PropertyValue::String("CalmAngrySleepy".into())
     );
 }
+
+/// Phase 37e: a graph's timers live in a hidden, saved field, so what a save writes and a load
+/// puts back carries them.
+const TIMER_GRAPH: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "rings", type: "i32"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay"),
+                (id: 2, key: "timer.Set", settings: {"event": "Ring"}, pins: {"Time": 0.5, "Looping": true}),
+                (id: 3, key: "event.Custom", settings: {"name": "Ring"}),
+                (id: 4, key: "self.set.rings"),
+                (id: 5, key: "math.Add.i32", pins: {"B": 1.0}),
+                (id: 6, key: "self.get.rings"),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (3, "then"), to: (4, "exec")),
+                (from: (6, "Value"), to: (5, "A")),
+                (from: (5, "Result"), to: (4, "Value")),
+            ],
+        ),
+    ],
+)
+"#;
+
+#[test]
+fn graph_timers_run_on_frames_and_travel_in_a_hidden_saved_field() {
+    let (mut world, mut host, _dir) = setup("timers", &[("Bell", TIMER_GRAPH)]);
+    let timers = host
+        .fields("graphs.Bell")
+        .into_iter()
+        .find(|f| f.name == "__timers")
+        .expect("the timer table is a field");
+    assert!(
+        timers
+            .meta
+            .flags
+            .contains(ackee_reflect::FieldFlags::SAVE_GAME)
+            && timers
+                .meta
+                .flags
+                .contains(ackee_reflect::FieldFlags::HIDDEN),
+        "{:?}",
+        timers.meta.flags
+    );
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "graphs.Bell").unwrap();
+    for _ in 0..5 {
+        host.update(&mut world, 0.25);
+    }
+    // BeginPlay set the timer on the first update; 1.0 s of frames since then rang it twice.
+    assert_eq!(
+        property(&host, &world, entity, "graphs.Bell", "rings"),
+        PropertyValue::I32(2)
+    );
+    let saved = property(&host, &world, entity, "graphs.Bell", "__timers");
+    let PropertyValue::Array(rows) = &saved else {
+        panic!("{saved:?}")
+    };
+    assert_eq!(rows.len(), 1);
+
+    // A second Bell loaded from that save rings on the same schedule as the first.
+    let other = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, other, "graphs.Bell").unwrap();
+    host.update(&mut world, 0.0);
+    host.set_property(&mut world, other, "graphs.Bell", "__timers", saved)
+        .unwrap();
+    host.set_property(
+        &mut world,
+        other,
+        "graphs.Bell",
+        "rings",
+        PropertyValue::I32(2),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        host.update(&mut world, 0.25);
+    }
+    assert_eq!(
+        property(&host, &world, entity, "graphs.Bell", "rings"),
+        property(&host, &world, other, "graphs.Bell", "rings"),
+    );
+    assert_eq!(
+        property(&host, &world, entity, "graphs.Bell", "rings"),
+        PropertyValue::I32(4)
+    );
+}

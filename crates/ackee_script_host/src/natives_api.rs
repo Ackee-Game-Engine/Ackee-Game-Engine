@@ -13,8 +13,8 @@ use ackee_reflect::{FunctionFlags, PropertyValue, TypeDesc};
 use ackee_script_api::{
     ACKEE_ASSET_FAILED, ACKEE_ASSET_READY, ACKEE_OK, AckeeCharacterMove, AckeeColor,
     AckeeDisplayMode, AckeeEntity, AckeeFootState, AckeeMonitor, AckeeNavHit, AckeeNavPoint,
-    AckeeQuat, AckeeRagdollState, AckeeRayHit, AckeeRect, AckeeShape, AckeeShapeHit,
-    AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3,
+    AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeRayHit, AckeeRect, AckeeShape,
+    AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3,
     AckeeWindowMode,
 };
 
@@ -219,6 +219,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(actions());
     natives.extend(scenes());
     natives.extend(storefront());
+    natives.extend(agents());
     natives
 }
 
@@ -4129,4 +4130,502 @@ fn storefront() -> Vec<Native> {
         )
         .at("Game|Lobbies", &["net_join_relay"]),
     ]
+}
+
+// ----- Blackboards, behaviour trees, perception and queries (ABI 1.31) ---------------------
+
+/// A blackboard read node: the entity and key, answering the value (its type's zero when the
+/// key is missing or of another type).
+fn blackboard_read(
+    name: &'static str,
+    ty: TypeDesc,
+    read: crate::natives_context::ContextFn,
+    call: &'static [&'static str],
+) -> Native {
+    context(
+        name,
+        PURE,
+        &[entity(), ("key", TypeDesc::String)],
+        Some(ty),
+        read,
+    )
+    .at("AI|Blackboard", call)
+}
+
+/// A blackboard write node: the entity, key and value, answering whether it was written.
+fn blackboard_write(
+    name: &'static str,
+    ty: TypeDesc,
+    write: crate::natives_context::ContextFn,
+    call: &'static [&'static str],
+) -> Native {
+    context(
+        name,
+        IMPURE,
+        &[entity(), ("key", TypeDesc::String), ("value", ty)],
+        Some(TypeDesc::Bool),
+        write,
+    )
+    .at("AI|Blackboard", call)
+}
+
+fn agents() -> Vec<Native> {
+    vec![
+        blackboard_read(
+            "blackboard_bool",
+            TypeDesc::Bool,
+            |host, me, args| {
+                let mut value = false;
+                // SAFETY: the key is readable and `value` writable for the call.
+                call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_get_bool)(host, target(me, &args[0]), p, n, &mut value)
+                });
+                Ok(Some(PropertyValue::Bool(value)))
+            },
+            &["blackboard_get_bool"],
+        ),
+        blackboard_read(
+            "blackboard_int",
+            TypeDesc::I32,
+            |host, me, args| {
+                let mut value = 0;
+                // SAFETY: as above.
+                call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_get_int)(host, target(me, &args[0]), p, n, &mut value)
+                });
+                Ok(Some(PropertyValue::I32(value)))
+            },
+            &["blackboard_get_int"],
+        ),
+        blackboard_read(
+            "blackboard_float",
+            TypeDesc::F32,
+            |host, me, args| {
+                let mut value = 0.0;
+                // SAFETY: as above.
+                call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_get_float)(host, target(me, &args[0]), p, n, &mut value)
+                });
+                Ok(Some(PropertyValue::F32(value)))
+            },
+            &["blackboard_get_float"],
+        ),
+        blackboard_read(
+            "blackboard_vector",
+            TypeDesc::Vec3,
+            |host, me, args| {
+                let mut value = AckeeVec3::default();
+                // SAFETY: as above.
+                call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_get_vector)(host, target(me, &args[0]), p, n, &mut value)
+                });
+                Ok(Some(out_v3(value)))
+            },
+            &["blackboard_get_vector"],
+        ),
+        blackboard_read(
+            "blackboard_entity",
+            TypeDesc::Entity,
+            |host, me, args| {
+                let mut value = AckeeEntity::default();
+                // SAFETY: as above.
+                call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_get_entity)(host, target(me, &args[0]), p, n, &mut value)
+                });
+                Ok(Some(out_entity(value)))
+            },
+            &["blackboard_get_entity"],
+        ),
+        blackboard_read(
+            "blackboard_name",
+            TypeDesc::String,
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let key = text(&args[1]);
+                let name = read_text(|out, capacity| {
+                    let mut written = 0;
+                    // SAFETY: the key is readable, `out` writable for `capacity` bytes.
+                    let found = unsafe {
+                        (HOST_API.blackboard_get_name)(
+                            host,
+                            who,
+                            key.as_ptr().cast(),
+                            key.len(),
+                            out,
+                            capacity,
+                            &mut written,
+                        )
+                    };
+                    if found { written } else { 0 }
+                });
+                Ok(Some(PropertyValue::String(name)))
+            },
+            &["blackboard_get_name"],
+        ),
+        blackboard_write(
+            "set_blackboard_bool",
+            TypeDesc::Bool,
+            |host, me, args| {
+                let value = boolean(&args[2]);
+                // SAFETY: the key is readable for the call.
+                let set = call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_set_bool)(host, target(me, &args[0]), p, n, value)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+            &["blackboard_set_bool"],
+        ),
+        blackboard_write(
+            "set_blackboard_int",
+            TypeDesc::I32,
+            |host, me, args| {
+                let value = int(&args[2]);
+                // SAFETY: as above.
+                let set = call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_set_int)(host, target(me, &args[0]), p, n, value)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+            &["blackboard_set_int"],
+        ),
+        blackboard_write(
+            "set_blackboard_float",
+            TypeDesc::F32,
+            |host, me, args| {
+                let value = float(&args[2]);
+                // SAFETY: as above.
+                let set = call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_set_float)(host, target(me, &args[0]), p, n, value)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+            &["blackboard_set_float"],
+        ),
+        blackboard_write(
+            "set_blackboard_vector",
+            TypeDesc::Vec3,
+            |host, me, args| {
+                let value = v3(&args[2]);
+                // SAFETY: as above, and a readable vector.
+                let set = call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_set_vector)(host, target(me, &args[0]), p, n, &value)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+            &["blackboard_set_vector"],
+        ),
+        blackboard_write(
+            "set_blackboard_entity",
+            TypeDesc::Entity,
+            |host, me, args| {
+                // The value pin's none is none, not the agent: a key is cleared with it.
+                let value = match &args[2] {
+                    PropertyValue::Entity(bits) => to_abi_entity(Entity::from_bits(*bits)),
+                    _ => AckeeEntity::default(),
+                };
+                // SAFETY: as above.
+                let set = call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_set_entity)(host, target(me, &args[0]), p, n, value)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+            &["blackboard_set_entity"],
+        ),
+        blackboard_write(
+            "set_blackboard_name",
+            TypeDesc::String,
+            |host, me, args| {
+                let (key, value) = (text(&args[1]), text(&args[2]));
+                // SAFETY: both texts are readable for the call.
+                let set = unsafe {
+                    (HOST_API.blackboard_set_name)(
+                        host,
+                        target(me, &args[0]),
+                        key.as_ptr().cast(),
+                        key.len(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+            &["blackboard_set_name"],
+        ),
+        context(
+            "clear_blackboard_key",
+            IMPURE,
+            &[entity(), ("key", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: the key is readable for the call.
+                let cleared = call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_clear)(host, target(me, &args[0]), p, n)
+                });
+                Ok(Some(PropertyValue::Bool(cleared)))
+            },
+        )
+        .at("AI|Blackboard", &["blackboard_clear"]),
+        context(
+            "blackboard_is_set",
+            PURE,
+            &[entity(), ("key", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: as above.
+                let set = call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.blackboard_is_set)(host, target(me, &args[0]), p, n)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("AI|Blackboard", &["blackboard_is_set"]),
+        context(
+            "start_behaviour",
+            IMPURE,
+            &[entity(), ("tree", TypeDesc::Asset)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: the path is readable for the call.
+                let started = call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.behaviour_start)(host, target(me, &args[0]), p, n)
+                });
+                Ok(Some(PropertyValue::Bool(started)))
+            },
+        )
+        .at("AI|Behaviour", &["behaviour_start"]),
+        context(
+            "set_behaviour_running",
+            IMPURE,
+            &[entity(), ("running", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let had = unsafe {
+                    (HOST_API.behaviour_set_running)(host, target(me, &args[0]), boolean(&args[1]))
+                };
+                Ok(Some(PropertyValue::Bool(had)))
+            },
+        )
+        .at("AI|Behaviour", &["behaviour_set_running"]),
+        context(
+            "behaviour_running",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let running = unsafe { (HOST_API.behaviour_running)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::Bool(running)))
+            },
+        )
+        .at("AI|Behaviour", &["behaviour_running"]),
+        context(
+            "behaviour_task",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::String),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                // SAFETY: `out` is writable for `capacity` bytes.
+                let name = read_text(|out, capacity| unsafe {
+                    (HOST_API.behaviour_task)(host, who, out, capacity)
+                });
+                Ok(Some(PropertyValue::String(name)))
+            },
+        )
+        .at("AI|Behaviour", &["behaviour_task"]),
+        context(
+            "finish_behaviour_task",
+            IMPURE,
+            &[
+                entity(),
+                ("task", TypeDesc::String),
+                ("succeeded", TypeDesc::Bool),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let succeeded = boolean(&args[2]);
+                // SAFETY: the name is readable for the call.
+                let finished = call_text(&args[1], |p, n| unsafe {
+                    (HOST_API.behaviour_finish_task)(host, target(me, &args[0]), p, n, succeeded)
+                });
+                Ok(Some(PropertyValue::Bool(finished)))
+            },
+        )
+        .at("AI|Behaviour", &["behaviour_finish_task"]),
+        context(
+            "report_noise",
+            IMPURE,
+            &[
+                ("position", TypeDesc::Vec3),
+                ("loudness", TypeDesc::F32),
+                ("instigator", TypeDesc::Entity),
+            ],
+            None,
+            |host, me, args| {
+                let position = v3(&args[0]);
+                // SAFETY: a readable vector.
+                unsafe {
+                    (HOST_API.perception_noise)(
+                        host,
+                        &position,
+                        float(&args[1]),
+                        target(me, &args[2]),
+                    );
+                }
+                Ok(None)
+            },
+        )
+        .at("AI|Perception", &["perception_noise"]),
+        context(
+            "report_damage",
+            IMPURE,
+            &[
+                ("victim", TypeDesc::Entity),
+                ("instigator", TypeDesc::Entity),
+                ("amount", TypeDesc::F32),
+            ],
+            None,
+            |host, me, args| {
+                // SAFETY: context function contract.
+                unsafe {
+                    (HOST_API.perception_damage)(
+                        host,
+                        target(me, &args[0]),
+                        target(me, &args[1]),
+                        float(&args[2]),
+                    );
+                }
+                Ok(None)
+            },
+        )
+        .at("AI|Perception", &["perception_damage"]),
+        context(
+            "perception_target",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::Entity),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let found = unsafe { (HOST_API.perception_target)(host, target(me, &args[0])) };
+                Ok(Some(out_entity(found)))
+            },
+        )
+        .at("AI|Perception", &["perception_target"]),
+        context(
+            "perception_sense",
+            PURE,
+            &[entity(), ("source", TypeDesc::Entity)],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                let source = match &args[1] {
+                    PropertyValue::Entity(bits) => to_abi_entity(Entity::from_bits(*bits)),
+                    _ => AckeeEntity::default(),
+                };
+                // SAFETY: context function contract.
+                let sense =
+                    unsafe { (HOST_API.perception_sense)(host, target(me, &args[0]), source) };
+                Ok(Some(PropertyValue::I32(sense as i32)))
+            },
+        )
+        .at("AI|Perception", &["perception_sense"]),
+        context(
+            "forget_perception",
+            IMPURE,
+            &[entity()],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let had = unsafe { (HOST_API.perception_forget)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::Bool(had)))
+            },
+        )
+        .at("AI|Perception", &["perception_forget"]),
+        context(
+            "env_query",
+            PURE,
+            &[entity(), ("query", TypeDesc::Asset)],
+            Some(crate::natives::outputs_struct(
+                "env_query",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("points", TypeDesc::Array(Box::new(TypeDesc::Vec3))),
+                    ("scores", TypeDesc::Array(Box::new(TypeDesc::F32))),
+                ],
+            )),
+            |host, me, args| {
+                let (found, items) = run_query(host, target(me, &args[0]), text(&args[1]));
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    (
+                        "points",
+                        PropertyValue::Array(items.iter().map(|i| out_v3(i.position)).collect()),
+                    ),
+                    (
+                        "scores",
+                        PropertyValue::Array(
+                            items.iter().map(|i| PropertyValue::F32(i.score)).collect(),
+                        ),
+                    ),
+                ])))
+            },
+        )
+        .at("AI|Queries", &["env_query"]),
+        context(
+            "env_query_best",
+            PURE,
+            &[entity(), ("query", TypeDesc::Asset)],
+            Some(crate::natives::outputs_struct(
+                "env_query_best",
+                &[("found", TypeDesc::Bool), ("point", TypeDesc::Vec3)],
+            )),
+            |host, me, args| {
+                let (_, items) = run_query(host, target(me, &args[0]), text(&args[1]));
+                let best = items.first();
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(best.is_some())),
+                    (
+                        "point",
+                        best.map_or(PropertyValue::Vec3([0.0; 3]), |i| out_v3(i.position)),
+                    ),
+                ])))
+            },
+        )
+        .at("AI|Queries", &["env_query"]),
+    ]
+}
+
+/// Runs a query: whether it loaded, and its points best first.
+fn run_query(host: *mut c_void, who: AckeeEntity, path: &str) -> (bool, Vec<AckeeQueryItem>) {
+    let mut count = 0;
+    // SAFETY: the path is readable; asking with no room only counts.
+    let loaded = unsafe {
+        (HOST_API.env_query)(
+            host,
+            who,
+            path.as_ptr().cast(),
+            path.len(),
+            std::ptr::null_mut(),
+            0,
+            &mut count,
+        )
+    };
+    if !loaded {
+        return (false, Vec::new());
+    }
+    let mut items = vec![AckeeQueryItem::default(); count as usize];
+    // SAFETY: as above, with room for `count` items.
+    unsafe {
+        (HOST_API.env_query)(
+            host,
+            who,
+            path.as_ptr().cast(),
+            path.len(),
+            items.as_mut_ptr(),
+            count,
+            &mut count,
+        );
+    }
+    items.truncate(count as usize);
+    (true, items)
 }

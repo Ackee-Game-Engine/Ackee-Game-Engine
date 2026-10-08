@@ -40,6 +40,7 @@
 )]
 
 mod action;
+mod agents;
 mod audio;
 mod characters;
 mod context;
@@ -73,6 +74,7 @@ use std::ffi::CStr;
 
 pub use ackee_macros::{Component, Enum, Struct, functions, test};
 pub use action::{MontageId, MontageState, SequenceHandle};
+pub use agents::{QueryItem, Sense};
 pub use audio::{Bus, Reverb};
 pub use characters::{
     AnimationEvent, AnimationParameter, FootFeatures, FootState, IntoAnimationParameter,

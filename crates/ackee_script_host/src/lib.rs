@@ -22,6 +22,7 @@
 
 mod api;
 mod api_action;
+mod api_agents;
 mod api_audio;
 mod api_characters;
 mod api_debug;
@@ -160,6 +161,7 @@ pub struct ScriptHost {
     /// Answers the ABI 1.15 weather, clock and looping-sound calls (see [`WeatherApi`]).
     weather_api: Option<Box<dyn WeatherApi>>,
     action_api: Option<Box<dyn ActionApi>>,
+    agent_api: Option<Box<dyn AgentApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -495,6 +497,64 @@ pub trait ActionApi: Send + Sync + std::fmt::Debug {
     fn montage_state(&self, world: &World, entity: Entity, id: u32) -> u32;
 }
 
+/// What the engine answers the ABI 1.31 calls with (Phase 45): blackboards, behaviour trees,
+/// perception and environment queries, whose systems live in `ackee_engine`. Installed as
+/// [`ActionApi`] is; without one, every call answers as for an entity with none of them.
+pub trait AgentApi: Send + Sync + std::fmt::Debug {
+    /// A blackboard key of the entity; `None` without the blackboard or the key.
+    fn blackboard_get(
+        &self,
+        world: &World,
+        entity: Entity,
+        key: &str,
+    ) -> Option<ackee_scene::ai::BlackboardValue>;
+    /// Writes a key. Refused for a key the blackboard lacks or a value of another type.
+    fn blackboard_set(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        key: &str,
+        value: ackee_scene::ai::BlackboardValue,
+    ) -> bool;
+    /// Puts a key back to its type's zero. Whether the blackboard has it.
+    fn blackboard_clear(&self, world: &mut World, entity: Entity, key: &str) -> bool;
+    /// Gives the entity a tree to run. Whether the entity is alive.
+    fn behaviour_start(&self, world: &mut World, entity: Entity, path: &str) -> bool;
+    /// Starts or stops the entity's tree. Whether it has one.
+    fn behaviour_set_running(&self, world: &mut World, entity: Entity, running: bool) -> bool;
+    /// Whether the entity's tree is running.
+    fn behaviour_running(&self, world: &World, entity: Entity) -> bool;
+    /// The first external task the entity's tree waits on.
+    fn behaviour_task(&self, world: &World, entity: Entity) -> Option<String>;
+    /// Finishes a running external task. Whether one by that name was running.
+    fn behaviour_finish_task(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        name: &str,
+        succeeded: bool,
+    ) -> bool;
+    /// Makes a noise agents can hear.
+    fn noise(
+        &self,
+        world: &mut World,
+        position: [f32; 3],
+        loudness: f32,
+        instigator: Option<Entity>,
+    );
+    /// Reports damage to an agent's perception.
+    fn damage(&self, world: &mut World, victim: Entity, instigator: Option<Entity>, amount: f32);
+    /// The entity the agent is most aware of.
+    fn perception_target(&self, world: &World, entity: Entity) -> Option<Entity>;
+    /// How the agent last sensed `source`, as `ACKEE_SENSE_*`.
+    fn perception_sense(&self, world: &World, entity: Entity, source: Entity) -> u32;
+    /// Forgets what the agent remembers. Whether it perceives.
+    fn perception_forget(&self, world: &mut World, entity: Entity) -> bool;
+    /// Runs an environment query for the entity: its points and scores, best first; `None`
+    /// when it does not load.
+    fn env_query(&self, world: &World, entity: Entity, path: &str) -> Option<Vec<([f32; 3], f32)>>;
+}
+
 /// Answers the ABI 1.15 weather, clock and looping-sound calls.
 ///
 /// A second bridge beside [`CharacterApi`] rather than more methods on it, and deliberately:
@@ -631,6 +691,7 @@ impl ScriptHost {
             character_api: None,
             weather_api: None,
             action_api: None,
+            agent_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -715,6 +776,16 @@ impl ScriptHost {
 
     pub fn action_api(&self) -> Option<&dyn ActionApi> {
         self.action_api.as_deref()
+    }
+
+    /// Answers the ABI 1.31 blackboard, behaviour, perception and query calls through `api`
+    /// (see [`AgentApi`]). `None` makes them answer as for a game with no agents.
+    pub fn set_agent_api(&mut self, api: Option<Box<dyn AgentApi>>) {
+        self.agent_api = api;
+    }
+
+    pub fn agent_api(&self) -> Option<&dyn AgentApi> {
+        self.agent_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

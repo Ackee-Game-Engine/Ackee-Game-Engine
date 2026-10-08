@@ -2024,6 +2024,146 @@ void fake_test_fail(void*, const char* message, std::size_t length) {
 }
 void fake_test_pass(void*) { g_store.calls.push_back("pass"); }
 
+// ABI 1.31: blackboards, behaviour trees, perception and queries.
+struct AgentsProbe : ackee::Component {
+    using ackee::Component::behaviour_task;
+    using ackee::Component::blackboard_entity;
+    using ackee::Component::blackboard_float;
+    using ackee::Component::blackboard_is_set;
+    using ackee::Component::blackboard_name;
+    using ackee::Component::blackboard_vector;
+    using ackee::Component::env_query;
+    using ackee::Component::finish_behaviour_task;
+    using ackee::Component::has_agents;
+    using ackee::Component::perception_sense;
+    using ackee::Component::perception_target;
+    using ackee::Component::report_noise;
+    using ackee::Component::set_blackboard_entity;
+    using ackee::Component::set_blackboard_float;
+    using ackee::Component::set_blackboard_name;
+    using ackee::Component::set_blackboard_vector;
+    using ackee::Component::start_behaviour;
+};
+
+struct FakeAgents {
+    float alarm = 0.0f;
+    AckeeVec3 home{};
+    AckeeEntity target{};
+    std::string mood = "calm";
+    std::string tree;
+    bool finished = false;
+    float loudness = 0.0f;
+} g_agents;
+bool key_is(const char* key, std::size_t length, std::string_view name) { return std::string_view(key, length) == name; }
+bool fake_bb_get_bool(void*, AckeeEntity, const char*, std::size_t, bool*) { return false; }
+bool fake_bb_get_int(void*, AckeeEntity, const char*, std::size_t, std::int32_t*) { return false; }
+bool fake_bb_get_float(void*, AckeeEntity, const char* key, std::size_t length, float* out) {
+    if (!key_is(key, length, "alarm")) {
+        return false;
+    }
+    *out = g_agents.alarm;
+    return true;
+}
+bool fake_bb_get_vector(void*, AckeeEntity, const char* key, std::size_t length, AckeeVec3* out) {
+    if (!key_is(key, length, "home")) {
+        return false;
+    }
+    *out = g_agents.home;
+    return true;
+}
+bool fake_bb_get_entity(void*, AckeeEntity, const char* key, std::size_t length, AckeeEntity* out) {
+    if (!key_is(key, length, "target")) {
+        return false;
+    }
+    *out = g_agents.target;
+    return true;
+}
+bool fake_bb_get_name(void*, AckeeEntity, const char* key, std::size_t length, char* out, std::size_t capacity,
+                      std::size_t* written) {
+    if (!key_is(key, length, "mood")) {
+        return false;
+    }
+    if (out != nullptr) {
+        std::memcpy(out, g_agents.mood.data(), std::min(capacity, g_agents.mood.size()));
+    }
+    *written = g_agents.mood.size();
+    return true;
+}
+bool fake_bb_set_bool(void*, AckeeEntity, const char*, std::size_t, bool) { return false; }
+bool fake_bb_set_int(void*, AckeeEntity, const char*, std::size_t, std::int32_t) { return false; }
+bool fake_bb_set_float(void*, AckeeEntity, const char* key, std::size_t length, float value) {
+    if (!key_is(key, length, "alarm")) {
+        return false;
+    }
+    g_agents.alarm = value;
+    return true;
+}
+bool fake_bb_set_vector(void*, AckeeEntity, const char* key, std::size_t length, const AckeeVec3* value) {
+    if (!key_is(key, length, "home")) {
+        return false;
+    }
+    g_agents.home = *value;
+    return true;
+}
+bool fake_bb_set_entity(void*, AckeeEntity, const char* key, std::size_t length, AckeeEntity value) {
+    if (!key_is(key, length, "target")) {
+        return false;
+    }
+    g_agents.target = value;
+    return true;
+}
+bool fake_bb_set_name(void*, AckeeEntity, const char* key, std::size_t length, const char* value,
+                      std::size_t value_length) {
+    if (!key_is(key, length, "mood")) {
+        return false;
+    }
+    g_agents.mood.assign(value, value_length);
+    return true;
+}
+bool fake_bb_clear(void*, AckeeEntity, const char*, std::size_t) { return false; }
+bool fake_bb_is_set(void*, AckeeEntity, const char* key, std::size_t length) {
+    return key_is(key, length, "target") && (g_agents.target.index != 0 || g_agents.target.generation != 0);
+}
+bool fake_behaviour_start(void*, AckeeEntity, const char* path, std::size_t length) {
+    g_agents.tree.assign(path, length);
+    return true;
+}
+bool fake_behaviour_set_running(void*, AckeeEntity, bool) { return true; }
+bool fake_behaviour_running(void*, AckeeEntity) { return !g_agents.tree.empty(); }
+std::size_t fake_behaviour_task(void*, AckeeEntity, char* out, std::size_t capacity) {
+    const std::string_view task = g_agents.finished ? "" : "taunt";
+    if (out != nullptr) {
+        std::memcpy(out, task.data(), std::min(capacity, task.size()));
+    }
+    return task.size();
+}
+bool fake_behaviour_finish_task(void*, AckeeEntity, const char* name, std::size_t length, bool) {
+    if (g_agents.finished || std::string_view(name, length) != "taunt") {
+        return false;
+    }
+    g_agents.finished = true;
+    return true;
+}
+void fake_perception_noise(void*, const AckeeVec3*, float loudness, AckeeEntity) { g_agents.loudness = loudness; }
+void fake_perception_damage(void*, AckeeEntity, AckeeEntity, float) {}
+AckeeEntity fake_perception_target(void*, AckeeEntity) { return g_agents.target; }
+std::uint32_t fake_perception_sense(void*, AckeeEntity, AckeeEntity source) {
+    return source.index == g_agents.target.index ? ACKEE_SENSE_SIGHT : ACKEE_SENSE_NONE;
+}
+bool fake_perception_forget(void*, AckeeEntity) { return true; }
+bool fake_env_query(void*, AckeeEntity, const char* path, std::size_t length, AckeeQueryItem* out,
+                    std::uint32_t capacity, std::uint32_t* count) {
+    if (std::string_view(path, length) != "cover.query.ron") {
+        return false;
+    }
+    const AckeeQueryItem items[2]{{{1.0f, 0.0f, 2.0f}, 1.5f}, {{-1.0f, 0.0f, 2.0f}, 0.5f}};
+    for (std::uint32_t i = 0; out != nullptr && i < capacity && i < 2; ++i) {
+        out[i] = items[i];
+    }
+    *count = 2;
+    return true;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -2282,6 +2422,31 @@ const AckeeApi g_api{
     fake_net_join_relay,
     fake_test_fail,
     fake_test_pass,
+    fake_bb_get_bool,
+    fake_bb_get_int,
+    fake_bb_get_float,
+    fake_bb_get_vector,
+    fake_bb_get_entity,
+    fake_bb_get_name,
+    fake_bb_set_bool,
+    fake_bb_set_int,
+    fake_bb_set_float,
+    fake_bb_set_vector,
+    fake_bb_set_entity,
+    fake_bb_set_name,
+    fake_bb_clear,
+    fake_bb_is_set,
+    fake_behaviour_start,
+    fake_behaviour_set_running,
+    fake_behaviour_running,
+    fake_behaviour_task,
+    fake_behaviour_finish_task,
+    fake_perception_noise,
+    fake_perception_damage,
+    fake_perception_target,
+    fake_perception_sense,
+    fake_perception_forget,
+    fake_env_query,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3098,6 +3263,57 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.31: blackboards, behaviour trees, perception and queries, here and on 1.30.
+    {
+        AgentsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity self{AckeeEntity{7, 3}};
+        const ackee::Entity hero{AckeeEntity{2, 1}};
+        check(probe.has_agents(), "the fake host is ABI 1.31 or newer");
+        check(probe.set_blackboard_float(self, "alarm", 0.5f) && probe.blackboard_float(self, "alarm") == 0.5f &&
+                  !probe.blackboard_float(self, "missing").has_value() && !probe.set_blackboard_float(self, "mood", 1.0f),
+              "a float key, and keys it does not have");
+        check(probe.set_blackboard_vector(self, "home", ackee::Vec3{1.0f, 2.0f, 3.0f}) &&
+                  probe.blackboard_vector(self, "home")->z == 3.0f,
+              "a vector key");
+        check(!probe.blackboard_is_set(self, "target") && !probe.blackboard_entity(self, "target").has_value() &&
+                  probe.set_blackboard_entity(self, "target", hero) && probe.blackboard_entity(self, "target") == hero &&
+                  probe.blackboard_is_set(self, "target"),
+              "an entity key");
+        check(probe.blackboard_name(self, "mood") == "calm" && probe.set_blackboard_name(self, "mood", "furious") &&
+                  probe.blackboard_name(self, "mood") == "furious",
+              "a name key");
+        check(probe.start_behaviour(self, "ai/hound.behaviour.ron") && g_agents.tree == "ai/hound.behaviour.ron",
+              "a tree starts");
+        check(probe.behaviour_task(self) == "taunt" && probe.finish_behaviour_task(self, "taunt", true) &&
+                  !probe.behaviour_task(self).has_value() && !probe.finish_behaviour_task(self, "taunt", true),
+              "an external task is finished once");
+        probe.report_noise(ackee::Vec3{}, 12.0f);
+        check(g_agents.loudness == 12.0f, "a noise");
+        check(probe.perception_target(self) == hero && probe.perception_sense(self, hero) == ackee::Sense::Sight,
+              "what it perceives");
+        const auto items = probe.env_query(self, "cover.query.ron");
+        check(items && items->size() == 2 && (*items)[0].score == 1.5f && (*items)[1].position.x == -1.0f &&
+                  !probe.env_query(self, "missing.query.ron").has_value(),
+              "a query's points, best first");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_AGENTS_MINOR - 1;
+        old_api.blackboard_get_float = nullptr;
+        old_api.blackboard_set_float = nullptr;
+        old_api.behaviour_start = nullptr;
+        old_api.perception_target = nullptr;
+        old_api.env_query = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_agents() && !probe.blackboard_float(self, "alarm").has_value() &&
+                  !probe.set_blackboard_float(self, "alarm", 1.0f) && !probe.start_behaviour(self, "x.behaviour.ron") &&
+                  !probe.perception_target(self).has_value() && !probe.env_query(self, "cover.query.ron").has_value(),
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

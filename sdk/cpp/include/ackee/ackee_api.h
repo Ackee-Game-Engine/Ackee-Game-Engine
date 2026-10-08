@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 30
+#define ACKEE_API_VERSION_MINOR 31
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -95,6 +95,22 @@
 // The first minor version with [`AckeeApi::achievement_unlock`] to [`AckeeApi::test_pass`],
 // and with [`AckeeModuleExt::tests`] (Phase 44).
 #define ACKEE_STOREFRONT_MINOR 30
+
+// The first minor version with [`AckeeApi::blackboard_get_bool`] to [`AckeeApi::env_query`]:
+// blackboards, behaviour trees, perception and environment queries (Phase 45).
+#define ACKEE_AGENTS_MINOR 31
+
+// [`AckeeApi::perception_sense`]: the agent does not remember the source.
+#define ACKEE_SENSE_NONE 0
+
+// It last heard it.
+#define ACKEE_SENSE_HEARING 1
+
+// It last saw it.
+#define ACKEE_SENSE_SIGHT 2
+
+// It was last hurt by it.
+#define ACKEE_SENSE_DAMAGE 3
 
 // [`AckeeApi::scene_added_state`]: no scene with that handle is added.
 #define ACKEE_SCENE_NONE 0
@@ -715,6 +731,10 @@
 // module built against 1.29 reads nothing past it.
 #define ACKEE_API_1_29_SIZE 1888
 
+// The size of [`AckeeApi`] as ABI 1.30 laid it out, which is where the 1.31 entries begin: a
+// module built against 1.30 reads nothing past it.
+#define ACKEE_API_1_30_SIZE 2016
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1020,6 +1040,13 @@ typedef struct {
     // Whether the foot is pinned where it planted.
     bool locked;
 } AckeeFootState;
+
+// One point an environment query found (ABI 1.31).
+typedef struct {
+    AckeeVec3 position;
+    // The sum of its tests' weighted scores.
+    float score;
+} AckeeQueryItem;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -2365,6 +2392,129 @@ typedef struct {
     void (*test_fail)(void *host, const char *message, size_t length);
     // Ends the test running now as passed, at the end of the frame.
     void (*test_pass)(void *host);
+    // Reads a bool key (ABI 1.31).
+    bool (*blackboard_get_bool)(void *host,
+                                AckeeEntity entity,
+                                const char *key,
+                                size_t length,
+                                bool *out);
+    // Reads an int key.
+    bool (*blackboard_get_int)(void *host,
+                               AckeeEntity entity,
+                               const char *key,
+                               size_t length,
+                               int32_t *out);
+    // Reads a float key.
+    bool (*blackboard_get_float)(void *host,
+                                 AckeeEntity entity,
+                                 const char *key,
+                                 size_t length,
+                                 float *out);
+    // Reads a vector key.
+    bool (*blackboard_get_vector)(void *host,
+                                  AckeeEntity entity,
+                                  const char *key,
+                                  size_t length,
+                                  AckeeVec3 *out);
+    // Reads an entity key; the null entity when it holds none.
+    bool (*blackboard_get_entity)(void *host,
+                                  AckeeEntity entity,
+                                  const char *key,
+                                  size_t length,
+                                  AckeeEntity *out);
+    // Reads a name key: writes up to `capacity` bytes of its UTF-8 text to `out` (which may
+    // be null to ask only for the length) and its full length to `written`.
+    bool (*blackboard_get_name)(void *host,
+                                AckeeEntity entity,
+                                const char *key,
+                                size_t length,
+                                char *out,
+                                size_t capacity,
+                                size_t *written);
+    // Writes a bool key.
+    bool (*blackboard_set_bool)(void *host,
+                                AckeeEntity entity,
+                                const char *key,
+                                size_t length,
+                                bool value);
+    // Writes an int key.
+    bool (*blackboard_set_int)(void *host,
+                               AckeeEntity entity,
+                               const char *key,
+                               size_t length,
+                               int32_t value);
+    // Writes a float key.
+    bool (*blackboard_set_float)(void *host,
+                                 AckeeEntity entity,
+                                 const char *key,
+                                 size_t length,
+                                 float value);
+    // Writes a vector key.
+    bool (*blackboard_set_vector)(void *host,
+                                  AckeeEntity entity,
+                                  const char *key,
+                                  size_t length,
+                                  const AckeeVec3 *value);
+    // Writes an entity key; the null entity clears it.
+    bool (*blackboard_set_entity)(void *host,
+                                  AckeeEntity entity,
+                                  const char *key,
+                                  size_t length,
+                                  AckeeEntity value);
+    // Writes a name key.
+    bool (*blackboard_set_name)(void *host,
+                                AckeeEntity entity,
+                                const char *key,
+                                size_t length,
+                                const char *value,
+                                size_t value_length);
+    // Puts a key back to its type's zero. Whether the blackboard has it.
+    bool (*blackboard_clear)(void *host, AckeeEntity entity, const char *key, size_t length);
+    // Whether a key holds something other than its type's zero: what a tree's observers ask.
+    bool (*blackboard_is_set)(void *host, AckeeEntity entity, const char *key, size_t length);
+    // Gives the entity a `*.behaviour.ron` tree (relative to the asset directory) to run from
+    // the next fixed step, replacing any it had. Whether the entity is alive.
+    bool (*behaviour_start)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Starts or stops the entity's tree; stopping aborts what runs on the next fixed step.
+    // Whether it has one.
+    bool (*behaviour_set_running)(void *host, AckeeEntity entity, bool running);
+    // Whether the entity's tree is running.
+    bool (*behaviour_running)(void *host, AckeeEntity entity);
+    // The external task the entity's tree waits on, the first in node order: writes up to
+    // `capacity` bytes of its name to `out` (which may be null) and returns the full length,
+    // 0 when it waits on none.
+    size_t (*behaviour_task)(void *host, AckeeEntity entity, char *out, size_t capacity);
+    // Finishes the running external task `name`; the tree sees it end on its next step.
+    // Whether one by that name was running.
+    bool (*behaviour_finish_task)(void *host,
+                                  AckeeEntity entity,
+                                  const char *name,
+                                  size_t length,
+                                  bool succeeded);
+    // Makes a noise agents hear within `loudness` metres (scaled by their sensitivity), from
+    // `instigator` (the null entity for no one), at the next fixed step.
+    void (*perception_noise)(void *host,
+                             const AckeeVec3 *position,
+                             float loudness,
+                             AckeeEntity instigator);
+    // Tells `victim`'s perception it was hurt by `instigator` (or the null entity).
+    void (*perception_damage)(void *host, AckeeEntity victim, AckeeEntity instigator, float amount);
+    // The entity the agent is most aware of; the null entity for none.
+    AckeeEntity (*perception_target)(void *host, AckeeEntity entity);
+    // How the agent last sensed `source`: `ACKEE_SENSE_*`.
+    uint32_t (*perception_sense)(void *host, AckeeEntity entity, AckeeEntity source);
+    // Forgets everything the agent remembers. Whether it perceives at all.
+    bool (*perception_forget)(void *host, AckeeEntity entity);
+    // Runs the `*.query.ron` at `path` for the entity: writes up to `capacity` of the points
+    // that survived its filters to `out`, best first, and their full number to `count`.
+    // False when the query does not load.
+    bool (*env_query)(void *host,
+                      AckeeEntity entity,
+                      const char *path,
+                      size_t length,
+                      AckeeQueryItem *out,
+                      uint32_t capacity,
+                      uint32_t *count);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

@@ -18,6 +18,7 @@
 
 pub mod action_api;
 pub mod added_scenes;
+pub mod agent_api;
 pub mod animation_graph;
 mod app;
 pub mod audio;

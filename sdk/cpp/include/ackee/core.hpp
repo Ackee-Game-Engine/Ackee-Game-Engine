@@ -615,6 +615,19 @@ struct SceneHandle {
     bool operator==(const SceneHandle&) const = default;
 };
 
+/// How an agent last sensed something (ABI 1.31).
+enum class Sense : std::uint32_t {
+    Hearing = ACKEE_SENSE_HEARING,
+    Sight = ACKEE_SENSE_SIGHT,
+    Damage = ACKEE_SENSE_DAMAGE,
+};
+
+/// A point an environment query found, and its score (ABI 1.31).
+struct QueryItem {
+    Vec3 position;
+    float score = 0.0f;
+};
+
 /// Where an added scene is (ABI 1.29).
 enum class AddedScene : std::uint32_t {
     /// Not added: never, removed, or its file did not load.
@@ -1907,6 +1920,190 @@ protected:
         if (has_storefront()) {
             api().test_pass(context().host);
         }
+    }
+
+    // ----- ABI 1.31: blackboards, behaviour trees, perception and queries --------------------
+    //
+    // A key has one type: reading it as another, or a key the blackboard lacks, answers empty,
+    // and such a write is refused. A tree's external tasks are gameplay's to finish.
+
+    /// Whether the host has the ABI 1.31 calls.
+    [[nodiscard]] bool has_agents() const { return api().abi_minor >= ACKEE_AGENTS_MINOR; }
+    /// A bool key of `e`'s blackboard.
+    [[nodiscard]] std::optional<bool> blackboard_bool(Entity e, std::string_view key) const {
+        bool value = false;
+        if (!has_agents() || !api().blackboard_get_bool(context().host, e.raw(), key.data(), key.size(), &value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// An int key.
+    [[nodiscard]] std::optional<std::int32_t> blackboard_int(Entity e, std::string_view key) const {
+        std::int32_t value = 0;
+        if (!has_agents() || !api().blackboard_get_int(context().host, e.raw(), key.data(), key.size(), &value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// A float key.
+    [[nodiscard]] std::optional<float> blackboard_float(Entity e, std::string_view key) const {
+        float value = 0.0f;
+        if (!has_agents() || !api().blackboard_get_float(context().host, e.raw(), key.data(), key.size(), &value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// A vector key.
+    [[nodiscard]] std::optional<Vec3> blackboard_vector(Entity e, std::string_view key) const {
+        AckeeVec3 value{};
+        if (!has_agents() || !api().blackboard_get_vector(context().host, e.raw(), key.data(), key.size(), &value)) {
+            return std::nullopt;
+        }
+        return Vec3{value.x, value.y, value.z};
+    }
+    /// An entity key; empty also when it holds no entity.
+    [[nodiscard]] std::optional<Entity> blackboard_entity(Entity e, std::string_view key) const {
+        AckeeEntity value{};
+        if (!has_agents() || !api().blackboard_get_entity(context().host, e.raw(), key.data(), key.size(), &value) ||
+            (value.index == 0 && value.generation == 0)) {
+            return std::nullopt;
+        }
+        return Entity{value};
+    }
+    /// A name key.
+    [[nodiscard]] std::optional<std::string> blackboard_name(Entity e, std::string_view key) const {
+        std::size_t length = 0;
+        if (!has_agents() ||
+            !api().blackboard_get_name(context().host, e.raw(), key.data(), key.size(), nullptr, 0, &length)) {
+            return std::nullopt;
+        }
+        std::string name(length, '\0');
+        if (length > 0) {
+            api().blackboard_get_name(context().host, e.raw(), key.data(), key.size(), name.data(), length, &length);
+        }
+        name.resize(std::min(name.size(), length));
+        return name;
+    }
+    /// Writes a bool key.
+    bool set_blackboard_bool(Entity e, std::string_view key, bool value) {
+        return has_agents() && api().blackboard_set_bool(context().host, e.raw(), key.data(), key.size(), value);
+    }
+    /// Writes an int key.
+    bool set_blackboard_int(Entity e, std::string_view key, std::int32_t value) {
+        return has_agents() && api().blackboard_set_int(context().host, e.raw(), key.data(), key.size(), value);
+    }
+    /// Writes a float key.
+    bool set_blackboard_float(Entity e, std::string_view key, float value) {
+        return has_agents() && api().blackboard_set_float(context().host, e.raw(), key.data(), key.size(), value);
+    }
+    /// Writes a vector key.
+    bool set_blackboard_vector(Entity e, std::string_view key, Vec3 value) {
+        const AckeeVec3 raw{value.x, value.y, value.z};
+        return has_agents() && api().blackboard_set_vector(context().host, e.raw(), key.data(), key.size(), &raw);
+    }
+    /// Writes an entity key; an empty one clears it.
+    bool set_blackboard_entity(Entity e, std::string_view key, std::optional<Entity> value) {
+        const AckeeEntity raw = value ? value->raw() : AckeeEntity{};
+        return has_agents() && api().blackboard_set_entity(context().host, e.raw(), key.data(), key.size(), raw);
+    }
+    /// Writes a name key.
+    bool set_blackboard_name(Entity e, std::string_view key, std::string_view value) {
+        return has_agents() &&
+               api().blackboard_set_name(context().host, e.raw(), key.data(), key.size(), value.data(), value.size());
+    }
+    /// Puts a key back to its type's zero. Whether the blackboard has it.
+    bool clear_blackboard_key(Entity e, std::string_view key) {
+        return has_agents() && api().blackboard_clear(context().host, e.raw(), key.data(), key.size());
+    }
+    /// Whether a key holds something other than its type's zero.
+    [[nodiscard]] bool blackboard_is_set(Entity e, std::string_view key) const {
+        return has_agents() && api().blackboard_is_set(context().host, e.raw(), key.data(), key.size());
+    }
+    /// Gives `e` a `*.behaviour.ron` tree to run from the next fixed step.
+    bool start_behaviour(Entity e, std::string_view path) {
+        return has_agents() && api().behaviour_start(context().host, e.raw(), path.data(), path.size());
+    }
+    /// Starts or stops `e`'s tree. Whether it has one.
+    bool set_behaviour_running(Entity e, bool running) {
+        return has_agents() && api().behaviour_set_running(context().host, e.raw(), running);
+    }
+    /// Whether `e`'s tree is running.
+    [[nodiscard]] bool behaviour_running(Entity e) const {
+        return has_agents() && api().behaviour_running(context().host, e.raw());
+    }
+    /// The external task `e`'s tree waits on.
+    [[nodiscard]] std::optional<std::string> behaviour_task(Entity e) const {
+        if (!has_agents()) {
+            return std::nullopt;
+        }
+        const std::size_t length = api().behaviour_task(context().host, e.raw(), nullptr, 0);
+        if (length == 0) {
+            return std::nullopt;
+        }
+        std::string name(length, '\0');
+        api().behaviour_task(context().host, e.raw(), name.data(), length);
+        return name;
+    }
+    /// Finishes the external task `name` of `e`'s tree. Whether it was running.
+    bool finish_behaviour_task(Entity e, std::string_view name, bool succeeded) {
+        return has_agents() && api().behaviour_finish_task(context().host, e.raw(), name.data(), name.size(), succeeded);
+    }
+    /// Makes a noise agents hear within `loudness` metres, from `instigator` if anyone.
+    void report_noise(Vec3 position, float loudness, std::optional<Entity> instigator = std::nullopt) {
+        if (has_agents()) {
+            const AckeeVec3 raw{position.x, position.y, position.z};
+            api().perception_noise(context().host, &raw, loudness, instigator ? instigator->raw() : AckeeEntity{});
+        }
+    }
+    /// Tells `victim`'s perception it was hurt, by `instigator` if anyone.
+    void report_damage(Entity victim, std::optional<Entity> instigator, float amount) {
+        if (has_agents()) {
+            api().perception_damage(context().host, victim.raw(), instigator ? instigator->raw() : AckeeEntity{}, amount);
+        }
+    }
+    /// The entity `agent` is most aware of.
+    [[nodiscard]] std::optional<Entity> perception_target(Entity agent) const {
+        if (!has_agents()) {
+            return std::nullopt;
+        }
+        const AckeeEntity found = api().perception_target(context().host, agent.raw());
+        if (found.index == 0 && found.generation == 0) {
+            return std::nullopt;
+        }
+        return Entity{found};
+    }
+    /// How `agent` last sensed `source`.
+    [[nodiscard]] std::optional<Sense> perception_sense(Entity agent, Entity source) const {
+        if (!has_agents()) {
+            return std::nullopt;
+        }
+        const std::uint32_t sense = api().perception_sense(context().host, agent.raw(), source.raw());
+        if (sense == ACKEE_SENSE_NONE) {
+            return std::nullopt;
+        }
+        return static_cast<Sense>(sense);
+    }
+    /// Forgets everything `agent` remembers. Whether it perceives.
+    bool forget_perception(Entity agent) { return has_agents() && api().perception_forget(context().host, agent.raw()); }
+    /// Runs the `*.query.ron` at `path` for `e`: the points that survived its filters, best
+    /// first. Empty when it does not load.
+    [[nodiscard]] std::optional<std::vector<QueryItem>> env_query(Entity e, std::string_view path) const {
+        if (!has_agents()) {
+            return std::nullopt;
+        }
+        std::uint32_t count = 0;
+        if (!api().env_query(context().host, e.raw(), path.data(), path.size(), nullptr, 0, &count)) {
+            return std::nullopt;
+        }
+        std::vector<AckeeQueryItem> raw(count);
+        api().env_query(context().host, e.raw(), path.data(), path.size(), raw.data(), count, &count);
+        raw.resize(std::min<std::size_t>(raw.size(), count));
+        std::vector<QueryItem> items;
+        items.reserve(raw.size());
+        for (const AckeeQueryItem& item : raw) {
+            items.push_back(QueryItem{Vec3{item.position.x, item.position.y, item.position.z}, item.score});
+        }
+        return items;
     }
 
     // ----- ABI 1.29: additive scenes and scene changes ----------------------------------------

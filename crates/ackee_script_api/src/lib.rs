@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 30;
+pub const ACKEE_API_VERSION_MINOR: u32 = 31;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -138,6 +138,18 @@ pub const ACKEE_STREAMING_MINOR: u32 = 29;
 /// The first minor version with [`AckeeApi::achievement_unlock`] to [`AckeeApi::test_pass`],
 /// and with [`AckeeModuleExt::tests`] (Phase 44).
 pub const ACKEE_STOREFRONT_MINOR: u32 = 30;
+/// The first minor version with [`AckeeApi::blackboard_get_bool`] to [`AckeeApi::env_query`]:
+/// blackboards, behaviour trees, perception and environment queries (Phase 45).
+pub const ACKEE_AGENTS_MINOR: u32 = 31;
+
+/// [`AckeeApi::perception_sense`]: the agent does not remember the source.
+pub const ACKEE_SENSE_NONE: u32 = 0;
+/// It last heard it.
+pub const ACKEE_SENSE_HEARING: u32 = 1;
+/// It last saw it.
+pub const ACKEE_SENSE_SIGHT: u32 = 2;
+/// It was last hurt by it.
+pub const ACKEE_SENSE_DAMAGE: u32 = 3;
 
 /// [`AckeeApi::scene_added_state`]: no scene with that handle is added.
 pub const ACKEE_SCENE_NONE: u32 = 0;
@@ -2858,6 +2870,205 @@ pub struct AckeeApi {
     pub test_fail: unsafe extern "C" fn(host: *mut c_void, message: *const c_char, length: usize),
     /// Ends the test running now as passed, at the end of the frame.
     pub test_pass: unsafe extern "C" fn(host: *mut c_void),
+
+    // ----- ABI 1.31 -------------------------------------------------------------------------
+    // Blackboards (Phase 45b): an agent's typed keys, which behaviour trees, perception and
+    // every language read and write the same tick. A read of a key the entity's blackboard
+    // lacks, or holds as another type, answers false and leaves `out` alone; such a write is
+    // refused (false).
+    /// Reads a bool key (ABI 1.31).
+    pub blackboard_get_bool: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        out: *mut bool,
+    ) -> bool,
+    /// Reads an int key.
+    pub blackboard_get_int: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        out: *mut i32,
+    ) -> bool,
+    /// Reads a float key.
+    pub blackboard_get_float: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        out: *mut f32,
+    ) -> bool,
+    /// Reads a vector key.
+    pub blackboard_get_vector: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        out: *mut AckeeVec3,
+    ) -> bool,
+    /// Reads an entity key; the null entity when it holds none.
+    pub blackboard_get_entity: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        out: *mut AckeeEntity,
+    ) -> bool,
+    /// Reads a name key: writes up to `capacity` bytes of its UTF-8 text to `out` (which may
+    /// be null to ask only for the length) and its full length to `written`.
+    pub blackboard_get_name: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        out: *mut c_char,
+        capacity: usize,
+        written: *mut usize,
+    ) -> bool,
+    /// Writes a bool key.
+    pub blackboard_set_bool: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        value: bool,
+    ) -> bool,
+    /// Writes an int key.
+    pub blackboard_set_int: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        value: i32,
+    ) -> bool,
+    /// Writes a float key.
+    pub blackboard_set_float: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        value: f32,
+    ) -> bool,
+    /// Writes a vector key.
+    pub blackboard_set_vector: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        value: *const AckeeVec3,
+    ) -> bool,
+    /// Writes an entity key; the null entity clears it.
+    pub blackboard_set_entity: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        value: AckeeEntity,
+    ) -> bool,
+    /// Writes a name key.
+    pub blackboard_set_name: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+        value: *const c_char,
+        value_length: usize,
+    ) -> bool,
+    /// Puts a key back to its type's zero. Whether the blackboard has it.
+    pub blackboard_clear: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Whether a key holds something other than its type's zero: what a tree's observers ask.
+    pub blackboard_is_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        key: *const c_char,
+        length: usize,
+    ) -> bool,
+    // Behaviour trees (Phase 45a). Only the machine with authority ticks them.
+    /// Gives the entity a `*.behaviour.ron` tree (relative to the asset directory) to run from
+    /// the next fixed step, replacing any it had. Whether the entity is alive.
+    pub behaviour_start: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Starts or stops the entity's tree; stopping aborts what runs on the next fixed step.
+    /// Whether it has one.
+    pub behaviour_set_running:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, running: bool) -> bool,
+    /// Whether the entity's tree is running.
+    pub behaviour_running: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// The external task the entity's tree waits on, the first in node order: writes up to
+    /// `capacity` bytes of its name to `out` (which may be null) and returns the full length,
+    /// 0 when it waits on none.
+    pub behaviour_task: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Finishes the running external task `name`; the tree sees it end on its next step.
+    /// Whether one by that name was running.
+    pub behaviour_finish_task: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        succeeded: bool,
+    ) -> bool,
+    // Perception (Phase 45c).
+    /// Makes a noise agents hear within `loudness` metres (scaled by their sensitivity), from
+    /// `instigator` (the null entity for no one), at the next fixed step.
+    pub perception_noise: unsafe extern "C" fn(
+        host: *mut c_void,
+        position: *const AckeeVec3,
+        loudness: f32,
+        instigator: AckeeEntity,
+    ),
+    /// Tells `victim`'s perception it was hurt by `instigator` (or the null entity).
+    pub perception_damage: unsafe extern "C" fn(
+        host: *mut c_void,
+        victim: AckeeEntity,
+        instigator: AckeeEntity,
+        amount: f32,
+    ),
+    /// The entity the agent is most aware of; the null entity for none.
+    pub perception_target:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeEntity,
+    /// How the agent last sensed `source`: `ACKEE_SENSE_*`.
+    pub perception_sense:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, source: AckeeEntity) -> u32,
+    /// Forgets everything the agent remembers. Whether it perceives at all.
+    pub perception_forget: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    // Environment queries (Phase 45d).
+    /// Runs the `*.query.ron` at `path` for the entity: writes up to `capacity` of the points
+    /// that survived its filters to `out`, best first, and their full number to `count`.
+    /// False when the query does not load.
+    pub env_query: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+        out: *mut AckeeQueryItem,
+        capacity: u32,
+        count: *mut u32,
+    ) -> bool,
+}
+
+/// One point an environment query found (ABI 1.31).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeQueryItem {
+    pub position: AckeeVec3,
+    /// The sum of its tests' weighted scores.
+    pub score: f32,
 }
 
 /// One test a module has (ABI 1.30, Phase 44d): a component that, spawned into a scene loaded
@@ -3164,7 +3375,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, sequence_play) == ACKEE_API_1_27_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, scene_add) == ACKEE_API_1_28_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, achievement_unlock) == ACKEE_API_1_29_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_29_SIZE + 16 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, blackboard_get_bool) == ACKEE_API_1_30_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_30_SIZE + 25 * 8);
+    assert!(size_of::<AckeeQueryItem>() == 16);
 };
 
 /// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
@@ -3211,6 +3424,11 @@ pub const ACKEE_API_1_28_SIZE: usize = 1848;
 /// module built against 1.29 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_29_SIZE: usize = 1888;
+
+/// The size of [`AckeeApi`] as ABI 1.30 laid it out, which is where the 1.31 entries begin: a
+/// module built against 1.30 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_30_SIZE: usize = 2016;
 
 #[cfg(test)]
 mod tests {

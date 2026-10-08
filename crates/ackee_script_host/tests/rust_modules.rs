@@ -38,6 +38,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Concierge",
             "probe_rust.Despawner",
             "probe_rust.Director",
+            "probe_rust.FailsOnFrame",
             "probe_rust.Gamer",
             "probe_rust.Heard",
             "probe_rust.Inventory",
@@ -47,12 +48,16 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Navigator",
             "probe_rust.Netter",
             "probe_rust.Parallel",
+            "probe_rust.PassesQuietly",
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.SavesFirst",
+            "probe_rust.SavesSecond",
             "probe_rust.Screener",
             "probe_rust.Shipper",
             "probe_rust.Steward",
+            "probe_rust.Storefront",
             "probe_rust.Streamer",
             "probe_rust.Strider",
             "probe_rust.Surveyor",
@@ -478,6 +483,84 @@ fn frozen_abi_1_27_module_still_loads() {
     host.unload_all(&mut world);
 }
 
+/// A module built against ABI 1.29 (Phase 43's calls) loads on a newer host and finds
+/// `scene_change_progress` where 1.29 put it (Phase 44e).
+#[test]
+fn frozen_abi_1_29_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_29())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_29");
+    assert!(info.tests.is_empty(), "a 1.29 module has no test table");
+    let ty = "probe_abi_1_29.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_29"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("no_change"),
+        Some(PropertyValue::F32(-1.0)),
+        "no scene change in progress"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.30: platform services from Rust gameplay code. The C++ half is
+/// `cpp_storefront_from_gameplay_code`; both go through `common::check_storefront`.
+#[test]
+fn storefront_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_storefront(&mut host, &mut world, "probe_rust.Storefront");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.30: a module lists its tests, each run by one of its components.
+#[test]
+fn a_module_lists_its_tests() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host.load_module(&mut world, &path).unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    let tests: Vec<(&str, &str, &str, u32)> = info
+        .tests
+        .iter()
+        .map(|t| {
+            (
+                t.name.as_str(),
+                t.component.as_str(),
+                t.scene.as_str(),
+                t.frames,
+            )
+        })
+        .collect();
+    assert_eq!(
+        tests,
+        [
+            ("fails_on_frame", "probe_rust.FailsOnFrame", "level.ron", 30),
+            (
+                "passes_quietly",
+                "probe_rust.PassesQuietly",
+                "level.ron",
+                10
+            ),
+            ("saves_first", "probe_rust.SavesFirst", "level.ron", 20),
+            ("saves_second", "probe_rust.SavesSecond", "level.ron", 20),
+        ]
+    );
+    host.unload_all(&mut world);
+}
+
 /// A module built against ABI 1.28 (Phase 42's calls) loads on a newer host and finds
 /// `sequence_time` where 1.28 put it (Phase 43e).
 #[test]
@@ -747,6 +830,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Added",
             "probe_rust.Concierge",
             "probe_rust.Director",
+            "probe_rust.FailsOnFrame",
             "probe_rust.Gamer",
             "probe_rust.Heard",
             "probe_rust.Inventory",
@@ -756,12 +840,16 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Navigator",
             "probe_rust.Netter",
             "probe_rust.Parallel",
+            "probe_rust.PassesQuietly",
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.SavesFirst",
+            "probe_rust.SavesSecond",
             "probe_rust.Screener",
             "probe_rust.Shipper",
             "probe_rust.Steward",
+            "probe_rust.Storefront",
             "probe_rust.Streamer",
             "probe_rust.Strider",
             "probe_rust.Surveyor",

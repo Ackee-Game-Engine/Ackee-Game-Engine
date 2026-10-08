@@ -1527,6 +1527,83 @@ pub fn check_action(
     host.set_action_api(None);
 }
 
+/// Builds the frozen ABI 1.29 probe module and returns its path.
+pub fn probe_abi_1_29() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_29");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_29", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_29 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_29"))
+    })
+    .clone()
+}
+
+/// Every ABI 1.30 call through a probe's `Storefront` (Phase 44e), against a recording backend:
+/// both languages must leave the same record and the same calls at the store behind.
+pub fn check_storefront(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_platform_services::{RecordingServices, Services};
+    use ackee_reflect::PropertyValue::{Bool, F64};
+    let mut store = RecordingServices::new(&["first_blood"]);
+    store.user = "probe".into();
+    world.insert_resource(Services::new(Box::new(store)));
+    let entity = world.spawn_bundle((ackee_scene::Transform::default(),));
+    host.add_script(world, entity, type_name).unwrap();
+    host.call_function(world, entity, type_name, "store", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.store: {error}"));
+    let get = |name: &str| host.get_property(world, entity, type_name, name);
+    let want = [
+        ("first", Bool(true)),
+        ("again", Bool(false)),
+        ("unlocked", Bool(true)),
+        ("stat_set", Bool(true)),
+        ("nan_refused", Bool(true)),
+        ("kills", F64(3.0)),
+        ("missing_stat", Bool(true)),
+        ("overlay", Bool(false)),
+        ("lobby", Bool(true)),
+        // The recording backend has no relay to host over.
+        ("relay", Bool(false)),
+    ];
+    for (name, value) in want {
+        assert_eq!(get(name), Some(value), "{type_name}: {name}");
+    }
+    let services = world.resource::<Services>().unwrap();
+    assert_eq!(
+        services.unlocked.iter().collect::<Vec<_>>(),
+        ["first_blood"]
+    );
+    assert_eq!(services.stats["kills"], 3.0);
+    assert_eq!(services.scores["arena"], 40, "the best is kept");
+    assert_eq!(services.presence["status"], "In the arena");
+    let calls = format!("{:?}", services.backend);
+    for call in [
+        "unlock first_blood",
+        "stat kills 3",
+        "score arena 40",
+        "score arena 25",
+        "presence status In the arena",
+        "lobby create 4 true",
+    ] {
+        assert!(calls.contains(call), "{type_name}: no `{call}` in {calls}");
+    }
+    world.remove_resource::<Services>();
+}
+
 /// Builds the frozen ABI 1.28 probe module and returns its path.
 pub fn probe_abi_1_28() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();

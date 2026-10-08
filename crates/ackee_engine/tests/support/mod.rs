@@ -52,10 +52,17 @@ pub fn rust_module(package: &str) -> PathBuf {
 
 /// Builds a C++ sample module from `samples/<name>` once per test process.
 pub fn cpp_module(name: &str) -> Option<PathBuf> {
+    cpp_module_from(&root().join("samples").join(name), name, name)
+}
+
+/// Builds the CMake project in `source` (in `target/ackee-test-modules/<build>`) once per test
+/// process, and returns its module `name`.
+#[allow(dead_code)]
+pub fn cpp_module_from(source: &Path, build: &str, name: &str) -> Option<PathBuf> {
     static BUILT: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
     let mut built = BUILT.get_or_init(Default::default).lock().unwrap();
     built
-        .entry(name.to_owned())
+        .entry(format!("{build}/{name}"))
         .or_insert_with(|| {
             let required = std::env::var_os("ACKEE_REQUIRE_CPP").is_some();
             if Command::new("cmake").arg("--version").output().is_err() {
@@ -63,7 +70,7 @@ pub fn cpp_module(name: &str) -> Option<PathBuf> {
                 eprintln!("skipping C++ sample {name}: cmake not found");
                 return None;
             }
-            let build = root().join("target/ackee-test-modules").join(name);
+            let build = root().join("target/ackee-test-modules").join(build);
             // One CMake build of a directory at a time across processes (cargo-nextest runs each test as
             // a process of its own); whoever waited finds the build up to date.
             std::fs::create_dir_all(&build).unwrap();
@@ -72,7 +79,7 @@ pub fn cpp_module(name: &str) -> Option<PathBuf> {
             let ok = |cmd: &mut Command| cmd.status().is_ok_and(|s| s.success());
             let configured = ok(Command::new("cmake")
                 .arg("-S")
-                .arg(root().join("samples").join(name))
+                .arg(source)
                 .arg("-B")
                 .arg(&build));
             let built = configured

@@ -429,6 +429,9 @@ either way each is offered exactly once. See [Clip events](animation-graphs.md#c
 | `ctx.play_montage(me, "UpperBody", "montages/punch.montage.ron", None)` / `ctx.montage_state(me, id)` / `ctx.jump_montage(me, "UpperBody", "Finish")` / `ctx.stop_montage(me, "UpperBody", 0.2)` (ABI 1.28) | `play_montage(me, "UpperBody", "montages/punch.montage.ron")` / `montage_state(me, id)` / `jump_montage(me, "UpperBody", "Finish")` / `stop_montage(me, "UpperBody")` |
 | `ctx.add_scene("levels/town.ron")` / `ctx.added_scene(handle)` / `ctx.remove_scene(handle)` (ABI 1.29) | `add_scene("levels/town.ron")` / `added_scene(handle)` / `remove_scene(handle)` |
 | `ctx.change_scene("levels/next.ron")` / `ctx.scene_change_progress()` (ABI 1.29) | `change_scene("levels/next.ron")` / `scene_change_progress()` |
+| `ctx.unlock_achievement("first_kill")` / `ctx.set_stat("kills", 7.0)` / `ctx.submit_score("score", 4210)` / `ctx.set_presence("status", "Cargo Bay")` (ABI 1.30) | same names |
+| `ctx.create_lobby(4, true)` / `ctx.join_lobby(id)` / `ctx.host_over_relay()` / `ctx.join_over_relay()` (ABI 1.30) | same names |
+| `ctx.test_fail("...")` / `ctx.check(ok, "...")` / `ctx.test_pass()` in a `#[ackee::test]` component (ABI 1.30) | the same in an `ACKEE_TEST` component |
 | `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
 | `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
 | `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |

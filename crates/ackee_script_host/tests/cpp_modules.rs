@@ -40,6 +40,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppActor",
             "probe_cpp20.CppConcierge",
             "probe_cpp20.CppDirector",
+            "probe_cpp20.CppFailsOnFrame",
             "probe_cpp20.CppGamer",
             "probe_cpp20.CppHeard",
             "probe_cpp20.CppInventory",
@@ -48,12 +49,14 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppNavigator",
             "probe_cpp20.CppNetter",
             "probe_cpp20.CppParallel",
+            "probe_cpp20.CppPassesQuietly",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
             "probe_cpp20.CppRig",
             "probe_cpp20.CppScreener",
             "probe_cpp20.CppShipper",
             "probe_cpp20.CppSteward",
+            "probe_cpp20.CppStorefront",
             "probe_cpp20.CppStreamer",
             "probe_cpp20.CppStrider",
             "probe_cpp20.CppSurveyor",
@@ -63,6 +66,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppActor",
             "probe_cpp23.CppConcierge",
             "probe_cpp23.CppDirector",
+            "probe_cpp23.CppFailsOnFrame",
             "probe_cpp23.CppGamer",
             "probe_cpp23.CppHeard",
             "probe_cpp23.CppInventory",
@@ -71,12 +75,14 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppNavigator",
             "probe_cpp23.CppNetter",
             "probe_cpp23.CppParallel",
+            "probe_cpp23.CppPassesQuietly",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
             "probe_cpp23.CppRig",
             "probe_cpp23.CppScreener",
             "probe_cpp23.CppShipper",
             "probe_cpp23.CppSteward",
+            "probe_cpp23.CppStorefront",
             "probe_cpp23.CppStreamer",
             "probe_cpp23.CppStrider",
             "probe_cpp23.CppSurveyor",
@@ -608,6 +614,35 @@ fn spinner_samples_share_behaviour() {
         "1 second at 90 deg/s, got {angle}"
     );
     host.unload_all(&mut world);
+}
+
+/// ABI 1.30: platform services from C++ gameplay code, through the same check the Rust probe
+/// runs (`storefront_from_gameplay_code` in `rust_modules.rs`), and the module's tests.
+#[test]
+fn cpp_storefront_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        let id = host
+            .load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_storefront(&mut host, &mut world, &format!("{target}.CppStorefront"));
+        let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+        let tests: Vec<(&str, String, u32)> = info
+            .tests
+            .iter()
+            .map(|t| (t.name.as_str(), t.component.clone(), t.frames))
+            .collect();
+        assert_eq!(
+            tests,
+            [
+                ("CppFailsOnFrame", format!("{target}.CppFailsOnFrame"), 30),
+                ("CppPassesQuietly", format!("{target}.CppPassesQuietly"), 10),
+            ]
+        );
+        host.unload_all(&mut world);
+    }
 }
 
 /// ABI 1.29: additive scenes and scene changes from C++ gameplay code, through the same check

@@ -232,6 +232,42 @@ the prefab (`preload` in either SDK) takes the decoding off that frame. A loose 
 model at load as well (its meshlets, levels of detail and skin sections), so measure first
 spawns in a packaged build.
 
+## Layers: chunks, patches, DLC and mods
+
+A game need not be one pack. `game.toml` lists more after the base, and everything is mounted
+at one content root, each pack over the ones before it:
+
+```toml
+[game]
+pack = "breachline_rust.ackpak"
+packs = ["breachline_rust_sounds.ackpak", "breachline_rust_patch1.ackpak"]
+```
+
+- **Chunks.** `ackee package --chunk` splits the cooked content by rules in `ackee.toml`; a
+  file goes to the first chunk with a pattern that matches it (`*` within a directory name,
+  `**` across directories) and stays in the base otherwise:
+
+  ```toml
+  [[package.chunk]]
+  name = "sounds"
+  files = ["sounds/**"]
+  ```
+
+- **Patches.** `ackee package --patch <old>` packages the game and, in `patch/`, writes a pack
+  of only what changed since the package in `<old>`, and a `game.toml` that mounts it over
+  `<old>`'s packs. A file the new version no longer has is a *removed* entry in the patch,
+  which hides the old one. Shipping `patch/`'s two files with the new executable and module
+  over the old install makes it the new version, file for file.
+- **DLC.** Every `*.ackpak` in the game's `dlc/` directory is mounted after the game's own,
+  in name order, when it is there.
+- **Mods.** The player's `<data directory>/<game>/mods/load_order.txt` names mod packs in that
+  directory, one a line (`#` starts a comment), mounted last, in that order. A mod overrides
+  exactly the files it contains. A load order naming a pack that is not there is a warning,
+  not an error; a pack the game itself names that is missing stops it.
+
+Mounts are for the whole process: one world never sees a pack another does not (ADR 0021).
+The dedicated server mounts the game's packs and its DLC, never a player's mods.
+
 ## The pack format
 
 An `.ackpak` file is a header, an index, and the file contents:
@@ -239,7 +275,7 @@ An `.ackpak` file is a header, an index, and the file contents:
 ```text
 header   "ACKPAK\r\n", u32 version, u32 entry count, u64 index size
 index    per entry: name (UTF-8, '/'-separated), data offset, stored size, size,
-         flags (bit 0: LZ4), FNV-1a hash of the contents
+         flags (bit 0: LZ4, bit 1: removed), FNV-1a hash of the contents
 data     file contents
 ```
 

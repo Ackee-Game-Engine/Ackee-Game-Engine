@@ -57,6 +57,11 @@ impl Game {
     pub(crate) fn enter_sector(&mut self, ctx: &mut Context<'_>, sector: usize) {
         self.sector = sector;
         self.sector_time = 0.0;
+        // What the player's friends see, and an achievement for getting off the ring (Phase 44).
+        ctx.set_presence("status", SECTORS[sector].name);
+        if sector == 1 {
+            ctx.unlock_achievement("breach");
+        }
         for spawn in SPAWNS.iter().filter(|s| s.sector == sector) {
             self.spawn_machine(ctx, sector, spawn.kind, spawn.x, spawn.z);
         }
@@ -95,6 +100,8 @@ impl Game {
         // Through the last door and into the pod: that is the game.
         if self.warden_phase == 3 && player.z < DOOR_Z[4] - 2.0 {
             self.score += (self.health as u32) * 10;
+            ctx.unlock_achievement("escape");
+            ctx.submit_score("score", i64::from(self.score));
             self.sound(ctx, "win", 0.9);
             self.open_menu(ctx, Screen::Won);
             return;

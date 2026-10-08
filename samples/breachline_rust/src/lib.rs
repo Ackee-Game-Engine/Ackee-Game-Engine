@@ -27,6 +27,7 @@ mod hud;
 mod layout;
 mod menus;
 mod settings;
+mod tests;
 mod tuning;
 mod ui;
 mod world;
@@ -752,4 +753,7 @@ impl Game {
     }
 }
 
-ackee::module!("breachline_rust", [Game]);
+ackee::module!(
+    "breachline_rust",
+    [Game, tests::StartsAtTheMenu, tests::ClearsTheRing]
+);

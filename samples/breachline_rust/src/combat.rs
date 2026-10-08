@@ -320,6 +320,8 @@ impl Game {
             .map_or(at, |t| t.translation);
         self.park_machine(ctx, index);
         self.kills += 1;
+        ctx.unlock_achievement("first_kill");
+        ctx.set_stat("kills", f64::from(self.kills));
         self.score += MACHINES[kind].score;
         self.kill_marker = 0.25;
         if kind == CRAWLER {
@@ -370,6 +372,8 @@ impl Game {
             self.warden_health = 0.0;
             self.warden_phase = 3;
             self.kills += 1;
+            ctx.unlock_achievement("warden");
+            ctx.set_stat("kills", f64::from(self.kills));
             self.score += WARDEN_SCORE;
             self.kill_marker = 0.4;
             let centre = Vec3::from(CORE);

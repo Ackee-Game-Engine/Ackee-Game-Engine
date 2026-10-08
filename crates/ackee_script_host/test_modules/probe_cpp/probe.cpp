@@ -704,6 +704,61 @@ public:
 };
 ACKEE_REGISTER(CppStreamer);
 
+// Every ABI 1.30 call from gameplay code, like `Storefront` in the Rust probe.
+class CppStorefront : public ackee::Component {
+    ACKEE_COMPONENT(CppStorefront)
+public:
+    ACKEE_PROPERTY(bool, first) = false;
+    ACKEE_PROPERTY(bool, again) = false;
+    ACKEE_PROPERTY(bool, unlocked) = false;
+    ACKEE_PROPERTY(bool, stat_set) = false;
+    ACKEE_PROPERTY(bool, nan_refused) = false;
+    ACKEE_PROPERTY(double, kills) = -1.0;
+    ACKEE_PROPERTY(bool, missing_stat) = false;
+    ACKEE_PROPERTY(bool, overlay) = true;
+    ACKEE_PROPERTY(bool, lobby) = true;
+    ACKEE_PROPERTY(bool, relay) = true;
+
+    void store() {
+        first = unlock_achievement("first_blood");
+        again = unlock_achievement("first_blood");
+        unlocked = achievement_unlocked("first_blood");
+        stat_set = set_stat("kills", 3.0);
+        nan_refused = !set_stat("kills", std::numeric_limits<double>::quiet_NaN());
+        kills = stat("kills").value_or(-1.0);
+        missing_stat = !stat("deaths").has_value();
+        submit_score("arena", 40);
+        submit_score("arena", 25);
+        set_presence("status", "In the arena");
+        overlay = overlay_active();
+        lobby = create_lobby(4, true).has_value();
+        relay = host_over_relay();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(store))
+};
+ACKEE_REGISTER(CppStorefront);
+
+// Tests (ABI 1.30), like `FailsOnFrame` and `PassesQuietly` in the Rust probe.
+class CppFailsOnFrame : public ackee::Component {
+    ACKEE_COMPONENT(CppFailsOnFrame)
+public:
+    int ticks = 0;
+    void on_tick(float) override {
+        if (++ticks == 5) {
+            check(false, "the door is shut");
+        }
+    }
+};
+ACKEE_REGISTER(CppFailsOnFrame);
+ACKEE_TEST(CppFailsOnFrame, "level.ron", 30);
+
+class CppPassesQuietly : public ackee::Component {
+    ACKEE_COMPONENT(CppPassesQuietly)
+};
+ACKEE_REGISTER(CppPassesQuietly);
+ACKEE_TEST(CppPassesQuietly, "level.ron", 10);
+
 // Every ABI 1.27 call from gameplay code, like `Heard` in the Rust probe.
 class CppHeard : public ackee::Component {
     ACKEE_COMPONENT(CppHeard)

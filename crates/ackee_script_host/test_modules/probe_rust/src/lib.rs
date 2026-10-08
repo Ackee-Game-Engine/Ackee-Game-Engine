@@ -1062,9 +1062,35 @@ impl Behaviour for Actor {}
 ackee::module!(
     "probe_rust",
     [
-        Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
-        Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper,
-        Strider, Listener, Heard, Director, Streamer
+        Probe,
+        Despawner,
+        Rig,
+        Inventory,
+        Thruster,
+        Puppet,
+        Mover,
+        Netter,
+        Surveyor,
+        Parallel,
+        Actor,
+        Weatherman,
+        Gamer,
+        Navigator,
+        Mixer,
+        Screener,
+        Steward,
+        Concierge,
+        Timekeeper,
+        Strider,
+        Listener,
+        Heard,
+        Director,
+        Streamer,
+        Storefront,
+        FailsOnFrame,
+        PassesQuietly,
+        SavesFirst,
+        SavesSecond
     ]
 );
 
@@ -1072,9 +1098,35 @@ ackee::module!(
 ackee::module!(
     "probe_rust",
     [
-        Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper, Strider,
-        Listener, Heard, Director, Streamer
+        Probe,
+        Added,
+        Rig,
+        Inventory,
+        Thruster,
+        Puppet,
+        Mover,
+        Netter,
+        Surveyor,
+        Parallel,
+        Actor,
+        Weatherman,
+        Gamer,
+        Navigator,
+        Mixer,
+        Screener,
+        Steward,
+        Concierge,
+        Timekeeper,
+        Strider,
+        Listener,
+        Heard,
+        Director,
+        Streamer,
+        Storefront,
+        FailsOnFrame,
+        PassesQuietly,
+        SavesFirst,
+        SavesSecond
     ]
 );
 
@@ -2170,3 +2222,122 @@ impl Streamer {
 }
 
 impl Behaviour for Streamer {}
+
+/// Every ABI 1.30 call from gameplay code (Phase 44e): an achievement unlocked twice and read,
+/// a stat set and a NaN refused, a stat nobody set, two scores, a presence, the overlay, a lobby
+/// and a relay host. `CppStorefront` in the C++ probe does exactly the same, so the two leave the
+/// same record behind.
+#[derive(Component, Debug, Default)]
+pub struct Storefront {
+    #[property]
+    first: bool,
+    #[property]
+    again: bool,
+    #[property]
+    unlocked: bool,
+    #[property]
+    stat_set: bool,
+    #[property]
+    nan_refused: bool,
+    #[property]
+    kills: f64,
+    #[property]
+    missing_stat: bool,
+    #[property]
+    overlay: bool,
+    #[property]
+    lobby: bool,
+    #[property]
+    relay: bool,
+}
+
+#[ackee::functions]
+impl Storefront {
+    #[function]
+    fn store(&mut self, ctx: &mut Context<'_>) {
+        self.first = ctx.unlock_achievement("first_blood");
+        self.again = ctx.unlock_achievement("first_blood");
+        self.unlocked = ctx.achievement_unlocked("first_blood");
+        self.stat_set = ctx.set_stat("kills", 3.0);
+        self.nan_refused = !ctx.set_stat("kills", f64::NAN);
+        self.kills = ctx.stat("kills").unwrap_or(-1.0);
+        self.missing_stat = ctx.stat("deaths").is_none();
+        ctx.submit_score("arena", 40);
+        ctx.submit_score("arena", 25);
+        ctx.set_presence("status", "In the arena");
+        self.overlay = ctx.overlay_active();
+        self.lobby = ctx.create_lobby(4, true).is_some();
+        self.relay = ctx.host_over_relay();
+    }
+}
+
+impl Behaviour for Storefront {}
+
+/// A test (ABI 1.30) that fails on its fifth frame; `CppFailsOnFrame` in the C++ probe too.
+#[ackee::test(scene = "level.ron", frames = 30)]
+#[derive(Component, Debug, Default)]
+pub struct FailsOnFrame {
+    ticks: u32,
+}
+
+impl Behaviour for FailsOnFrame {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        self.ticks += 1;
+        if self.ticks == 5 {
+            ctx.check(false, "the door is shut");
+        }
+    }
+}
+
+/// A test that says nothing, and so passes when its frames run out.
+#[ackee::test(scene = "level.ron", frames = 10)]
+#[derive(Component, Debug, Default)]
+pub struct PassesQuietly;
+
+impl Behaviour for PassesQuietly {}
+
+/// Two tests that save into the same slot name with a marker each and read it back: run side
+/// by side, each must find its own (Phase 44d), since each test has a save directory of its own.
+fn save_and_check(ctx: &mut Context<'_>, ticks: u32, marker: f64) {
+    match ticks {
+        1 => {
+            ctx.set_global("marker", marker);
+            ctx.save_game("shared");
+        }
+        12 => {
+            let found = ctx.save_peek("shared", "marker");
+            ctx.check(
+                found == Some(marker),
+                &format!("found marker {found:?} in its slot, not {marker}"),
+            );
+            ctx.test_pass();
+        }
+        _ => {}
+    }
+}
+
+#[ackee::test(scene = "level.ron", frames = 20)]
+#[derive(Component, Debug, Default)]
+pub struct SavesFirst {
+    ticks: u32,
+}
+
+impl Behaviour for SavesFirst {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        self.ticks += 1;
+        save_and_check(ctx, self.ticks, 1.0);
+    }
+}
+
+#[ackee::test(scene = "level.ron", frames = 20)]
+#[derive(Component, Debug, Default)]
+pub struct SavesSecond {
+    ticks: u32,
+}
+
+impl Behaviour for SavesSecond {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        self.ticks += 1;
+        save_and_check(ctx, self.ticks, 2.0);
+    }
+}

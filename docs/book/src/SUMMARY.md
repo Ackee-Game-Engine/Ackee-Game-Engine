@@ -39,6 +39,7 @@
 - [Navigation](navigation.md)
 - [Weather and time of day](weather.md)
 - [Networking](networking.md)
+- [Platform services](platform-services.md)
 - [Visual scripting](visual-scripting.md)
 - [In-game UI](ui.md)
 
@@ -50,6 +51,7 @@
 - [Profiling](profiling.md)
 - [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
+- [Testing a game](testing.md)
 - [Logs, crash reports and telemetry](crash-reports.md)
 - [AI assistants](assistants.md)
 

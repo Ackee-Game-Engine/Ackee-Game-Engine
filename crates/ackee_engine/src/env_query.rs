@@ -135,6 +135,9 @@ impl QueryDesc {
     }
 }
 
+/// How far apart, relative to their size, a test's values must be to count as different.
+const RANGE_SLACK: f32 = 1e-4;
+
 /// One answer: a point and its score.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QueryItem {
@@ -304,7 +307,10 @@ pub fn run_query(world: &World, agent: Entity, query: &QueryDesc) -> Vec<QueryIt
                         .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
                             (lo.min(*v), hi.max(*v))
                         });
-                    let scaled = if max > min {
+                    // Values that differ by no more than rounding are equal: scaling the
+                    // rounding up to the whole range would rank points by it.
+                    let spread = (max - min) > RANGE_SLACK * max.abs().max(min.abs()).max(1.0);
+                    let scaled = if spread {
                         (column[row] - min) / (max - min)
                     } else {
                         1.0

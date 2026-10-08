@@ -1073,6 +1073,8 @@ ackee::module!(
         Surveyor,
         Parallel,
         Actor,
+        Agent,
+        AlarmReader,
         Weatherman,
         Gamer,
         Navigator,
@@ -1110,6 +1112,8 @@ ackee::module!(
         Surveyor,
         Parallel,
         Actor,
+        Agent,
+        AlarmReader,
         Weatherman,
         Gamer,
         Navigator,
@@ -2274,6 +2278,113 @@ impl Storefront {
 }
 
 impl Behaviour for Storefront {}
+
+/// Every ABI 1.31 call from gameplay code (Phase 45): blackboard keys of each type, read as
+/// the wrong type and missing; a tree started, its external task finished once; a noise, a
+/// hurt, what is perceived and forgetting it; a query and a missing one. `CppAgent` in the C++
+/// probe does exactly the same, so the two read the same answers and leave the same behind.
+#[derive(Component, Debug, Default)]
+pub struct Agent {
+    #[property]
+    alarm: f32,
+    #[property]
+    wrong_type: bool,
+    #[property]
+    missing: bool,
+    #[property]
+    alert: bool,
+    #[property]
+    home_z: f32,
+    #[property]
+    target_set: bool,
+    #[property]
+    mood_ok: bool,
+    #[property]
+    cleared: bool,
+    #[property]
+    started: bool,
+    #[property]
+    task_ok: bool,
+    #[property]
+    finished: bool,
+    #[property]
+    perceived_self: bool,
+    #[property]
+    sense: i32,
+    #[property]
+    forgot: bool,
+    #[property]
+    query_count: i32,
+    #[property]
+    best_x: f32,
+    #[property]
+    best_score: f32,
+    #[property]
+    no_query: bool,
+}
+
+#[ackee::functions]
+impl Agent {
+    #[function]
+    fn think(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        ctx.set_blackboard_float(me, "alarm", 0.75);
+        self.alarm = ctx.blackboard_float(me, "alarm").unwrap_or(-1.0);
+        self.wrong_type =
+            ctx.blackboard_int(me, "alarm").is_none() && !ctx.set_blackboard_int(me, "alarm", 3);
+        self.missing = ctx.blackboard_bool(me, "missing").is_none();
+        self.alert = ctx.set_blackboard_bool(me, "alert", true)
+            && ctx.blackboard_bool(me, "alert") == Some(true);
+        ctx.set_blackboard_vector(me, "home", Vec3::new(1.0, 2.0, 3.0));
+        self.home_z = ctx.blackboard_vector(me, "home").map_or(-1.0, |v| v.z);
+        self.target_set = ctx.set_blackboard_entity(me, "target", Some(me))
+            && ctx.blackboard_is_set(me, "target")
+            && ctx.blackboard_entity(me, "target") == Some(me);
+        self.mood_ok = ctx.set_blackboard_name(me, "mood", "wary")
+            && ctx.blackboard_name(me, "mood").as_deref() == Some("wary");
+        self.cleared =
+            ctx.clear_blackboard_key(me, "target") && !ctx.blackboard_is_set(me, "target");
+        self.started = ctx.start_behaviour(me, "ai/hound.behaviour.ron")
+            && ctx.behaviour_running(me)
+            && ctx.set_behaviour_running(me, true);
+        self.task_ok = ctx.behaviour_task(me).as_deref() == Some("bark");
+        self.finished = ctx.finish_behaviour_task(me, "bark", true)
+            && !ctx.finish_behaviour_task(me, "bark", true)
+            && ctx.behaviour_task(me).is_none();
+        ctx.report_noise(Vec3::new(4.0, 0.0, 0.0), 12.0, Some(me));
+        ctx.report_damage(me, None, 5.0);
+        self.perceived_self = ctx.perception_target(me) == Some(me);
+        self.sense = match ctx.perception_sense(me, me) {
+            None => 0,
+            Some(ackee::Sense::Hearing) => 1,
+            Some(ackee::Sense::Sight) => 2,
+            Some(ackee::Sense::Damage) => 3,
+        };
+        self.forgot = ctx.forget_perception(me) && ctx.perception_target(me).is_none();
+        let items = ctx.env_query(me, "ai/cover.query.ron").unwrap_or_default();
+        self.query_count = items.len() as i32;
+        self.best_x = items.first().map_or(0.0, |i| i.position.x);
+        self.best_score = items.first().map_or(0.0, |i| i.score);
+        self.no_query = ctx.env_query(me, "ai/missing.query.ron").is_none();
+    }
+}
+
+impl Behaviour for Agent {}
+
+/// Reads its entity's `alarm` key every fixed step (Phase 45b): `CppAlarmWriter` in the C++
+/// probe writes it, earlier in the same step, and a behaviour graph copies it later in it.
+#[derive(Component, Debug, Default)]
+pub struct AlarmReader {
+    #[property]
+    seen: i32,
+}
+
+impl Behaviour for AlarmReader {
+    fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, _step: f32) {
+        let me = ctx.entity();
+        self.seen = ctx.blackboard_int(me, "alarm").unwrap_or(-1);
+    }
+}
 
 /// A test (ABI 1.30) that fails on its fifth frame; `CppFailsOnFrame` in the C++ probe too.
 #[ackee::test(scene = "level.ron", frames = 30)]

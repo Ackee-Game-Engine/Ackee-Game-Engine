@@ -59,6 +59,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry
         sections(ui, tab);
         signature(ui, tab);
         state_machines(ui, tab);
+        behaviour_tree(ui, editor, tab);
         variables(ui, editor, tab, registry);
         details(ui, editor, tab, registry);
         problems(ui, tab);
@@ -512,6 +513,148 @@ fn fresh(taken: &[String], base: &str) -> String {
         .map(|n| format!("{base}_{n}"))
         .find(|name| !taken.iter().any(|taken| taken == name))
         .unwrap_or_else(|| base.to_owned())
+}
+
+/// A behaviour graph's tree (Phase 45a): one row per node, indented under its parent, with the
+/// running branch of the first agent in play that runs it highlighted; the selected node's
+/// name, kind, decorators and completion edited as text.
+fn behaviour_tree(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab) {
+    use ackee_engine::graph::behaviour::TreeNodeKind;
+    if !tab.doc.is_behaviour() {
+        return;
+    }
+    let agents = editor.behaviour_agents(tab.doc.path());
+    let branch = agents
+        .first()
+        .map(|agent| editor.behaviour_branch(*agent))
+        .unwrap_or_default();
+    egui::CollapsingHeader::new("Tree")
+        .default_open(true)
+        .show(ui, |ui| {
+            if !agents.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} agent{} running it in play; the first one's branch is lit",
+                        agents.len(),
+                        if agents.len() == 1 { "" } else { "s" }
+                    ))
+                    .color(theme::TEXT_TERTIARY),
+                );
+            }
+            let Some(tree) = tab.doc.tree().cloned() else {
+                if ui.button("Add a root selector").clicked() {
+                    let result = tab.doc.add_tree_node(None, TreeNodeKind::Selector);
+                    tab.report(result, "Added the root");
+                }
+                return;
+            };
+            let selected = tab
+                .buffers
+                .get(TREE_SELECTION)
+                .and_then(|s| s.parse::<u32>().ok())
+                .map(NodeId);
+            tree_rows(ui, tab, &tree, 0, &branch, selected);
+            if let Some(node) = selected.and_then(|id| tree.find(id)) {
+                tree_node_editor(ui, tab, node);
+            }
+        });
+}
+
+/// Where the tree panel keeps the selected node, among the tab's text buffers.
+const TREE_SELECTION: &str = "tree selection";
+
+fn tree_rows(
+    ui: &mut egui::Ui,
+    tab: &mut GraphTab,
+    node: &ackee_engine::graph::behaviour::TreeNode,
+    depth: usize,
+    branch: &[NodeId],
+    selected: Option<NodeId>,
+) {
+    let running = branch.contains(&node.id);
+    let text = egui::RichText::new(format!(
+        "{}{}",
+        "    ".repeat(depth),
+        ackee_editor_core::behaviour_tree::describe(node)
+    ))
+    .color(if running { theme::OK } else { theme::TEXT });
+    if ui
+        .selectable_label(selected == Some(node.id), text)
+        .clicked()
+    {
+        tab.buffers
+            .insert(TREE_SELECTION.to_owned(), node.id.0.to_string());
+    }
+    for child in &node.children {
+        tree_rows(ui, tab, child, depth + 1, branch, selected);
+    }
+}
+
+fn tree_node_editor(
+    ui: &mut egui::Ui,
+    tab: &mut GraphTab,
+    node: &ackee_engine::graph::behaviour::TreeNode,
+) {
+    use ackee_engine::graph::behaviour::{Task, TreeNodeKind};
+    let id = node.id;
+    ui.separator();
+    ui.horizontal(|ui| {
+        if !matches!(node.kind, TreeNodeKind::Task(_)) && ui.button("Add child").clicked() {
+            let result = tab
+                .doc
+                .add_tree_node(Some(id), TreeNodeKind::Task(Task::Wait(1.0)));
+            tab.report(result, "Added a child");
+        }
+        if ui.button("Up").clicked() {
+            let result = tab.doc.move_tree_node(id, true);
+            tab.report(result, "Moved it up");
+        }
+        if ui.button("Down").clicked() {
+            let result = tab.doc.move_tree_node(id, false);
+            tab.report(result, "Moved it down");
+        }
+        if ui.button("Remove").clicked() {
+            let result = tab.doc.remove_tree_node(id);
+            tab.report(result, "Removed it");
+            tab.buffers.remove(TREE_SELECTION);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        if let Some(text) = text_field(ui, tab, &format!("tree name {id}"), &node.name) {
+            let name = text.trim().to_owned();
+            let result = tab.doc.set_tree_node(id, |n| n.name = name);
+            tab.report(result, "Renamed it");
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Kind");
+        let current = ron::to_string(&node.kind).unwrap_or_default();
+        if let Some(text) = text_field(ui, tab, &format!("tree kind {id}"), &current) {
+            let result = ron::from_str::<TreeNodeKind>(text.trim())
+                .map_err(|e| e.to_string())
+                .and_then(|kind| tab.doc.set_tree_node(id, |n| n.kind = kind));
+            tab.report(result, "Changed its kind");
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Decorators");
+        let current = ron::to_string(&node.decorators).unwrap_or_default();
+        if let Some(text) = text_field(ui, tab, &format!("tree decorators {id}"), &current) {
+            let result = ron::from_str(text.trim())
+                .map_err(|e: ron::error::SpannedError| e.to_string())
+                .and_then(|decorators| tab.doc.set_tree_node(id, |n| n.decorators = decorators));
+            tab.report(result, "Changed its decorators");
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Completed");
+        if let Some(text) = text_field(ui, tab, &format!("tree completed {id}"), &node.completed) {
+            let completed = text.trim().to_owned();
+            let result = tab.doc.set_tree_node(id, |n| n.completed = completed);
+            tab.report(result, "Changed its completion");
+        }
+    });
 }
 
 /// An animation graph's state machines: its states, what each one plays, and the transitions

@@ -35,6 +35,8 @@ fn loads_module_and_runs_lifecycle() {
         host.type_names(),
         [
             "probe_rust.Actor",
+            "probe_rust.Agent",
+            "probe_rust.AlarmReader",
             "probe_rust.Concierge",
             "probe_rust.Despawner",
             "probe_rust.Director",
@@ -512,6 +514,54 @@ fn frozen_abi_1_29_module_still_loads() {
     host.unload_all(&mut world);
 }
 
+/// A module built against ABI 1.30 (Phase 44's calls) loads on a newer host and finds
+/// `achievement_unlocked` and `overlay_active` where 1.30 put them (Phase 45e).
+#[test]
+fn frozen_abi_1_30_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_30())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_30");
+    assert!(info.tests.is_empty(), "the frozen probe lists no tests");
+    let ty = "probe_abi_1_30.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_30"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("no_change"), Some(PropertyValue::F32(-1.0)));
+    assert_eq!(
+        get("unlocked_nothing"),
+        Some(PropertyValue::Bool(false)),
+        "nothing is unlocked"
+    );
+    assert_eq!(
+        get("overlay"),
+        Some(PropertyValue::Bool(false)),
+        "no overlay"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.31: blackboards, behaviour trees, perception and queries from Rust gameplay code,
+/// against `common::FakeAgents`. The C++ half is `cpp_agents_from_gameplay_code`; both go
+/// through `common::check_agents`.
+#[test]
+fn agents_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_agents(&mut host, &mut world, "probe_rust.Agent");
+    host.unload_all(&mut world);
+}
+
 /// ABI 1.30: platform services from Rust gameplay code. The C++ half is
 /// `cpp_storefront_from_gameplay_code`; both go through `common::check_storefront`.
 #[test]
@@ -828,6 +878,8 @@ fn hot_reload_swaps_code_and_preserves_properties() {
         [
             "probe_rust.Actor",
             "probe_rust.Added",
+            "probe_rust.Agent",
+            "probe_rust.AlarmReader",
             "probe_rust.Concierge",
             "probe_rust.Director",
             "probe_rust.FailsOnFrame",

@@ -11,6 +11,7 @@ pub mod asset_ops;
 pub mod assets;
 mod autosave;
 pub mod bake;
+pub mod behaviour_tree;
 pub mod build;
 pub mod camera;
 pub mod character_creator;

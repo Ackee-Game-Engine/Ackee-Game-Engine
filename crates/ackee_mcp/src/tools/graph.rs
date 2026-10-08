@@ -30,6 +30,7 @@ const KINDS: &[&str] = &[
     "macro_library",
     "types",
     "animation",
+    "behaviour",
 ];
 const POS: ParamType = ParamType::Array(&ParamType::Number);
 const IDS: ParamType = ParamType::Array(&ParamType::COUNT);
@@ -57,15 +58,16 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "graph.list",
         title: "Graphs",
         summary: "Lists the project's graph files and which one is open.",
-        details: "Two kinds of file live in a project. A component graph (`*.graph.ron`) is \
-                  in a graph module and defines a component type; an animation graph \
-                  (`*.animgraph.ron`) is one of a character's assets and lives under the \
-                  asset root, so it has no module. Both are listed by default.",
+        details: "Three kinds of file live in a project. A component graph (`*.graph.ron`) \
+                  is in a graph module and defines a component type; an animation graph \
+                  (`*.animgraph.ron`) is one of a character's assets and a behaviour graph \
+                  (`*.behaviour.ron`) one of an agent's, and both live under the asset root, \
+                  so they have no module. All are listed by default.",
         permission: Permission::Read,
         params: &[Param::optional(
             "kind",
-            ParamType::Enum(&["component", "animation"]),
-            "List only graphs of this kind; both otherwise",
+            ParamType::Enum(&["component", "animation", "behaviour"]),
+            "List only graphs of this kind; all of them otherwise",
         )],
         result: "one entry per graph with its path, its kind, its graph module (component \
                  graphs only) and whether it is open and unsaved.",
@@ -1202,7 +1204,7 @@ impl GraphTools {
             ])
         };
         let mut graphs: Vec<Value> = Vec::new();
-        if kind != Some("animation") {
+        if kind.is_none() || kind == Some("component") {
             graphs.extend(
                 session
                     .editor()
@@ -1211,13 +1213,22 @@ impl GraphTools {
                     .map(|(module, path)| entry("component", Some(module), path)),
             );
         }
-        if kind != Some("component") {
+        if kind.is_none() || kind == Some("animation") {
             graphs.extend(
                 session
                     .editor()
                     .animation_graph_files()
                     .iter()
                     .map(|path| entry("animation", None, path)),
+            );
+        }
+        if kind.is_none() || kind == Some("behaviour") {
+            graphs.extend(
+                session
+                    .editor()
+                    .behaviour_graph_files()
+                    .iter()
+                    .map(|path| entry("behaviour", None, path)),
             );
         }
         Ok(ToolOutput::json(compact([
@@ -1262,6 +1273,14 @@ impl GraphTools {
                     name: "EventGraph".into(),
                     ..Default::default()
                 });
+        }
+        if kind == GraphKind::Behaviour {
+            // A tree to start from: a selector over one wait, which an agent runs as it is.
+            use ackee_engine::graph::behaviour::{Task, TreeNode, TreeNodeKind};
+            asset.tree = Some(
+                TreeNode::new(1, TreeNodeKind::Selector)
+                    .with_children(vec![TreeNode::new(2, TreeNodeKind::Task(Task::Wait(1.0)))]),
+            );
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)

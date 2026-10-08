@@ -47,6 +47,7 @@ pub fn install(host: &mut ScriptHost) {
     crate::weather::install(host);
     // And the sequences', property clips' and montages' (ABI 1.28).
     crate::action_api::install(host);
+    // And the blackboards', behaviour trees', perception's and queries' (ABI 1.31).
     crate::agent_api::install(host);
 }
 

@@ -739,6 +739,79 @@ public:
 };
 ACKEE_REGISTER(CppStorefront);
 
+// Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.
+class CppAgent : public ackee::Component {
+    ACKEE_COMPONENT(CppAgent)
+public:
+    ACKEE_PROPERTY(float, alarm) = -1.0f;
+    ACKEE_PROPERTY(bool, wrong_type) = false;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, alert) = false;
+    ACKEE_PROPERTY(float, home_z) = -1.0f;
+    ACKEE_PROPERTY(bool, target_set) = false;
+    ACKEE_PROPERTY(bool, mood_ok) = false;
+    ACKEE_PROPERTY(bool, cleared) = false;
+    ACKEE_PROPERTY(bool, started) = false;
+    ACKEE_PROPERTY(bool, task_ok) = false;
+    ACKEE_PROPERTY(bool, finished) = false;
+    ACKEE_PROPERTY(bool, perceived_self) = false;
+    ACKEE_PROPERTY(std::int32_t, sense) = -1;
+    ACKEE_PROPERTY(bool, forgot) = false;
+    ACKEE_PROPERTY(std::int32_t, query_count) = -1;
+    ACKEE_PROPERTY(float, best_x) = 0.0f;
+    ACKEE_PROPERTY(float, best_score) = 0.0f;
+    ACKEE_PROPERTY(bool, no_query) = false;
+
+    void think() {
+        const ackee::Entity me = entity();
+        set_blackboard_float(me, "alarm", 0.75f);
+        alarm = blackboard_float(me, "alarm").value_or(-1.0f);
+        wrong_type = !blackboard_int(me, "alarm").has_value() && !set_blackboard_int(me, "alarm", 3);
+        missing = !blackboard_bool(me, "missing").has_value();
+        alert = set_blackboard_bool(me, "alert", true) && blackboard_bool(me, "alert") == true;
+        set_blackboard_vector(me, "home", ackee::Vec3{1.0f, 2.0f, 3.0f});
+        const auto home = blackboard_vector(me, "home");
+        home_z = home ? home->z : -1.0f;
+        target_set = set_blackboard_entity(me, "target", me) && blackboard_is_set(me, "target") &&
+                     blackboard_entity(me, "target") == me;
+        mood_ok = set_blackboard_name(me, "mood", "wary") && blackboard_name(me, "mood") == "wary";
+        cleared = clear_blackboard_key(me, "target") && !blackboard_is_set(me, "target");
+        started = start_behaviour(me, "ai/hound.behaviour.ron") && behaviour_running(me) &&
+                  set_behaviour_running(me, true);
+        task_ok = behaviour_task(me) == "bark";
+        finished = finish_behaviour_task(me, "bark", true) && !finish_behaviour_task(me, "bark", true) &&
+                   !behaviour_task(me).has_value();
+        report_noise(ackee::Vec3{4.0f, 0.0f, 0.0f}, 12.0f, me);
+        report_damage(me, std::nullopt, 5.0f);
+        perceived_self = perception_target(me) == me;
+        const auto seen = perception_sense(me, me);
+        sense = seen ? static_cast<std::int32_t>(*seen) : 0;
+        forgot = forget_perception(me) && !perception_target(me).has_value();
+        const auto items = env_query(me, "ai/cover.query.ron").value_or(std::vector<ackee::QueryItem>{});
+        query_count = static_cast<std::int32_t>(items.size());
+        best_x = items.empty() ? 0.0f : items[0].position.x;
+        best_score = items.empty() ? 0.0f : items[0].score;
+        no_query = !env_query(me, "ai/missing.query.ron").has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(think))
+};
+ACKEE_REGISTER(CppAgent);
+
+// Writes its entity's `alarm` key every fixed step (Phase 45b): the step's count, which
+// `AlarmReader` in the Rust probe and a behaviour graph read later in the same step.
+class CppAlarmWriter : public ackee::Component {
+    ACKEE_COMPONENT(CppAlarmWriter)
+public:
+    ACKEE_PROPERTY(std::int32_t, ticks) = 0;
+
+    void on_fixed_tick(float) override {
+        ++ticks;
+        set_blackboard_int(entity(), "alarm", ticks);
+    }
+};
+ACKEE_REGISTER(CppAlarmWriter);
+
 // Tests (ABI 1.30), like `FailsOnFrame` and `PassesQuietly` in the Rust probe.
 class CppFailsOnFrame : public ackee::Component {
     ACKEE_COMPONENT(CppFailsOnFrame)

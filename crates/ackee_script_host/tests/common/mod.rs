@@ -1549,6 +1549,28 @@ pub fn probe_abi_1_29() -> PathBuf {
     .clone()
 }
 
+/// Builds the frozen ABI 1.30 probe module and returns its path.
+pub fn probe_abi_1_30() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_30");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_30", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_30 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_30"))
+    })
+    .clone()
+}
+
 /// Every ABI 1.30 call through a probe's `Storefront` (Phase 44e), against a recording backend:
 /// both languages must leave the same record and the same calls at the store behind.
 pub fn check_storefront(
@@ -1602,6 +1624,242 @@ pub fn check_storefront(
         assert!(calls.contains(call), "{type_name}: no `{call}` in {calls}");
     }
     world.remove_resource::<Services>();
+}
+
+/// A stand-in for the engine's agents (ABI 1.31) that keeps its state in a world resource: a
+/// blackboard of `alarm` (float), `alert` (bool), `home` (vector), `target` (entity) and
+/// `mood` (name); a tree whose external task `bark` waits to be finished; a perceived target
+/// seen until it is forgotten; and one query, `ai/cover.query.ron`, with two points.
+#[derive(Debug, Default)]
+pub struct FakeAgents;
+
+#[derive(Debug, Default)]
+pub struct FakeAgentState {
+    pub keys: std::collections::BTreeMap<String, ackee_scene::ai::BlackboardValue>,
+    pub tree: String,
+    pub running: bool,
+    pub barked: bool,
+    pub noises: Vec<([f32; 3], f32, Option<ackee_ecs::Entity>)>,
+    pub damage: Vec<(ackee_ecs::Entity, Option<ackee_ecs::Entity>, f32)>,
+    pub seen: Option<ackee_ecs::Entity>,
+}
+
+fn agent_state(world: &mut ackee_ecs::World) -> &mut FakeAgentState {
+    if world.resource::<FakeAgentState>().is_none() {
+        world.insert_resource(FakeAgentState::default());
+    }
+    world.resource_mut::<FakeAgentState>().unwrap()
+}
+
+impl ackee_script_host::AgentApi for FakeAgents {
+    fn blackboard_get(
+        &self,
+        world: &ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        key: &str,
+    ) -> Option<ackee_scene::ai::BlackboardValue> {
+        world.resource::<FakeAgentState>()?.keys.get(key).cloned()
+    }
+
+    fn blackboard_set(
+        &self,
+        world: &mut ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        key: &str,
+        value: ackee_scene::ai::BlackboardValue,
+    ) -> bool {
+        match agent_state(world).keys.get_mut(key) {
+            Some(slot) if slot.type_() == value.type_() => {
+                *slot = value;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn blackboard_clear(
+        &self,
+        world: &mut ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        key: &str,
+    ) -> bool {
+        match agent_state(world).keys.get_mut(key) {
+            Some(slot) => {
+                *slot = ackee_scene::ai::BlackboardValue::zero(slot.type_());
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn behaviour_start(
+        &self,
+        world: &mut ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        path: &str,
+    ) -> bool {
+        let state = agent_state(world);
+        state.tree = path.to_owned();
+        state.running = true;
+        true
+    }
+
+    fn behaviour_set_running(
+        &self,
+        world: &mut ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        running: bool,
+    ) -> bool {
+        let state = agent_state(world);
+        state.running = running;
+        !state.tree.is_empty()
+    }
+
+    fn behaviour_running(&self, world: &ackee_ecs::World, _: ackee_ecs::Entity) -> bool {
+        world
+            .resource::<FakeAgentState>()
+            .is_some_and(|s| s.running)
+    }
+
+    fn behaviour_task(&self, world: &ackee_ecs::World, _: ackee_ecs::Entity) -> Option<String> {
+        let state = world.resource::<FakeAgentState>()?;
+        (state.running && !state.barked).then(|| "bark".to_owned())
+    }
+
+    fn behaviour_finish_task(
+        &self,
+        world: &mut ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        name: &str,
+        _: bool,
+    ) -> bool {
+        let state = agent_state(world);
+        if name == "bark" && state.running && !state.barked {
+            state.barked = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn noise(
+        &self,
+        world: &mut ackee_ecs::World,
+        position: [f32; 3],
+        loudness: f32,
+        instigator: Option<ackee_ecs::Entity>,
+    ) {
+        let state = agent_state(world);
+        state.noises.push((position, loudness, instigator));
+        state.seen = instigator;
+    }
+
+    fn damage(
+        &self,
+        world: &mut ackee_ecs::World,
+        victim: ackee_ecs::Entity,
+        instigator: Option<ackee_ecs::Entity>,
+        amount: f32,
+    ) {
+        agent_state(world).damage.push((victim, instigator, amount));
+    }
+
+    fn perception_target(
+        &self,
+        world: &ackee_ecs::World,
+        _: ackee_ecs::Entity,
+    ) -> Option<ackee_ecs::Entity> {
+        world.resource::<FakeAgentState>()?.seen
+    }
+
+    fn perception_sense(
+        &self,
+        world: &ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        source: ackee_ecs::Entity,
+    ) -> u32 {
+        let seen = world.resource::<FakeAgentState>().and_then(|s| s.seen);
+        if seen == Some(source) {
+            ackee_script_api::ACKEE_SENSE_SIGHT
+        } else {
+            ackee_script_api::ACKEE_SENSE_NONE
+        }
+    }
+
+    fn perception_forget(&self, world: &mut ackee_ecs::World, _: ackee_ecs::Entity) -> bool {
+        agent_state(world).seen = None;
+        true
+    }
+
+    fn env_query(
+        &self,
+        _: &ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        path: &str,
+    ) -> Option<Vec<([f32; 3], f32)>> {
+        (path == "ai/cover.query.ron")
+            .then(|| vec![([4.0, 0.0, -2.0], 1.5), ([-4.0, 0.0, 2.0], 0.25)])
+    }
+}
+
+/// Every ABI 1.31 call through a probe's agent component (Phase 45e), against [`FakeAgents`]:
+/// both languages must read and leave the same.
+pub fn check_agents(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_reflect::PropertyValue::{Bool, F32, I32};
+    use ackee_scene::ai::BlackboardValue as V;
+    host.set_agent_api(Some(Box::new(FakeAgents)));
+    let mut state = FakeAgentState::default();
+    for (key, value) in [
+        ("alarm", V::Float(0.0)),
+        ("alert", V::Bool(false)),
+        ("home", V::Vector([0.0; 3])),
+        ("target", V::Entity(0)),
+        ("mood", V::Name("calm".into())),
+    ] {
+        state.keys.insert(key.into(), value);
+    }
+    world.insert_resource(state);
+    let entity = world.spawn_bundle((ackee_scene::Transform::default(),));
+    host.add_script(world, entity, type_name).unwrap();
+    host.call_function(world, entity, type_name, "think", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.think: {error}"));
+    let get = |name: &str| host.get_property(world, entity, type_name, name);
+    let want = [
+        ("alarm", F32(0.75)),
+        ("wrong_type", Bool(true)),
+        ("missing", Bool(true)),
+        ("alert", Bool(true)),
+        ("home_z", F32(3.0)),
+        ("target_set", Bool(true)),
+        ("mood_ok", Bool(true)),
+        ("cleared", Bool(true)),
+        ("started", Bool(true)),
+        ("task_ok", Bool(true)),
+        ("finished", Bool(true)),
+        ("perceived_self", Bool(true)),
+        ("sense", I32(2)),
+        ("forgot", Bool(true)),
+        ("query_count", I32(2)),
+        ("best_x", F32(4.0)),
+        ("best_score", F32(1.5)),
+        ("no_query", Bool(true)),
+    ];
+    for (name, value) in want {
+        assert_eq!(get(name), Some(value), "{type_name}: {name}");
+    }
+    let state = world.resource::<FakeAgentState>().unwrap();
+    assert_eq!(state.tree, "ai/hound.behaviour.ron");
+    assert_eq!(state.keys["mood"], V::Name("wary".into()));
+    assert_eq!(state.keys["home"], V::Vector([1.0, 2.0, 3.0]));
+    assert_eq!(state.keys["target"], V::Entity(0), "cleared");
+    assert_eq!(state.noises, vec![([4.0, 0.0, 0.0], 12.0, Some(entity))]);
+    assert_eq!(state.damage, vec![(entity, None, 5.0)]);
+    world.remove_resource::<FakeAgentState>();
+    host.set_agent_api(None);
 }
 
 /// Builds the frozen ABI 1.28 probe module and returns its path.

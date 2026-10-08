@@ -518,6 +518,32 @@ pub struct AudioSection {
     /// none (Phase 40c).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doppler: Option<f32>,
+    /// `[[audio.impact]]`: a sound container per pair of physics materials (Phase 40f).
+    #[serde(rename = "impact", skip_serializing_if = "Vec::is_empty")]
+    pub impacts: Vec<AudioImpactSection>,
+}
+
+/// One `[[audio.impact]]`: what two physics materials sound like hitting each other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioImpactSection {
+    /// The two materials (`*.physmat.ron` paths, as colliders name them), either way round;
+    /// `default` for a collider that names none, `*` for any.
+    pub materials: [String; 2],
+    /// The `*.sound.ron` container played.
+    pub container: String,
+    /// The force in newtons a contact must pass to make a sound.
+    #[serde(default = "impact_threshold")]
+    pub threshold: f32,
+    /// Seconds a body waits before it makes another impact sound.
+    #[serde(default = "impact_interval")]
+    pub min_interval: f32,
+}
+
+fn impact_threshold() -> f32 {
+    50.0
+}
+fn impact_interval() -> f32 {
+    0.15
 }
 
 /// `[audio.occlusion]`: a ray from the listener to each positional sound every fixed tick,
@@ -650,6 +676,7 @@ impl AudioSection {
             && self.master.is_empty()
             && self.occlusion.is_none()
             && self.doppler.is_none()
+            && self.impacts.is_empty()
     }
 }
 

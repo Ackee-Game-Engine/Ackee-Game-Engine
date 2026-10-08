@@ -238,6 +238,28 @@ music stays on the beat on any device. Long stems still stream.
 Each call is a report line: `music play music/boss.music.ron bar 1.5`, `music stinger
 music/hit.ogg beat 1`, `music intensity 0.8 2`, `music stop bar 3`.
 
+## Impact sounds
+
+`[[audio.impact]]` gives a pair of physics materials a sound container, played where two
+bodies hit each other hard enough:
+
+```toml
+[[audio.impact]]
+materials = ["wood.physmat.ron", "*"]  # either way round; `default` names no material, `*` any
+container = "sounds/wood_knock.sound.ron"
+threshold = 150.0                      # newtons
+min_interval = 0.2                     # seconds a body waits before another impact sound
+```
+
+The physics reports every contact over the lowest threshold, without changing the
+`ContactForce` events gameplay hears (those still need a collider's own
+`force_event_threshold`). On the tick a contact first goes over its threshold, the first rule
+that matches the pair plays its container at the moving body, from 0.3 of its volume at the
+threshold to all of it at eight times; a body that made an impact sound less than
+`min_interval` ago makes no other. The impacts come in the physics' order and draw from the
+sound random numbers, so a run plays the same impacts on the same ticks in every language.
+The ragdoll playground knocks this way.
+
 ## Walls and rooms
 
 With an `[audio.occlusion]` section, every positional sound is tested each fixed tick against

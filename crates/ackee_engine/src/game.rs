@@ -560,11 +560,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(|world: &mut World| {
                 if world.resource::<Physics>().is_some() {
                     ackee_core::profile_scope!("physics");
-                    let events = world.resource_scope::<Physics, _>(|world, physics| {
+                    let (events, impacts) = world.resource_scope::<Physics, _>(|world, physics| {
                         let before = PhysicsEventCounts::of(physics);
                         physics.step_fixed(world);
-                        physics_events(physics, before)
+                        let impacts = crate::impact_sounds::impacts(physics, before.forces);
+                        (physics_events(physics, before), impacts)
                     });
+                    crate::impact_sounds::play(world, &impacts);
                     if !events.is_empty()
                         && let Some(host) = world.resource_mut::<ScriptHost>()
                     {
@@ -934,6 +936,10 @@ fn physics_events(
         events.push(event(contact.b, name, vec![other(contact.a)]));
     }
     for force in &physics.force_events()[before.forces..] {
+        // Forces only an impact threshold reported are for the impact sounds (Phase 40f).
+        if !force.asked {
+            continue;
+        }
         let magnitude = PropertyValue::F32(force.total_force_magnitude);
         let on_a = force.total_force.to_array();
         let on_b = (-force.total_force).to_array();

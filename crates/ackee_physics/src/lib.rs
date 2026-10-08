@@ -352,6 +352,14 @@ pub struct Physics {
     events: Vec<ContactEvent>,
     layers: CollisionLayers,
     force_events: Vec<ContactForceEvent>,
+    /// The force-event threshold colliders that ask for none get (Phase 40f's impact sounds);
+    /// `None` leaves them without force events.
+    impact_threshold: Option<f32>,
+    /// The thresholds colliders asked for themselves, by entity: what decides which force
+    /// events gameplay hears.
+    own_thresholds: HashMap<Entity, f32>,
+    /// The pairs above one of their own thresholds last step, for gameplay's `started`.
+    above: HashSet<(Entity, Entity)>,
     joints: HashMap<Entity, joints::JointRecord>,
     /// A fixed body for joints to the world, made when the first one is.
     world_anchor: Option<RigidBodyHandle>,
@@ -447,6 +455,9 @@ impl Physics {
             events: Vec::new(),
             layers: CollisionLayers::default(),
             force_events: Vec::new(),
+            impact_threshold: None,
+            own_thresholds: HashMap::new(),
+            above: HashSet::new(),
             joints: HashMap::new(),
             world_anchor: None,
             broken_joints: Vec::new(),
@@ -546,6 +557,47 @@ impl Physics {
         &self.events
     }
 
+    /// Gives every collider that asks for no force events of its own a threshold of
+    /// `threshold` newtons (Phase 40f: impact sounds hear every collision that hard), now and
+    /// as colliders are made; `None` takes it away again. The events this adds are marked
+    /// [`ContactForceEvent::asked`] false, so gameplay hears exactly what it did before.
+    pub fn set_impact_threshold(&mut self, threshold: Option<f32>) {
+        let threshold = threshold.filter(|t| t.is_finite() && *t >= 0.0);
+        if self.impact_threshold == threshold {
+            return;
+        }
+        self.impact_threshold = threshold;
+        let handles: Vec<(ColliderHandle, Entity)> = self
+            .entity_by_collider
+            .iter()
+            .map(|(h, e)| (*h, *e))
+            .collect();
+        for (handle, entity) in handles {
+            if self.own_thresholds.contains_key(&entity) {
+                continue;
+            }
+            if let Some(collider) = self.world.colliders.get_mut(handle) {
+                match threshold {
+                    Some(t) => {
+                        collider.set_active_events(
+                            ActiveEvents::COLLISION_EVENTS | ActiveEvents::CONTACT_FORCE_EVENTS,
+                        );
+                        collider.set_contact_force_event_threshold(t);
+                    }
+                    None => {
+                        collider.set_active_events(ActiveEvents::COLLISION_EVENTS);
+                        collider.set_contact_force_event_threshold(f32::MAX);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The impact threshold, if one is set.
+    pub fn impact_threshold(&self) -> Option<f32> {
+        self.impact_threshold
+    }
+
     /// Length of one simulation step.
     pub fn fixed_step(&self) -> Duration {
         self.fixed.step()
@@ -617,11 +669,32 @@ impl Physics {
                 });
             }
         }
+        let mut above = HashSet::new();
         while let Ok(event) = force_recv.try_recv() {
             if let (Some(&a), Some(&b)) = (
                 self.entity_by_collider.get(&event.collider1),
                 self.entity_by_collider.get(&event.collider2),
             ) {
+                // Gameplay hears a force over one of the pair's own thresholds, as it did before
+                // impact thresholds existed, and `started` the first step it is over it.
+                let own = [a, b]
+                    .iter()
+                    .filter_map(|e| self.own_thresholds.get(e).copied())
+                    .reduce(f32::min);
+                let asked = own.is_some_and(|t| event.total_force_magnitude > t);
+                let pair = if a.to_bits() <= b.to_bits() {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                let started = if self.impact_threshold.is_some() && own.is_some() {
+                    asked && !self.above.contains(&pair)
+                } else {
+                    event.started
+                };
+                if asked {
+                    above.insert(pair);
+                }
                 self.force_events.push(ContactForceEvent {
                     a,
                     b,
@@ -629,10 +702,13 @@ impl Physics {
                     total_force_magnitude: event.total_force_magnitude,
                     max_force_magnitude: event.max_force_magnitude,
                     max_force_direction: event.max_force_direction,
-                    started: event.started,
+                    started,
+                    asked,
+                    impact_started: event.started,
                 });
             }
         }
+        self.above = above;
         self.break_joints();
         // Forces and torques added by gameplay act for one step.
         for (_, body) in self.world.bodies.iter_mut() {
@@ -884,6 +960,14 @@ impl Physics {
         entity: Entity,
         c: &ColliderDesc,
     ) -> Option<ColliderBuilder> {
+        match c.force_event_threshold {
+            Some(threshold) => {
+                self.own_thresholds.insert(entity, threshold);
+            }
+            None => {
+                self.own_thresholds.remove(&entity);
+            }
+        }
         let scale = world_transform(world, entity).map_or(Vec3::ONE, |t| t.scale);
         let mesh = world.get::<ColliderMesh>(entity).map(|m| m.0.clone());
         let shape = match &c.shape {
@@ -954,11 +1038,15 @@ impl Physics {
             .restitution_combine_rule(combine_rule(c.restitution_combine))
             .density(c.density)
             .sensor(c.sensor)
-            .active_events(match c.force_event_threshold {
+            .active_events(match c.force_event_threshold.or(self.impact_threshold) {
                 Some(_) => ActiveEvents::COLLISION_EVENTS | ActiveEvents::CONTACT_FORCE_EVENTS,
                 None => ActiveEvents::COLLISION_EVENTS,
             })
-            .contact_force_event_threshold(c.force_event_threshold.unwrap_or(f32::MAX))
+            .contact_force_event_threshold(
+                c.force_event_threshold
+                    .or(self.impact_threshold)
+                    .unwrap_or(f32::MAX),
+            )
             .user_data(u128::from(entity.to_bits()));
         if c.sensor {
             // Detect overlaps with kinematic characters and fixed geometry too.

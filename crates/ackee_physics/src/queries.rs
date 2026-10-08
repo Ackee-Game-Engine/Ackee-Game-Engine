@@ -70,6 +70,13 @@ pub struct ContactForceEvent {
     pub max_force_direction: Vec3,
     /// This step is the first one above the threshold since the pair last dropped below it.
     pub started: bool,
+    /// Whether the force is over a threshold one of the pair asked for itself
+    /// (`force_event_threshold`): what gameplay hears. An event only an impact threshold made
+    /// (Phase 40f) is not.
+    pub asked: bool,
+    /// This step is the first one above the lower of the pair's thresholds, impact threshold
+    /// included: what an impact sound starts on.
+    pub impact_started: bool,
 }
 
 /// A rapier shape for a primitive shape description (mesh shapes and height fields can't be

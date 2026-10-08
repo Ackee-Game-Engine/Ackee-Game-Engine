@@ -3289,4 +3289,20 @@ mod tests {
             ]
         );
     }
+
+    /// The ragdoll playground's impact sounds are FLAC written by
+    /// `scripts/make_impact_sounds.py` with verbatim subframes; they decode to their length.
+    #[test]
+    fn the_playground_s_flac_impact_sounds_decode() {
+        let sounds = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/ragdoll_playground_assets/sounds");
+        for (name, seconds) in [
+            ("thud1.flac", 0.22),
+            ("thud3.flac", 0.22),
+            ("clack.flac", 0.12),
+        ] {
+            let length = clip_seconds(&sounds.join(name)).unwrap();
+            assert!((length - seconds).abs() < 1e-3, "{name}: {length}");
+        }
+    }
 }

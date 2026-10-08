@@ -32,6 +32,7 @@ pub mod faces;
 pub mod frame_pacing;
 pub mod game;
 pub mod hair;
+pub mod impact_sounds;
 pub mod import_report;
 #[cfg(windows)]
 mod key_labels_windows;

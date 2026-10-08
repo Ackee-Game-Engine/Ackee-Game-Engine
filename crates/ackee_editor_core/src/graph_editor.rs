@@ -432,12 +432,18 @@ impl GraphDocument {
             let def = self
                 .resolve(registry, section, pin.node())
                 .ok_or_else(|| format!("node {} is unknown", pin.node()))?;
-            let pins: Vec<_> = def
+            let mut pins: Vec<_> = def
                 .pins
                 .iter()
                 .filter(|p| p.name == pin.pin())
                 .cloned()
                 .collect();
+            // A field of a struct output (`Value.x`), wired whether or not the pin is split.
+            if pins.is_empty()
+                && let Some((_, _, ty)) = def.split_output(pin.pin())
+            {
+                pins.push(ackee_engine::graph::PinDef::output(pin.pin(), ty));
+            }
             if pins.is_empty() {
                 return Err(format!("`{}` has no pin `{}`", def.title, pin.pin()));
             }

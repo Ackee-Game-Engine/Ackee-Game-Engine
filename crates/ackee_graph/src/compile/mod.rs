@@ -24,7 +24,7 @@ use ackee_reflect::{FunctionFlags, PropertyValue};
 
 pub use bytecode::{
     AnimNode, Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, LocalCall, NameId,
-    Operand, Origin, PinSlot, Reg, SlotType, VariableSlot, fuse, landings,
+    Operand, Origin, PinSlot, Reg, SlotType, VariableSlot, landings,
 };
 pub use expand::{MAX_EXPANSION, MAX_MACRO_DEPTH};
 pub use typing::implicit_conversion;

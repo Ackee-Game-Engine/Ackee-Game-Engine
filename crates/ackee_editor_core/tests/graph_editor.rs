@@ -702,6 +702,8 @@ fn macros_signatures_and_locals_are_edits_like_any_other() {
     let registry = registry();
     let mut doc = document("macros");
     let e = event();
+    // The document starts with `count` added: an undo step of its own, before the first file.
+    let base = doc.history().undo_labels().count();
     let mut files = vec![doc.asset().to_ron()];
     let mut step = |doc: &GraphDocument| files.push(doc.asset().to_ron());
 
@@ -819,7 +821,9 @@ fn macros_signatures_and_locals_are_edits_like_any_other() {
     // Every step undoes to the file before it and redoes to the file after it.
     let built = doc.asset().to_ron();
     assert_eq!(files.last(), Some(&built));
-    while doc.undo() {}
+    while doc.history().undo_labels().count() > base {
+        assert!(doc.undo());
+    }
     assert_eq!(doc.asset().to_ron(), files[0]);
     while doc.redo() {}
     assert_eq!(doc.asset().to_ron(), built);
@@ -1035,8 +1039,9 @@ fn auto_arrange_is_deterministic_and_undoes_in_one_step() {
     };
     assert_eq!(shift(&positions(&other)), shift(&arranged));
 
-    assert!(doc.undo() && doc.undo());
-    assert_eq!(doc.asset(), &before, "one undo step each");
+    // The second arrange changed nothing, so it recorded no step: one undo takes both back.
+    assert!(doc.undo());
+    assert_eq!(doc.asset(), &before, "one undo step");
 }
 
 #[test]
@@ -1136,7 +1141,7 @@ fn struct_outputs_split_and_recombine() {
     let set = doc
         .add_node(&e, "self.set.count", [300.0, 0.0], none())
         .unwrap();
-    doc.split_pin(&registry, &e, make, "Value").unwrap();
+    doc.split_pin(&registry, &e, make, "Result").unwrap();
     let node = doc
         .asset()
         .event_graph("EventGraph")
@@ -1144,22 +1149,22 @@ fn struct_outputs_split_and_recombine() {
         .node(make)
         .unwrap()
         .clone();
-    assert!(node.split.contains("Value"));
+    assert!(node.split.contains("Result"));
     let def = doc.resolve(&registry, &e, make).unwrap();
     let (_, outputs) = ackee_editor_core::graph_arrange::shown_pins(&node, &def);
     let names: Vec<_> = outputs.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["Value.Health", "Value.Name"]);
+    assert_eq!(names, ["Result.Health", "Result.Name"]);
     assert!(
         doc.split_pin(&registry, &e, set, "then").is_err(),
         "not a struct"
     );
 
     // A field wire keeps the pin split; with none it recombines.
-    doc.connect(&registry, &e, pin(make, "Value.Health"), pin(set, "Value"))
+    doc.connect(&registry, &e, pin(make, "Result.Health"), pin(set, "Value"))
         .unwrap();
-    assert!(doc.recombine_pin(&e, make, "Value").is_err());
+    assert!(doc.recombine_pin(&e, make, "Result").is_err());
     doc.disconnect(&e, &pin(set, "Value")).unwrap();
-    doc.recombine_pin(&e, make, "Value").unwrap();
+    doc.recombine_pin(&e, make, "Result").unwrap();
     // The file only says so while it is split.
     doc.save().unwrap();
     assert!(

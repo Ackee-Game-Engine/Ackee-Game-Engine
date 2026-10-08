@@ -228,6 +228,7 @@ pub fn configure_mix(
         return ackee_audio::mix::validate(&config, &fixed);
     };
     audio.configure(&config)?;
+    crate::sound_occlusion::configure(world, section.occlusion.as_ref());
     // The player's volumes for the project's own buses: the fixed ones had theirs at start.
     for def in &config.buses {
         let Some(bus) = Bus::parse(&def.name) else {

@@ -196,6 +196,7 @@ pub mod labels {
     pub const TERRAIN_COLLIDERS: &str = "terrain colliders";
     /// Fixed update: one physics step.
     pub const PHYSICS: &str = "physics";
+    pub const SOUND_OCCLUSION: &str = "sound_occlusion";
     /// Fixed update: reads ragdoll bodies back into their animators.
     pub const RAGDOLL_READBACK: &str = "ragdoll read-back";
     /// Fixed update, after the read-back: strand hair follows the pose the tick ended with.
@@ -572,6 +573,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 }
             })
             .label(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive, and in handle order: audio stays off the parallel tick (Phase 31a),
+            // and the rays see this tick's bodies.
+            system(crate::sound_occlusion::update_sound_occlusion)
+                .label(SOUND_OCCLUSION)
+                .after(PHYSICS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -981,6 +990,7 @@ impl GamePlugin {
         world.insert_resource(crate::audio::DelayedSounds::default());
         world.insert_resource(crate::audio::Ambience::default());
         world.insert_resource(crate::reverb_zones::BusReverbs::default());
+        world.insert_resource(crate::sound_occlusion::OcclusionConfig::default());
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
         world.insert_resource(save_peeker(self.assets.clone()));

@@ -511,6 +511,34 @@ pub struct AudioSection {
     /// `[audio.master]`: the master bus's compressor and limiter.
     #[serde(skip_serializing_if = "AudioMasterSection::is_empty")]
     pub master: AudioMasterSection,
+    /// `[audio.occlusion]`: walls between the listener and a sound (Phase 40b).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occlusion: Option<AudioOcclusionSection>,
+}
+
+/// `[audio.occlusion]`: a ray from the listener to each positional sound every fixed tick,
+/// against `layer`; a sound behind a wall is quieter by `attenuation_db` and low-passed at
+/// `low_pass` Hz, eased over `seconds`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioOcclusionSection {
+    /// The collision layer walls are on.
+    pub layer: String,
+    #[serde(default = "occlusion_db")]
+    pub attenuation_db: f32,
+    #[serde(default = "occlusion_low_pass")]
+    pub low_pass: f32,
+    #[serde(default = "occlusion_seconds")]
+    pub seconds: f32,
+}
+
+fn occlusion_db() -> f32 {
+    -12.0
+}
+fn occlusion_low_pass() -> f32 {
+    1_200.0
+}
+fn occlusion_seconds() -> f32 {
+    0.25
 }
 
 /// One `[[audio.bus]]`.
@@ -616,6 +644,7 @@ impl AudioSection {
             && self.ducks.is_empty()
             && self.snapshots.is_empty()
             && self.master.is_empty()
+            && self.occlusion.is_none()
     }
 }
 

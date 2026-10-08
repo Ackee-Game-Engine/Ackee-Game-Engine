@@ -72,7 +72,7 @@ use mix::Blend;
 pub use mix::{BusDef, BusMix, DuckDef, MasterDynamics, MixConfig, Snapshot, SnapshotBus};
 use reverb::{ReverbControl, ReverbEffectBuilder};
 pub use reverb::{ReverbPreset, ReverbSettings};
-pub use spatial::{Listener, Rolloff, Spatial, SpatialMix};
+pub use spatial::{Heard, Listener, Rolloff, Route, Spatial, SpatialMix};
 
 /// Positional one-shots the record keeps at most without a device to say when they end; the
 /// oldest goes first. A device reports each one's end, so with one this is never reached.
@@ -89,6 +89,39 @@ pub struct SpatialSound {
     pub spatial: Spatial,
     /// A loop, kept until it is stopped; a one-shot is kept until it ends.
     pub looping: bool,
+    /// How far a wall is in the way, 0 (not at all) to 1 (Phase 40b).
+    pub occlusion: f32,
+    /// The way through the rooms' portals, where the source is in another room.
+    pub route: Option<Route>,
+}
+
+/// What occlusion does to a sound all the way behind a wall (Phase 40b): it is quieter by
+/// `attenuation_db` and low-passed at `low_pass` Hz; part way, part of each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OcclusionSettings {
+    pub attenuation_db: f32,
+    pub low_pass: f32,
+}
+
+impl Default for OcclusionSettings {
+    fn default() -> Self {
+        Self {
+            attenuation_db: -12.0,
+            low_pass: 1_200.0,
+        }
+    }
+}
+
+impl OcclusionSettings {
+    /// What `occlusion` (0 to 1) leaves of a sound's volume.
+    pub fn gain(&self, occlusion: f32) -> f32 {
+        dsp::from_db(self.attenuation_db.min(0.0) * occlusion.clamp(0.0, 1.0))
+    }
+
+    /// The low-pass `occlusion` puts on a sound.
+    pub fn filter(&self, occlusion: f32) -> FilterSettings {
+        FilterSettings::OFF.lerp(FilterSettings::low_pass(self.low_pass), occlusion)
+    }
 }
 
 /// A sound that was requested, in order (useful for tests and replays).
@@ -514,6 +547,12 @@ enum Command {
         position: Vec3,
     },
     Listener(Listener),
+    OcclusionSettings(OcclusionSettings),
+    Occlusion {
+        handle: SoundHandle,
+        occlusion: f32,
+        route: Option<Route>,
+    },
     /// Sounds larger than this many bytes stream (Phase 39b).
     StreamOver(Option<u64>),
     Shutdown,
@@ -589,6 +628,8 @@ pub struct Audio {
     snapshot_weights: BTreeMap<String, Blend>,
     /// Where positional sounds are heard from.
     listener: Listener,
+    /// What occlusion does (Phase 40b).
+    occlusion: OcclusionSettings,
     /// The positional sounds the record still has: loops until they are stopped, one-shots
     /// until the device says they ended.
     spatial: BTreeMap<SoundHandle, SpatialSound>,
@@ -653,6 +694,7 @@ impl Audio {
             snapshots: BTreeMap::new(),
             snapshot_weights: BTreeMap::new(),
             listener: Listener::default(),
+            occlusion: OcclusionSettings::default(),
             spatial: BTreeMap::new(),
             finished: None,
         }
@@ -766,6 +808,8 @@ impl Audio {
                 volume,
                 spatial,
                 looping,
+                occlusion: 0.0,
+                route: None,
             },
         );
         self.forget_old_one_shots();
@@ -825,15 +869,55 @@ impl Audio {
         self.spatial.keys().copied()
     }
 
-    /// What a positional sound sounds like from the listener now: the gains the device plays.
+    /// What a positional sound sounds like from the listener now: the gains the device plays,
+    /// its occlusion and its way through the rooms included.
     pub fn spatial_mix(&self, handle: SoundHandle) -> Option<SpatialMix> {
         let sound = self.spatial.get(&handle)?;
-        Some(spatial::mix(
+        Some(spatial::mix_heard(
             &self.listener,
             sound.position,
             sound.volume,
             &sound.spatial,
+            &Heard {
+                route: sound.route,
+                gain: self.occlusion.gain(sound.occlusion),
+            },
         ))
+    }
+
+    /// Sets what occlusion does to a sound all the way behind a wall.
+    pub fn set_occlusion_settings(&mut self, settings: OcclusionSettings) {
+        self.occlusion = settings;
+        self.send(Command::OcclusionSettings(settings));
+    }
+
+    /// What occlusion does to a sound all the way behind a wall.
+    pub fn occlusion_settings(&self) -> OcclusionSettings {
+        self.occlusion
+    }
+
+    /// Sets how far a wall is in the way of a positional sound (0 to 1) and its way through the
+    /// rooms. The engine sets both every fixed tick; they are not report lines, since they
+    /// follow from where things are.
+    pub fn set_occlusion(&mut self, handle: SoundHandle, occlusion: f32, route: Option<Route>) {
+        let occlusion = if occlusion.is_finite() {
+            occlusion.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let Some(sound) = self.spatial.get_mut(&handle) else {
+            return;
+        };
+        if sound.occlusion == occlusion && sound.route == route {
+            return;
+        }
+        sound.occlusion = occlusion;
+        sound.route = route;
+        self.send(Command::Occlusion {
+            handle,
+            occlusion,
+            route,
+        });
     }
 
     /// Forgets the positional one-shots the device has finished. The engine calls it once a
@@ -1477,6 +1561,26 @@ struct Voice {
     spatial: Option<VoiceSpatial>,
     /// The voice's own track and its filters (Phase 40a), kept while it plays.
     track: Option<(TrackHandle, FxControl)>,
+    /// The filters gameplay set on it; occlusion's low-pass goes on top.
+    filter: FilterSettings,
+}
+
+impl Voice {
+    /// Sends the voice's track gameplay's filters with occlusion's low-pass on top.
+    fn send_filter(&mut self, occlusion: &OcclusionSettings, seconds: f32) {
+        let Some((_, fx)) = self.track.as_mut() else {
+            return;
+        };
+        let mut filter = self.filter;
+        if let Some(state) = &self.spatial
+            && state.occlusion > 0.0
+        {
+            filter.low_pass = filter
+                .low_pass
+                .min(occlusion.filter(state.occlusion).low_pass);
+        }
+        fx.set_filter(filter, seconds);
+    }
 }
 
 /// A fade of a positional sound's own volume, worked out here: its volume is the fade times the
@@ -1495,6 +1599,9 @@ struct VoiceSpatial {
     spatial: Spatial,
     volume: f32,
     fade: Option<Fade>,
+    /// How far a wall is in the way, and the way through the rooms (Phase 40b).
+    occlusion: f32,
+    route: Option<Route>,
 }
 
 impl VoiceSpatial {
@@ -1512,18 +1619,37 @@ impl VoiceSpatial {
         self.volume
     }
 
-    fn mix(&mut self, listener: &Listener, now: Instant) -> SpatialMix {
+    fn mix(
+        &mut self,
+        listener: &Listener,
+        now: Instant,
+        occlusion: &OcclusionSettings,
+    ) -> SpatialMix {
         let volume = self.volume(now);
-        spatial::mix(listener, self.position, volume, &self.spatial)
+        spatial::mix_heard(
+            listener,
+            self.position,
+            volume,
+            &self.spatial,
+            &Heard {
+                route: self.route,
+                gain: occlusion.gain(self.occlusion),
+            },
+        )
     }
 }
 
 /// Sets a positional voice's volume and pan from where the listener is.
-fn apply_spatial(voice: &mut Voice, listener: &Listener, now: Instant) {
+fn apply_spatial(
+    voice: &mut Voice,
+    listener: &Listener,
+    now: Instant,
+    occlusion: &OcclusionSettings,
+) {
     let Some(state) = voice.spatial.as_mut() else {
         return;
     };
-    let mix = state.mix(listener, now);
+    let mix = state.mix(listener, now, occlusion);
     voice
         .sound
         .set_volume(linear_to_decibels(mix.gain), tween(0.0));
@@ -1565,6 +1691,7 @@ fn audio_thread(
     let mut stream_over: Option<u64> = None;
     let mut voices: HashMap<SoundHandle, Voice> = HashMap::new();
     let mut listener = Listener::default();
+    let mut occlusion = OcclusionSettings::default();
     loop {
         // While a positional sound is fading, wake often enough to move its volume along.
         let fading = voices
@@ -1586,7 +1713,7 @@ fn audio_thread(
         let Some(command) = command else {
             for voice in voices.values_mut() {
                 if voice.spatial.is_some_and(|s| s.fade.is_some()) {
-                    apply_spatial(voice, &listener, now);
+                    apply_spatial(voice, &listener, now, &occlusion);
                 }
             }
             continue;
@@ -1623,6 +1750,7 @@ fn audio_thread(
                                 path,
                                 spatial: None,
                                 track,
+                                filter: FilterSettings::OFF,
                             },
                         );
                     }
@@ -1648,8 +1776,10 @@ fn audio_thread(
                     spatial,
                     volume,
                     fade: None,
+                    occlusion: 0.0,
+                    route: None,
                 };
-                let mix = state.mix(&listener, now);
+                let mix = state.mix(&listener, now, &occlusion);
                 let mut data = data
                     .volume(linear_to_decibels(mix.gain))
                     .panning(Panning(mix.pan));
@@ -1665,6 +1795,7 @@ fn audio_thread(
                                 path,
                                 spatial: Some(state),
                                 track,
+                                filter: FilterSettings::OFF,
                             },
                         );
                     }
@@ -1679,13 +1810,13 @@ fn audio_thread(
                     && let Some(state) = voice.spatial.as_mut()
                 {
                     state.position = position;
-                    apply_spatial(voice, &listener, now);
+                    apply_spatial(voice, &listener, now, &occlusion);
                 }
             }
             Command::Listener(moved) => {
                 listener = moved;
                 for voice in voices.values_mut() {
-                    apply_spatial(voice, &listener, now);
+                    apply_spatial(voice, &listener, now, &occlusion);
                 }
             }
             Command::SetVolume {
@@ -1703,7 +1834,7 @@ fn audio_thread(
                             seconds,
                         });
                         state.volume = volume;
-                        apply_spatial(voice, &listener, now);
+                        apply_spatial(voice, &listener, now, &occlusion);
                     } else {
                         voice
                             .sound
@@ -1757,12 +1888,34 @@ fn audio_thread(
                 filter,
                 seconds,
             } => {
-                if let Some(Voice {
-                    track: Some((_, fx)),
-                    ..
-                }) = voices.get_mut(&handle)
+                if let Some(voice) = voices.get_mut(&handle) {
+                    voice.filter = filter;
+                    voice.send_filter(&occlusion, seconds);
+                }
+            }
+            Command::OcclusionSettings(settings) => {
+                occlusion = settings;
+                for voice in voices.values_mut() {
+                    apply_spatial(voice, &listener, now, &occlusion);
+                    voice.send_filter(&occlusion, 0.0);
+                }
+            }
+            Command::Occlusion {
+                handle,
+                occlusion: amount,
+                route,
+            } => {
+                if let Some(voice) = voices.get_mut(&handle)
+                    && let Some(state) = voice.spatial.as_mut()
                 {
-                    fx.set_filter(filter, seconds);
+                    let filter_changed = state.occlusion != amount;
+                    state.occlusion = amount;
+                    state.route = route;
+                    apply_spatial(voice, &listener, now, &occlusion);
+                    if filter_changed {
+                        // A tick's worth of easing, so the cutoff does not step.
+                        voice.send_filter(&occlusion, 1.0 / 60.0);
+                    }
                 }
             }
             Command::StreamOver(bytes) => stream_over = bytes,
@@ -2323,5 +2476,57 @@ mod tests {
         let mut broken = mix_config();
         broken.buses[1].parent = "voices".into();
         assert!(audio.configure(&broken).is_err());
+    }
+
+    #[test]
+    fn occlusion_lowers_a_sound_by_its_set_amount_and_a_route_by_its_length() {
+        let mut audio = Audio::silent();
+        audio.set_occlusion_settings(OcclusionSettings {
+            attenuation_db: -10.0,
+            low_pass: 800.0,
+        });
+        let spatial = Spatial {
+            min_distance: 1.0,
+            max_distance: 40.0,
+            rolloff: Rolloff::Linear,
+        };
+        let handle = audio.next_handle();
+        audio.play_at(
+            handle,
+            Bus::Sfx,
+            "step.wav",
+            Vec3::new(4.0, 0.0, 0.0),
+            1.0,
+            spatial,
+            true,
+        );
+        let open = audio.spatial_mix(handle).unwrap().gain;
+        audio.set_occlusion(handle, 1.0, None);
+        let behind = audio.spatial_mix(handle).unwrap().gain;
+        assert!((dsp::to_db(behind) - dsp::to_db(open) + 10.0).abs() < 1e-3);
+        audio.set_occlusion(handle, 0.5, None);
+        let half = audio.spatial_mix(handle).unwrap().gain;
+        assert!((dsp::to_db(half) - dsp::to_db(open) + 5.0).abs() < 1e-3);
+        // Through a door 1 m to the left, 21 m all told: as loud as a sound 21 m away, from
+        // the door's side.
+        audio.set_occlusion(
+            handle,
+            0.0,
+            Some(Route {
+                via: Vec3::new(-1.0, 0.0, 0.0),
+                length: 21.0,
+            }),
+        );
+        let routed = audio.spatial_mix(handle).unwrap();
+        assert!((routed.gain - spatial.attenuation(21.0)).abs() < 1e-6);
+        assert!(routed.pan < 0.0, "heard from the door, on the left");
+        assert_eq!(audio.occlusion_settings().filter(1.0).low_pass, 800.0);
+        assert!(audio.occlusion_settings().filter(0.0).is_off());
+        assert!(
+            audio
+                .event_lines(Path::new(""))
+                .iter()
+                .all(|l| !l.contains("occlu"))
+        );
     }
 }

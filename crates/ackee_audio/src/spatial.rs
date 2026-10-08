@@ -156,12 +156,56 @@ pub struct SpatialMix {
     pub right: f32,
 }
 
+/// How a sound reaches the listener when it is not straight through the air (Phase 40b): the way
+/// through the rooms' open portals, and how much a wall is in the way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Heard {
+    /// The way through the rooms: heard from `via` (the first portal), `length` metres in all.
+    pub route: Option<Route>,
+    /// What occlusion leaves of its volume, linear: 1 for nothing in the way.
+    pub gain: f32,
+}
+
+impl Default for Heard {
+    fn default() -> Self {
+        Self {
+            route: None,
+            gain: 1.0,
+        }
+    }
+}
+
+/// A way through the rooms: [`Heard::route`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Route {
+    pub via: Vec3,
+    pub length: f32,
+}
+
 /// How a sound at `position` playing at `volume` is heard by `listener`.
 pub fn mix(listener: &Listener, position: Vec3, volume: f32, spatial: &Spatial) -> SpatialMix {
+    mix_heard(listener, position, volume, spatial, &Heard::default())
+}
+
+/// [`mix`] for a sound that reaches the listener as `heard` says: from the first portal on its
+/// way and as far away as the way is long, and quieter by its occlusion.
+pub fn mix_heard(
+    listener: &Listener,
+    position: Vec3,
+    volume: f32,
+    spatial: &Spatial,
+    heard: &Heard,
+) -> SpatialMix {
     let spatial = spatial.clamped();
+    let (position, travelled) = match heard.route {
+        Some(route) => (route.via, Some(route.length)),
+        None => (position, None),
+    };
     let offset = position - listener.position;
     let distance = offset.length();
-    let gain = volume.max(0.0) * spatial.attenuation(distance);
+    let gain = volume.max(0.0)
+        * spatial.attenuation(travelled.unwrap_or(distance))
+        * heard.gain.clamp(0.0, 1.0);
     let pan = if distance > 1e-6 && distance.is_finite() {
         let side = (offset / distance).dot(listener.right).clamp(-1.0, 1.0);
         // Pulled towards the middle inside the minimum distance.

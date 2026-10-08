@@ -51,6 +51,7 @@ mod runner;
 pub mod schedule;
 mod scripting;
 pub mod simulation;
+pub mod sound_occlusion;
 pub mod surface;
 pub mod terrain_foliage;
 pub mod terrain_physics;

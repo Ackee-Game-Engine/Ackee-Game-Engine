@@ -147,6 +147,32 @@ Bus filters, voice filters and snapshots are report lines:
 "bus music filter lp 800 hp 0 0.5", "loop 3 filter lp 20000 hp 400 0", "snapshot underwater 1 0.5"
 ```
 
+## Walls and rooms
+
+With an `[audio.occlusion]` section, every positional sound is tested each fixed tick against
+the collision layer the project names: a ray from the listener to the sound that hits a
+collider on that layer puts the sound behind a wall, quieter by `attenuation_db` and low-passed
+at `low_pass` Hz, eased over `seconds` so a door swinging shut takes it down smoothly:
+
+```toml
+[audio.occlusion]
+layer = "walls"          # the collision layer walls are on
+attenuation_db = -12     # the defaults
+low_pass = 1200
+seconds = 0.25
+```
+
+Where the scene has [rooms and portals](rendering.md#rooms-and-portals), a sound in another room is heard
+through the open portals by the shortest way: from the first portal on it, as far away as the
+whole way is long, so a radio two rooms away down a corridor sounds as if it were in the
+doorway and the length of the corridor off. A sound every way to which is shut is heard
+through the walls, fully occluded. This works without an `[audio.occlusion]` section; the
+section adds the rays.
+
+The work is done in handle order on the fixed tick, off the parallel part, so it gives the same
+result whatever the number of threads. Occlusion is not a report line: it follows from where
+things are, and the report already says that.
+
 ## Sounds that arrive late
 
 Sound travels 343 m a second, so a strike a kilometre away is heard nearly three seconds after

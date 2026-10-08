@@ -480,6 +480,10 @@ pub struct GameSection {
     pub scene: String,
     /// Input map, relative to the project directory.
     pub input: Option<String>,
+    /// Written into every save slot; `save_peek(slot, "@version")` reads it back, so a game
+    /// can migrate or refuse a slot from an older version (Phase 39a).
+    #[serde(default)]
+    pub save_version: u32,
 }
 
 /// The game window.

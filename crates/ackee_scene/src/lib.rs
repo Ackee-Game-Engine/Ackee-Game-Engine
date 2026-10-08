@@ -11,6 +11,7 @@ pub mod ids;
 pub mod navigation;
 pub mod preload;
 pub mod reflected;
+pub mod save_slot;
 pub mod texture_settings;
 pub mod ui;
 pub mod volume;

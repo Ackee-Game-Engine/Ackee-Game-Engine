@@ -224,6 +224,11 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             telemetry_endpoint: project.manifest.telemetry.endpoint.clone(),
             game_asks_consent: project.manifest.privacy.prompt
                 == ackee_project::PrivacyPrompt::Game,
+            save_version: project
+                .manifest
+                .game
+                .as_ref()
+                .map_or(0, |game| game.save_version),
         },
         window: LauncherWindow {
             title: project.window_title(),

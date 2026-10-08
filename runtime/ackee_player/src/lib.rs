@@ -81,6 +81,8 @@ struct Args {
     /// `--game-asks-consent`: the game asks for consent in its own screens, so the engine's
     /// first-launch prompt stays away (Phase 29e).
     game_asks_consent: bool,
+    /// `[game] save_version`, written into every save slot.
+    save_version: u32,
     /// `--crash-test panic|native|stack-overflow`: crash on purpose once the crash reporter is
     /// set up, to check that a game's reports arrive.
     crash_test: Option<String>,
@@ -309,6 +311,7 @@ fn parse_args() -> Result<Args, String> {
                 }
                 args.ui = Some(manifest.ui);
                 args.debug = Some(manifest.debug);
+                args.save_version = manifest.game.as_ref().map_or(0, |g| g.save_version);
             }
             "--connect" => args.connect = Some(value("--connect")?),
             "--listen" => {
@@ -371,6 +374,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
             .clone_from(&config.game.telemetry_endpoint);
     }
     args.game_asks_consent |= config.game.game_asks_consent;
+    args.save_version = config.game.save_version;
     if args.ui.is_none() {
         args.ui = Some(config.ui.clone());
     }
@@ -989,6 +993,10 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     hot_reload: args.hot_reload && !headless && content.is_none(),
                     physics_layers,
                     net: args.net.clone(),
+                });
+            app.world_mut()
+                .insert_resource(ackee_engine::game::SaveSettings {
+                    version: args.save_version,
                 });
             // The project's fallback fonts, relative to the asset directory (or names in the
             // pack), and whether gameplay's debug lines are drawn (Phase 31).

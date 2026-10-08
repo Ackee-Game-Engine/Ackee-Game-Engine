@@ -4698,14 +4698,27 @@ impl SceneFile {
         ron::ser::to_string_pretty(self, config).expect("scene data always serializes")
     }
 
+    /// Writes the scene, through a temporary file renamed over `path`, so a crash while
+    /// writing leaves the old file whole. Save slots go through [`crate::save_slot`], which
+    /// adds a backup, a version and a checksum.
     pub fn save(&self, path: &Path) -> Result<(), SceneError> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        std::fs::write(path, self.to_ron()).map_err(|e| SceneError::Write {
+        let error = |e: std::io::Error| SceneError::Write {
             path: path.into(),
             message: e.to_string(),
-        })
+        };
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".tmp");
+        let temp = path.with_file_name(name);
+        {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&temp).map_err(error)?;
+            file.write_all(self.to_ron().as_bytes()).map_err(error)?;
+            file.sync_all().map_err(error)?;
+        }
+        std::fs::rename(&temp, path).map_err(error)
     }
 
     /// Replaces every `prefab` reference with the merged prefab contents, so the result

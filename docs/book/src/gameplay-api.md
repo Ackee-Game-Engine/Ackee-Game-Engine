@@ -72,6 +72,15 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 | `ctx.elapsed()` | `elapsed()` | Seconds of game time since the game started: it stands still while the game is [paused](#pausing-slow-motion-and-preloading) |
 | `ctx.random()` / `ctx.random_range(min, max)` | `random()` / `random_range(min, max)` | Seeded by the scene's `environment.seed` |
 
+**Saves can't be half written.** A slot is written to a temporary file beside it, flushed and
+renamed over the slot, and the slot it replaces is kept as `<slot>.ron.bak`; a crash or power
+cut in the middle leaves one of the two whole. Each slot starts with a line recording the
+project's `[game] save_version` (from `ackee.toml`, 0 when not set) and a checksum of the rest.
+`save_peek(slot, "@version")` reads the version without loading the slot, so a game can
+migrate an older save or refuse it. Loading checks the checksum: a damaged slot loads its
+`.bak` instead, and the log says why (an error, so the editor's Problems panel lists it).
+Saves written before this still load, unchecked, as version 0.
+
 Use the engine's random generator instead of your language's. It is seeded from the scene, so a
 recorded input plays out the same way every time, in both languages.
 

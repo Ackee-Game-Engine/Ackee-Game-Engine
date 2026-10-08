@@ -164,3 +164,48 @@ fn the_scene_watcher_does_not_take_a_loaded_scene_for_an_edited_one() {
     );
     assert_eq!(report.globals.get("carried").copied(), Some(3.0));
 }
+
+/// Phase 39a: a save slot carries the project's save version, a damaged slot loads the save
+/// before it, and the version is peeked without loading.
+#[test]
+fn a_damaged_save_slot_loads_its_backup_and_its_version_is_peeked() {
+    let mut sim = run("save_slots", false);
+    sim.world_mut()
+        .insert_resource(ackee_engine::game::SaveSettings { version: 4 });
+    steps(&mut sim, 2);
+    for score in [1.0, 2.0] {
+        set_global(&mut sim, "score", score);
+        requests(&mut sim).save = Some("slot1".to_owned());
+        steps(&mut sim, 1);
+    }
+    let path = sim
+        .world()
+        .resource::<GameAssets>()
+        .expect("kept")
+        .save_path("slot1");
+    let peek = |sim: &Simulation, name: &str| {
+        let peek = sim
+            .world()
+            .resource::<ackee_engine::scene::SavePeek>()
+            .expect("the game plugin peeks saves");
+        (peek.0)("slot1", name)
+    };
+    assert_eq!(peek(&sim, "score"), Some(2.0));
+    assert_eq!(peek(&sim, "@version"), Some(4.0));
+
+    // A flipped byte in the slot: loading takes the backup, the save before.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0x20;
+    std::fs::write(&path, &bytes).unwrap();
+    set_global(&mut sim, "score", 9.0);
+    requests(&mut sim).load = Some("slot1".to_owned());
+    steps(&mut sim, 1);
+    let report = GameReport::capture(sim.world());
+    assert_eq!(
+        report.globals.get("score").copied(),
+        Some(1.0),
+        "{:?}",
+        report.globals
+    );
+}

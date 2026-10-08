@@ -1263,6 +1263,14 @@ impl Editor {
             net: self.net_config(),
         }
         .insert_resources(&mut self.world);
+        // The project's `[game] save_version`, as a packaged game writes it.
+        let version = self
+            .project
+            .as_ref()
+            .and_then(|p| p.manifest.game.as_ref())
+            .map_or(0, |game| game.save_version);
+        self.world
+            .insert_resource(ackee_engine::game::SaveSettings { version });
         self.apply_collision_layers();
     }
 

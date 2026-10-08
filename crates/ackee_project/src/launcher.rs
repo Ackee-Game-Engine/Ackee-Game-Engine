@@ -126,6 +126,13 @@ pub struct LauncherGame {
     /// the engine asks, the default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub game_asks_consent: bool,
+    /// The project's `[game] save_version`, written into every save slot.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub save_version: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -311,6 +318,7 @@ mod tests {
                 crash_dsn: None,
                 telemetry_endpoint: None,
                 game_asks_consent: false,
+                save_version: 3,
             },
             window: LauncherWindow {
                 title: "Ackee \"Blaster\"".into(),

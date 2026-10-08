@@ -70,6 +70,14 @@ impl GameAssets {
     }
 }
 
+/// How the game's saves are written (Phase 39a): `version` is `[game] save_version` from
+/// `ackee.toml`, written into every slot and read back by `save_peek(slot, "@version")`, so a
+/// game can migrate an older slot or refuse it. Without the resource, slots get version 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SaveSettings {
+    pub version: u32,
+}
+
 /// The status line set by gameplay code (shown in the window title).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatusText(pub String);
@@ -1148,20 +1156,30 @@ pub fn end_ui_frame(world: &mut World) {
 
 /// What gameplay uses to look inside a save slot without loading it (ABI 1.12).
 ///
-/// A save is a scene file, so this reads its `globals`. A slot menu asks every frame it is
-/// open, so what a file held is remembered until the file changes.
+/// A save is a scene file, so this reads its `globals`; the name `@version` reads the
+/// `save_version` it was written with (0 before Phase 39a). A slot menu asks every frame it is
+/// open, so what a file held is remembered until the file changes. A damaged slot answers
+/// from its backup, as loading it would.
 fn save_peeker(assets: GameAssets) -> ackee_scene::SavePeek {
-    type Seen = HashMap<PathBuf, (SystemTime, std::collections::BTreeMap<String, f64>)>;
+    type Seen = HashMap<PathBuf, (SystemTime, u32, std::collections::BTreeMap<String, f64>)>;
     let seen: std::sync::Mutex<Seen> = std::sync::Mutex::new(HashMap::new());
     ackee_scene::SavePeek(Box::new(move |slot, name| {
         let path = assets.save_path(slot);
-        let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+        let modified = std::fs::metadata(&path)
+            .or_else(|_| std::fs::metadata(ackee_scene::save_slot::backup_path(&path)))
+            .ok()?
+            .modified()
+            .ok()?;
         let mut seen = seen.lock().ok()?;
-        if seen.get(&path).is_none_or(|(at, _)| *at != modified) {
-            let globals = SceneFile::load(&path).ok()?.globals;
-            seen.insert(path.clone(), (modified, globals));
+        if seen.get(&path).is_none_or(|(at, _, _)| *at != modified) {
+            let loaded = ackee_scene::save_slot::load(&path).ok()?;
+            let version = loaded.version.unwrap_or(0);
+            seen.insert(path.clone(), (modified, version, loaded.scene.globals));
         }
-        let (_, globals) = seen.get(&path)?;
+        let (_, version, globals) = seen.get(&path)?;
+        if name == "@version" {
+            return Some(f64::from(*version));
+        }
         Some(globals.get(name).copied().unwrap_or(0.0))
     }))
 }
@@ -1291,7 +1309,10 @@ pub fn process_requests(world: &mut World) {
     save_player_settings(world, &assets);
     if let Some(slot) = requests.save {
         let path = assets.save_path(&slot);
-        match capture_scene(world).save(&path) {
+        let version = world
+            .resource::<SaveSettings>()
+            .map_or(0, |settings| settings.version);
+        match ackee_scene::save_slot::write(&path, &capture_scene(world), version) {
             Ok(()) => ackee_core::log::info!(path = %path.display(), "game saved"),
             Err(error) => ackee_core::log::error!(%error, "save failed"),
         }
@@ -1368,8 +1389,13 @@ pub fn process_requests(world: &mut World) {
     }
     if let Some(slot) = requests.load {
         let path = assets.save_path(&slot);
-        match SceneFile::load(&path) {
-            Ok(scene) => {
+        match ackee_scene::save_slot::load(&path) {
+            Ok(loaded) => {
+                if let Some(why) = &loaded.fell_back {
+                    // An error, so the editor's Problems panel lists it.
+                    ackee_core::log::error!(slot = %slot, %why, "the save slot was damaged; loaded its backup");
+                }
+                let scene = loaded.scene;
                 let started = std::time::Instant::now();
                 clear_scene(world);
                 if let Err(error) = spawn_scene(world, &scene, &assets.root) {

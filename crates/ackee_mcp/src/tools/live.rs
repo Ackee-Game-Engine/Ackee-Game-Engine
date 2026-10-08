@@ -1054,9 +1054,15 @@ fn save(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
             ToolError::new(format!("cannot create the save directory: {error}"))
         })?;
     }
-    ackee_engine::game::capture_scene(world)
-        .save(&path)
-        .map_err(|error| ToolError::new(error.to_string()))?;
+    let version = world
+        .resource::<ackee_engine::game::SaveSettings>()
+        .map_or(0, |settings| settings.version);
+    ackee_engine::scene::save_slot::write(
+        &path,
+        &ackee_engine::game::capture_scene(world),
+        version,
+    )
+    .map_err(|error| ToolError::new(error.to_string()))?;
     Ok(ToolOutput::json(json!({
         "slot": slot,
         "path": path.to_string_lossy(),
@@ -1074,8 +1080,9 @@ fn load(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
             .ok_or_else(|| ToolError::new("the running game has no save directory"))?;
         (assets.save_path(&slot), assets.root.clone())
     };
-    let scene = ackee_engine::scene::format::SceneFile::load(&path)
-        .map_err(|error| ToolError::new(error.to_string()))?;
+    let scene = ackee_engine::scene::save_slot::load(&path)
+        .map_err(|error| ToolError::new(error.to_string()))?
+        .scene;
     let world = session.editor_mut().world_mut();
     ackee_engine::game::clear_scene(world);
     let spawned = ackee_engine::game::spawn_scene(world, &scene, &root).map_err(ToolError::new)?;

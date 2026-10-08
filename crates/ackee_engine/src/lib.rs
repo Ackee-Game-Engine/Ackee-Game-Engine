@@ -90,7 +90,9 @@ pub use ackee_vfs as vfs;
 
 /// The types most games need.
 pub mod prelude {
-    pub use crate::game::{GameAssets, GamePlugin, GameReport, InputReplay, StatusText};
+    pub use crate::game::{
+        GameAssets, GamePlugin, GameReport, InputReplay, SaveSettings, StatusText,
+    };
     pub use crate::{App, AppExit, EngineError, Plugin, ScriptHost, ScriptPlugin, Stage, system};
     pub use ackee_asset::{ImageData, MeshData, ModelData, load_gltf};
     pub use ackee_core::math::{Mat4, Quat, Vec2, Vec3, Vec4};

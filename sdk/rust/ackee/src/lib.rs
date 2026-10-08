@@ -68,6 +68,7 @@ mod terrain;
 mod text;
 mod time;
 mod transform;
+mod vehicles;
 mod weather;
 
 use std::ffi::CStr;
@@ -103,6 +104,7 @@ pub use terrain::TerrainLayer;
 pub use text::Font;
 pub use time::AssetState;
 pub use transform::Transform;
+pub use vehicles::{VehicleInput, VehicleState, VehicleWheel};
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
 
 /// Raw C ABI types, for advanced use.

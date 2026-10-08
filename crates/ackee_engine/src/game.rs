@@ -3139,6 +3139,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             crate::perception::Perceivable::from_desc(perceivable),
         );
     }
+    // A vehicle on its chassis (Phase 46a): the physics solves it from its next step.
+    if let Some(vehicle) = &desc.vehicle {
+        let _ = world.insert(entity, ackee_physics::Vehicle::new(vehicle.clone()));
+    }
     if let Some(volume) = &desc.streaming_volume {
         let _ = world.insert(
             entity,

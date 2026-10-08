@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 31
+#define ACKEE_API_VERSION_MINOR 32
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -99,6 +99,10 @@
 // The first minor version with [`AckeeApi::blackboard_get_bool`] to [`AckeeApi::env_query`]:
 // blackboards, behaviour trees, perception and environment queries (Phase 45).
 #define ACKEE_AGENTS_MINOR 31
+
+// The first minor version with [`AckeeApi::vehicle_set_input`], [`AckeeApi::vehicle_state`]
+// and [`AckeeApi::vehicle_wheel`] (Phase 46).
+#define ACKEE_VEHICLE_MINOR 32
 
 // [`AckeeApi::perception_sense`]: the agent does not remember the source.
 #define ACKEE_SENSE_NONE 0
@@ -735,6 +739,10 @@
 // module built against 1.30 reads nothing past it.
 #define ACKEE_API_1_30_SIZE 2016
 
+// The size of [`AckeeApi`] as ABI 1.31 laid it out, which is where the 1.32 entries begin: a
+// module built against 1.31 reads nothing past it.
+#define ACKEE_API_1_31_SIZE 2216
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1047,6 +1055,46 @@ typedef struct {
     // The sum of its tests' weighted scores.
     float score;
 } AckeeQueryItem;
+
+// What gameplay asks of a vehicle this step (ABI 1.32).
+typedef struct {
+    // -1 to 1: forward drives; backward brakes while rolling forward, then reverses.
+    float throttle;
+    // 0 to 1.
+    float brake;
+    // -1 (left) to 1 (right).
+    float steer;
+    bool handbrake;
+} AckeeVehicleInput;
+
+// A vehicle as its last physics step left it (ABI 1.32).
+typedef struct {
+    // 1 and up forward, -1 reverse, 0 neutral.
+    int32_t gear;
+    float rpm;
+    // Metres a second along the chassis's forward (-Z).
+    float speed;
+    // The steering angle, radians, right positive.
+    float steer;
+    uint32_t wheel_count;
+    uint32_t wheels_on_ground;
+} AckeeVehicleState;
+
+// One wheel of a vehicle, for drawing it and for its sounds (ABI 1.32).
+typedef struct {
+    // The wheel's centre and rotation in the world: down its suspension, steered and rolled.
+    AckeeVec3 position;
+    AckeeQuat rotation;
+    // Metres, mount to centre.
+    float suspension_length;
+    // The slip angle, radians.
+    float slip;
+    // What the suspension pushes with, newtons.
+    float load;
+    bool contact;
+    // Past its grip, skidding.
+    bool sliding;
+} AckeeVehicleWheel;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -2515,6 +2563,13 @@ typedef struct {
                       AckeeQueryItem *out,
                       uint32_t capacity,
                       uint32_t *count);
+    // Sets what the vehicle is asked to do from the next physics step on (ABI 1.32). Whether
+    // the entity is a vehicle.
+    bool (*vehicle_set_input)(void *host, AckeeEntity entity, const AckeeVehicleInput *input);
+    // The vehicle as its last physics step left it. Whether the entity is a vehicle.
+    bool (*vehicle_state)(void *host, AckeeEntity entity, AckeeVehicleState *out);
+    // One of its wheels. False for an entity that is not a vehicle and a wheel it lacks.
+    bool (*vehicle_wheel)(void *host, AckeeEntity entity, uint32_t wheel, AckeeVehicleWheel *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

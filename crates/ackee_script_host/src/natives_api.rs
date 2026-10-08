@@ -15,7 +15,7 @@ use ackee_script_api::{
     AckeeDisplayMode, AckeeEntity, AckeeFootState, AckeeMonitor, AckeeNavHit, AckeeNavPoint,
     AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeRayHit, AckeeRect, AckeeShape,
     AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3,
-    AckeeWindowMode,
+    AckeeVehicleInput, AckeeVehicleState, AckeeVehicleWheel, AckeeWindowMode,
 };
 
 use crate::api::HOST_API;
@@ -220,6 +220,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(scenes());
     natives.extend(storefront());
     natives.extend(agents());
+    natives.extend(vehicles());
     natives
 }
 
@@ -4628,4 +4629,105 @@ fn run_query(host: *mut c_void, who: AckeeEntity, path: &str) -> (bool, Vec<Acke
     }
     items.truncate(count as usize);
     (true, items)
+}
+
+// ----- Vehicles (ABI 1.32) -----------------------------------------------------------------
+
+fn vehicles() -> Vec<Native> {
+    vec![
+        context(
+            "set_vehicle_input",
+            IMPURE,
+            &[
+                entity(),
+                ("throttle", TypeDesc::F32),
+                ("brake", TypeDesc::F32),
+                ("steer", TypeDesc::F32),
+                ("handbrake", TypeDesc::Bool),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let input = AckeeVehicleInput {
+                    throttle: float(&args[1]),
+                    brake: float(&args[2]),
+                    steer: float(&args[3]),
+                    handbrake: boolean(&args[4]),
+                };
+                // SAFETY: a readable input.
+                let set =
+                    unsafe { (HOST_API.vehicle_set_input)(host, target(me, &args[0]), &input) };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Physics|Vehicles", &["vehicle_set_input"]),
+        context(
+            "vehicle_state",
+            PURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "vehicle_state",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("gear", TypeDesc::I32),
+                    ("rpm", TypeDesc::F32),
+                    ("speed", TypeDesc::F32),
+                    ("steer", TypeDesc::F32),
+                    ("wheels_on_ground", TypeDesc::I32),
+                ],
+            )),
+            |host, me, args| {
+                let mut out = AckeeVehicleState::default();
+                // SAFETY: `out` is writable.
+                let found =
+                    unsafe { (HOST_API.vehicle_state)(host, target(me, &args[0]), &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("gear", PropertyValue::I32(out.gear)),
+                    ("rpm", PropertyValue::F32(out.rpm)),
+                    ("speed", PropertyValue::F32(out.speed)),
+                    ("steer", PropertyValue::F32(out.steer)),
+                    (
+                        "wheels_on_ground",
+                        PropertyValue::I32(out.wheels_on_ground as i32),
+                    ),
+                ])))
+            },
+        )
+        .at("Physics|Vehicles", &["vehicle_state"]),
+        context(
+            "vehicle_wheel",
+            PURE,
+            &[entity(), ("wheel", TypeDesc::I32)],
+            Some(crate::natives::outputs_struct(
+                "vehicle_wheel",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("location", TypeDesc::Vec3),
+                    ("rotation", TypeDesc::Quat),
+                    ("contact", TypeDesc::Bool),
+                    ("sliding", TypeDesc::Bool),
+                    ("slip", TypeDesc::F32),
+                    ("load", TypeDesc::F32),
+                ],
+            )),
+            |host, me, args| {
+                let mut out = AckeeVehicleWheel::default();
+                let wheel = u32::try_from(int(&args[1])).unwrap_or(u32::MAX);
+                // SAFETY: `out` is writable.
+                let found = unsafe {
+                    (HOST_API.vehicle_wheel)(host, target(me, &args[0]), wheel, &mut out)
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("location", out_v3(out.position)),
+                    ("rotation", out_quat(out.rotation)),
+                    ("contact", PropertyValue::Bool(out.contact)),
+                    ("sliding", PropertyValue::Bool(out.sliding)),
+                    ("slip", PropertyValue::F32(out.slip)),
+                    ("load", PropertyValue::F32(out.load)),
+                ])))
+            },
+        )
+        .at("Physics|Vehicles", &["vehicle_wheel"]),
+    ]
 }

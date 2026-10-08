@@ -628,6 +628,41 @@ struct QueryItem {
     float score = 0.0f;
 };
 
+/// What a vehicle is asked to do (ABI 1.32).
+struct VehicleInput {
+    /// -1 to 1: forward drives; backward brakes while rolling forward, then reverses.
+    float throttle = 0.0f;
+    /// 0 to 1.
+    float brake = 0.0f;
+    /// -1 (left) to 1 (right).
+    float steer = 0.0f;
+    bool handbrake = false;
+};
+
+/// A vehicle as its last physics step left it (ABI 1.32).
+struct VehicleState {
+    /// 1 and up forward, -1 reverse, 0 neutral.
+    std::int32_t gear = 0;
+    float rpm = 0.0f;
+    /// Metres a second along the chassis's forward.
+    float speed = 0.0f;
+    /// Radians, right positive.
+    float steer = 0.0f;
+    std::uint32_t wheel_count = 0;
+    std::uint32_t wheels_on_ground = 0;
+};
+
+/// One wheel of a vehicle: where to draw it, and how it grips (ABI 1.32).
+struct VehicleWheel {
+    Vec3 position;
+    Quat rotation;
+    float suspension_length = 0.0f;
+    float slip = 0.0f;
+    float load = 0.0f;
+    bool contact = false;
+    bool sliding = false;
+};
+
 /// Where an added scene is (ABI 1.29).
 enum class AddedScene : std::uint32_t {
     /// Not added: never, removed, or its file did not load.
@@ -1920,6 +1955,41 @@ protected:
         if (has_storefront()) {
             api().test_pass(context().host);
         }
+    }
+
+    // ----- ABI 1.32: vehicles ---------------------------------------------------------------
+
+    /// Whether the host has the ABI 1.32 calls.
+    [[nodiscard]] bool has_vehicles() const { return api().abi_minor >= ACKEE_VEHICLE_MINOR; }
+    /// Sets what `vehicle` is asked to do from the next physics step. Whether it is a vehicle.
+    bool set_vehicle_input(Entity vehicle, const VehicleInput& input) {
+        const AckeeVehicleInput raw{input.throttle, input.brake, input.steer, input.handbrake};
+        return has_vehicles() && api().vehicle_set_input(context().host, vehicle.raw(), &raw);
+    }
+    /// `vehicle` as its last physics step left it.
+    [[nodiscard]] std::optional<VehicleState> vehicle_state(Entity vehicle) const {
+        AckeeVehicleState out{};
+        if (!has_vehicles() || !api().vehicle_state(context().host, vehicle.raw(), &out)) {
+            return std::nullopt;
+        }
+        return VehicleState{out.gear, out.rpm, out.speed, out.steer, out.wheel_count, out.wheels_on_ground};
+    }
+    /// One of `vehicle`'s wheels.
+    [[nodiscard]] std::optional<VehicleWheel> vehicle_wheel(Entity vehicle, std::uint32_t wheel) const {
+        AckeeVehicleWheel out{};
+        out.rotation.w = 1.0f;
+        if (!has_vehicles() || !api().vehicle_wheel(context().host, vehicle.raw(), wheel, &out)) {
+            return std::nullopt;
+        }
+        VehicleWheel result;
+        result.position = Vec3{out.position.x, out.position.y, out.position.z};
+        result.rotation = Quat{out.rotation.x, out.rotation.y, out.rotation.z, out.rotation.w};
+        result.suspension_length = out.suspension_length;
+        result.slip = out.slip;
+        result.load = out.load;
+        result.contact = out.contact;
+        result.sliding = out.sliding;
+        return result;
     }
 
     // ----- ABI 1.31: blackboards, behaviour trees, perception and queries --------------------

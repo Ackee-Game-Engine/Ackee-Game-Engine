@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 31;
+pub const ACKEE_API_VERSION_MINOR: u32 = 32;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -141,6 +141,9 @@ pub const ACKEE_STOREFRONT_MINOR: u32 = 30;
 /// The first minor version with [`AckeeApi::blackboard_get_bool`] to [`AckeeApi::env_query`]:
 /// blackboards, behaviour trees, perception and environment queries (Phase 45).
 pub const ACKEE_AGENTS_MINOR: u32 = 31;
+/// The first minor version with [`AckeeApi::vehicle_set_input`], [`AckeeApi::vehicle_state`]
+/// and [`AckeeApi::vehicle_wheel`] (Phase 46).
+pub const ACKEE_VEHICLE_MINOR: u32 = 32;
 
 /// [`AckeeApi::perception_sense`]: the agent does not remember the source.
 pub const ACKEE_SENSE_NONE: u32 = 0;
@@ -3060,6 +3063,94 @@ pub struct AckeeApi {
         capacity: u32,
         count: *mut u32,
     ) -> bool,
+
+    // ----- ABI 1.32 -------------------------------------------------------------------------
+    // Vehicles (Phase 46): a chassis with a `vehicle` section, solved in the physics step.
+    /// Sets what the vehicle is asked to do from the next physics step on (ABI 1.32). Whether
+    /// the entity is a vehicle.
+    pub vehicle_set_input: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        input: *const AckeeVehicleInput,
+    ) -> bool,
+    /// The vehicle as its last physics step left it. Whether the entity is a vehicle.
+    pub vehicle_state: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeVehicleState,
+    ) -> bool,
+    /// One of its wheels. False for an entity that is not a vehicle and a wheel it lacks.
+    pub vehicle_wheel: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        wheel: u32,
+        out: *mut AckeeVehicleWheel,
+    ) -> bool,
+}
+
+/// What gameplay asks of a vehicle this step (ABI 1.32).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVehicleInput {
+    /// -1 to 1: forward drives; backward brakes while rolling forward, then reverses.
+    pub throttle: f32,
+    /// 0 to 1.
+    pub brake: f32,
+    /// -1 (left) to 1 (right).
+    pub steer: f32,
+    pub handbrake: bool,
+}
+
+/// A vehicle as its last physics step left it (ABI 1.32).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVehicleState {
+    /// 1 and up forward, -1 reverse, 0 neutral.
+    pub gear: i32,
+    pub rpm: f32,
+    /// Metres a second along the chassis's forward (-Z).
+    pub speed: f32,
+    /// The steering angle, radians, right positive.
+    pub steer: f32,
+    pub wheel_count: u32,
+    pub wheels_on_ground: u32,
+}
+
+/// One wheel of a vehicle, for drawing it and for its sounds (ABI 1.32).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeeVehicleWheel {
+    /// The wheel's centre and rotation in the world: down its suspension, steered and rolled.
+    pub position: AckeeVec3,
+    pub rotation: AckeeQuat,
+    /// Metres, mount to centre.
+    pub suspension_length: f32,
+    /// The slip angle, radians.
+    pub slip: f32,
+    /// What the suspension pushes with, newtons.
+    pub load: f32,
+    pub contact: bool,
+    /// Past its grip, skidding.
+    pub sliding: bool,
+}
+
+impl Default for AckeeVehicleWheel {
+    fn default() -> Self {
+        Self {
+            position: AckeeVec3::default(),
+            rotation: AckeeQuat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 1.0,
+            },
+            suspension_length: 0.0,
+            slip: 0.0,
+            load: 0.0,
+            contact: false,
+            sliding: false,
+        }
+    }
 }
 
 /// One point an environment query found (ABI 1.31).
@@ -3376,7 +3467,11 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, scene_add) == ACKEE_API_1_28_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, achievement_unlock) == ACKEE_API_1_29_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, blackboard_get_bool) == ACKEE_API_1_30_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_30_SIZE + 25 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, vehicle_set_input) == ACKEE_API_1_31_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_31_SIZE + 3 * 8);
+    assert!(size_of::<AckeeVehicleInput>() == 16);
+    assert!(size_of::<AckeeVehicleState>() == 24);
+    assert!(size_of::<AckeeVehicleWheel>() == 44);
     assert!(size_of::<AckeeQueryItem>() == 16);
 };
 
@@ -3429,6 +3524,11 @@ pub const ACKEE_API_1_29_SIZE: usize = 1888;
 /// module built against 1.30 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_30_SIZE: usize = 2016;
+
+/// The size of [`AckeeApi`] as ABI 1.31 laid it out, which is where the 1.32 entries begin: a
+/// module built against 1.31 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_31_SIZE: usize = 2216;
 
 #[cfg(test)]
 mod tests {

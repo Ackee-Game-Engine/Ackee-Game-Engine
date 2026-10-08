@@ -2164,6 +2164,45 @@ bool fake_env_query(void*, AckeeEntity, const char* path, std::size_t length, Ac
     return true;
 }
 
+// ABI 1.32: vehicles.
+struct VehicleProbe : ackee::Component {
+    using ackee::Component::has_vehicles;
+    using ackee::Component::set_vehicle_input;
+    using ackee::Component::vehicle_state;
+    using ackee::Component::vehicle_wheel;
+};
+
+struct FakeVehicle {
+    AckeeVehicleInput input{};
+} g_vehicle;
+bool fake_vehicle_set_input(void*, AckeeEntity entity, const AckeeVehicleInput* input) {
+    if (entity.index != 7) {
+        return false;
+    }
+    g_vehicle.input = *input;
+    return true;
+}
+bool fake_vehicle_state(void*, AckeeEntity entity, AckeeVehicleState* out) {
+    if (entity.index != 7) {
+        return false;
+    }
+    *out = AckeeVehicleState{2, 3100.0f, 12.5f, 0.1f, 4, 3};
+    return true;
+}
+bool fake_vehicle_wheel(void*, AckeeEntity entity, std::uint32_t wheel, AckeeVehicleWheel* out) {
+    if (entity.index != 7 || wheel >= 4) {
+        return false;
+    }
+    out->position = AckeeVec3{static_cast<float>(wheel), 0.35f, 0.0f};
+    out->rotation = AckeeQuat{0.0f, 0.0f, 0.0f, 1.0f};
+    out->suspension_length = 0.3f;
+    out->slip = 0.05f;
+    out->load = 1700.0f;
+    out->contact = wheel != 3;
+    out->sliding = false;
+    return true;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -2447,6 +2486,9 @@ const AckeeApi g_api{
     fake_perception_sense,
     fake_perception_forget,
     fake_env_query,
+    fake_vehicle_set_input,
+    fake_vehicle_state,
+    fake_vehicle_wheel,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3263,6 +3305,38 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.32: vehicles, here and on 1.31.
+    {
+        VehicleProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity buggy{AckeeEntity{7, 3}};
+        const ackee::Entity rock{AckeeEntity{2, 1}};
+        check(probe.has_vehicles(), "the fake host is ABI 1.32 or newer");
+        check(probe.set_vehicle_input(buggy, ackee::VehicleInput{0.8f, 0.0f, -0.5f, true}) &&
+                  g_vehicle.input.throttle == 0.8f && g_vehicle.input.steer == -0.5f && g_vehicle.input.handbrake,
+              "an input reaches the vehicle");
+        check(!probe.set_vehicle_input(rock, ackee::VehicleInput{}), "a rock is no vehicle");
+        const auto state = probe.vehicle_state(buggy);
+        check(state && state->gear == 2 && state->speed == 12.5f && state->wheels_on_ground == 3,
+              "its state");
+        const auto wheel = probe.vehicle_wheel(buggy, 2);
+        check(wheel && wheel->position.x == 2.0f && wheel->contact && wheel->load == 1700.0f, "a wheel");
+        check(!probe.vehicle_wheel(buggy, 4).has_value(), "one it lacks");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_VEHICLE_MINOR - 1;
+        old_api.vehicle_set_input = nullptr;
+        old_api.vehicle_state = nullptr;
+        old_api.vehicle_wheel = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_vehicles() && !probe.set_vehicle_input(buggy, ackee::VehicleInput{}) &&
+                  !probe.vehicle_state(buggy).has_value() && !probe.vehicle_wheel(buggy, 0).has_value(),
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

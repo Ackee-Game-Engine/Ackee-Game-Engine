@@ -382,6 +382,19 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                 );
                 optional(
                     ui,
+                    "Streaming Volume",
+                    &mut desc.streaming_volume,
+                    !inherited(|t| t.streaming_volume.is_some()),
+                    |ui, volume| {
+                        with_baseline(
+                            ui,
+                            template.as_ref().and_then(|t| t.streaming_volume.as_ref()),
+                        );
+                        reflected_ui(ui, "streaming volume", volume, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
                     "Room",
                     &mut desc.room,
                     !inherited(|t| t.room.is_some()),
@@ -2839,7 +2852,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 34] = [
+        let engine: [(&str, bool, AddComponent); 35] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2921,6 +2934,10 @@ fn add_component_menu(
             }),
             ("Reverb Zone", desc.reverb_zone.is_some(), |d| {
                 d.reverb_zone = Some(ReverbZoneDesc::default())
+            }),
+            ("Streaming Volume", desc.streaming_volume.is_some(), |d| {
+                d.streaming_volume =
+                    Some(ackee_engine::scene::format::StreamingVolumeDesc::default())
             }),
             ("Room", desc.room.is_some(), |d| {
                 d.room = Some(RoomDesc::default())

@@ -38,6 +38,7 @@ pub mod impact_sounds;
 pub mod import_report;
 #[cfg(windows)]
 mod key_labels_windows;
+pub mod level_streaming;
 pub mod lightning;
 pub mod limits;
 pub mod music;
@@ -53,6 +54,7 @@ pub mod replication;
 pub mod reverb_zones;
 pub mod rigs;
 mod runner;
+pub mod scene_change;
 pub mod schedule;
 mod scripting;
 pub mod sequences;

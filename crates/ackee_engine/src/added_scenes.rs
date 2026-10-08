@@ -126,6 +126,9 @@ pub fn apply(world: &mut World, asset_root: &Path) {
         ackee_core::log::info!(path = %scene.path, handle = scene.handle, "scene removed");
     }
     for (handle, path, namespace) in pending {
+        // A scene still preloading (a streamed level, Phase 43c) is waited for, as a prefab
+        // spawn waits for its own: the frame holds the same whatever the disk did.
+        crate::preload::wait_for(world, &path);
         let file = asset_root.join(&path);
         let result = SceneFile::load(&file)
             .map_err(|e| e.to_string())

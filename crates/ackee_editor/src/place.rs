@@ -36,6 +36,7 @@ pub fn preset_icon(preset: Preset) -> Icon {
         Preset::SkyAtmosphere | Preset::FogVolume => Icon::Cloud,
         Preset::WindZone => Icon::Wind,
         Preset::ReverbZone => Icon::Sound,
+        Preset::StreamingVolume => Icon::Grid,
         Preset::Room | Preset::Portal => Icon::Grid,
         Preset::RenderVolume
         | Preset::LightProbes

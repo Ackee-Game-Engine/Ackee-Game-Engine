@@ -160,6 +160,7 @@ pub enum Preset {
     ReflectionProbe,
     WindZone,
     ReverbZone,
+    StreamingVolume,
     Room,
     Portal,
     TriggerBox,
@@ -204,7 +205,7 @@ impl PresetCategory {
 }
 
 impl Preset {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Empty,
         Self::Cube,
         Self::Sphere,
@@ -228,6 +229,7 @@ impl Preset {
         Self::ReflectionProbe,
         Self::WindZone,
         Self::ReverbZone,
+        Self::StreamingVolume,
         Self::Room,
         Self::Portal,
         Self::TriggerBox,
@@ -255,6 +257,7 @@ impl Preset {
             | Self::ReflectionProbe
             | Self::WindZone
             | Self::ReverbZone
+            | Self::StreamingVolume
             | Self::Room
             | Self::Portal
             | Self::TriggerBox
@@ -293,6 +296,9 @@ impl Preset {
             Self::ReflectionProbe => "A captured cube map for reflections inside a box",
             Self::WindZone => "Wind for foliage, cloth, hair and particles",
             Self::ReverbZone => "How the world sounds inside a box or a sphere: a tunnel, a hall",
+            Self::StreamingVolume => {
+                "A box that loads sub-levels while the player or the camera is in it"
+            }
             Self::Room => {
                 "A room of an interior: what is inside it is drawn only while the camera can                  see into it"
             }
@@ -328,6 +334,7 @@ impl Preset {
             Self::ReflectionProbe => "Reflection Probe",
             Self::WindZone => "Wind Zone",
             Self::ReverbZone => "Reverb Zone",
+            Self::StreamingVolume => "Streaming Volume",
             Self::Room => "Room",
             Self::Portal => "Portal",
             Self::TriggerBox => "Trigger Box",
@@ -494,6 +501,10 @@ impl Preset {
                 },
                 reverb_zone: Some(ackee_engine::scene::format::ReverbZoneDesc::default()),
                 ..named("Reverb Zone")
+            },
+            Self::StreamingVolume => EntityDesc {
+                streaming_volume: Some(ackee_engine::scene::format::StreamingVolumeDesc::default()),
+                ..named("Streaming Volume")
             },
             Self::Room => EntityDesc {
                 transform: TransformDesc {

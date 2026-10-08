@@ -26,6 +26,9 @@ pub struct Preload {
     /// The scene it was asked for in ([`AssetPreloads::scene`] then): it is kept until that
     /// scene is replaced.
     pub scene: u64,
+    /// What it named that the cache lacked, and how much of that is decoded: `(0, 0)` until
+    /// the listing is back (Phase 43d).
+    pub decoded: (u32, u32),
 }
 
 /// What gameplay asked to have preloaded, by the path it named (normalized with
@@ -53,6 +56,7 @@ impl AssetPreloads {
             Preload {
                 state: PreloadState::Loading,
                 scene: self.scene,
+                decoded: (0, 0),
             },
         );
         self.requested.push(key);
@@ -64,6 +68,28 @@ impl AssetPreloads {
         self.entries
             .get(&preload_key(path))
             .map(|entry| entry.state)
+    }
+
+    /// How far a preload got, 0 to 1, for a loading screen's bar: the share of what it names
+    /// that is decoded, 1 once it is ready (or has failed). It never goes back. `None` for an
+    /// asset nothing asked for.
+    pub fn progress(&self, path: &str) -> Option<f32> {
+        let entry = self.entries.get(&preload_key(path))?;
+        Some(match entry.state {
+            PreloadState::Ready | PreloadState::Failed => 1.0,
+            PreloadState::Loading => match entry.decoded {
+                (_, 0) => 0.0,
+                // Short of 1 while anything is left: the last of it lands with `Ready`.
+                (done, total) => (done as f32 / total as f32).min(0.99),
+            },
+        })
+    }
+
+    /// Records how much of what a preload names is decoded, by its key.
+    pub fn set_decoded(&mut self, key: &str, done: u32, total: u32) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.decoded = (done.min(total), total);
+        }
     }
 
     /// The requests made since the last call, in the order they were made.

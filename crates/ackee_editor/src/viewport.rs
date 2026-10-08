@@ -1575,6 +1575,10 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
         GizmoShape::ReverbZoneInner => {
             Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 200, 180, 110))
         }
+        GizmoShape::StreamingVolume => Stroke::new(1.4, Color32::from_rgb(230, 160, 70)),
+        GizmoShape::StreamingMargin => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(230, 160, 70, 90))
+        }
         GizmoShape::Room => Stroke::new(1.4, Color32::from_rgb(110, 220, 120)),
         GizmoShape::Portal => Stroke::new(1.8, Color32::from_rgb(80, 150, 255)),
         GizmoShape::PortalShut => Stroke::new(1.8, Color32::from_rgb(240, 80, 60)),

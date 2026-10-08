@@ -1117,6 +1117,10 @@ pub struct EntityDesc {
     /// [`ReverbZoneDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reverb_zone: Option<ReverbZoneDesc>,
+    /// A box that keeps sub-levels in the world while a streaming source is inside it (see
+    /// [`StreamingVolumeDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streaming_volume: Option<StreamingVolumeDesc>,
     /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomDesc>,
@@ -3165,6 +3169,38 @@ impl Default for TerrainDesc {
             layer_friction: Vec::new(),
             load_radius: 500.0,
             tile_budget: 36,
+        }
+    }
+}
+
+/// A `streaming_volume` entity section (Phase 43c): a box that keeps scenes in the world
+/// while a streaming source -- an entity with a `streaming_source`, or the active camera -- is
+/// inside it.
+///
+/// Its `levels` (scene files, usually sub-levels the scene lists with `loaded: false`) start
+/// preloading on the I/O workers once a source comes within `margin` metres of the box, are
+/// added when it is inside, and are removed once every source is more than `margin` metres out
+/// of every volume naming them, so walking along a face does not load and unload them by turns.
+/// An add waits for its preload, so what a frame holds never depends on how fast the disk was.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct StreamingVolumeDesc {
+    /// Half-extents in metres, in the entity's local frame (so its scale scales the box).
+    pub half_extents: [f32; 3],
+    /// The scenes it keeps in the world, relative to the asset directory.
+    pub levels: Vec<String>,
+    /// Metres around the box in which its levels preload, and that a source must leave
+    /// before they go.
+    #[reflect(range(0.0, 1000.0), step = 1.0)]
+    pub margin: f32,
+}
+
+impl Default for StreamingVolumeDesc {
+    fn default() -> Self {
+        Self {
+            half_extents: [10.0, 10.0, 10.0],
+            levels: Vec::new(),
+            margin: 20.0,
         }
     }
 }
@@ -5618,6 +5654,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         nav_link,
         nav_area,
         reverb_zone,
+        streaming_volume,
         room,
         portal
     );
@@ -7059,6 +7096,7 @@ mod tests {
             nav_link: Some(crate::navigation::NavLinkDesc::default()),
             nav_area: Some(crate::navigation::NavAreaDesc::default()),
             reverb_zone: Some(ReverbZoneDesc::default()),
+            streaming_volume: Some(StreamingVolumeDesc::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
             ..Default::default()

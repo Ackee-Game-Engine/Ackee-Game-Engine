@@ -130,6 +130,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         nav_link: differs(&template.nav_link, &edited.nav_link),
         nav_area: differs(&template.nav_area, &edited.nav_area),
         reverb_zone: differs(&template.reverb_zone, &edited.reverb_zone),
+        streaming_volume: differs(&template.streaming_volume, &edited.streaming_volume),
         room: differs(&template.room, &edited.room),
         portal: differs(&template.portal, &edited.portal),
         components,

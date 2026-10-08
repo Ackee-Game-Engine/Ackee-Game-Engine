@@ -86,6 +86,9 @@ pub enum GizmoShape {
     ReverbZone,
     /// Where a `reverb_zone` is at full strength: its face pulled in by the blend.
     ReverbZoneInner,
+    /// A `streaming_volume`'s box, and the margin around it where its levels preload.
+    StreamingVolume,
+    StreamingMargin,
     /// A `room`'s box (ADR 0064).
     Room,
     /// An open `portal`'s opening, and the tick that says which way it faces.
@@ -353,6 +356,23 @@ pub fn reverb_zone_lines(
                 lines.extend(sphere_lines(&matrix, inner, GizmoShape::ReverbZoneInner));
             }
         }
+    }
+    lines
+}
+
+/// A `streaming_volume`'s box, and around it the margin in which its levels preload (metres in
+/// the world, as the engine measures it).
+pub fn streaming_volume_lines(
+    transform: &Transform,
+    volume: &ackee_engine::scene::format::StreamingVolumeDesc,
+) -> Vec<GizmoLine> {
+    let matrix = transform.matrix();
+    let half = Vec3::from(volume.half_extents).abs();
+    let scale = transform.scale.abs().max(Vec3::splat(1e-6));
+    let mut lines = box_lines(&matrix, half, GizmoShape::StreamingVolume);
+    if volume.margin > 0.0 {
+        let outer = half + Vec3::splat(volume.margin) / scale;
+        lines.extend(box_lines(&matrix, outer, GizmoShape::StreamingMargin));
     }
     lines
 }
@@ -1138,6 +1158,9 @@ impl Editor {
             }
             if let Some(zone) = &desc.reverb_zone {
                 lines.extend(reverb_zone_lines(&transform, zone));
+            }
+            if let Some(volume) = &desc.streaming_volume {
+                lines.extend(streaming_volume_lines(&transform, volume));
             }
             if let Some(room) = &desc.room {
                 lines.extend(room_lines(&transform, room));

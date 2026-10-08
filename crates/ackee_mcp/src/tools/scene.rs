@@ -83,6 +83,7 @@ pub const SECTIONS: &[&str] = &[
     "nav_link",
     "nav_area",
     "reverb_zone",
+    "streaming_volume",
     "room",
     "portal",
 ];

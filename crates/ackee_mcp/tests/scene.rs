@@ -1043,6 +1043,7 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         nav_link,
         nav_area,
         reverb_zone,
+        streaming_volume,
         room,
         portal,
         components,

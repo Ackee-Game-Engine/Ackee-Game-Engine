@@ -239,6 +239,8 @@ pub mod labels {
     pub const SCRIPTS: &str = "scripts";
     /// Update: starts the preloads gameplay asked for and moves the running ones along.
     pub const PRELOADS: &str = "preloads";
+    pub const LEVEL_STREAMING: &str = "level streaming";
+    pub const SCENE_CHANGE: &str = "scene change";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
     pub const ENGINE_REQUESTS: &str = "engine requests";
     /// Update: gives new scene entities their network ids.
@@ -679,11 +681,29 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // Streaming volumes ask for their levels' preloads and add and remove them by where
+            // the sources are (Phase 43c): after the scripts have moved them.
+            system(crate::level_streaming::update_level_streaming)
+                .label(LEVEL_STREAMING)
+                .after(SCRIPTS),
+        )
+        .add_system(
+            Stage::Update,
+            // A scene change preloads its scene and becomes a load once that is done (Phase
+            // 43d): after the scripts that ask for it and draw its loading screen.
+            system(crate::scene_change::update_scene_change)
+                .label(SCENE_CHANGE)
+                .after(SCRIPTS),
+        )
+        .add_system(
+            Stage::Update,
             // The preloads gameplay asked for start on the I/O workers, and the ones running move
             // along (Phase 32b): after the scripts that ask, before the requests that spawn.
             system(crate::preload::update_preloads)
                 .label(PRELOADS)
                 .after(SCRIPTS)
+                .after(LEVEL_STREAMING)
+                .after(SCENE_CHANGE)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -2454,6 +2474,9 @@ pub fn clear_scene(world: &mut World) {
     }
     // The scenes added to it go with it (Phase 43a).
     world.remove_resource::<ackee_scene::AddedScenes>();
+    world.remove_resource::<crate::level_streaming::LevelStreaming>();
+    // A scene change is over once its scene is in (Phase 43d).
+    world.remove_resource::<crate::scene_change::SceneChange>();
 }
 
 /// The scalability settings the player chose in an earlier run (`scalability.<name>` in
@@ -3051,6 +3074,12 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(zone) = &desc.reverb_zone {
         let _ = world.insert(entity, crate::reverb_zones::ReverbZone::from_desc(zone));
+    }
+    if let Some(volume) = &desc.streaming_volume {
+        let _ = world.insert(
+            entity,
+            crate::level_streaming::StreamingVolume::from_desc(volume),
+        );
     }
     // Rooms and portals, which the renderer culls with (ADR 0064).
     if let Some(room) = &desc.room {

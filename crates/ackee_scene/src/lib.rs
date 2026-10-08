@@ -83,6 +83,9 @@ pub struct EngineRequests {
     /// becomes the scene a later `reload` puts back. It comes after a `reload` asked for in
     /// the same frame and before a `load`.
     pub load_scene: Option<String>,
+    /// Replace the scene with this file once it has preloaded, the scene before it running on
+    /// (and drawing its loading screen) until then (Phase 43d). See `ackee_engine::scene_change`.
+    pub change_scene: Option<String>,
     /// Loops, fades and bus volumes, in the order they were asked for.
     ///
     /// One-shots stay in `sounds`, which is older than this and is what the game report's

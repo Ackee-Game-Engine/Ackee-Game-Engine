@@ -71,6 +71,8 @@ struct InFlight {
     key: String,
     listing: Option<Pending<Result<Vec<Dependency>, String>>>,
     waiting: Vec<Dependency>,
+    /// How many dependencies the listing started or joined: what the progress counts to.
+    total: usize,
     failed: bool,
 }
 
@@ -176,6 +178,7 @@ fn start_requests(world: &mut World) {
             key,
             listing: Some(listing),
             waiting: Vec::new(),
+            total: 0,
             failed: false,
         });
     }
@@ -262,6 +265,12 @@ fn advance(world: &mut World, only: Option<&str>, block: bool) {
             false
         });
         if let Some(preloads) = world.resource_mut::<AssetPreloads>() {
+            for entry in &jobs.in_flight {
+                if entry.listing.is_none() {
+                    let total = entry.total as u32;
+                    preloads.set_decoded(&entry.key, total - entry.waiting.len() as u32, total);
+                }
+            }
             for (key, failed) in &done {
                 let state = match failed {
                     true => PreloadState::Failed,
@@ -313,6 +322,7 @@ fn accept_listing(
             entry.waiting.push(dependency);
         }
     }
+    entry.total = entry.waiting.len();
 }
 
 fn sort_key(dependency: &Dependency) -> (u8, PathBuf, u8) {

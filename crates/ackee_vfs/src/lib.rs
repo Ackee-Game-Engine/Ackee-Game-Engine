@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub use pack::{Pack, PackEntry, PackWriter, content_hash};
-pub use task::{Pending, spawn_blocking};
+pub use task::{Pending, set_worker_delay, spawn_blocking};
 
 /// Where mounted files come from. Names are relative, with `/` separators.
 pub trait Source: Send + Sync + std::fmt::Debug {

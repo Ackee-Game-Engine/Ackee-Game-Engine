@@ -4,6 +4,7 @@
 pub mod ease;
 pub mod handle;
 pub mod log;
+pub mod mathf;
 pub mod profile;
 pub mod spatial;
 pub mod tasks;

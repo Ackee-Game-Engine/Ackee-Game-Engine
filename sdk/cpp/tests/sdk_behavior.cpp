@@ -2910,6 +2910,21 @@ int main() {
               "back overshoots, lerp");
     }
 
+    // Gameplay maths (Phase 37c): the Rust SDK's and the graph VM's, bit for bit.
+    {
+        check(ackee::mathf::fingerprint() == ackee::mathf::fingerprint_value, "the maths fingerprint is pinned");
+        check(ackee::mathf::wrap(370.0f, 0.0f, 360.0f) == 10.0f &&
+                  ackee::mathf::map_range_clamped(20.0f, 0.0f, 10.0f, 100.0f, 200.0f) == 200.0f,
+              "wrap, map range");
+        ackee::mathf::Stream a{9};
+        ackee::mathf::Stream b{9};
+        bool same = true;
+        for (int i = 0; i < 100; ++i) {
+            same = same && a.int_in_range(3, -3) == b.int_in_range(-3, 3);
+        }
+        check(same, "a stream follows its seed");
+    }
+
     ackee::log_info("{} + {} = {}", 1, 2, 3);
     check(g_engine.logs.back() == "2:1 + 2 = 3", "std::format logging");
 

@@ -1248,3 +1248,69 @@ fn struct_nodes_refuse_fields_the_struct_has_not_got() {
     );
     assert!(messages.contains("has no pin `Value.Mana`"), "{messages}");
 }
+
+#[test]
+fn random_nodes_draw_from_the_graph_s_own_stream() {
+    let text = asset(
+        r#"(name: "rng", type: "u64", default: Some(42)), (name: "roll", type: "i32"),
+           (name: "rolls", type: "array<i32>"), (name: "eased", type: "f32"),
+           (name: "bits", type: "i32"), (name: "label", type: "string")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "flow.ForLoop", pins: {"Last": 9.0}),
+        (id: 3, key: "random.Int", settings: {"stream": "rng"}, pins: {"Min": 1.0, "Max": 6.0}),
+        (id: 4, key: "self.set.rolls"),
+        (id: 5, key: "array.Add"),
+        (id: 6, key: "self.get.rolls"),
+        (id: 7, key: "self.set.eased"),
+        (id: 8, key: "math.MapRangeClamped.f32", pins: {"Value": 15.0, "InB": 10.0, "OutA": 100.0, "OutB": 200.0}),
+        (id: 9, key: "self.set.bits"),
+        (id: 10, key: "math.ShiftLeft.i32", pins: {"Value": 3.0, "Shift": 4.0}),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (2, "LoopBody"), to: (3, "exec")),
+        (from: (3, "then"), to: (4, "exec")),
+        (from: (6, "Value"), to: (5, "Array")),
+        (from: (3, "Result"), to: (5, "Item")),
+        (from: (5, "Result"), to: (4, "Value")),
+        (from: (2, "Completed"), to: (7, "exec")),
+        (from: (8, "Result"), to: (7, "Value")),
+        (from: (7, "then"), to: (9, "exec")),
+        (from: (10, "Result"), to: (9, "Value")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    // The same draws `ackee::mathf::Stream` makes from the same seed, in either SDK.
+    let mut stream = ackee_core::mathf::Stream::new(42);
+    let expected: Vec<Value> = (0..10)
+        .map(|_| Value::I32(stream.int_in_range(1, 6)))
+        .collect();
+    let var = |name: &str| instance.variable(&program, name).unwrap().clone();
+    assert_eq!(var("rolls"), Value::Array(std::sync::Arc::new(expected)));
+    assert_eq!(var("rng"), Value::U64(stream.state), "the stream moved on");
+    assert_eq!(var("eased"), Value::F32(200.0));
+    assert_eq!(var("bits"), Value::I32(48));
+
+    // A stream must be one of the graph's `u64` variables.
+    for (settings, message) in [
+        ("{}", "`stream` names"),
+        (r#"{"stream": "nope"}"#, "no variable `nope`"),
+        (r#"{"stream": "roll"}"#, "not a `u64`"),
+    ] {
+        let text = asset(
+            r#"(name: "roll", type: "i32")"#,
+            &format!(
+                r#"(id: 1, key: "event.BeginPlay"), (id: 2, key: "random.Bool", settings: {settings})"#
+            ),
+            r#"(from: (1, "then"), to: (2, "exec"))"#,
+            "",
+        );
+        let messages = support::messages(&support::compile(&text)).join("\n");
+        assert!(messages.contains(message), "{messages}");
+    }
+}

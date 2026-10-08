@@ -382,6 +382,11 @@ pub enum NodeOp {
         op: StructOp,
         fields: Vec<String>,
     },
+    /// A draw from the graph's random stream, the `u64` variable `stream` (`random.*`).
+    Random {
+        func: MathFn,
+        stream: String,
+    },
     /// An enum value to or from its name (`enum.*`).
     Enum {
         op: EnumOp,
@@ -911,6 +916,7 @@ impl NodeRegistry {
             "array" => arrays::make(rest, &node.settings),
             "struct" => structs::struct_node(self, rest, &node.settings),
             "enum" => structs::enum_node(self, rest),
+            "random" => math::random_node(rest, &node.settings, ctx),
             "event" => builtins::event(self, rest, &node.settings, ctx),
             "function" => builtins::function_end(self, rest, ctx),
             "macro" => match rest {
@@ -1447,6 +1453,17 @@ impl NodeRegistry {
         for variable in &asset.variables {
             push(node(format!("self.get.{}", variable.name)));
             push(node(format!("self.set.{}", variable.name)));
+            // Any `u64` variable can be a random stream.
+            if variable.ty == TypeExpr::Simple(ackee_reflect::PropertyType::U64) {
+                for op in ["Int", "Float", "Bool", "UnitVector", "PointInBox"] {
+                    let mut n = node(format!("random.{op}"));
+                    n.settings.insert(
+                        "stream".into(),
+                        PropertyLiteral::Text(variable.name.clone()),
+                    );
+                    push(n);
+                }
+            }
             if variable.has_flag(crate::asset::VariableFlag::Replicated) {
                 let mut n = node("event.RepNotify".to_owned());
                 n.settings.insert(

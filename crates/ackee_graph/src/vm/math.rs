@@ -12,7 +12,7 @@ use glam::{FloatExt, Mat4, Quat, Vec2, Vec3, Vec4};
 use super::value::Value;
 use crate::registry::MathFn;
 
-fn wrong(func: MathFn, args: &[Value]) -> String {
+pub(super) fn wrong(func: MathFn, args: &[Value]) -> String {
     let kinds: Vec<&str> = args.iter().map(Value::kind_name).collect();
     format!("`{func:?}` can't take ({})", kinds.join(", "))
 }
@@ -219,6 +219,9 @@ pub(super) fn binary(func: MathFn, a: &Value, b: &Value) -> Option<Result<Value,
 /// A single-output operation.
 pub(super) fn math(func: MathFn, kind: PropertyType, args: &[Value]) -> Result<Value, String> {
     if let Some(result) = super::arrays::array_op(func, args) {
+        return result;
+    }
+    if let Some(result) = super::mathf::gameplay(func, args) {
         return result;
     }
     if let [a, b] = args

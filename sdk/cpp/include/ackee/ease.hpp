@@ -9,8 +9,8 @@
 //
 // Each function takes the progress `t`, clamped to [0, 1] (a NaN is 0), and returns the eased
 // progress: 0 at 0 and 1 at 1. Back curves overshoot in between. The operations are written one
-// at a time, in the Rust SDK's order, and clang is told not to fuse a multiply and an add
-// (MSVC's /fp:precise and GCC's ISO modes do not), so no FMA changes a bit.
+// at a time, in the Rust SDK's order, and clang and GCC are told not to fuse a multiply and an
+// add (MSVC's /fp:precise does not), so no FMA changes a bit.
 //
 //     const float y = ackee::ease::cubic_out(t);
 //     const float z = ackee::ease::apply(ackee::Ease::BounceOut, t);
@@ -27,6 +27,13 @@
 #define ACKEE_EASE_NO_CONTRACT _Pragma("clang fp contract(off)")
 #else
 #define ACKEE_EASE_NO_CONTRACT
+#endif
+
+// GCC fuses a multiply and an add into an FMA wherever the target has one (-march=native,
+// -mfma), whatever the language mode, which changes bits; this header asks it not to.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
 #endif
 
 namespace ackee {
@@ -301,3 +308,7 @@ inline constexpr std::uint32_t fingerprint_value = 0xaacea850u;
 
 } // namespace ease
 } // namespace ackee
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif

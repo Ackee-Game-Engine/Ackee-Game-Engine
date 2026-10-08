@@ -806,6 +806,26 @@ impl<'a> Codegen<'a> {
                 self.emit(Instr::Return { values });
                 Tail::Done
             }
+            NodeOp::Random { func, stream } => {
+                let func = *func;
+                let slot = self.pools.variables[stream];
+                let state = self.register(TypeDesc::U64);
+                self.emit(Instr::LoadVar { dst: state, slot });
+                let mut args = vec![Operand::Reg(state)];
+                args.extend(self.value_inputs(id));
+                let result = self.output_named(id, "Result");
+                self.emit(Instr::Math {
+                    func,
+                    kind: PropertyType::U64,
+                    args: args.into_boxed_slice(),
+                    outs: Box::new([result, state]),
+                });
+                self.emit(Instr::StoreVar {
+                    slot,
+                    src: Operand::Reg(state),
+                });
+                self.tail(id, "then")
+            }
             NodeOp::SetVariable(name) => {
                 let src = self.input_named(id, "Value");
                 let slot = self.pools.variables[name];

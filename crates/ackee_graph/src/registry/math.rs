@@ -109,6 +109,67 @@ pub enum MathFn {
     ArrayShuffle,
     /// A stable sort of numbers (of one kind) or strings.
     ArraySort,
+    /// Phase 37c, the gameplay maths of `ackee_core::mathf` that both SDKs carry: -1, 0 or 1.
+    Sign,
+    Frac,
+    /// Into `[Min, Max)`.
+    Wrap,
+    MapRange,
+    MapRangeClamped,
+    InRange,
+    NearlyEqual,
+    SmoothStep,
+    Step,
+    /// To any base (`Log`) or base 2 (`Log2`); the platform's logarithm.
+    Log,
+    Log2,
+    BitAnd,
+    BitOr,
+    BitXor,
+    BitNot,
+    /// Shifts by the `Shift` pin modulo the width, as `wrapping_shl` does.
+    ShiftLeft,
+    /// Arithmetic for signed types, logical for unsigned ones.
+    ShiftRight,
+    /// Toward a target independently of the frame rate (`mathf::interp_to`).
+    InterpTo,
+    Reflect,
+    Project,
+    ProjectOnPlane,
+    /// The angle between two vectors, in radians.
+    Angle,
+    ClampLength,
+    RotateAround,
+    /// A rotation from `[pitch, yaw, roll]` in radians (`EulerRot::YXZ`), and back.
+    FromEuler,
+    ToEuler,
+    /// Where a rotation points -Z, +X and +Y.
+    Forward,
+    Right,
+    Up,
+    /// The rotation that looks from `From` toward `To` with +Y up (`LookAt` with a fixed up).
+    FindLookAt,
+    /// Draws from a graph-owned stream (`random.*` nodes): the first operand is the stream's
+    /// state, and the instruction's second output its next state.
+    RandomInt,
+    RandomFloat,
+    RandomBool,
+    RandomUnitVector,
+    RandomPointInBox,
+}
+
+impl MathFn {
+    /// Whether this draws from a stream: two outputs, the value and the stream's next state.
+    pub fn is_random(self) -> bool {
+        matches!(
+            self,
+            Self::RandomInt
+                | Self::RandomFloat
+                | Self::RandomBool
+                | Self::RandomUnitVector
+                | Self::RandomPointInBox
+        )
+    }
 }
 
 /// A math operation on values of type `ty` (the first operand's type).
@@ -529,6 +590,8 @@ pub(super) fn generated() -> Vec<NodeDef> {
         ],
     );
 
+    gameplay_maths(&mut g);
+
     // A branch condition as a `Select` index or a count: false is 0, true is 1.
     g.out.push(NodeDef {
         key: "convert.bool.i32".to_owned(),
@@ -568,4 +631,313 @@ pub(super) fn generated() -> Vec<NodeDef> {
         }
     }
     g.out
+}
+
+fn with_default(name: &str, ty: TypeDesc, value: PropertyValue) -> PinDef {
+    PinDef::input(name, ty).with_default(value)
+}
+
+/// Phase 37c's nodes: what `ackee_core::mathf` computes, and bitwise integer operations.
+fn gameplay_maths(g: &mut Gen) {
+    use MathFn::*;
+    let f32_ty = TypeDesc::F32;
+    let vec3 = TypeDesc::Vec3;
+    let quat = TypeDesc::Quat;
+    let float = |name: &str| input(name, TypeDesc::F32);
+    let result = |ty: &TypeDesc| PinDef::output("Result", ty.clone());
+    let category = |ty: &TypeDesc| format!("Math|{}", name(ty));
+
+    g.math(Sign, &f32_ty, &["Value"], f32_ty.clone());
+    g.math(Sign, &TypeDesc::I32, &["Value"], TypeDesc::I32);
+    g.math(Frac, &f32_ty, &["Value"], f32_ty.clone());
+    g.custom(
+        "math.Wrap.f32",
+        Wrap,
+        &f32_ty,
+        &category(&f32_ty),
+        vec![
+            float("Value"),
+            float("Min"),
+            with_default("Max", TypeDesc::F32, PropertyValue::F32(1.0)),
+            result(&f32_ty),
+        ],
+    );
+    for func in [MapRange, MapRangeClamped] {
+        g.custom(
+            &format!("math.{func:?}.f32"),
+            func,
+            &f32_ty,
+            &category(&f32_ty),
+            vec![
+                float("Value"),
+                float("InA"),
+                with_default("InB", TypeDesc::F32, PropertyValue::F32(1.0)),
+                float("OutA"),
+                with_default("OutB", TypeDesc::F32, PropertyValue::F32(1.0)),
+                result(&f32_ty),
+            ],
+        );
+    }
+    g.custom(
+        "math.InRange.f32",
+        InRange,
+        &f32_ty,
+        &category(&f32_ty),
+        vec![
+            float("Value"),
+            float("Min"),
+            with_default("Max", TypeDesc::F32, PropertyValue::F32(1.0)),
+            with_default("InclusiveMin", TypeDesc::Bool, PropertyValue::Bool(true)),
+            with_default("InclusiveMax", TypeDesc::Bool, PropertyValue::Bool(true)),
+            result(&TypeDesc::Bool),
+        ],
+    );
+    g.custom(
+        "math.NearlyEqual.f32",
+        NearlyEqual,
+        &f32_ty,
+        &category(&f32_ty),
+        vec![
+            float("A"),
+            float("B"),
+            with_default("Tolerance", TypeDesc::F32, PropertyValue::F32(1.0e-4)),
+            result(&TypeDesc::Bool),
+        ],
+    );
+    g.custom(
+        "math.SmoothStep.f32",
+        SmoothStep,
+        &f32_ty,
+        &category(&f32_ty),
+        vec![
+            float("Edge0"),
+            with_default("Edge1", TypeDesc::F32, PropertyValue::F32(1.0)),
+            float("Value"),
+            result(&f32_ty),
+        ],
+    );
+    g.math(Step, &f32_ty, &["Edge", "Value"], f32_ty.clone());
+    g.custom(
+        "math.Log.f32",
+        Log,
+        &f32_ty,
+        &category(&f32_ty),
+        vec![
+            with_default("Value", TypeDesc::F32, PropertyValue::F32(1.0)),
+            with_default("Base", TypeDesc::F32, PropertyValue::F32(10.0)),
+            result(&f32_ty),
+        ],
+    );
+    g.custom(
+        "math.Log2.f32",
+        Log2,
+        &f32_ty,
+        &category(&f32_ty),
+        vec![
+            with_default("Value", TypeDesc::F32, PropertyValue::F32(1.0)),
+            result(&f32_ty),
+        ],
+    );
+
+    for ty in &INTS {
+        for func in [BitAnd, BitOr, BitXor] {
+            g.math(func, ty, &["A", "B"], ty.clone());
+        }
+        g.math(BitNot, ty, &["Value"], ty.clone());
+        for func in [ShiftLeft, ShiftRight] {
+            g.custom(
+                &format!("math.{func:?}.{}", name(ty)),
+                func,
+                ty,
+                &category(ty),
+                vec![
+                    input("Value", ty.clone()),
+                    input("Shift", TypeDesc::I32),
+                    result(ty),
+                ],
+            );
+        }
+    }
+
+    for ty in [
+        TypeDesc::F32,
+        TypeDesc::Vec2,
+        TypeDesc::Vec3,
+        TypeDesc::Quat,
+    ] {
+        g.custom(
+            &format!("math.InterpTo.{}", name(&ty)),
+            InterpTo,
+            &ty,
+            &category(&ty),
+            vec![
+                input("Current", ty.clone()),
+                input("Target", ty.clone()),
+                float("DeltaTime"),
+                with_default("Speed", TypeDesc::F32, PropertyValue::F32(1.0)),
+                result(&ty),
+            ],
+        );
+    }
+
+    let up = || PropertyValue::Vec3([0.0, 1.0, 0.0]);
+    g.custom(
+        "math.Reflect.vec3",
+        Reflect,
+        &vec3,
+        &category(&vec3),
+        vec![
+            input("Value", vec3.clone()),
+            with_default("Normal", vec3.clone(), up()),
+            result(&vec3),
+        ],
+    );
+    g.custom(
+        "math.Project.vec3",
+        Project,
+        &vec3,
+        &category(&vec3),
+        vec![
+            input("Value", vec3.clone()),
+            with_default("Onto", vec3.clone(), up()),
+            result(&vec3),
+        ],
+    );
+    g.custom(
+        "math.ProjectOnPlane.vec3",
+        ProjectOnPlane,
+        &vec3,
+        &category(&vec3),
+        vec![
+            input("Value", vec3.clone()),
+            with_default("Normal", vec3.clone(), up()),
+            result(&vec3),
+        ],
+    );
+    g.math(Angle, &vec3, &["A", "B"], TypeDesc::F32);
+    for ty in [TypeDesc::Vec2, TypeDesc::Vec3] {
+        g.custom(
+            &format!("math.ClampLength.{}", name(&ty)),
+            ClampLength,
+            &ty,
+            &category(&ty),
+            vec![
+                input("Value", ty.clone()),
+                with_default("Max", TypeDesc::F32, PropertyValue::F32(1.0)),
+                result(&ty),
+            ],
+        );
+    }
+    g.custom(
+        "math.RotateAround.vec3",
+        RotateAround,
+        &vec3,
+        &category(&vec3),
+        vec![
+            input("Point", vec3.clone()),
+            input("Pivot", vec3.clone()),
+            with_default("Axis", vec3.clone(), up()),
+            float("Angle"),
+            result(&vec3),
+        ],
+    );
+
+    g.custom(
+        "math.FromEuler.quat",
+        FromEuler,
+        &quat,
+        &category(&quat),
+        vec![input("Euler", vec3.clone()), result(&quat)],
+    );
+    for func in [ToEuler, Forward, Right, Up] {
+        g.custom(
+            &format!("math.{func:?}.quat"),
+            func,
+            &quat,
+            &category(&quat),
+            vec![input("Value", quat.clone()), result(&vec3)],
+        );
+    }
+    g.custom(
+        "math.FindLookAt.quat",
+        FindLookAt,
+        &quat,
+        &category(&quat),
+        vec![
+            input("From", vec3.clone()),
+            with_default("To", vec3.clone(), PropertyValue::Vec3([0.0, 0.0, -1.0])),
+            result(&quat),
+        ],
+    );
+}
+
+/// `random.<Op>`: a draw from the graph's own stream, the `u64` variable its `stream` setting
+/// names, which the node advances. A graph's draws never shift another graph's or the game's
+/// (`native.random`), and the same seed gives the same draws as `ackee::mathf::Stream` in
+/// either SDK.
+pub(super) fn random_node(
+    rest: &str,
+    settings: &std::collections::BTreeMap<String, super::PropertyLiteral>,
+    ctx: &super::GraphContext<'_>,
+) -> Result<NodeDef, super::ResolveError> {
+    use MathFn::*;
+    let (func, ty, mut pins) = match rest {
+        "Int" => (
+            RandomInt,
+            TypeDesc::I32,
+            vec![
+                input("Min", TypeDesc::I32),
+                with_default("Max", TypeDesc::I32, PropertyValue::I32(100)),
+            ],
+        ),
+        "Float" => (
+            RandomFloat,
+            TypeDesc::F32,
+            vec![
+                input("Min", TypeDesc::F32),
+                with_default("Max", TypeDesc::F32, PropertyValue::F32(1.0)),
+            ],
+        ),
+        "Bool" => (RandomBool, TypeDesc::Bool, Vec::new()),
+        "UnitVector" => (RandomUnitVector, TypeDesc::Vec3, Vec::new()),
+        "PointInBox" => (
+            RandomPointInBox,
+            TypeDesc::Vec3,
+            vec![
+                with_default("Min", TypeDesc::Vec3, PropertyValue::Vec3([-1.0; 3])),
+                with_default("Max", TypeDesc::Vec3, PropertyValue::Vec3([1.0; 3])),
+            ],
+        ),
+        _ => return Err(super::ResolveError::Unknown),
+    };
+    let stream = match settings.get("stream") {
+        Some(super::PropertyLiteral::Text(stream)) => stream.clone(),
+        _ => {
+            return Err(super::invalid(
+                "`stream` names the graph's `u64` variable the node draws from",
+            ));
+        }
+    };
+    let variable = ctx
+        .asset
+        .variable(&stream)
+        .ok_or_else(|| super::invalid(format!("the graph has no variable `{stream}`")))?;
+    if variable.ty != crate::types::TypeExpr::Simple(ackee_reflect::PropertyType::U64) {
+        return Err(super::invalid(format!(
+            "the stream `{stream}` is a `{}`, not a `u64`",
+            variable.ty
+        )));
+    }
+    let mut all = vec![PinDef::exec_in("exec"), PinDef::exec_out("then")];
+    all.append(&mut pins);
+    all.push(PinDef::output("Result", ty.clone()));
+    Ok(NodeDef {
+        key: format!("random.{rest}"),
+        title: format!("Random {rest}"),
+        category: "Math|Random".to_owned(),
+        tooltip: None,
+        kind: NodeKind::Impure,
+        pins: all,
+        op: NodeOp::Random { func, stream },
+    })
 }

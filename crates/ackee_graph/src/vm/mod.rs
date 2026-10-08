@@ -19,6 +19,7 @@
 mod arrays;
 pub mod debug;
 mod math;
+mod mathf;
 mod structs;
 mod value;
 
@@ -1475,12 +1476,19 @@ impl Exec<'_> {
                 args,
                 outs,
             } => {
-                let mut values: [Value; 4] = Default::default();
+                let mut values: [Value; 6] = Default::default();
                 for (slot, op) in values.iter_mut().zip(args.iter()) {
                     *slot = self.get(frame, *op);
                 }
-                let values = &values[..args.len().min(4)];
-                if *func == MathFn::Break {
+                let values = &values[..args.len().min(6)];
+                if func.is_random() {
+                    let (value, state) = mathf::random(*func, values)
+                        .map_err(|e| self.error(frame, RuntimeErrorKind::Math(e)))?;
+                    if let [out, next] = **outs {
+                        Self::set(frame, out, value);
+                        Self::set(frame, next, Value::U64(state));
+                    }
+                } else if *func == MathFn::Break {
                     let (parts, count) = values
                         .first()
                         .ok_or_else(|| "`Break` needs a value".to_owned())

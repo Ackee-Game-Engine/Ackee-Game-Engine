@@ -104,6 +104,39 @@ using ackee::ease::quint_out;
 using ackee::ease::smootherstep;
 using ackee::ease::smoothstep;
 } // namespace ease
+namespace mathf {
+using ackee::mathf::angle;
+using ackee::mathf::clamp_length;
+using ackee::mathf::clamp01;
+using ackee::mathf::exp;
+using ackee::mathf::fingerprint;
+using ackee::mathf::fingerprint_value;
+using ackee::mathf::forward;
+using ackee::mathf::frac;
+using ackee::mathf::in_range;
+using ackee::mathf::interp_alpha;
+using ackee::mathf::interp_to;
+using ackee::mathf::log;
+using ackee::mathf::log2;
+using ackee::mathf::map_range;
+using ackee::mathf::map_range_clamped;
+using ackee::mathf::nearly_equal;
+using ackee::mathf::project;
+using ackee::mathf::project_on_plane;
+using ackee::mathf::quat_from_euler;
+using ackee::mathf::quat_to_euler;
+using ackee::mathf::reflect;
+using ackee::mathf::right;
+using ackee::mathf::rotate;
+using ackee::mathf::rotate_around;
+using ackee::mathf::sign;
+using ackee::mathf::sign_i32;
+using ackee::mathf::smooth_step;
+using ackee::mathf::step;
+using ackee::mathf::Stream;
+using ackee::mathf::up;
+using ackee::mathf::wrap;
+} // namespace mathf
 
 // The window's mode and the monitors (ABI 1.20).
 using ackee::DisplayMode;

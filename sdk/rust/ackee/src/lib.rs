@@ -48,6 +48,7 @@ pub mod ease;
 mod functions;
 mod hierarchy;
 mod key;
+pub mod mathf;
 mod media;
 mod nav;
 mod net;

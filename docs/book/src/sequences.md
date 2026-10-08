@@ -143,4 +143,4 @@ match ctx.montage_state(me, combo.unwrap()) {
 A montage named by a clip rather than a file plays that clip with the default blends. One played
 into a slot that already has one interrupts it, and the first ends `Interrupted`; a stopped one
 eases out and ends `Stopped`; one that plays to its end ends `Completed`. Its clip's events fire
-as a clip's do. In a graph, **Play Montage** waits for the end and has an `interrupted` output.
+as a clip's do. In a graph, **Play Montage** waits for the end and has an `interrupted` output. A graph whose file is reloaded starts again from nothing, and the montages it was playing end without a result.

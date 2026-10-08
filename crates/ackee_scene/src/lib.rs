@@ -4,6 +4,7 @@
 //! file format ([`mod@format`]). Spawning scenes into a world lives in `ackee_engine`, which
 //! knows every subsystem.
 
+pub mod added;
 pub mod character;
 pub mod format;
 pub mod hierarchy;
@@ -20,6 +21,7 @@ pub mod weather;
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;
 
+pub use added::{AddedScene, AddedScenes};
 pub use hierarchy::{Children, GlobalTransform, Interpolated, Parent};
 pub use ids::{EntityMap, SceneId};
 pub use preload::{AssetPreloads, PreloadState};

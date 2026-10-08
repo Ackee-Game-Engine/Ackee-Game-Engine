@@ -37,6 +37,21 @@ pub struct SceneFile {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub globals: BTreeMap<String, f64>,
     pub entities: Vec<EntityDesc>,
+    /// Scenes added to this one while playing (Phase 43a), in the order they were added: what
+    /// a save records so that loading it adds them back. A scene file written by hand has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub added_scenes: Vec<AddedSceneDesc>,
+}
+
+/// A scene added to the world, as a save records it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddedSceneDesc {
+    /// Its file, relative to the asset directory.
+    pub path: String,
+    /// The namespace its entities' ids are in ([`crate::ids::NAMESPACE_SHIFT`]).
+    pub namespace: u64,
+    /// The handle gameplay was given for it.
+    pub handle: u32,
 }
 
 /// Scene-wide settings: sky, post-processing and physics.
@@ -5418,6 +5433,7 @@ impl SceneFile {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             entities,
+            added_scenes: self.added_scenes.clone(),
             ..self.clone_settings()
         })
     }
@@ -5460,6 +5476,7 @@ impl SceneFile {
             environment: self.environment.clone(),
             globals: self.globals.clone(),
             entities: Vec::new(),
+            added_scenes: Vec::new(),
         }
     }
 }

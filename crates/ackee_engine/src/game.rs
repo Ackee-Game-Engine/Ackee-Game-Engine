@@ -1637,6 +1637,9 @@ pub fn process_requests(world: &mut World) {
             Err(error) => ackee_core::log::error!(%error, "load failed"),
         }
     }
+    // Scenes added and removed this frame (Phase 43a), after any load: a scene added in the
+    // frame a new scene loads is added to the new one.
+    crate::added_scenes::apply(world, &assets.root);
 }
 
 /// A scene as crash reports and telemetry name it: by its path in the assets, never the
@@ -1706,6 +1709,10 @@ pub fn spawn_scene(
         })
         .collect();
     finish_entity_refs(world);
+    // A save lists the scenes added to it; their entities came back with it (Phase 43a).
+    if !scene.added_scenes.is_empty() {
+        world.insert_resource(ackee_scene::AddedScenes::from_descs(&scene.added_scenes));
+    }
     // Navigation last: it is collected from the colliders the entities just brought. The
     // cooked file is the loaded scene's, when there is a loaded scene to name it.
     let nav_file = world
@@ -1727,6 +1734,9 @@ pub struct PendingEntityRef {
     pub component: String,
     pub property: String,
     pub literal: PropertyLiteral,
+    /// The id namespace of the scene the reference was written in (Phase 43a): 0 for the
+    /// main scene, an added scene's for its own references.
+    pub namespace: u64,
 }
 
 /// Sets the pending entity references whose targets now exist. Returns how many remain.
@@ -1758,6 +1768,7 @@ pub fn resolve_entity_refs(world: &mut World) -> usize {
                     return false;
                 };
                 let Some(value) = p.literal.to_value_resolving(&ty, &|id| {
+                    let id = ackee_scene::ids::namespaced(id, p.namespace);
                     ackee_scene::ids::entity_for_id(world, id).map(Entity::to_bits)
                 }) else {
                     return true;
@@ -2427,6 +2438,8 @@ pub fn clear_scene(world: &mut World) {
     if let Some(globals) = world.resource_mut::<Globals>() {
         globals.0.clear();
     }
+    // The scenes added to it go with it (Phase 43a).
+    world.remove_resource::<ackee_scene::AddedScenes>();
 }
 
 /// The scalability settings the player chose in an earlier run (`scalability.<name>` in
@@ -3231,6 +3244,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             ackee_render::TrailRenderer::new(trail.clone(), texture),
         );
     }
+    // An added scene's references are to its own entities, in its namespace (Phase 43a).
+    let namespace = world
+        .resource::<ackee_scene::ids::SpawningNamespace>()
+        .map_or(0, |s| s.namespace);
     if !desc.components.is_empty() && world.resource::<ScriptHost>().is_some() {
         let mut pending = Vec::new();
         world.resource_scope::<ScriptHost, _>(|world, host| {
@@ -3244,6 +3261,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                             continue;
                         };
                         let resolved = literal.to_value_resolving(ty, &|id| {
+                            let id = ackee_scene::ids::namespaced(id, namespace);
                             ackee_scene::ids::entity_for_id(world, id).map(Entity::to_bits)
                         });
                         match resolved {
@@ -3255,6 +3273,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                                     component: name.clone(),
                                     property: property.clone(),
                                     literal: literal.clone(),
+                                    namespace,
                                 });
                             }
                             None => ackee_core::log::warn!(component = %name, property, "property has the wrong type"),
@@ -6376,6 +6395,10 @@ pub fn capture_scene(world: &World) -> SceneFile {
             .map(|g| g.0.clone())
             .unwrap_or_default(),
         entities,
+        added_scenes: world
+            .resource::<ackee_scene::AddedScenes>()
+            .map(ackee_scene::AddedScenes::to_descs)
+            .unwrap_or_default(),
     }
 }
 

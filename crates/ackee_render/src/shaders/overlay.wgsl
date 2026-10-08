@@ -3,6 +3,7 @@
 // built from per-instance data.
 
 #include "common/particle_look.wgsl"
+#include "common/ribbon.wgsl"
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var scene_depth: texture_2d<f32>;
@@ -58,6 +59,48 @@ fn vs_particle(
     out.uv = vec2<f32>(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
     out.color = color;
     out.look = vec4<f32>(frame, sheet, soft);
+    return out;
+}
+
+// A segment of a trail (Phase 41e): a quad between two of its points, each end widened across
+// the trail toward the eye by the ribbon expansion hair uses, at its own width. Neighbouring
+// segments share an end's position, width and tangent, so the ribbon has no seams.
+@vertex
+fn vs_trail(
+    @builtin(vertex_index) corner_index: u32,
+    @location(0) head_position: vec3<f32>,
+    @location(1) head_width: f32,
+    @location(2) head_tangent: vec3<f32>,
+    @location(3) head_along: f32,
+    @location(4) head_color: vec4<f32>,
+    @location(5) tail_position: vec3<f32>,
+    @location(6) tail_width: f32,
+    @location(7) tail_tangent: vec3<f32>,
+    @location(8) tail_along: f32,
+    @location(9) tail_color: vec4<f32>,
+) -> VertexOut {
+    // x: 0 the head end, 1 the tail end; y: the side
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let corner = corners[corner_index];
+    let tail = corner.x > 0.5;
+    let position = select(head_position, tail_position, tail);
+    let width = select(head_width, tail_width, tail);
+    let tangent = select(head_tangent, tail_tangent, tail);
+    // Toward the eye, or straight back along the view for an orthographic camera.
+    var towards_eye = normalize(cross(view.right.xyz, view.up.xyz));
+    if view.depth.z < 0.5 {
+        towards_eye = normalize(view.eye.xyz - position);
+    }
+    let across = ribbon_across(tangent, towards_eye);
+    let world = position + across * (corner.y * width * 0.5);
+    var out: VertexOut;
+    out.clip_position = view.view_proj * vec4<f32>(world, 1.0);
+    out.uv = vec2<f32>(select(head_along, tail_along, tail), 0.5 - corner.y * 0.5);
+    out.color = select(head_color, tail_color, tail);
+    out.look = vec4<f32>(0.0);
     return out;
 }
 

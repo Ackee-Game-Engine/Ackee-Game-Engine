@@ -80,6 +80,7 @@ pub mod text;
 mod texture_feedback;
 mod texture_streaming;
 pub mod toon;
+pub mod trails;
 pub mod ui;
 mod upscaling;
 mod virtual_cull;
@@ -188,6 +189,7 @@ pub use terrain::{
     TerrainTextureMisfit,
 };
 pub use toon::{OutlineSettings, ToonSettings};
+pub use trails::{Trail, TrailPoint, TrailRenderer};
 pub use virtual_geometry::{
     PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,
     VirtualSettings,

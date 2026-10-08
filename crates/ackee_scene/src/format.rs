@@ -1029,6 +1029,10 @@ pub struct EntityDesc {
     pub camera_2d: Option<Camera2dDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub particles: Option<ParticlesDesc>,
+    /// A ribbon left behind where the entity has been: a sword's swing, a car's lights
+    /// (Phase 41e).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trail: Option<TrailDesc>,
     /// Plays the skeletal animations of a skinned glTF mesh.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animator: Option<AnimatorDesc>,
@@ -3499,6 +3503,90 @@ pub struct ParticlesDesc {
     #[serde(skip_serializing_if = "is_zero_f32")]
     #[reflect(range(0.0, 1.0))]
     pub stretch: f32,
+    /// A ribbon each particle leaves behind it (Phase 41e).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trail: Option<TrailDesc>,
+}
+
+/// A trail (Phase 41e): a camera-facing ribbon through the points something has passed,
+/// each kept for `lifetime` seconds. Its width and colour run from its head (0, where the
+/// thing is now) to its tail (1, the oldest point).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct TrailDesc {
+    /// Seconds a point of the trail lasts: how far back in time the tail is.
+    #[reflect(range(0.01, 10.0))]
+    pub lifetime: f32,
+    /// Metres the head moves before it leaves a point behind.
+    #[reflect(range(0.001, 2.0))]
+    pub min_distance: f32,
+    /// The most points a trail keeps; the oldest go first.
+    #[reflect(range(2.0, 256.0))]
+    pub max_points: u32,
+    /// Width in metres at the head and at the tail.
+    pub width: [f32; 2],
+    /// Width along the trail, replacing `width`'s straight line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width_curve: Option<CurveDesc>,
+    #[reflect(color)]
+    pub color_start: [f32; 4],
+    #[reflect(color)]
+    pub color_end: [f32; 4],
+    /// Colour along the trail, replacing `color_start` and `color_end`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_gradient: Option<GradientDesc>,
+    /// Alpha along the trail, multiplying the colour's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha_curve: Option<CurveDesc>,
+    /// Stretched along the trail, head to tail, and across it; without one the ribbon is
+    /// solid down the middle and soft at its edges.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+    pub additive: bool,
+    /// A particle's trail takes the particle's colour too.
+    pub inherit_color: bool,
+}
+
+impl Default for TrailDesc {
+    fn default() -> Self {
+        Self {
+            lifetime: 0.5,
+            min_distance: 0.05,
+            max_points: 64,
+            width: [0.1, 0.0],
+            width_curve: None,
+            color_start: [1.0, 1.0, 1.0, 1.0],
+            color_end: [1.0, 1.0, 1.0, 0.0],
+            color_gradient: None,
+            alpha_curve: None,
+            texture: None,
+            additive: true,
+            inherit_color: true,
+        }
+    }
+}
+
+impl TrailDesc {
+    /// The width and colour at `t` along the trail, 0 at its head and 1 at its tail.
+    pub fn sample(&self, t: f32) -> (f32, [f32; 4]) {
+        let t = t.clamp(0.0, 1.0);
+        let width = self
+            .width_curve
+            .as_ref()
+            .map_or(self.width[0] + (self.width[1] - self.width[0]) * t, |c| {
+                c.sample(t)
+            });
+        let mut color = match &self.color_gradient {
+            Some(gradient) => gradient.sample(t),
+            None => std::array::from_fn(|c| {
+                self.color_start[c] + (self.color_end[c] - self.color_start[c]) * t
+            }),
+        };
+        if let Some(alpha) = &self.alpha_curve {
+            color[3] *= alpha.sample(t);
+        }
+        (width.max(0.0), color)
+    }
 }
 
 /// Particles drawn as meshes (Phase 41d): each live particle an instance of `mesh` in
@@ -3819,6 +3907,7 @@ impl Default for ParticlesDesc {
             sub_emitters: Vec::new(),
             mesh: None,
             stretch: 0.0,
+            trail: None,
         }
     }
 }
@@ -5214,6 +5303,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         sprite,
         camera_2d,
         particles,
+        trail,
         animator,
         character,
         socket,

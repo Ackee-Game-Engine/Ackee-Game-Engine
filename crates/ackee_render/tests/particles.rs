@@ -683,3 +683,89 @@ fn mesh_particles_draw_as_tinted_meshes() {
         "both tiers draw the same cubes: {differing} pixels differ"
     );
 }
+
+/// Phase 41e: an entity's trail is drawn as a ribbon through where it has been, wide at the
+/// head and narrowing to the tail as its width says, the same on both tiers; a particle's
+/// trail draws behind the particle.
+#[test]
+fn trails_draw_ribbons_that_follow_their_width() {
+    use ackee_render::TrailRenderer;
+    use ackee_scene::format::TrailDesc;
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let desc = TrailDesc {
+        lifetime: 1.0,
+        min_distance: 0.1,
+        width: [0.5, 0.0],
+        color_start: [1.0; 4],
+        color_end: [1.0; 4],
+        additive: false,
+        ..Default::default()
+    };
+    // Along the screen from left to right at y = 1, ending at x = 2.
+    let mut trail = TrailRenderer::new(desc, None);
+    for i in 0..=40 {
+        trail.update(1.0 / 60.0, Vec3::new(-2.0 + i as f32 * 0.1, 1.0, 0.0));
+    }
+    let (mut world, emitter) = scene(
+        ParticlesDesc {
+            burst: 0,
+            ..Default::default()
+        },
+        0.0,
+    );
+    world.despawn(emitter);
+    world.spawn_bundle((Transform::default(), trail));
+    quiet(&mut renderer);
+    let image = render(&mut renderer, &world);
+    save(&image, "particles_trail.png");
+    let column = |x: usize| {
+        (0..120)
+            .filter(|&y| image.rgba8[(y * 160 + x) * 4] > 60)
+            .count()
+    };
+    let (head, tail) = (column(105), column(55));
+    assert!(head >= 2, "the ribbon is drawn at its head: {head}");
+    assert!(
+        head > tail,
+        "and narrows to its tail: {head} against {tail}"
+    );
+    if renderer.caps().tier == Tier::Full {
+        renderer.set_tier(Tier::Downlevel).unwrap();
+        quiet(&mut renderer);
+        let downlevel = render(&mut renderer, &world);
+        assert_eq!(image.rgba8, downlevel.rgba8, "the same on both tiers");
+        renderer.set_tier(Tier::Full).unwrap();
+        quiet(&mut renderer);
+    }
+    // A fountain's particles, with trails and without.
+    let streaming = |trail: Option<TrailDesc>| {
+        let (world, _) = scene(
+            ParticlesDesc {
+                trail,
+                ..fountain()
+            },
+            0.6,
+        );
+        world
+    };
+    let lit = |image: &ImageData| image.rgba8.iter().filter(|&&c| c > 30).count();
+    let plain = render(&mut renderer, &streaming(None));
+    let trailed = render(
+        &mut renderer,
+        &streaming(Some(TrailDesc {
+            lifetime: 0.3,
+            min_distance: 0.02,
+            width: [0.08, 0.0],
+            ..Default::default()
+        })),
+    );
+    save(&trailed, "particles_fountain_trails.png");
+    assert!(
+        lit(&trailed) > lit(&plain) + 200,
+        "the trails add to the fountain: {} against {}",
+        lit(&trailed),
+        lit(&plain)
+    );
+}

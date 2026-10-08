@@ -28,6 +28,8 @@ pub(crate) struct ViewUniform {
     /// x, y: the projection's depth scale and offset; z: 1 for orthographic; w: 1 when the
     /// scene depth is bound (Phase 41b's soft particles).
     pub(crate) depth: [f32; 4],
+    /// xyz: the camera's position, which trails turn to face (Phase 41e).
+    pub(crate) eye: [f32; 4],
 }
 
 /// Which texture a batch uses: an uploaded texture, or a built-in default.
@@ -70,6 +72,11 @@ pub(crate) struct Overlay {
     particle_capacity: usize,
     /// Bumped when the particle buffer is replaced (the compute pass writes into it).
     pub(crate) particle_generation: u64,
+    /// Trails, blended and added (Phase 41e).
+    pub(crate) trail_alpha_pipeline: wgpu::RenderPipeline,
+    pub(crate) trail_additive_pipeline: wgpu::RenderPipeline,
+    pub(crate) trail_buffer: wgpu::Buffer,
+    trail_capacity: usize,
 }
 
 impl Overlay {
@@ -190,6 +197,16 @@ impl Overlay {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4],
         };
+        // A trail segment's two ends (Phase 41e): position, width, tangent, u, colour each.
+        const TRAIL_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32, 2 => Float32x3, 3 => Float32, 4 => Float32x4,
+            5 => Float32x3, 6 => Float32, 7 => Float32x3, 8 => Float32, 9 => Float32x4
+        ];
+        let trail_layout = || wgpu::VertexBufferLayout {
+            array_stride: size_of::<crate::trails::TrailSegment>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &TRAIL_ATTRIBUTES,
+        };
         const PARTICLE_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32, 2 => Float32x4, 3 => Float32, 4 => Float32,
             5 => Float32x2, 6 => Float32, 7 => Float32x3
@@ -227,6 +244,18 @@ impl Overlay {
             "ackee additive particle pipeline",
             "vs_particle",
             particle_layout(),
+            additive,
+        );
+        let trail_alpha_pipeline = pipeline(
+            "ackee trail pipeline",
+            "vs_trail",
+            trail_layout(),
+            wgpu::BlendState::ALPHA_BLENDING,
+        );
+        let trail_additive_pipeline = pipeline(
+            "ackee additive trail pipeline",
+            "vs_trail",
+            trail_layout(),
             additive,
         );
 
@@ -286,6 +315,14 @@ impl Overlay {
             ),
             particle_capacity: 256,
             particle_generation: 0,
+            trail_alpha_pipeline,
+            trail_additive_pipeline,
+            trail_buffer: buffer(
+                device,
+                "ackee trail segments",
+                64 * size_of::<crate::trails::TrailSegment>(),
+            ),
+            trail_capacity: 64,
         }
     }
 
@@ -365,6 +402,36 @@ impl Overlay {
         }
         if !particles.is_empty() {
             queue.write_buffer(&self.particle_buffer, 0, bytemuck::cast_slice(particles));
+        }
+    }
+}
+
+impl Overlay {
+    /// Uploads a frame's trail segments, growing the buffer as needed (Phase 41e).
+    pub(crate) fn upload_trails(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        segments: &[crate::trails::TrailSegment],
+    ) {
+        if segments.len() > self.trail_capacity {
+            self.trail_capacity = segments.len().next_power_of_two();
+            self.trail_buffer = buffer(
+                device,
+                "ackee trail segments",
+                self.trail_capacity * size_of::<crate::trails::TrailSegment>(),
+            );
+        }
+        if !segments.is_empty() {
+            queue.write_buffer(&self.trail_buffer, 0, bytemuck::cast_slice(segments));
+        }
+    }
+
+    /// The pipeline for a batch of trails.
+    pub(crate) fn trail_pipeline(&self, additive: bool) -> &wgpu::RenderPipeline {
+        match additive {
+            true => &self.trail_additive_pipeline,
+            false => &self.trail_alpha_pipeline,
         }
     }
 }

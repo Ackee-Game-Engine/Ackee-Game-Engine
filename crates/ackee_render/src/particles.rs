@@ -159,6 +159,11 @@ pub struct ParticleEmitter {
     /// The mesh and material each particle is drawn as, when [`ParticlesDesc::mesh`] names
     /// one and the engine has loaded it (Phase 41d); `None` draws billboards.
     pub mesh: Option<crate::components::MeshRenderer>,
+    /// Each live particle's trail, in the particles' order, when [`ParticlesDesc::trail`]
+    /// asks for them (Phase 41e).
+    pub trails: Vec<crate::trails::Trail>,
+    /// The trails' texture; `None` draws the soft dot's middle.
+    pub trail_texture: Option<Handle<GpuTexture>>,
 }
 
 impl Component for ParticleEmitter {}
@@ -176,6 +181,8 @@ impl ParticleEmitter {
             tables: None,
             children: Vec::new(),
             mesh: None,
+            trails: Vec::new(),
+            trail_texture: None,
             texture,
             desc,
         }
@@ -216,6 +223,8 @@ impl ParticleEmitter {
             tables: self.tables.clone(),
             children: Vec::new(),
             mesh: self.mesh,
+            trails: self.trails.clone(),
+            trail_texture: self.trail_texture,
         }
     }
 
@@ -471,6 +480,10 @@ impl ParticleEmitter {
                 self.fire(SubEmitterEvent::Death, at, velocity);
             }
         }
+        if self.desc.trail.is_some() {
+            let mut alive = self.particles.iter().map(|p| p.age < p.lifetime);
+            self.trails.retain(|_| alive.next().unwrap_or(false));
+        }
         self.particles.retain(|p| p.age < p.lifetime);
         for (_, child) in &mut self.children {
             child.update(delta, &Transform::IDENTITY);
@@ -498,6 +511,36 @@ impl ParticleEmitter {
                 self.fire(SubEmitterEvent::Birth, particle.position, particle.velocity);
             }
             self.particles.push(particle);
+        }
+        self.update_trails(delta);
+    }
+
+    /// Moves each particle's trail on to where the particle is now (Phase 41e).
+    fn update_trails(&mut self, delta: f32) {
+        let Some(desc) = self.desc.trail.clone() else {
+            self.trails.clear();
+            return;
+        };
+        self.trails
+            .resize_with(self.particles.len(), crate::trails::Trail::default);
+        let heads: Vec<Vec3> = self.particles.iter().map(|p| self.position_of(p)).collect();
+        for (trail, head) in self.trails.iter_mut().zip(heads) {
+            trail.update(&desc, delta, head, true);
+        }
+    }
+
+    /// Adds the trails of this emitter's particles to a frame's (Phase 41e).
+    pub(crate) fn push_trails(&self, draws: &mut crate::trails::TrailDraws) {
+        let Some(desc) = &self.desc.trail else {
+            return;
+        };
+        for (trail, instance) in self.trails.iter().zip(self.instances()) {
+            let tint = if desc.inherit_color {
+                instance.color
+            } else {
+                [1.0; 4]
+            };
+            draws.push(trail, desc, self.trail_texture, tint);
         }
     }
 
@@ -1387,6 +1430,47 @@ mod tests {
             assert!((model.w_axis.truncate() - Vec3::from(instance.center)).length() < 1e-6);
             assert_eq!(look.opacity, instance.color[3]);
         }
+    }
+
+    #[test]
+    fn each_particle_keeps_its_own_trail_through_births_and_deaths() {
+        use ackee_scene::format::TrailDesc;
+        let mut emitter = ParticleEmitter::new(
+            ParticlesDesc {
+                rate: 40.0,
+                burst: 0,
+                max_particles: 100,
+                lifetime: [0.2, 0.6],
+                speed: [1.0, 3.0],
+                spread_degrees: 40.0,
+                trail: Some(TrailDesc {
+                    lifetime: 0.25,
+                    min_distance: 0.02,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+            11,
+        );
+        let mut deaths = false;
+        for _ in 0..120 {
+            let before = emitter.particles.len();
+            emitter.update(1.0 / 60.0, &Transform::default());
+            deaths |= emitter.particles.len() < before + 1;
+            assert_eq!(emitter.trails.len(), emitter.particles.len());
+            for (trail, p) in emitter.trails.iter().zip(&emitter.particles) {
+                let head = trail.points().next().unwrap();
+                assert_eq!(head.position, emitter.position_of(p));
+                // A trail is no older than its particle.
+                assert!(trail.points().all(|q| q.age <= p.age + 1e-5));
+            }
+        }
+        assert!(deaths, "particles died along the way");
+        let mut draws = crate::trails::TrailDraws::default();
+        emitter.push_trails(&mut draws);
+        assert!(!draws.segments.is_empty());
+        assert_eq!(draws.batches.len(), 1, "one texture, one blend");
     }
 
     #[test]

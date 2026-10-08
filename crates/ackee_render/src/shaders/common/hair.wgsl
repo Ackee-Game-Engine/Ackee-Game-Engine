@@ -18,6 +18,8 @@
 // groom is a dark groom with highlights on it, because most of what a light head of hair is
 // doing is light that has been through several fibres.
 
+#include "common/ribbon.wgsl"
+
 struct HairFrame {
     // What the ribbons are rasterized with, jittered where the temporal filter asks for it.
     view_proj: mat4x4<f32>,
@@ -100,15 +102,9 @@ struct HairSurface {
     @location(7) previous: vec4<f32>,
 };
 
-// Two unit vectors across `along`, continuous as `along` turns (Duff et al., JCGT 2017).
+// Two unit vectors across `along`, continuous as `along` turns.
 fn hair_basis(along: vec3<f32>) -> mat2x3<f32> {
-    let s = select(-1.0, 1.0, along.z >= 0.0);
-    let a = -1.0 / (s + along.z);
-    let b = along.x * along.y * a;
-    return mat2x3<f32>(
-        vec3<f32>(1.0 + s * along.x * along.x * a, s * b, -s * along.x),
-        vec3<f32>(b, s + along.y * along.y * a, -along.y),
-    );
+    return ribbon_basis(along);
 }
 
 // One vertex of a camera-facing ribbon.
@@ -131,15 +127,7 @@ fn hair_ribbon_from(
     along: f32,
     seed: f32,
 ) -> HairSurface {
-    var across = cross(tangent, towards_eye);
-    let span = length(across);
-    // A fibre pointing straight at the eye has no across; any perpendicular will do, and it
-    // is a fibre one pixel long either way.
-    if span < 1e-5 {
-        across = hair_basis(tangent)[0];
-    } else {
-        across = across / span;
-    }
+    let across = ribbon_across(tangent, towards_eye);
     let drawn = max(width, pixel_world);
     var out: HairSurface;
     let offset = across * (side * drawn * 0.5);

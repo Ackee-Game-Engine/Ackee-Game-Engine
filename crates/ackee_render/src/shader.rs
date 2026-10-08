@@ -245,6 +245,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/ray_reconstruction.wgsl"),
     ),
     ("skin.wgsl", include_str!("shaders/skin.wgsl")),
+    (
+        "common/ribbon.wgsl",
+        include_str!("shaders/common/ribbon.wgsl"),
+    ),
     ("common/hair.wgsl", include_str!("shaders/common/hair.wgsl")),
     ("hair.wgsl", include_str!("shaders/hair.wgsl")),
     ("hair_expand.wgsl", include_str!("shaders/hair_expand.wgsl")),

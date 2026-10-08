@@ -1546,10 +1546,26 @@ fn asset_references(entity: &EntityDesc) -> Vec<Cow<'_, str>> {
                 .collect()
         }
     });
+    // What an emitter names beyond its texture (Phase 41): its sub-emitters' files, its
+    // particles' mesh, and its trails' texture; and an entity trail's texture. A sub-emitter's
+    // own references are read from its file at run time.
+    let particles = entity.particles.as_ref().map_or(Vec::new(), |p| {
+        p.sub_emitters
+            .iter()
+            .map(|sub| Some(sub.particles.as_str()))
+            .chain([
+                p.mesh.as_ref().and_then(|m| m.mesh.model()),
+                p.trail.as_ref().and_then(|t| t.texture.as_deref()),
+            ])
+            .collect()
+    });
+    let trail = entity.trail.as_ref().and_then(|t| t.texture.as_deref());
     std::iter::once(mesh)
         .chain(std::iter::once(character))
         .chain(material)
         .chain(textures)
+        .chain(particles)
+        .chain(std::iter::once(trail))
         .flatten()
         .map(Cow::Borrowed)
         .chain(probes)

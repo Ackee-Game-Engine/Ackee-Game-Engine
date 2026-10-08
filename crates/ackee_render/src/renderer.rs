@@ -1966,6 +1966,8 @@ pub(crate) struct FrameContent {
     /// Mesh particles (Phase 41d): each live particle of an emitter drawn as a mesh, where it
     /// is and the appearance override its colour became. Drawn as static meshes are.
     particle_meshes: Vec<(Mat4, MeshRenderer, crate::Appearance)>,
+    /// The trails of particles and entities (Phase 41e), as segments in draw batches.
+    trails: crate::trails::TrailDraws,
     /// The UI's commands, copied before the canvas is cleared for the next frame.
     ui: Option<ackee_scene::ui::UiCanvas>,
     /// The images the UI names, resolved to their views while the texture pool was at hand.
@@ -12879,6 +12881,22 @@ impl Renderer {
                     .map(move |(model, look)| (model, mesh, look))
             })
             .collect();
+        // Trails (Phase 41e): the particles' first, then the entities'.
+        let mut trails = crate::trails::TrailDraws::default();
+        for (_, emitter) in world
+            .query_ref::<(Entity, &ParticleEmitter)>()
+            .filter(|(e, _)| !self.assets.hidden.contains(e))
+        {
+            for emitter in emitter.with_children() {
+                emitter.push_trails(&mut trails);
+            }
+        }
+        for (_, renderer) in world
+            .query_ref::<(Entity, &crate::trails::TrailRenderer)>()
+            .filter(|(e, _)| !self.assets.hidden.contains(e))
+        {
+            trails.push(&renderer.trail, &renderer.desc, renderer.texture, [1.0; 4]);
+        }
         let content = FrameContent {
             appearances: self.assets.appearances.clone(),
             meshes,
@@ -12945,6 +12963,7 @@ impl Renderer {
                 .map(ParticleEmitter::without_children)
                 .collect(),
             particle_meshes,
+            trails,
             ui,
             ui_images,
             ui_fonts,
@@ -14364,6 +14383,7 @@ impl RenderFrame {
                     f32::from(u8::from(!camera.perspective)),
                     f32::from(u8::from(pre_pass)),
                 ],
+                eye: camera.position.extend(1.0).to_array(),
             }),
         );
 
@@ -16078,12 +16098,25 @@ impl RenderFrame {
                 .upload(&self.device, &self.queue, &sprite_vertices, &instances);
             batches
         };
+        // Trails (Phase 41e): built on the CPU on both tiers.
+        self.overlay
+            .upload_trails(&self.device, &self.queue, &content.trails.segments);
+        let trail_batches: Vec<(OverlayTexture, bool, std::ops::Range<u32>)> = content
+            .trails
+            .batches
+            .iter()
+            .map(|(texture, additive, range)| {
+                let texture = texture.map_or(OverlayTexture::SoftDot, OverlayTexture::Texture);
+                (texture, *additive, range.clone())
+            })
+            .collect();
         let mut overlay_groups: std::collections::HashMap<OverlayTexture, wgpu::BindGroup> =
             std::collections::HashMap::new();
         for texture in sprite_batches
             .iter()
             .map(|b| b.texture)
             .chain(particle_batches.iter().map(|b| b.texture))
+            .chain(trail_batches.iter().map(|b| b.0))
         {
             overlay_groups.entry(texture).or_insert_with(|| {
                 crate::ui::bind_texture(
@@ -17849,6 +17882,15 @@ impl RenderFrame {
                     }
                     pass.set_bind_group(1, &overlay_groups[&batch.texture], &[]);
                     pass.draw(0..6, batch.instances.clone());
+                }
+            }
+            if !trail_batches.is_empty() {
+                pass.set_bind_group(0, &overlay.view_bind_group, &[]);
+                pass.set_vertex_buffer(0, overlay.trail_buffer.slice(..));
+                for (texture, additive, segments) in &trail_batches {
+                    pass.set_pipeline(overlay.trail_pipeline(*additive));
+                    pass.set_bind_group(1, &overlay_groups[texture], &[]);
+                    pass.draw(0..6, segments.clone());
                 }
             }
         };

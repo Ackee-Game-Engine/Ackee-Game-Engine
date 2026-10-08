@@ -486,9 +486,23 @@ impl Listing<'_> {
         if let Some(material) = &entity.material {
             self.material(material);
         }
+        if let Some(model) = entity
+            .particles
+            .as_ref()
+            .and_then(|p| p.mesh.as_ref())
+            .and_then(|m| m.mesh.model())
+        {
+            self.model(model);
+        }
         let images = [
             entity.sprite.as_ref().and_then(|s| s.texture.as_deref()),
             entity.particles.as_ref().and_then(|p| p.texture.as_deref()),
+            entity
+                .particles
+                .as_ref()
+                .and_then(|p| p.trail.as_ref())
+                .and_then(|t| t.texture.as_deref()),
+            entity.trail.as_ref().and_then(|t| t.texture.as_deref()),
         ];
         for image in images.into_iter().flatten() {
             self.push(Dependency::Image(self.root.join(image)));

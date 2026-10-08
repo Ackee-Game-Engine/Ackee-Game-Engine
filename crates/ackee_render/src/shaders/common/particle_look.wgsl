@@ -11,6 +11,8 @@ struct View {
     // x, y: the projection's depth scale and offset (z_clip = x * z_view + y), z: 1 for an
     // orthographic camera, w: 1 when `scene_depth` holds this frame's depth
     depth: vec4<f32>,
+    // xyz: the camera's position (for trails)
+    eye: vec4<f32>,
 };
 
 struct FlipbookCells {

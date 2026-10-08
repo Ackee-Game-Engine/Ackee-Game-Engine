@@ -196,7 +196,11 @@ pub mod labels {
     pub const TERRAIN_COLLIDERS: &str = "terrain colliders";
     /// Fixed update: one physics step.
     pub const PHYSICS: &str = "physics";
+    /// Update, after the particles: particles hit the physics scene (Phase 41c).
     pub const PARTICLE_COLLISION: &str = "particle_collision";
+    /// Update, after the sockets: entity trails follow where their entities now are (Phase
+    /// 41e).
+    pub const TRAILS: &str = "trails";
     pub const SOUND_OCCLUSION: &str = "sound_occlusion";
     /// Fixed update: reads ragdoll bodies back into their animators.
     pub const RAGDOLL_READBACK: &str = "ragdoll read-back";
@@ -727,6 +731,22 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            parallel_system(
+                SystemAccess::new()
+                    .writes::<ackee_render::TrailRenderer>()
+                    .reads::<Transform>()
+                    .reads::<ackee_scene::Parent>()
+                    .resource::<Time>(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    let seconds = view.resource::<Time>().map_or(0.0, Time::delta_secs);
+                    update_trails(view, seconds);
+                },
+            )
+            .label(TRAILS)
+            .after(SOCKETS),
+        )
+        .add_system(
+            Stage::Update,
             system(prepare_ui_images)
                 .label(UI_IMAGES)
                 .resource_mut::<Renderer>(),
@@ -1108,7 +1128,12 @@ fn build_emitter(
                             .mesh
                             .as_ref()
                             .and_then(|m| particle_mesh(world, asset_root, m));
-                        Some((sub.clone(), child, texture, mesh))
+                        let trail_texture = child
+                            .trail
+                            .as_ref()
+                            .and_then(|t| t.texture.as_ref())
+                            .and_then(|file| load_texture(world, &asset_root.join(file)));
+                        Some((sub.clone(), child, texture, (mesh, trail_texture)))
                     }
                     Err(error) => {
                         ackee_core::log::error!(%error, path = %path.display(), "sub-emitter not loaded");
@@ -1124,8 +1149,14 @@ fn build_emitter(
         .mesh
         .as_ref()
         .and_then(|m| particle_mesh(world, asset_root, m));
+    let trail_texture = desc
+        .trail
+        .as_ref()
+        .and_then(|t| t.texture.as_ref())
+        .and_then(|file| load_texture(world, &asset_root.join(file)));
     let mut emitter = ParticleEmitter::new(desc, texture, seed);
     emitter.mesh = mesh;
+    emitter.trail_texture = trail_texture;
     let child_descs: Vec<ackee_scene::format::ParticlesDesc> =
         subs.iter().map(|(_, d, ..)| d.clone()).collect();
     let child_meshes: Vec<_> = subs.iter().map(|(.., mesh)| *mesh).collect();
@@ -1134,8 +1165,9 @@ fn build_emitter(
             .map(|(sub, desc, texture, _)| (sub, desc, texture))
             .collect(),
     );
-    for ((_, child), mesh) in emitter.children.iter_mut().zip(child_meshes) {
+    for ((_, child), (mesh, trail_texture)) in emitter.children.iter_mut().zip(child_meshes) {
         child.mesh = mesh;
+        child.trail_texture = trail_texture;
     }
     // A sub-emitter's own sub-emitters, built the same way one level down.
     for ((_, child), desc) in emitter.children.iter_mut().zip(child_descs) {
@@ -1248,6 +1280,27 @@ pub fn update_particles(
                 despawn_entity(world, entity);
             }
         });
+    }
+}
+
+/// Moves every entity trail's head to where its entity now is, in the world (Phase 41e): a
+/// sword's tip under a hand's socket as much as a car on its own.
+pub fn update_trails(world: &mut (impl WorldView + ackee_scene::hierarchy::Hierarchy), delta: f32) {
+    let heads: Vec<(Entity, Vec3)> = world
+        .query_filtered::<Entity, ackee_ecs::With<ackee_render::TrailRenderer>>()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .filter_map(|e| {
+            Some((
+                e,
+                ackee_scene::hierarchy::world_transform(world, e)?.translation,
+            ))
+        })
+        .collect();
+    for (entity, head) in heads {
+        if let Some(trail) = world.get_mut::<ackee_render::TrailRenderer>(entity) {
+            trail.update(delta, head);
+        }
     }
 }
 
@@ -3131,6 +3184,16 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let seed = (u64::from(seed) << 32) | u64::from(entity.index());
         let emitter = build_emitter(world, asset_root, particles.clone(), seed, 0);
         let _ = world.insert(entity, emitter);
+    }
+    if let Some(trail) = &desc.trail {
+        let texture = trail
+            .texture
+            .as_ref()
+            .and_then(|file| load_texture(world, &asset_root.join(file)));
+        let _ = world.insert(
+            entity,
+            ackee_render::TrailRenderer::new(trail.clone(), texture),
+        );
     }
     if !desc.components.is_empty() && world.resource::<ScriptHost>().is_some() {
         let mut pending = Vec::new();

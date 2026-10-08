@@ -1064,7 +1064,7 @@ ackee::module!(
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
         Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper,
-        Strider, Listener, Shipper
+        Strider, Listener, Shipper, Heard
     ]
 );
 
@@ -1074,7 +1074,7 @@ ackee::module!(
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
         Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper, Strider,
-        Listener, Shipper
+        Listener, Shipper, Heard
     ]
 );
 

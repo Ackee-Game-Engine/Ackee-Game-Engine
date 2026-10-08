@@ -1,3 +1,5 @@
+#include "common/depth.wgsl"
+
 // Particle simulation (Full tier): places, sizes and fades every live particle into the
 // instance buffer the billboard pipeline draws. A particle's position follows from its birth
 // state and its age, the same way `ParticleEmitter::motion` computes it on the CPU for the
@@ -56,6 +58,73 @@ const CURVE_SAMPLES: u32 = 64u;
 // The emitters' baked curves (Phase 41a): per emitter, 64 colour samples and then 64 samples of
 // (size, degrees of turn added since birth). Read as `particles.rs`'s `sample_table` reads them.
 @group(0) @binding(4) var<storage, read> curves: array<vec4<f32>>;
+// The pre-pass's depth and the camera, for depth collision (Phase 41c).
+@group(0) @binding(5) var scene_depth: texture_2d<f32>;
+
+struct Camera {
+    view_proj: mat4x4<f32>,
+    inverse_view_proj: mat4x4<f32>,
+    // x, y: the depth's size in texels; z: 1 when it is bound this frame
+    depth: vec4<f32>,
+};
+@group(0) @binding(6) var<uniform> camera: Camera;
+
+// The world point at the centre of texel `pixel` of the scene depth, which holds `depth`.
+fn world_at(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
+    let uv = (vec2<f32>(pixel) + 0.5) / camera.depth.xy;
+    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    let world = camera.inverse_view_proj * ndc;
+    return world.xyz / world.w;
+}
+
+fn depth_at(pixel: vec2<i32>) -> f32 {
+    let size = vec2<i32>(camera.depth.xy);
+    let clamped = clamp(pixel, vec2<i32>(0), size - vec2<i32>(1));
+    return unpack_depth(textureLoad(scene_depth, clamped, 0));
+}
+
+// Where a particle at `position` is drawn once the frame's depth has had its say (Phase 41c):
+// in front of the surface it is as it was; behind it, by less than a metre, it is bounced back
+// off it (mode 1), stuck to it (2) or hidden (3, alpha 0 in `w`). What is drawn only: the
+// particle itself is where the CPU has it.
+fn collide_with_depth(position: vec3<f32>, mode: f32, bounce: f32) -> vec4<f32> {
+    if mode < 0.5 || camera.depth.z < 0.5 {
+        return vec4<f32>(position, 1.0);
+    }
+    let clip = camera.view_proj * vec4<f32>(position, 1.0);
+    if clip.w <= 0.0 {
+        return vec4<f32>(position, 1.0);
+    }
+    let ndc = clip.xyz / clip.w;
+    if any(abs(ndc.xy) > vec2<f32>(1.0)) {
+        return vec4<f32>(position, 1.0);
+    }
+    let pixel = vec2<i32>((vec2<f32>(ndc.x, -ndc.y) * 0.5 + 0.5) * camera.depth.xy);
+    let depth = depth_at(pixel);
+    if depth >= 1.0 || ndc.z <= depth {
+        return vec4<f32>(position, 1.0);
+    }
+    let surface = world_at(pixel, depth);
+    if distance(surface, position) > 1.0 {
+        return vec4<f32>(position, 1.0);
+    }
+    // The surface's normal from its neighbours, turned to face the camera.
+    let right = world_at(pixel + vec2<i32>(1, 0), depth_at(pixel + vec2<i32>(1, 0)));
+    let down = world_at(pixel + vec2<i32>(0, 1), depth_at(pixel + vec2<i32>(0, 1)));
+    var normal = normalize(cross(right - surface, down - surface));
+    let eye = camera.inverse_view_proj * vec4<f32>(ndc.xy, 0.0, 1.0);
+    if dot(normal, eye.xyz / eye.w - surface) < 0.0 {
+        normal = -normal;
+    }
+    if mode < 1.5 {
+        let depth_in = dot(position - surface, normal);
+        return vec4<f32>(position - normal * depth_in * (1.0 + bounce), 1.0);
+    }
+    if mode < 2.5 {
+        return vec4<f32>(surface + normal * 0.01, 1.0);
+    }
+    return vec4<f32>(position, 0.0);
+}
 
 fn sample_curve(first: u32, t: f32) -> vec4<f32> {
     let x = clamp(t, 0.0, 1.0) * f32(CURVE_SAMPLES - 1u);
@@ -101,8 +170,9 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {
             age,
         );
     }
+    let collided = collide_with_depth(position, emitter.look.y, emitter.look.z);
     var instance: Instance;
-    instance.center = position;
+    instance.center = collided.xyz;
     if emitter.curves.x == NO_CURVES {
         instance.size = mix(emitter.size.x, emitter.size.y, t);
         instance.color = mix(emitter.color_start, emitter.color_end, t);
@@ -132,6 +202,7 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {
         instance.sheet = emitter.flipbook.xy;
     }
     instance.soft = emitter.look.x;
+    instance.color.a *= collided.w;
     instance.pad = vec3<f32>(0.0);
     instances[index] = instance;
 }

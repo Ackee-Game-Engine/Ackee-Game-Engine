@@ -21,7 +21,9 @@
 use ackee_core::Handle;
 use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::Component;
-use ackee_scene::format::ParticlesDesc;
+use ackee_scene::format::{
+    CollisionResponse, ParticleCollisionDesc, ParticlesDesc, SubEmitterDesc, SubEmitterEvent,
+};
 use ackee_scene::{Rng, Transform};
 
 use crate::renderer::GpuTexture;
@@ -44,7 +46,23 @@ pub struct Particle {
     /// Where a stepped particle is and how fast it is going (Phase 41a): `None` for one placed
     /// in closed form from its birth.
     pub stepped: Option<(Vec3, Vec3)>,
+    /// Where a stepped particle was before the last update: the start of the segment its
+    /// collision is tested along (Phase 41c).
+    pub from: Vec3,
+    /// Stuck where it hit something, for the rest of its life.
+    pub stuck: bool,
 }
+
+/// A surface a particle's segment hit: where, and which way it faces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticleHit {
+    pub point: Vec3,
+    pub normal: Vec3,
+}
+
+/// How far off a surface a particle that hit it is put, so the next segment starts in front
+/// of it.
+const SURFACE_OFFSET: f32 = 0.005;
 
 /// Samples a curve or gradient is baked into, over a particle's life from birth to death.
 pub const CURVE_SAMPLES: usize = 64;
@@ -108,7 +126,9 @@ impl CurveTables {
 
 /// Whether particles of `desc` are stepped on the CPU rather than placed in closed form.
 pub fn is_stepped(desc: &ParticlesDesc) -> bool {
-    desc.speed_curve.is_some() || desc.drag_curve.is_some()
+    desc.speed_curve.is_some()
+        || desc.drag_curve.is_some()
+        || desc.collision.as_ref().is_some_and(|c| c.physics)
 }
 
 /// The longest sub-step a stepped particle takes.
@@ -132,6 +152,9 @@ pub struct ParticleEmitter {
     rng: Rng,
     /// The curves baked for the description they were baked from (Phase 41a).
     tables: Option<(ParticlesDesc, Option<CurveTables>)>,
+    /// The sub-emitters this one's particles fire (Phase 41c): each one's settings and the
+    /// emitter its particles live in, drawn beside this one.
+    pub children: Vec<(SubEmitterDesc, ParticleEmitter)>,
 }
 
 impl Component for ParticleEmitter {}
@@ -147,8 +170,145 @@ impl ParticleEmitter {
             spawn_debt: 0.0,
             rng: Rng::new(seed),
             tables: None,
+            children: Vec::new(),
             texture,
             desc,
+        }
+    }
+
+    /// Gives the emitter its sub-emitters: for each, its settings, the description of the
+    /// emitter it fires (from its `*.particles.ron`) and that emitter's texture. A sub-emitter
+    /// emits only when fired, from its own seed.
+    pub fn set_sub_emitters(
+        &mut self,
+        subs: Vec<(SubEmitterDesc, ParticlesDesc, Option<Handle<GpuTexture>>)>,
+    ) {
+        self.children = subs
+            .into_iter()
+            .enumerate()
+            .map(|(i, (sub, desc, texture))| {
+                let seed = self.rng.next_u64() ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let mut child = ParticleEmitter::new(desc, texture, seed);
+                child.emitting = false;
+                child.pending_burst = 0;
+                (sub, child)
+            })
+            .collect();
+    }
+
+    /// A copy without its sub-emitters: what a frame draws of this emitter alone.
+    pub fn without_children(&self) -> ParticleEmitter {
+        ParticleEmitter {
+            desc: self.desc.clone(),
+            texture: self.texture,
+            particles: self.particles.clone(),
+            emitting: self.emitting,
+            elapsed: self.elapsed,
+            wind: self.wind,
+            spawn_debt: self.spawn_debt,
+            pending_burst: self.pending_burst,
+            rng: self.rng,
+            tables: self.tables.clone(),
+            children: Vec::new(),
+        }
+    }
+
+    /// This emitter and every sub-emitter under it, in a fixed order: what is drawn.
+    pub fn with_children(&self) -> impl Iterator<Item = &ParticleEmitter> + '_ {
+        let mut all = vec![self];
+        let mut i = 0;
+        while i < all.len() {
+            let next: Vec<&ParticleEmitter> = all[i].children.iter().map(|(_, c)| c).collect();
+            all.extend(next);
+            i += 1;
+        }
+        all.into_iter()
+    }
+
+    /// Fires the sub-emitters waiting on `on` for a particle at `position` going `velocity`.
+    fn fire(&mut self, on: SubEmitterEvent, position: Vec3, velocity: Vec3) {
+        for (sub, child) in &mut self.children {
+            if sub.on == on && sub.count > 0 {
+                child.emit_at(
+                    position,
+                    velocity * sub.inherit_velocity.clamp(0.0, 1.0),
+                    sub.count,
+                );
+            }
+        }
+    }
+
+    /// Emits `count` particles at once at `position`, each also going `velocity`: a
+    /// sub-emitter fired.
+    pub fn emit_at(&mut self, position: Vec3, velocity: Vec3, count: u32) {
+        let at = Transform::from_translation(position);
+        let room = (self.desc.max_particles as usize).saturating_sub(self.particles.len());
+        for _ in 0..(count as usize).min(room) {
+            let mut particle = self.spawn(&at);
+            particle.velocity += velocity;
+            if let Some((_, v)) = particle.stepped.as_mut() {
+                *v += velocity;
+            }
+            self.fire(SubEmitterEvent::Birth, particle.position, particle.velocity);
+            self.particles.push(particle);
+        }
+    }
+
+    /// Whether this emitter or a sub-emitter under it collides with the physics scene.
+    pub fn collides(&self) -> bool {
+        self.with_children()
+            .any(|e| e.desc.collision.as_ref().is_some_and(|c| c.physics))
+    }
+
+    /// Tests each stepped particle's last segment, from where it was before the last update
+    /// to where it is, with `hit` (given the emitter's collision settings), and does what the emitter's collision says where one hit:
+    /// a bounce, a stick or a death, firing the collision sub-emitters (Phase 41c). Then the
+    /// same for the sub-emitters. The engine calls it after every update with the physics
+    /// scene.
+    pub fn collide(
+        &mut self,
+        hit: &dyn Fn(&ParticleCollisionDesc, Vec3, Vec3) -> Option<ParticleHit>,
+    ) {
+        if let Some(collision) = self.desc.collision.clone().filter(|c| c.physics) {
+            let mut events = Vec::new();
+            for particle in &mut self.particles {
+                let Some((position, velocity)) = particle.stepped else {
+                    continue;
+                };
+                if particle.stuck || particle.age >= particle.lifetime {
+                    continue;
+                }
+                let Some(surface) = hit(&collision, particle.from, position) else {
+                    continue;
+                };
+                let normal = surface.normal.normalize_or(Vec3::Y);
+                let at = surface.point + normal * SURFACE_OFFSET;
+                events.push((at, velocity));
+                match collision.response {
+                    CollisionResponse::Bounce => {
+                        let into = velocity.dot(normal).min(0.0);
+                        let along = velocity - normal * velocity.dot(normal);
+                        let away = -into * collision.bounce.clamp(0.0, 1.0);
+                        let kept = along * (1.0 - collision.friction.clamp(0.0, 1.0));
+                        particle.stepped = Some((at, kept + normal * away));
+                    }
+                    CollisionResponse::Stick => {
+                        particle.stepped = Some((at, Vec3::ZERO));
+                        particle.stuck = true;
+                    }
+                    CollisionResponse::Die => {
+                        particle.stepped = Some((at, velocity));
+                        particle.age = particle.lifetime;
+                    }
+                }
+                particle.from = at;
+            }
+            for (at, velocity) in events {
+                self.fire(SubEmitterEvent::Collision, at, velocity);
+            }
+        }
+        for (_, child) in &mut self.children {
+            child.collide(hit);
         }
     }
 
@@ -193,9 +353,13 @@ impl ParticleEmitter {
         self.pending_burst = self.pending_burst.saturating_add(count);
     }
 
-    /// Stopped emitting, nothing waiting to burst, and every particle has died.
+    /// Stopped emitting, nothing waiting to burst, and every particle has died, its
+    /// sub-emitters' included.
     pub fn is_finished(&self) -> bool {
-        !self.emitting && self.pending_burst == 0 && self.particles.is_empty()
+        !self.emitting
+            && self.pending_burst == 0
+            && self.particles.is_empty()
+            && self.children.iter().all(|(_, c)| c.is_finished())
     }
 
     /// Where a particle born with `velocity` has moved to after `age` seconds, and how fast it
@@ -251,6 +415,10 @@ impl ParticleEmitter {
         let Some((mut position, mut velocity)) = particle.stepped else {
             return;
         };
+        particle.from = position;
+        if particle.stuck {
+            return;
+        }
         let gravity = Vec3::from(desc.gravity);
         let drag = desc.drag.max(0.0);
         let steps = (delta / STEP).ceil().max(1.0) as u32;
@@ -280,7 +448,27 @@ impl ParticleEmitter {
             Self::step(&self.desc, particle, delta);
             particle.age += delta;
         }
+        // Deaths fire their sub-emitters where the particle was (Phase 41c), and so do those a
+        // collision killed in the last update.
+        if self
+            .children
+            .iter()
+            .any(|(sub, _)| sub.on == SubEmitterEvent::Death)
+        {
+            let dying: Vec<(Vec3, Vec3)> = self
+                .particles
+                .iter()
+                .filter(|p| p.age >= p.lifetime)
+                .map(|p| (self.position_of(p), self.velocity_of(p)))
+                .collect();
+            for (at, velocity) in dying {
+                self.fire(SubEmitterEvent::Death, at, velocity);
+            }
+        }
         self.particles.retain(|p| p.age < p.lifetime);
+        for (_, child) in &mut self.children {
+            child.update(delta, &Transform::IDENTITY);
+        }
         // Baked here, where the emitter can be changed, so drawing never has to.
         self.curve_tables();
 
@@ -300,6 +488,9 @@ impl ParticleEmitter {
         let room = (self.desc.max_particles as usize).saturating_sub(self.particles.len());
         for _ in 0..(count as usize).min(room) {
             let particle = self.spawn(transform);
+            if !self.children.is_empty() {
+                self.fire(SubEmitterEvent::Birth, particle.position, particle.velocity);
+            }
             self.particles.push(particle);
         }
     }
@@ -352,6 +543,8 @@ impl ParticleEmitter {
             lifetime,
             rotation,
             stepped: is_stepped(&self.desc).then_some((position, velocity)),
+            from: position,
+            stuck: false,
         }
     }
 
@@ -430,7 +623,23 @@ impl ParticleEmitter {
                 }
                 None => [0.0; 4],
             },
-            look: [self.desc.soft.max(0.0), 0.0, 0.0, 0.0],
+            look: [
+                self.desc.soft.max(0.0),
+                // The depth collision's response (Phase 41c), 0 for none, and its bounce.
+                match &self.desc.collision {
+                    Some(c) if c.depth => match c.response {
+                        CollisionResponse::Bounce => 1.0,
+                        CollisionResponse::Stick => 2.0,
+                        CollisionResponse::Die => 3.0,
+                    },
+                    _ => 0.0,
+                },
+                self.desc
+                    .collision
+                    .as_ref()
+                    .map_or(0.0, |c| c.bounce.clamp(0.0, 1.0)),
+                0.0,
+            ],
         }
     }
 
@@ -479,8 +688,35 @@ pub(crate) struct EmitterParams {
     /// The flipbook (Phase 41b): x the sheet's columns and rows packed, y the frame count
     /// (negative when it loops), z frames a second, w 1 to crossfade; all 0 for none.
     pub flipbook: [f32; 4],
-    /// x: the soft fade's depth in metres (Phase 41b).
+    /// x: the soft fade's depth in metres (Phase 41b); y: the depth collision's response (1
+    /// bounce, 2 stick, 3 die; 0 none) and z its bounce (Phase 41c).
     pub look: [f32; 4],
+}
+
+/// What the compute pass needs of the camera for depth collision (Phase 41c).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ParticleCamera {
+    pub view_proj: [[f32; 4]; 4],
+    pub inverse_view_proj: [[f32; 4]; 4],
+    /// x, y: the scene depth's size in texels; z: 1 when it is bound this frame.
+    pub depth: [f32; 4],
+}
+
+impl ParticleCamera {
+    /// No depth this frame: nothing collides.
+    pub(crate) const NONE: Self = Self {
+        view_proj: [[0.0; 4]; 4],
+        inverse_view_proj: [[0.0; 4]; 4],
+        depth: [0.0; 4],
+    };
+}
+
+/// Whether any emitter of `emitters` collides with the frame's depth.
+pub(crate) fn depth_collides(emitters: &[ParticleEmitter]) -> bool {
+    emitters
+        .iter()
+        .any(|e| e.desc.collision.as_ref().is_some_and(|c| c.depth))
 }
 
 /// Per-particle GPU data.
@@ -512,9 +748,12 @@ pub(crate) struct ParticleCompute {
     /// The baked curves of the frame's emitters that have them (Phase 41a).
     curves: wgpu::Buffer,
     counts: wgpu::Buffer,
-    /// The bind group and what it was built for: the instance buffer's generation and the
-    /// capacities of the state, parameter and curve buffers.
-    bind_group: Option<(u64, [usize; 3], wgpu::BindGroup)>,
+    /// The camera, for depth collision (Phase 41c).
+    camera: wgpu::Buffer,
+    /// Stands in for the scene depth in a frame without one.
+    no_depth: wgpu::TextureView,
+    /// This frame's bind group, made again each frame since the depth it reads may change.
+    bind_group: Option<wgpu::BindGroup>,
     particles: u32,
 }
 
@@ -538,6 +777,26 @@ impl ParticleCompute {
                 storage(2, false),
                 storage(4, true),
                 wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Buffer {
@@ -558,6 +817,28 @@ impl ParticleCompute {
                 size_of::<EmitterParams>(),
             ),
             curves: storage_buffer(device, "ackee particle curves", 16),
+            camera: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee particle camera"),
+                size: size_of::<ParticleCamera>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            no_depth: device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("ackee particle no depth"),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R32Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default()),
             counts: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee particle counts"),
                 size: 16,
@@ -615,6 +896,7 @@ impl ParticleCompute {
         states: &[ParticleState],
         params: &[EmitterParams],
         curves: &[[f32; 4]],
+        camera: (&ParticleCamera, Option<&wgpu::TextureView>),
     ) {
         self.particles = states.len() as u32;
         if states.is_empty() {
@@ -628,7 +910,8 @@ impl ParticleCompute {
             }
             false
         };
-        let grew = grow(
+        let _ = generation;
+        let _grew = grow(
             &mut self.states,
             "ackee particle states",
             states.len(),
@@ -644,16 +927,7 @@ impl ParticleCompute {
             curves.len(),
             size_of::<[f32; 4]>(),
         );
-        let sizes = [
-            self.states.size() as usize,
-            self.params.size() as usize,
-            self.curves.size() as usize,
-        ];
-        let stale = self
-            .bind_group
-            .as_ref()
-            .is_none_or(|&(built, built_sizes, _)| (built, built_sizes) != (generation, sizes));
-        if grew || stale {
+        {
             fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
                 wgpu::BindGroupEntry {
                     binding,
@@ -669,10 +943,18 @@ impl ParticleCompute {
                     entry(2, instances),
                     entry(3, &self.counts),
                     entry(4, &self.curves),
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(
+                            camera.1.unwrap_or(&self.no_depth),
+                        ),
+                    },
+                    entry(6, &self.camera),
                 ],
             });
-            self.bind_group = Some((generation, sizes, group));
+            self.bind_group = Some(group);
         }
+        queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(camera.0));
         queue.write_buffer(&self.states, 0, bytemuck::cast_slice(states));
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(params));
         if !curves.is_empty() {
@@ -687,7 +969,7 @@ impl ParticleCompute {
 
     /// Places, sizes and fades this frame's particles.
     pub fn run(&self, encoder: &mut wgpu::CommandEncoder) {
-        let Some((.., group)) = &self.bind_group else {
+        let Some(group) = &self.bind_group else {
             return;
         };
         if self.particles == 0 {
@@ -936,6 +1218,140 @@ mod tests {
                 .instances()
                 .all(|i| i.rotation == 0.0 && i.frame == 0.0)
         );
+    }
+
+    /// A floor at y = 0 for the collision tests.
+    fn floor(
+        _: &ackee_scene::format::ParticleCollisionDesc,
+        from: Vec3,
+        to: Vec3,
+    ) -> Option<ParticleHit> {
+        if from.y >= 0.0 && to.y < 0.0 {
+            let t = from.y / (from.y - to.y);
+            Some(ParticleHit {
+                point: from + (to - from) * t,
+                normal: Vec3::Y,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn falling(response: CollisionResponse) -> ParticlesDesc {
+        ParticlesDesc {
+            rate: 0.0,
+            burst: 20,
+            max_particles: 20,
+            lifetime: [5.0, 5.0],
+            speed: [0.0, 0.0],
+            area: [1.0, 0.0, 1.0],
+            gravity: [0.0, -9.8, 0.0],
+            collision: Some(ackee_scene::format::ParticleCollisionDesc {
+                response,
+                bounce: 0.5,
+                friction: 0.0,
+                ..Default::default()
+            }),
+            ..desc()
+        }
+    }
+
+    fn run(emitter: &mut ParticleEmitter, frames: u32) {
+        let at = Transform::from_xyz(0.0, 1.0, 0.0);
+        for _ in 0..frames {
+            emitter.update(1.0 / 60.0, &at);
+            emitter.collide(&floor);
+        }
+    }
+
+    #[test]
+    fn particles_bounce_stick_or_die_on_what_they_hit() {
+        let mut bounce = ParticleEmitter::new(falling(CollisionResponse::Bounce), None, 3);
+        run(&mut bounce, 120);
+        assert_eq!(bounce.particles.len(), 20);
+        for p in &bounce.particles {
+            assert!(
+                bounce.position_of(p).y >= 0.0,
+                "{:?}",
+                bounce.position_of(p)
+            );
+        }
+        let mut stick = ParticleEmitter::new(falling(CollisionResponse::Stick), None, 3);
+        run(&mut stick, 60);
+        assert!(stick.particles.iter().all(|p| p.stuck));
+        let held: Vec<Vec3> = stick
+            .particles
+            .iter()
+            .map(|p| stick.position_of(p))
+            .collect();
+        run(&mut stick, 30);
+        let still: Vec<Vec3> = stick
+            .particles
+            .iter()
+            .map(|p| stick.position_of(p))
+            .collect();
+        assert_eq!(held, still, "stuck particles stay put");
+        assert!(held.iter().all(|p| (p.y - SURFACE_OFFSET).abs() < 1e-4));
+        let mut die = ParticleEmitter::new(falling(CollisionResponse::Die), None, 3);
+        run(&mut die, 60);
+        assert!(die.particles.is_empty(), "all fell and died on the floor");
+    }
+
+    #[test]
+    fn sub_emitters_fire_on_collision_and_death() {
+        use ackee_scene::format::{SubEmitterDesc, SubEmitterEvent};
+        let spark = ParticlesDesc {
+            rate: 0.0,
+            burst: 0,
+            max_particles: 200,
+            lifetime: [0.2, 0.2],
+            speed: [1.0, 1.0],
+            emitting: false,
+            ..Default::default()
+        };
+        let mut emitter = ParticleEmitter::new(falling(CollisionResponse::Die), None, 9);
+        emitter.set_sub_emitters(vec![
+            (
+                SubEmitterDesc {
+                    on: SubEmitterEvent::Collision,
+                    particles: "spark.particles.ron".into(),
+                    count: 3,
+                    inherit_velocity: 0.0,
+                },
+                spark.clone(),
+                None,
+            ),
+            (
+                SubEmitterDesc {
+                    on: SubEmitterEvent::Death,
+                    particles: "spark.particles.ron".into(),
+                    count: 1,
+                    inherit_velocity: 0.0,
+                },
+                spark,
+                None,
+            ),
+        ]);
+        assert_eq!(emitter.with_children().count(), 3);
+        let at = Transform::from_xyz(0.0, 1.0, 0.0);
+        let mut collisions = 0;
+        let mut deaths = 0;
+        for _ in 0..40 {
+            emitter.update(1.0 / 60.0, &at);
+            let before = emitter.children[0].1.particles.len();
+            emitter.collide(&floor);
+            collisions += emitter.children[0].1.particles.len() - before;
+            deaths = deaths.max(emitter.children[1].1.particles.len());
+        }
+        assert_eq!(collisions, 60, "three sparks for each of twenty hits");
+        assert!(deaths > 0, "deaths fired too");
+        for p in &emitter.children[0].1.particles {
+            assert!(
+                (emitter.children[0].1.position_of(p).y).abs() < 0.3,
+                "at the floor"
+            );
+        }
+        assert!(!emitter.is_finished(), "the sparks are still alive");
     }
 
     fn emitter_duration_stops() {

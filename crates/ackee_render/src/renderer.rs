@@ -12895,15 +12895,16 @@ impl Renderer {
                 .collect(),
             particles: world
                 .query_ref::<(Entity, &ParticleEmitter)>()
-                .filter(|(e, emitter)| {
-                    !self.assets.hidden.contains(e) && !emitter.particles.is_empty()
-                })
-                .filter(|(_, emitter)| {
+                .filter(|(e, _)| !self.assets.hidden.contains(e))
+                // An emitter's sub-emitters are drawn beside it, each on its own (Phase 41c).
+                .flat_map(|(_, emitter)| emitter.with_children())
+                .filter(|emitter| !emitter.particles.is_empty())
+                .filter(|emitter| {
                     let kept = !rooms.active || keeps(Some(crate::rooms::particle_bounds(emitter)));
                     culled.emitters += u32::from(!kept);
                     kept
                 })
-                .map(|(_, emitter)| emitter.clone())
+                .map(ParticleEmitter::without_children)
                 .collect(),
             ui,
             ui_images,
@@ -13968,8 +13969,11 @@ impl RenderFrame {
             || contact_shadows
             || generating
             || outline_frame.is_some()
-            // Soft particles read the pre-pass's depth (Phase 41b).
-            || content.particles.iter().any(|e| e.desc.soft > 0.0);
+            // Soft particles read the pre-pass's depth (Phase 41b), and so does the compute
+            // pass's depth collision (Phase 41c).
+            || content.particles.iter().any(|e| e.desc.soft > 0.0)
+            || (self.particle_compute.is_some()
+                && crate::particles::depth_collides(&content.particles));
         if effects.wanted() {
             self.camera_effects
                 .ensure_targets(&self.device, self.width, self.height);
@@ -15950,6 +15954,14 @@ impl RenderFrame {
         // Full tier: a compute pass places, sizes and fades the particles; Downlevel builds the
         // instances on the CPU.
         let simulate_particles = self.particle_compute.is_some();
+        let particle_camera = match pre_pass {
+            true => crate::particles::ParticleCamera {
+                view_proj: draw_view_proj.to_cols_array_2d(),
+                inverse_view_proj: draw_view_proj.inverse().to_cols_array_2d(),
+                depth: [self.width as f32, self.height as f32, 1.0, 0.0],
+            },
+            false => crate::particles::ParticleCamera::NONE,
+        };
         let particle_batches = if simulate_particles {
             let upload = crate::overlay::build_particle_states(&content.particles, camera.position);
             self.overlay
@@ -15968,6 +15980,11 @@ impl RenderFrame {
                     &upload.states,
                     &upload.params,
                     &upload.curves,
+                    // The camera and the pre-pass's depth for depth collision (Phase 41c).
+                    (
+                        &particle_camera,
+                        pre_pass.then(|| self.screen_space.depth_view()),
+                    ),
                 );
             upload.batches
         } else {
@@ -17093,7 +17110,10 @@ impl RenderFrame {
             });
             forward_reads.push(tint_target);
         }
-        if let Some(compute) = particle_compute {
+        // The particle simulation, here unless it reads the pre-pass's depth for collision
+        // (Phase 41c), when it goes after the pre-pass below.
+        let particles_read_depth = crate::particles::depth_collides(&content.particles);
+        if let Some(compute) = particle_compute.as_ref().filter(|_| !particles_read_depth) {
             let particles = graph.declare("particle instances");
             graph.add_pass("particle simulation", &[], &[particles], |ctx| {
                 compute.run(ctx.encoder);
@@ -17585,6 +17605,19 @@ impl RenderFrame {
             });
             field
         });
+        // The particle simulation that collides with the pre-pass's depth (Phase 41c), after
+        // it.
+        if let Some(compute) = particle_compute.as_ref().filter(|_| particles_read_depth) {
+            let particles = graph.declare("particle instances");
+            let reads: Vec<_> = motion_targets
+                .map(|(scene_depth, ..)| scene_depth)
+                .into_iter()
+                .collect();
+            graph.add_pass("particle simulation", &reads, &[particles], |ctx| {
+                compute.run(ctx.encoder);
+            });
+            forward_reads.push(particles);
+        }
         // Ink outlines go in between the opaque scene and everything that blends over it: after
         // the sky, which would otherwise paint over the ink against it, and before the
         // transparent surfaces, the particles, the rain and the hair, so that each of them

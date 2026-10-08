@@ -426,3 +426,77 @@ fn soft_particles_fade_into_the_scene_behind_them() {
     );
     assert!(brightness(&soft) > 0, "still drawn");
 }
+
+/// Phase 41c: on the Full tier, particles that fall through the floor with a depth collision
+/// that sticks are drawn on it rather than hidden under it.
+#[test]
+fn depth_collision_keeps_particles_on_the_floor() {
+    use ackee_scene::format::{CollisionResponse, ParticleCollisionDesc};
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: depth collision is the Full tier's");
+        return;
+    }
+    let floor = renderer.upload_mesh(&MeshData::plane(40.0, 1.0));
+    let black = renderer.create_material(MaterialDesc {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        ..Default::default()
+    });
+    let fall = |collision| ParticlesDesc {
+        rate: 0.0,
+        burst: 300,
+        max_particles: 300,
+        lifetime: [10.0, 10.0],
+        speed: [0.0, 0.0],
+        area: [2.5, 0.2, 1.0],
+        gravity: [0.0, -6.0, 0.0],
+        size: [0.15, 0.15],
+        color_start: [1.0, 1.0, 1.0, 1.0],
+        color_end: [1.0, 1.0, 1.0, 1.0],
+        additive: false,
+        collision,
+        ..Default::default()
+    };
+    let draw = |renderer: &mut Renderer, collision| {
+        // Born at 1 m and fallen for a second: well under the floor at 0.
+        let (mut world, _) = scene(fall(collision), 1.0);
+        world.spawn_bundle((
+            Transform::default(),
+            MeshRenderer {
+                mesh: floor,
+                material: black,
+            },
+        ));
+        quiet(renderer);
+        render(renderer, &world)
+    };
+    let lit = |image: &ImageData| {
+        image
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 60)
+            .count()
+    };
+    let fallen = draw(&mut renderer, None);
+    let stuck = draw(
+        &mut renderer,
+        Some(ParticleCollisionDesc {
+            response: CollisionResponse::Stick,
+            physics: false,
+            depth: true,
+            ..Default::default()
+        }),
+    );
+    save(&fallen, "particles_depth_fallen.png");
+    save(&stuck, "particles_depth_stuck.png");
+    assert!(
+        lit(&fallen) < 20,
+        "under the floor, hidden: {}",
+        lit(&fallen)
+    );
+    assert!(lit(&stuck) > 200, "on the floor, drawn: {}", lit(&stuck));
+}

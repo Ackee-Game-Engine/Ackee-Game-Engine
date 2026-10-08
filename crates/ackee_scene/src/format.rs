@@ -3483,6 +3483,94 @@ pub struct ParticlesDesc {
     #[serde(skip_serializing_if = "is_zero_f32")]
     #[reflect(range(0.0, 10.0))]
     pub soft: f32,
+    /// What particles do where they meet something (Phase 41c).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collision: Option<ParticleCollisionDesc>,
+    /// Other emitters fired by this one's particles' births, deaths and collisions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sub_emitters: Vec<SubEmitterDesc>,
+}
+
+/// What a particle does where it meets a surface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum CollisionResponse {
+    /// Reflects off it, losing what `bounce` and `friction` say.
+    #[default]
+    Bounce,
+    /// Stays where it hit for the rest of its life.
+    Stick,
+    /// Dies there.
+    Die,
+}
+
+/// Collision for an emitter's particles (Phase 41c): against the physics scene, on every tier
+/// and with events (`physics`), and against the frame's depth buffer on the Full tier, which
+/// changes only what is drawn (`depth`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ParticleCollisionDesc {
+    pub response: CollisionResponse,
+    /// How much of the speed into the surface a bounce keeps, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    pub bounce: f32,
+    /// How much of the speed along the surface a bounce loses, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    pub friction: f32,
+    /// Test against the physics scene's colliders (on the CPU, every tier).
+    pub physics: bool,
+    /// The collision layers the physics test hits; empty for every layer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
+    /// Test against the frame's depth on the Full tier: what is drawn only.
+    pub depth: bool,
+}
+
+impl Default for ParticleCollisionDesc {
+    fn default() -> Self {
+        Self {
+            response: CollisionResponse::Bounce,
+            bounce: 0.4,
+            friction: 0.2,
+            physics: true,
+            layers: Vec::new(),
+            depth: false,
+        }
+    }
+}
+
+/// What fires a sub-emitter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum SubEmitterEvent {
+    Birth,
+    #[default]
+    Death,
+    Collision,
+}
+
+/// Another emitter fired at a particle's birth, death or collision (Phase 41c): `count` of its
+/// particles where the event was, given `inherit_velocity` of the particle's velocity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct SubEmitterDesc {
+    pub on: SubEmitterEvent,
+    /// A `*.particles.ron` file holding the sub-emitter's own description, relative to the asset
+    /// directory. A file rather than a description inside this one, so effects can share it.
+    #[reflect(asset)]
+    pub particles: String,
+    pub count: u32,
+    #[reflect(range(0.0, 1.0))]
+    pub inherit_velocity: f32,
+}
+
+impl Default for SubEmitterDesc {
+    fn default() -> Self {
+        Self {
+            on: SubEmitterEvent::Death,
+            particles: String::new(),
+            count: 4,
+            inherit_velocity: 0.0,
+        }
+    }
 }
 
 /// A sprite sheet a particle plays through: `columns` by `rows` frames, left to right and top to
@@ -3693,6 +3781,8 @@ impl Default for ParticlesDesc {
             rotation_curve: None,
             flipbook: None,
             soft: 0.0,
+            collision: None,
+            sub_emitters: Vec::new(),
         }
     }
 }

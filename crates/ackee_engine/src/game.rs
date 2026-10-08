@@ -196,6 +196,7 @@ pub mod labels {
     pub const TERRAIN_COLLIDERS: &str = "terrain colliders";
     /// Fixed update: one physics step.
     pub const PHYSICS: &str = "physics";
+    pub const PARTICLE_COLLISION: &str = "particle_collision";
     pub const SOUND_OCCLUSION: &str = "sound_occlusion";
     /// Fixed update: reads ragdoll bodies back into their animators.
     pub const RAGDOLL_READBACK: &str = "ragdoll read-back";
@@ -707,6 +708,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // Exclusive: the physics is a resource the parallel particle walk cannot hold
+            // (Phase 41c). After the update that moved the particles.
+            system(collide_particles)
+                .label(PARTICLE_COLLISION)
+                .after(ANIMATION),
+        )
+        .add_system(
+            Stage::Update,
             parallel_system(
                 crate::characters::socket_access(),
                 |view: &mut ackee_ecs::SystemWorld<'_>| {
@@ -1060,6 +1069,110 @@ pub fn apply_input_replay(world: &mut World) {
         }
         world.insert_resource(replay);
     }
+}
+
+/// How deep sub-emitters go: an emitter's sub-emitter's sub-emitter, and no further.
+const SUB_EMITTER_DEPTH: u32 = 3;
+
+/// An emitter for `desc`, its texture loaded and its sub-emitters read from their
+/// `*.particles.ron` files (Phase 41c). A sub-emitter file that does not load is logged and
+/// left out.
+fn build_emitter(
+    world: &mut World,
+    asset_root: &Path,
+    desc: ackee_scene::format::ParticlesDesc,
+    seed: u64,
+    depth: u32,
+) -> ParticleEmitter {
+    let texture = desc
+        .texture
+        .as_ref()
+        .and_then(|file| load_texture(world, &asset_root.join(file)));
+    let subs = if depth < SUB_EMITTER_DEPTH {
+        desc.sub_emitters
+            .iter()
+            .filter_map(|sub| {
+                let path = asset_root.join(&sub.particles);
+                let loaded = ackee_vfs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| {
+                        ron::from_str::<ackee_scene::format::ParticlesDesc>(&text).map_err(|e| e.to_string())
+                    });
+                match loaded {
+                    Ok(child) => {
+                        let texture = child
+                            .texture
+                            .as_ref()
+                            .and_then(|file| load_texture(world, &asset_root.join(file)));
+                        Some((sub.clone(), child, texture))
+                    }
+                    Err(error) => {
+                        ackee_core::log::error!(%error, path = %path.display(), "sub-emitter not loaded");
+                        None
+                    }
+                }
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let mut emitter = ParticleEmitter::new(desc, texture, seed);
+    let child_descs: Vec<ackee_scene::format::ParticlesDesc> =
+        subs.iter().map(|(_, d, _)| d.clone()).collect();
+    emitter.set_sub_emitters(subs);
+    // A sub-emitter's own sub-emitters, built the same way one level down.
+    for ((_, child), desc) in emitter.children.iter_mut().zip(child_descs) {
+        if !desc.sub_emitters.is_empty() {
+            let built = build_emitter(world, asset_root, desc, 0, depth + 1);
+            child.children = built.children;
+        }
+    }
+    emitter
+}
+
+/// Particles that collide with the physics scene (Phase 41c): each emitter's last segments,
+/// tested against the colliders on the layers its collision names, after the frame's update.
+/// Exclusive, as the physics is a resource the parallel particle walk cannot hold.
+pub fn collide_particles(world: &mut World) {
+    let colliding: Vec<Entity> = world
+        .query_ref::<(Entity, &ParticleEmitter)>()
+        .filter(|(_, emitter)| emitter.collides())
+        .map(|(entity, _)| entity)
+        .collect();
+    if colliding.is_empty() || world.resource::<Physics>().is_none() {
+        return;
+    }
+    world.resource_scope::<Physics, _>(|world, physics| {
+        let mask = |collision: &ackee_scene::format::ParticleCollisionDesc| {
+            if collision.layers.is_empty() {
+                return ackee_physics::LayerMask::ALL;
+            }
+            let bits = collision
+                .layers
+                .iter()
+                .filter_map(|name| physics.collision_layers().index(name))
+                .fold(0u32, |bits, i| bits | (1 << i));
+            ackee_physics::LayerMask(bits)
+        };
+        let hit = |collision: &ackee_scene::format::ParticleCollisionDesc, from: Vec3, to: Vec3| {
+            let along = to - from;
+            let length = along.length();
+            if length <= 1.0e-6 {
+                return None;
+            }
+            physics
+                .raycast_layers(from, along, length, None, mask(collision))
+                .map(|hit| ackee_render::ParticleHit {
+                    point: hit.point,
+                    normal: hit.normal,
+                })
+        };
+        for entity in colliding {
+            if let Some(emitter) = world.get_mut::<ParticleEmitter>(entity) {
+                emitter.collide(&hit);
+            }
+        }
+    });
 }
 
 /// Advances particle emitters and removes finished ones marked `despawn_when_done`.
@@ -2997,16 +3110,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let _ = world.insert(entity, animator);
     }
     if let Some(particles) = &desc.particles {
-        let texture = particles
-            .texture
-            .as_ref()
-            .and_then(|file| load_texture(world, &asset_root.join(file)));
         let seed = world.resource::<SceneEnvironment>().map_or(1, |e| e.0.seed);
         let seed = (u64::from(seed) << 32) | u64::from(entity.index());
-        let _ = world.insert(
-            entity,
-            ParticleEmitter::new(particles.clone(), texture, seed),
-        );
+        let emitter = build_emitter(world, asset_root, particles.clone(), seed, 0);
+        let _ = world.insert(entity, emitter);
     }
     if !desc.components.is_empty() && world.resource::<ScriptHost>().is_some() {
         let mut pending = Vec::new();

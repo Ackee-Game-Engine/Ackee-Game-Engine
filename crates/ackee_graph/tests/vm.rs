@@ -779,3 +779,231 @@ fn runtime_errors_stop_the_event_and_name_the_node() {
 fn program_of(text: &str) -> Program {
     program(text)
 }
+
+/// A host with a latent engine function and one with several results (Phase 36): `countdown`
+/// finishes after as many polls as its `n` (failing at once for 0) and gives `total` = 10 n;
+/// `split` answers two outputs.
+#[derive(Default)]
+struct Latent {
+    log: Vec<String>,
+    starts: u32,
+    polls: BTreeMap<u64, i32>,
+}
+
+impl Host for Latent {
+    fn call_native(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
+        let fields = |values: Vec<(&str, Value)>| {
+            Value::Struct(std::sync::Arc::new(
+                values
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), value))
+                    .collect(),
+            ))
+        };
+        match name {
+            "log" => {
+                self.log.push(args[0].to_string());
+                Ok(None)
+            }
+            "countdown" => {
+                self.starts += 1;
+                Ok(Some(Value::U64(u64::from(self.starts))))
+            }
+            "countdown#poll" => {
+                let (Value::U64(handle), Some(n)) = (&args[0], args[1].as_i32()) else {
+                    return Err("bad poll arguments".into());
+                };
+                let polls = self.polls.entry(*handle).or_default();
+                *polls += 1;
+                let done = n <= 0 || *polls >= n;
+                Ok(Some(fields(vec![
+                    ("done", Value::Bool(done)),
+                    ("ok", Value::Bool(n > 0)),
+                    ("total", Value::I32(n * 10)),
+                ])))
+            }
+            "split" => Ok(Some(fields(vec![
+                ("a", Value::I32(1)),
+                ("b", Value::I32(2)),
+            ]))),
+            other => Err(format!("unknown native `{other}`")),
+        }
+    }
+
+    fn call_component(
+        &mut self,
+        _: u64,
+        _: &str,
+        _: &str,
+        _: &[Value],
+    ) -> Result<Vec<Value>, String> {
+        Err("no components".into())
+    }
+
+    fn call_library(&mut self, _: &str, _: &str, _: &[Value]) -> Result<Vec<Value>, String> {
+        Err("no libraries".into())
+    }
+
+    fn get_field(&mut self, _: u64, _: &str, _: &str) -> Result<Value, String> {
+        Err("no fields".into())
+    }
+
+    fn set_field(&mut self, _: u64, _: &str, _: &str, _: &Value) -> Result<(), String> {
+        Err("no fields".into())
+    }
+}
+
+fn latent_program(text: &str) -> Program {
+    use ackee_reflect::{FieldDesc, FunctionDesc, FunctionFlags, ParamDesc, StructDesc, TypeDesc};
+    let outputs = |name: &str, fields: &[&str]| {
+        TypeDesc::Struct(std::sync::Arc::new(StructDesc {
+            name: format!("native.{name}.Outputs"),
+            size: 0,
+            align: 1,
+            fields: fields
+                .iter()
+                .map(|f| FieldDesc::new(*f, TypeDesc::I32, 0))
+                .collect(),
+        }))
+    };
+    let mut registry = support::registry();
+    registry.add_native_nodes(&[
+        ackee_graph::NativeNode {
+            function: FunctionDesc {
+                name: "countdown".into(),
+                flags: FunctionFlags::GRAPH_CALLABLE,
+                params: vec![ParamDesc {
+                    name: "n".into(),
+                    ty: TypeDesc::I32,
+                }],
+                returns: Some(outputs("countdown", &["total"])),
+            },
+            category: "Test".into(),
+            latent: true,
+        },
+        ackee_graph::NativeNode {
+            function: FunctionDesc {
+                name: "split".into(),
+                flags: FunctionFlags::GRAPH_CALLABLE | FunctionFlags::PURE,
+                params: Vec::new(),
+                returns: Some(outputs("split", &["a", "b"])),
+            },
+            category: "Test".into(),
+            latent: false,
+        },
+    ]);
+    let output = support::parse(text).compile(&registry);
+    let messages = support::messages(&output);
+    let graph = output.graph.unwrap_or_else(|| panic!("{messages:#?}"));
+    Program::new(graph)
+}
+
+#[test]
+fn latent_engine_functions_wait_for_the_host_and_leave_by_completed_or_failed() {
+    let text = asset(
+        r#"(name: "total", type: "i32"), (name: "a", type: "i32"), (name: "b", type: "i32")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "native.countdown", pins: {"n": 2.0}),
+        (id: 3, key: "self.set.total"),
+        (id: 4, key: "native.log", pins: {"message": "completed"}),
+        (id: 5, key: "native.log", pins: {"message": "failed"}),
+        (id: 6, key: "event.EndPlay"),
+        (id: 7, key: "native.countdown", pins: {"n": 0.0}),
+        (id: 8, key: "event.Tick"),
+        (id: 9, key: "native.split"),
+        (id: 10, key: "self.set.a"),
+        (id: 11, key: "self.set.b"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (2, "Completed"), to: (3, "exec")),
+        (from: (2, "total"), to: (3, "Value")),
+        (from: (3, "then"), to: (4, "exec")),
+        (from: (2, "Failed"), to: (5, "exec")),
+        (from: (6, "then"), to: (7, "exec")),
+        (from: (7, "Failed"), to: (5, "exec")),
+        (from: (8, "then"), to: (10, "exec")),
+        (from: (9, "a"), to: (10, "Value")),
+        (from: (10, "then"), to: (11, "exec")),
+        (from: (9, "b"), to: (11, "Value")),
+        "#,
+        "",
+    );
+    let program = latent_program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Latent::default();
+    let run = |instance: &mut Instance, host: &mut Latent, op: EventOp| {
+        let args = if op == EventOp::Tick {
+            vec![Value::F32(0.1)]
+        } else {
+            Vec::new()
+        };
+        let event = program.event(&op).unwrap();
+        vm::fire(&program, instance, host, event, &args).unwrap_or_else(|e| panic!("{e}"));
+    };
+
+    run(&mut instance, &mut host, EventOp::BeginPlay);
+    assert_eq!(host.starts, 1);
+    assert_eq!(instance.suspended(), 1);
+    // A second run reaching the waiting node ends there and starts nothing.
+    run(&mut instance, &mut host, EventOp::BeginPlay);
+    assert_eq!(host.starts, 1, "a waiting node isn't started again");
+    assert!(vm::tick(&program, &mut instance, &mut host, 0.1).is_empty());
+    assert!(host.log.is_empty(), "the first poll says it isn't done");
+    assert!(vm::tick(&program, &mut instance, &mut host, 0.1).is_empty());
+    assert_eq!(host.log, ["completed"]);
+    assert_eq!(instance.variable(&program, "total"), Some(&Value::I32(20)));
+    assert_eq!(instance.suspended(), 0);
+
+    // Done waiting, it can start again.
+    run(&mut instance, &mut host, EventOp::BeginPlay);
+    assert_eq!(host.starts, 2);
+
+    // A call that fails leaves by `Failed`.
+    run(&mut instance, &mut host, EventOp::EndPlay);
+    assert!(vm::tick(&program, &mut instance, &mut host, 0.1).is_empty());
+    assert_eq!(host.log, ["completed", "failed"]);
+
+    // Several results reach their own pins.
+    run(&mut instance, &mut host, EventOp::Tick);
+    assert_eq!(instance.variable(&program, "a"), Some(&Value::I32(1)));
+    assert_eq!(instance.variable(&program, "b"), Some(&Value::I32(2)));
+}
+
+#[test]
+fn latent_engine_functions_belong_in_event_graphs_only() {
+    let text = asset(
+        "",
+        "",
+        "",
+        r#"(
+            name: "wait",
+            nodes: [
+                (id: 1, key: "function.Entry"),
+                (id: 2, key: "native.countdown"),
+            ],
+            links: [(from: (1, "then"), to: (2, "exec"))],
+        )"#,
+    );
+    let mut registry = support::registry();
+    registry.add_native_nodes(&[ackee_graph::NativeNode {
+        function: ackee_reflect::FunctionDesc {
+            name: "countdown".into(),
+            flags: ackee_reflect::FunctionFlags::GRAPH_CALLABLE,
+            params: Vec::new(),
+            returns: None,
+        },
+        category: "Test".into(),
+        latent: true,
+    }]);
+    let output = support::parse(&text).compile(&registry);
+    assert!(output.graph.is_none());
+    assert!(
+        support::messages(&output)
+            .iter()
+            .any(|m| m.contains("latent nodes belong in event graphs")),
+        "{:#?}",
+        support::messages(&output)
+    );
+}

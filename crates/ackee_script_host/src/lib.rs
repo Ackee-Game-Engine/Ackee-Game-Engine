@@ -44,6 +44,7 @@ mod graph;
 mod module;
 mod natives;
 pub use natives::Coverage;
+mod natives_api;
 mod natives_context;
 mod slot;
 mod types;

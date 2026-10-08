@@ -217,6 +217,10 @@ const PROFILING: &str = "a scope opened by one node and closed by another is lef
                          branch or a wait; the Profiler already times each graph component's \
                          callbacks";
 
+/// Why the weather's event calls have no node.
+const WEATHER_EVENTS: &str = "graphs hear the weather's events as `event.WeatherChanged` and \
+                              `event.Lightning` nodes, delivered rather than polled";
+
 /// The ABI calls graphs reach other ways or have no business making, with the reason.
 pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("string_assign", ABI_MEMORY),
@@ -252,6 +256,8 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("net_is_server", "the built-in `net.IsServer` node"),
     ("profile_begin", PROFILING),
     ("profile_end", PROFILING),
+    ("weather_event_count", WEATHER_EVENTS),
+    ("weather_event", WEATHER_EVENTS),
     ("consent_get", CONSENT),
     ("consent_set", CONSENT),
     ("crash_reports_pending", CONSENT),
@@ -424,6 +430,7 @@ pub(crate) fn natives() -> &'static [Native] {
             .at("Debug", &["log"]),
         ];
         natives.extend(crate::natives_context::natives());
+        natives.extend(crate::natives_api::natives());
         natives
     })
 }

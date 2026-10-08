@@ -29,7 +29,7 @@ pub(crate) type ContextFn = unsafe fn(
     args: &[PropertyValue],
 ) -> Result<Option<PropertyValue>, String>;
 
-fn context(
+pub(crate) fn context(
     name: &str,
     flags: FunctionFlags,
     params: &[(&str, TypeDesc)],
@@ -46,21 +46,21 @@ fn context(
     }
 }
 
-fn text(value: &PropertyValue) -> &str {
+pub(crate) fn text(value: &PropertyValue) -> &str {
     match value {
         PropertyValue::String(s) | PropertyValue::Asset(s) => s,
         _ => "",
     }
 }
 
-fn float(value: &PropertyValue) -> f32 {
+pub(crate) fn float(value: &PropertyValue) -> f32 {
     match value {
         PropertyValue::F32(v) => *v,
         _ => 0.0,
     }
 }
 
-fn vec(value: &PropertyValue) -> [f32; 4] {
+pub(crate) fn vec(value: &PropertyValue) -> [f32; 4] {
     match value {
         PropertyValue::Vec2([x, y]) => [*x, *y, 0.0, 0.0],
         PropertyValue::Vec3([x, y, z]) => [*x, *y, *z, 0.0],
@@ -70,7 +70,7 @@ fn vec(value: &PropertyValue) -> [f32; 4] {
 }
 
 /// The entity an argument names: 0 is the caller's.
-fn target(entity: Entity, value: &PropertyValue) -> AckeeEntity {
+pub(crate) fn target(entity: Entity, value: &PropertyValue) -> AckeeEntity {
     match value {
         PropertyValue::Entity(bits) if *bits != 0 => to_abi_entity(Entity::from_bits(*bits)),
         _ => to_abi_entity(entity),
@@ -257,6 +257,10 @@ fn parameter_node(suffix: &str, ty: TypeDesc) -> Native {
             let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
             Ok(Some(parameter_as(&value, &TypeDesc::Vec3)))
         },
+        TypeDesc::Vec2 => |host, me, args| {
+            let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
+            Ok(Some(parameter_as(&value, &TypeDesc::Vec2)))
+        },
         TypeDesc::String => |host, me, args| {
             let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
             Ok(Some(parameter_as(&value, &TypeDesc::String)))
@@ -291,6 +295,10 @@ fn parameter_as(value: &AckeeValue, want: &TypeDesc) -> PropertyValue {
             TypeDesc::Vec3 => PropertyValue::Vec3(match value.type_ {
                 ACKEE_PROPERTY_VEC3 => [d.vec3.x, d.vec3.y, d.vec3.z],
                 _ => [0.0; 3],
+            }),
+            TypeDesc::Vec2 => PropertyValue::Vec2(match value.type_ {
+                ACKEE_PROPERTY_VEC2 => [d.vec2.x, d.vec2.y],
+                _ => [0.0; 2],
             }),
             TypeDesc::String => PropertyValue::String(match value.type_ {
                 ACKEE_PROPERTY_STRING if !d.string.data.is_null() => String::from_utf8_lossy(
@@ -389,6 +397,20 @@ unsafe fn animation_event(
     ))
 }
 
+/// Whether the entity's animation graph fired a clip event called `wanted` this tick.
+///
+/// # Safety
+/// As for [`ContextFn`].
+pub(crate) unsafe fn fired(host: *mut c_void, who: AckeeEntity, wanted: &str) -> bool {
+    // SAFETY: caller contract.
+    let count = unsafe { (HOST_API.animation_event_count)(host, who) };
+    (0..count).any(|index| {
+        // SAFETY: as above; the index is one the count offered.
+        unsafe { animation_event(host, who, &PropertyValue::I32(index as i32)) }
+            .is_some_and(|(_, name)| name == wanted)
+    })
+}
+
 /// The character nodes, in a stable order.
 fn character_natives() -> Vec<Native> {
     let pure = FunctionFlags::PURE;
@@ -405,6 +427,8 @@ fn character_natives() -> Vec<Native> {
             .at("Animation|Parameters", &["animation_set_parameter"]),
         set_parameter_node("text", TypeDesc::String)
             .at("Animation|Parameters", &["animation_set_parameter"]),
+        set_parameter_node("vec2", TypeDesc::Vec2)
+            .at("Animation|Parameters", &["animation_set_parameter"]),
         parameter_node("f32", TypeDesc::F32)
             .at("Animation|Parameters", &["animation_get_parameter"]),
         parameter_node("bool", TypeDesc::Bool)
@@ -414,6 +438,8 @@ fn character_natives() -> Vec<Native> {
         parameter_node("vec3", TypeDesc::Vec3)
             .at("Animation|Parameters", &["animation_get_parameter"]),
         parameter_node("text", TypeDesc::String)
+            .at("Animation|Parameters", &["animation_get_parameter"]),
+        parameter_node("vec2", TypeDesc::Vec2)
             .at("Animation|Parameters", &["animation_get_parameter"]),
     ];
     natives.extend([
@@ -521,15 +547,8 @@ fn character_natives() -> Vec<Native> {
             &[entity(), ("name", TypeDesc::String)],
             Some(TypeDesc::Bool),
             |host, me, args| {
-                let who = target(me, &args[0]);
-                let wanted = text(&args[1]);
                 // SAFETY: context function contract.
-                let count = unsafe { (HOST_API.animation_event_count)(host, who) };
-                let fired = (0..count).any(|index| {
-                    // SAFETY: as above; the index is one the count offered.
-                    unsafe { animation_event(host, who, &PropertyValue::I32(index as i32)) }
-                        .is_some_and(|(_, name)| name == wanted)
-                });
+                let fired = unsafe { fired(host, target(me, &args[0]), text(&args[1])) };
                 Ok(Some(PropertyValue::Bool(fired)))
             },
         )

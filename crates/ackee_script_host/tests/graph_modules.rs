@@ -1092,3 +1092,258 @@ fn a_graph_hears_the_weathers_events() {
         PropertyValue::I32(1)
     );
 }
+
+/// Phase 36's engine nodes: several results on their own pins, the hierarchy, spawning and
+/// liveness, and a latent preload the engine refuses, which leaves by `Failed`.
+const REACH_GRAPH: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "child", type: "entity"),
+        (name: "children", type: "i32"),
+        (name: "alive", type: "bool"),
+        (name: "location", type: "vec3"),
+        (name: "scale", type: "vec3"),
+        (name: "preload_failed", type: "bool"),
+        (name: "preload_completed", type: "bool"),
+        (name: "mouse_inside", type: "bool", default: Some(true)),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay"),
+                (id: 2, key: "native.spawn"),
+                (id: 3, key: "self.set.child"),
+                (id: 4, key: "native.find_entity", pins: {"name": "Crate"}),
+                (id: 5, key: "native.set_parent", pins: {"keep_world_transform": true}),
+                (id: 6, key: "native.preload", pins: {"path": ""}),
+                (id: 7, key: "self.set.preload_failed", pins: {"Value": true}),
+                (id: 8, key: "self.set.preload_completed", pins: {"Value": true}),
+                (id: 10, key: "event.Tick"),
+                (id: 11, key: "self.set.children"),
+                (id: 12, key: "native.child_count"),
+                (id: 13, key: "self.set.alive"),
+                (id: 14, key: "native.is_alive"),
+                (id: 15, key: "self.get.child"),
+                (id: 16, key: "self.set.location"),
+                (id: 17, key: "native.transform"),
+                (id: 18, key: "self.set.scale"),
+                (id: 19, key: "self.set.mouse_inside"),
+                (id: 20, key: "native.mouse_position"),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (2, "then"), to: (3, "exec")),
+                (from: (2, "Result"), to: (3, "Value")),
+                (from: (3, "then"), to: (5, "exec")),
+                (from: (2, "Result"), to: (5, "entity")),
+                (from: (4, "Result"), to: (5, "parent")),
+                (from: (5, "then"), to: (6, "exec")),
+                (from: (6, "Failed"), to: (7, "exec")),
+                (from: (6, "Completed"), to: (8, "exec")),
+                (from: (10, "then"), to: (11, "exec")),
+                (from: (12, "Result"), to: (11, "Value")),
+                (from: (11, "then"), to: (13, "exec")),
+                (from: (15, "Value"), to: (14, "entity")),
+                (from: (14, "Result"), to: (13, "Value")),
+                (from: (13, "then"), to: (16, "exec")),
+                (from: (17, "location"), to: (16, "Value")),
+                (from: (16, "then"), to: (18, "exec")),
+                (from: (17, "scale"), to: (18, "Value")),
+                (from: (18, "then"), to: (19, "exec")),
+                (from: (20, "inside"), to: (19, "Value")),
+            ],
+        ),
+    ],
+)"#;
+
+#[test]
+fn graphs_reach_the_hierarchy_and_several_results_and_latent_calls_fail_cleanly() {
+    const REACH: &str = "graphs.Reach";
+    let (mut world, mut host, _dir) = setup("reach", &[("Reach", REACH_GRAPH)]);
+    let entity = world.spawn_bundle((
+        Transform::from_translation(ackee_core::math::Vec3::new(1.0, 2.0, 3.0)),
+        ackee_scene::Name("Crate".into()),
+    ));
+    host.add_script(&mut world, entity, REACH).unwrap();
+
+    host.update(&mut world, 0.1);
+    let PropertyValue::Entity(child) = property(&host, &world, entity, REACH, "child") else {
+        panic!("the spawned entity is an entity");
+    };
+    assert_ne!(child, 0, "spawn answers a new entity");
+    assert_eq!(
+        property(&host, &world, entity, REACH, "children"),
+        PropertyValue::I32(1),
+        "the spawned entity is the crate's child"
+    );
+    assert_eq!(
+        property(&host, &world, entity, REACH, "alive"),
+        PropertyValue::Bool(true)
+    );
+    assert_eq!(
+        property(&host, &world, entity, REACH, "location"),
+        PropertyValue::Vec3([1.0, 2.0, 3.0]),
+        "one output of a node with several"
+    );
+    assert_eq!(
+        property(&host, &world, entity, REACH, "scale"),
+        PropertyValue::Vec3([1.0, 1.0, 1.0]),
+        "another output of the same node"
+    );
+    assert_eq!(
+        property(&host, &world, entity, REACH, "mouse_inside"),
+        PropertyValue::Bool(false),
+        "no window: the mouse is nowhere"
+    );
+
+    // The refused preload is polled on the next tick and leaves by `Failed`.
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, REACH, "preload_failed"),
+        PropertyValue::Bool(true)
+    );
+    assert_eq!(
+        property(&host, &world, entity, REACH, "preload_completed"),
+        PropertyValue::Bool(false)
+    );
+
+    let coverage = host.graph_coverage();
+    assert!(
+        coverage
+            .iter()
+            .all(|c| !c.nodes.is_empty() || c.excluded.is_some()),
+        "every ABI call is a node or excluded with a reason"
+    );
+    let nodes = host.native_nodes();
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.function.name == "preload" && n.latent),
+        "the preload is latent"
+    );
+    assert!(
+        nodes.iter().all(|n| !n.function.name.contains('#')),
+        "latent polls aren't nodes"
+    );
+}
+
+const NAV_WALKER_GRAPH: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "reached", type: "bool"),
+        (name: "arrived", type: "bool"),
+        (name: "gave_up", type: "bool"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay"),
+                (id: 2, key: "self.set.reached"),
+                (id: 3, key: "native.find_path", pins: {"from": [-5.0, 0.0, -6.0], "to": [5.0, 0.0, -6.0]}),
+                (id: 4, key: "native.move_to", pins: {"goal": [5.0, 0.0, -6.0], "speed": 6.0, "acceptance": 0.5}),
+                (id: 5, key: "self.set.arrived", pins: {"Value": true}),
+                (id: 6, key: "self.set.gave_up", pins: {"Value": true}),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (3, "reached"), to: (2, "Value")),
+                (from: (2, "then"), to: (4, "exec")),
+                (from: (4, "Completed"), to: (5, "exec")),
+                (from: (4, "Failed"), to: (6, "exec")),
+            ],
+        ),
+    ],
+)"#;
+
+/// Phase 36e: a graph character walks a path round a wall with the latent `move_to`, and an
+/// entity that can't walk (no character controller) leaves by `Failed`.
+#[test]
+fn a_graph_walks_round_a_wall_with_move_to() {
+    use ackee_core::math::Vec3;
+    use ackee_nav::{AgentType, NavInput, NavWorld, QueryFilter};
+    use ackee_physics::{
+        CharacterController, CharacterControllerDesc, Collider, ColliderDesc, Physics, ShapeDesc,
+    };
+
+    const WALKER: &str = "graphs.NavWalker";
+    let (mut world, mut host, _dir) = setup("walker", &[("NavWalker", NAV_WALKER_GRAPH)]);
+    let mut input = NavInput::default();
+    input.add_box(Vec3::new(-15.0, -0.5, -15.0), Vec3::new(15.0, 0.0, 15.0));
+    input.add_box(Vec3::new(-0.25, 0.0, -15.0), Vec3::new(0.25, 3.0, 9.0));
+    let settings = ackee_nav::BakeSettings {
+        bounds_min: Vec3::new(-15.0, -1.0, -15.0),
+        bounds_max: Vec3::new(15.0, 8.0, 15.0),
+        tile_size: 32,
+        ..Default::default()
+    };
+    let data = ackee_nav::bake(&input, &settings, &[AgentType::human("human")]);
+    world.insert_resource(NavWorld::new(
+        data,
+        vec![QueryFilter::default()],
+        vec![String::new(); ackee_nav::MAX_AREAS],
+    ));
+    world.insert_resource(Physics::default());
+    let cuboid = |centre: Vec3, half: [f32; 3]| {
+        (
+            Transform::from_translation(centre),
+            Collider(ColliderDesc {
+                shape: ShapeDesc::Cuboid { half_extents: half },
+                ..Default::default()
+            }),
+        )
+    };
+    world.spawn_bundle(cuboid(Vec3::new(0.0, -0.25, 0.0), [15.0, 0.25, 15.0]));
+    world.spawn_bundle(cuboid(Vec3::new(0.0, 1.5, -3.0), [0.25, 1.5, 12.0]));
+    let walker = world.spawn_bundle((
+        Transform::from_translation(Vec3::new(-5.0, 0.9, -6.0)),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Capsule {
+                half_height: 0.5,
+                radius: 0.4,
+            },
+            ..Default::default()
+        }),
+        CharacterController {
+            desc: CharacterControllerDesc::default(),
+            grounded: false,
+        },
+    ));
+    let statue = world.spawn_bundle(Transform::from_translation(Vec3::new(-5.0, 0.0, -6.0)));
+    host.add_script(&mut world, walker, WALKER).unwrap();
+    host.add_script(&mut world, statue, WALKER).unwrap();
+
+    for _ in 0..600 {
+        host.update(&mut world, 1.0 / 60.0);
+        // The engine steps physics on the fixed tick; this world steps it by hand.
+        let mut physics = world.remove_resource::<Physics>().unwrap();
+        physics.step(&mut world, std::time::Duration::from_secs_f32(1.0 / 60.0));
+        world.insert_resource(physics);
+        if property(&host, &world, walker, WALKER, "arrived") == PropertyValue::Bool(true) {
+            break;
+        }
+    }
+    assert_eq!(
+        property(&host, &world, walker, WALKER, "reached"),
+        PropertyValue::Bool(true),
+        "the path goes round the wall"
+    );
+    assert_eq!(
+        property(&host, &world, walker, WALKER, "arrived"),
+        PropertyValue::Bool(true),
+        "the walker reached the goal"
+    );
+    let at = world.get::<Transform>(walker).unwrap().translation;
+    assert!(
+        (at.x - 5.0).abs() < 0.6 && (at.z + 6.0).abs() < 0.6,
+        "it stands at the goal: {at:?}"
+    );
+    assert_eq!(
+        property(&host, &world, statue, WALKER, "gave_up"),
+        PropertyValue::Bool(true),
+        "an entity without a character controller can't walk"
+    );
+}

@@ -466,14 +466,36 @@ values and settings, and compile problems; the canvas shows the nodes.
 - **Selecting:** click, Shift+click to add, or drag a rectangle on empty canvas. Drag selected
   nodes to move them; a comment box moves the nodes inside it, and its corner resizes it.
 - **Editing:** **Delete** removes the selection, **Ctrl+C / Ctrl+X / Ctrl+V** copy, cut and
-  paste (as RON text, so graphs can be shared as text), **C** puts a comment box around it,
-  and **Collapse to Function** in the right-click menu turns it into a function of the graph
-  with a call in its place.
-- **Pin values and settings:** select a node and type values in the panel, written like scene
-  properties: `2.5`, `true`, `"text"`, `[0.0, 1.0, 0.0]`.
-- **Variables and functions:** add them in the panel. Renaming a variable or function updates
-  every node that uses it; **References** lists those nodes, and clicking one jumps to it.
-  Double-click a call to one of the graph's functions to open it.
+  paste (as RON text, so graphs can be shared as text), **Ctrl+D** duplicates it, **C** puts a
+  comment box around it, and **Collapse to Function** or **Collapse to Macro** in the
+  right-click menu turns it into a function or macro of the graph with a call in its place.
+- **Arranging:** **Arrange** in the right-click menu aligns the selection on an edge or a centre
+  line, or straightens its wires (each node moves so its first wired input lines up with the
+  pin it comes from). **Auto Arrange** lays the whole graph out in columns along its wires; the
+  same graph always lands in the same place, and it undoes in one step. A minimap in the
+  canvas's corner shows the whole graph and moves the view when clicked.
+- **Pin values and settings:** select a node and set its unwired inputs in the panel, each with
+  an editor of its type: a checkbox, number fields (a variable's Set takes the variable's
+  `range` and `step`, and a number outside the range is refused, not clamped), vector fields,
+  a rotation as pitch, yaw and roll in degrees, a colour picker, an enum's names, and a list of
+  the project's files of the right kind for an asset (sounds for a sound, models for a model).
+  What they write is what you would type: `2.5`, `true`, `"text"`, `[0.0, 1.0, 0.0]`. An entity
+  pin can only be `none` in a graph, which belongs to no scene; wire one in.
+- **Pins:** right-click a node to **Promote to Variable** one of its value pins (an input reads
+  the new variable, which takes the pin's value as its default; an output is stored in it) or
+  to **Split** a struct output into a pin per field (and **Recombine** it).
+- **Variables, functions and macros:** add them in the panel. A function's card edits its
+  inputs and outputs (`name: type`, comma-separated), its flags (pure, RPC kind, reliable)
+  and its locals (`name: type = default`); a macro's takes execution (`exec`) and wildcard
+  pins as well. Renaming a variable or function updates every node that uses it;
+  **References** lists those nodes, and clicking one jumps to it. Double-click a call to one
+  of the graph's functions to open it.
+- **Finding:** **Window > Find in Graphs** searches every graph of the project, open or not, for
+  nodes (by title or key), notes, comment boxes, variables, functions, macros and types; a hit
+  opens its graph there. **Add Bookmark** in the canvas's menu keeps the view, listed in the
+  same panel. In the node search, the star beside a node makes it a favourite, listed first.
+  Bookmarks, favourites and the graph tabs that were open (reopened when the project opens
+  again) are kept in `.ackee/user.ron`.
 - **Compiling and saving:** **Compile** lists errors and warnings (click one to go to its
   node). **Ctrl+S** saves; a game running in the editor reloads the graph. Undo and redo
   (**Ctrl+Z**, **Ctrl+Y**) work on the graph while its tab has focus.
@@ -508,5 +530,25 @@ component's **variables** with what they hold at that moment, every **breakpoint
 button to remove it), and the nodes that **ran before** the stop, newest first. Clicking a row
 opens its graph with that node selected and centered, whether or not the graph was open.
 
-A graph can't stop inside a function that another component or the engine called (they wait
-for its outputs); a breakpoint there is counted as missed, and the function runs through.
+Breakpoints can be narrowed. In the panel, each breakpoint takes a **condition**, an
+expression over pins and variables written like the graph's maths (`Index == 3`, `health <
+max_health * 0.25`, `#7.Value > 0` for node 7's `Value` output): it stops only while the
+condition holds, computed exactly as the nodes would compute it. A **hit count** stops only on
+the nth hit, from the nth on, or every nth (hits are counted while the condition holds, and the
+panel shows how many there have been). A condition that can't be computed stops the run and
+says why.
+
+**Break on write**, beside a variable in the graph's panel, is a data breakpoint: play stops
+right after the graph writes the variable (reading it doesn't stop), and the panel shows the
+old and new values. **Watches** in the Debugger panel are expressions of the same kind,
+computed in the stopped run.
+
+A function another component or the engine called (from C++ or Rust) can't wait while you look:
+its caller needs the outputs now. A breakpoint there still stops it, for an instant: the
+Debugger panel lists it under **Stops in calls from code**, with where it was and what the
+graph's variables held, and the run goes on. Tools driving the VM directly can step through
+such a call (`Debugger::set_break_handler`).
+
+The **Profiler** tab's **Graph nodes** section times each node while you play: how often it
+ran and how long it took, from its start to the next node's (so its pure inputs count as its
+own), slowest first. A row opens the node.

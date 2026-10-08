@@ -741,11 +741,10 @@ impl Editor {
             .map(|p| p.dir.clone())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
 
-        let breakpoints = project
+        let user_file = project
             .as_ref()
             .map(|p| crate::graph_debug::UserFile::load(&p.dir))
-            .unwrap_or_default()
-            .graph_breakpoints;
+            .unwrap_or_default();
         let mut editor = Self {
             world,
             project,
@@ -770,8 +769,10 @@ impl Editor {
             modules: options.modules.clone(),
             graphs,
             graph_debug: crate::graph_debug::GraphDebug {
-                breakpoints: breakpoints.into_iter().collect(),
-                instance: None,
+                breakpoints: user_file.graph_breakpoints.into_iter().collect(),
+                options: user_file.graph_breakpoint_options.into_iter().collect(),
+                data: user_file.graph_data_breakpoints.into_iter().collect(),
+                ..Default::default()
             },
             graph_pause: None,
             terrains: HashMap::new(),
@@ -2983,7 +2984,7 @@ impl Editor {
             time.update_with_delta(delta);
         }
         // Graph components spawned since the last frame get their breakpoints before they run.
-        if !self.graph_debug.breakpoints.is_empty() || self.graph_debug.instance.is_some() {
+        if self.graph_debug.is_active() {
             self.graph_debug.apply(&mut self.world);
         }
         self.play_schedule.run(&mut self.world);
@@ -3002,6 +3003,37 @@ impl Editor {
 
     /// The graph node registry of everything loaded (engine functions and components, every
     /// module's components, and graph modules' assets).
+    /// The directory graph searches cover: the project's, or the scene's without one.
+    pub fn graph_search_root(&self) -> PathBuf {
+        self.project
+            .as_ref()
+            .map_or_else(|| self.asset_root.clone(), |p| p.dir.clone())
+    }
+
+    /// Every graph under [`Editor::graph_search_root`] searched for `query`, open or not.
+    pub fn search_graphs(&self, query: &str) -> Vec<crate::graph_search::GraphHit> {
+        let registry = self.graph_registry();
+        crate::graph_search::search_project(&self.graph_search_root(), Some(&registry), query)
+    }
+
+    /// The project's user file (bookmarks, favourites, open graphs, breakpoints); an empty
+    /// one without a project.
+    pub fn user_file(&self) -> crate::graph_debug::UserFile {
+        self.project
+            .as_ref()
+            .map(|p| crate::graph_debug::UserFile::load(&p.dir))
+            .unwrap_or_default()
+    }
+
+    /// Changes the project's user file; without a project there is nowhere to keep it.
+    pub fn update_user_file(
+        &self,
+        change: impl FnOnce(&mut crate::graph_debug::UserFile),
+    ) -> Result<(), String> {
+        let project = self.project.as_ref().ok_or("open a project to keep this")?;
+        crate::graph_debug::UserFile::update(&project.dir, change)
+    }
+
     pub fn graph_registry(&self) -> ackee_engine::graph::NodeRegistry {
         self.world
             .resource::<ScriptHost>()
@@ -3102,16 +3134,233 @@ impl Editor {
         if !changed {
             return;
         }
+        self.graph_debug_changed();
+    }
+
+    /// Saves the debugger's settings that last (breakpoints, their options, data
+    /// breakpoints) to the user file, and applies them to a running game.
+    fn graph_debug_changed(&mut self) {
         if let Some(project) = &self.project {
-            // The file holds more than breakpoints: read it rather than replace it.
-            let mut file = crate::graph_debug::UserFile::load(&project.dir);
-            file.graph_breakpoints = self.graph_debug.breakpoints.iter().cloned().collect();
-            if let Err(error) = file.save(&project.dir) {
+            let debug = &self.graph_debug;
+            let result = crate::graph_debug::UserFile::update(&project.dir, |file| {
+                file.graph_breakpoints = debug.breakpoints.iter().cloned().collect();
+                file.graph_breakpoint_options = debug
+                    .options
+                    .iter()
+                    .filter(|(b, o)| debug.breakpoints.contains(b) && !o.is_empty())
+                    .map(|(b, o)| (b.clone(), o.clone()))
+                    .collect();
+                file.graph_data_breakpoints = debug.data.iter().cloned().collect();
+            });
+            if let Err(error) = result {
                 ackee_engine::core::log::error!(%error, "cannot save graph breakpoints");
             }
         }
         if self.state != PlayState::Editing {
             self.graph_debug.apply(&mut self.world);
+        }
+    }
+
+    /// A breakpoint's condition and hit count.
+    pub fn graph_breakpoint_options(
+        &self,
+        breakpoint: &crate::graph_debug::GraphBreakpoint,
+    ) -> crate::graph_debug::BreakpointOptions {
+        self.graph_debug
+            .options
+            .get(breakpoint)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Gives a breakpoint (adding it if needed) a condition and hit count; a condition that
+    /// doesn't parse is refused.
+    pub fn set_graph_breakpoint_options(
+        &mut self,
+        breakpoint: crate::graph_debug::GraphBreakpoint,
+        options: crate::graph_debug::BreakpointOptions,
+    ) -> Result<(), String> {
+        options.to_breakpoint()?;
+        self.graph_debug.breakpoints.insert(breakpoint.clone());
+        if options.is_empty() {
+            self.graph_debug.options.remove(&breakpoint);
+        } else {
+            self.graph_debug.options.insert(breakpoint, options);
+        }
+        self.graph_debug_changed();
+        Ok(())
+    }
+
+    /// How often a breakpoint was reached with its condition holding, over every debugged
+    /// instance of its graph.
+    pub fn graph_breakpoint_hits(
+        &mut self,
+        breakpoint: &crate::graph_debug::GraphBreakpoint,
+    ) -> u64 {
+        let section = breakpoint.section.to_section();
+        let node = ackee_engine::graph::NodeId(breakpoint.node);
+        self.world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.graph_components(world)
+                .into_iter()
+                .filter(|(_, ty)| *ty == breakpoint.graph)
+                .filter_map(|(entity, ty)| {
+                    host.with_graph_instance(world, entity, &ty, |_, instance| {
+                        instance
+                            .debugger()
+                            .and_then(|d| d.breakpoint(&section, node))
+                            .map_or(0, |b| b.hits)
+                    })
+                })
+                .sum::<u64>()
+        })
+    }
+
+    pub fn graph_data_breakpoints(
+        &self,
+    ) -> impl Iterator<Item = &crate::graph_debug::GraphDataBreakpoint> {
+        self.graph_debug.data.iter()
+    }
+
+    /// Stops graph runs right after they write a variable (or no longer).
+    pub fn set_graph_data_breakpoint(
+        &mut self,
+        breakpoint: crate::graph_debug::GraphDataBreakpoint,
+        on: bool,
+    ) {
+        let changed = if on {
+            self.graph_debug.data.insert(breakpoint)
+        } else {
+            self.graph_debug.data.remove(&breakpoint)
+        };
+        if changed {
+            self.graph_debug_changed();
+        }
+    }
+
+    /// Why the paused graph run stopped.
+    pub fn graph_stop_reason(&mut self) -> Option<ackee_engine::graph::vm::StopReason> {
+        let pause = self.graph_pause.clone()?;
+        self.world
+            .resource_scope::<ScriptHost, _>(|world, host| {
+                host.with_graph_instance(world, pause.entity, &pause.type_name, |_, instance| {
+                    instance.debugger().and_then(|d| d.stop_reason().cloned())
+                })
+            })
+            .flatten()
+    }
+
+    /// The watch expressions, from the user file.
+    pub fn graph_watches(&self) -> Vec<String> {
+        self.user_file().graph_watches
+    }
+
+    pub fn set_graph_watches(&self, watches: Vec<String>) -> Result<(), String> {
+        self.update_user_file(|file| file.graph_watches = watches)
+    }
+
+    /// Each watch expression's value in the paused graph run, as text.
+    pub fn graph_watch_values(&mut self) -> Vec<(String, Result<String, String>)> {
+        let watches = self.graph_watches();
+        let Some(pause) = self.graph_pause.clone() else {
+            return watches
+                .into_iter()
+                .map(|w| (w, Err("play is not stopped in a graph".to_owned())))
+                .collect();
+        };
+        let section = pause.stack.first().map(|s| s.section.clone());
+        self.world
+            .resource_scope::<ScriptHost, _>(|world, host| {
+                host.with_graph_instance(
+                    world,
+                    pause.entity,
+                    &pause.type_name,
+                    |program, instance| {
+                        watches
+                            .iter()
+                            .map(|w| {
+                                let value = ackee_engine::graph::vm::watch(
+                                    program,
+                                    instance,
+                                    section.as_ref(),
+                                    w,
+                                )
+                                .map(|v| v.to_string());
+                                (w.clone(), value)
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    /// Adds up each graph node's time while on (the Profiler tab); turning it on starts over.
+    pub fn set_graph_profiling(&mut self, on: bool) {
+        self.graph_debug.profiling = on;
+        if self.state != PlayState::Editing {
+            self.graph_debug.apply(&mut self.world);
+        }
+    }
+
+    pub fn graph_profiling(&self) -> bool {
+        self.graph_debug.profiling
+    }
+
+    /// Each graph node's runs and time since profiling started, summed over the instances
+    /// of its graph, slowest first.
+    pub fn graph_node_times(
+        &mut self,
+    ) -> Vec<(
+        String,
+        ackee_engine::graph::Section,
+        ackee_engine::graph::NodeId,
+        ackee_engine::graph::vm::NodeTime,
+    )> {
+        let mut sums: std::collections::BTreeMap<
+            (
+                String,
+                ackee_engine::graph::Section,
+                ackee_engine::graph::NodeId,
+            ),
+            ackee_engine::graph::vm::NodeTime,
+        > = std::collections::BTreeMap::new();
+        self.world.resource_scope::<ScriptHost, _>(|world, host| {
+            for (entity, ty) in host.graph_components(world) {
+                host.with_graph_instance(world, entity, &ty, |_, instance| {
+                    let Some(debugger) = instance.debugger() else {
+                        return;
+                    };
+                    for ((section, node), time) in debugger.node_times() {
+                        let sum = sums
+                            .entry((ty.clone(), section.clone(), *node))
+                            .or_default();
+                        sum.runs += time.runs;
+                        sum.seconds += time.seconds;
+                    }
+                });
+            }
+        });
+        let mut out: Vec<_> = sums
+            .into_iter()
+            .map(|((ty, section, node), time)| (ty, section, node, time))
+            .collect();
+        out.sort_by(|a, b| b.3.seconds.total_cmp(&a.3.seconds));
+        out
+    }
+
+    /// Stops in graph runs whose caller waited (graph functions called from C++ or Rust),
+    /// oldest first.
+    pub fn graph_held_stops(&self) -> Vec<crate::graph_debug::HeldStop> {
+        self.graph_debug
+            .held
+            .lock()
+            .map(|held| held.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_graph_held_stops(&self) {
+        if let Ok(mut held) = self.graph_debug.held.lock() {
+            held.clear();
         }
     }
 

@@ -15,6 +15,7 @@ mod content;
 mod debugger;
 mod gpu;
 mod graph;
+mod graph_find;
 mod hierarchy;
 mod history;
 pub mod icons;

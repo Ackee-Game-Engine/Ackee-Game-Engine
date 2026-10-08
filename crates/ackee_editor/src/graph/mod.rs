@@ -68,6 +68,8 @@ pub(crate) struct Search {
     pub hits_for: Option<String>,
     pub hits: Vec<SearchHit>,
     pub focus: bool,
+    /// The starred node keys, read from the user file when the popup opens.
+    pub favourites: Option<BTreeSet<String>>,
 }
 
 /// One open graph.
@@ -101,12 +103,16 @@ pub struct GraphTab {
     pub(crate) framed: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Naming {
     Variable,
     Function,
+    Macro,
     EventGraph,
     Collapse,
+    CollapseMacro,
+    /// A variable a pin becomes.
+    Promote(PinRef, PinDir),
     Rename(RenameKind),
 }
 
@@ -114,6 +120,7 @@ pub(crate) enum Naming {
 pub(crate) enum RenameKind {
     Variable,
     Function,
+    Macro,
 }
 
 impl GraphTab {

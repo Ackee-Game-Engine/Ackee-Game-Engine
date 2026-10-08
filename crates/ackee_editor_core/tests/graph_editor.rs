@@ -693,3 +693,529 @@ fn an_animation_document_saves_and_reopens_as_an_animgraph() {
         Vec::<String>::new()
     );
 }
+
+/// Phase 38a: a macro, a function's signature, flags and locals, all made through the editor,
+/// undo and redo to the same file and compile to the bytecode of the graph written by hand.
+#[test]
+fn macros_signatures_and_locals_are_edits_like_any_other() {
+    use ackee_engine::graph::{Local, Param, PinType};
+    let registry = registry();
+    let mut doc = document("macros");
+    let e = event();
+    let mut files = vec![doc.asset().to_ron()];
+    let mut step = |doc: &GraphDocument| files.push(doc.asset().to_ron());
+
+    let f = doc.add_function("Scaled").unwrap();
+    step(&doc);
+    doc.set_function_signature("Scaled", |f| {
+        f.inputs = vec![Param::new("value", PinType::parse("i32").unwrap())];
+        f.outputs = vec![Param::new("result", PinType::parse("i32").unwrap())];
+        f.flags = vec![ackee_engine::graph::FunctionFlag::Pure];
+    })
+    .unwrap();
+    doc.end_interaction();
+    step(&doc);
+    doc.set_locals(
+        "Scaled",
+        vec![Local {
+            name: "factor".into(),
+            ty: TypeExpr::parse("i32").unwrap(),
+            default: Some(PropertyLiteral::Number(3.0)),
+        }],
+    )
+    .unwrap();
+    doc.end_interaction();
+    step(&doc);
+    assert!(
+        doc.set_locals(
+            "Scaled",
+            vec![Local {
+                name: "value".into(),
+                ty: TypeExpr::parse("i32").unwrap(),
+                default: None,
+            }],
+        )
+        .is_err(),
+        "a local can't take a parameter's name"
+    );
+    let get = doc
+        .add_node(&f, "local.get.factor", [0.0, 100.0], none())
+        .unwrap();
+    let times = doc
+        .add_node(&f, "math.Multiply.i32", [200.0, 0.0], none())
+        .unwrap();
+    let ret = doc
+        .add_node(&f, "function.Return", [400.0, 0.0], none())
+        .unwrap();
+    doc.connect(&registry, &f, pin(NodeId(1), "then"), pin(ret, "exec"))
+        .unwrap();
+    doc.connect(&registry, &f, pin(NodeId(1), "value"), pin(times, "A"))
+        .unwrap();
+    doc.connect(&registry, &f, pin(get, "Value"), pin(times, "B"))
+        .unwrap();
+    doc.connect(&registry, &f, pin(times, "Result"), pin(ret, "result"))
+        .unwrap();
+    step(&doc);
+
+    let m = doc.add_macro("Twice").unwrap();
+    step(&doc);
+    doc.set_macro_signature("Twice", |m| {
+        m.outputs = vec![
+            Param::new("then", PinType::Exec),
+            Param::new("again", PinType::Exec),
+        ];
+    })
+    .unwrap();
+    doc.end_interaction();
+    step(&doc);
+    let sequence = doc
+        .add_node(&m, "flow.Sequence", [200.0, 0.0], none())
+        .unwrap();
+    doc.connect(&registry, &m, pin(NodeId(1), "exec"), pin(sequence, "exec"))
+        .unwrap();
+    doc.connect(
+        &registry,
+        &m,
+        pin(sequence, "then_0"),
+        pin(NodeId(2), "then"),
+    )
+    .unwrap();
+    doc.connect(
+        &registry,
+        &m,
+        pin(sequence, "then_1"),
+        pin(NodeId(2), "again"),
+    )
+    .unwrap();
+    step(&doc);
+
+    let begin = doc
+        .add_node(&e, "event.BeginPlay", [0.0, 0.0], none())
+        .unwrap();
+    let twice = doc
+        .add_node(&e, "self.macro.Twice", [200.0, 0.0], none())
+        .unwrap();
+    let set = doc
+        .add_node(&e, "self.set.count", [400.0, 0.0], none())
+        .unwrap();
+    let call = doc
+        .add_node(&e, "self.call.Scaled", [200.0, 200.0], none())
+        .unwrap();
+    let get_count = doc
+        .add_node(&e, "self.get.count", [0.0, 200.0], none())
+        .unwrap();
+    doc.connect(&registry, &e, pin(begin, "then"), pin(twice, "exec"))
+        .unwrap();
+    doc.connect(&registry, &e, pin(twice, "then"), pin(set, "exec"))
+        .unwrap();
+    doc.connect(&registry, &e, pin(get_count, "Value"), pin(call, "value"))
+        .unwrap();
+    doc.connect(&registry, &e, pin(call, "result"), pin(set, "Value"))
+        .unwrap();
+    step(&doc);
+    let messages = doc.compile(&registry);
+    assert!(messages.is_empty(), "{messages:?}");
+
+    // Every step undoes to the file before it and redoes to the file after it.
+    let built = doc.asset().to_ron();
+    assert_eq!(files.last(), Some(&built));
+    while doc.undo() {}
+    assert_eq!(doc.asset().to_ron(), files[0]);
+    while doc.redo() {}
+    assert_eq!(doc.asset().to_ron(), built);
+
+    // The same graph, written by hand, compiles to the same bytecode.
+    let by_hand = GraphAsset::parse(
+        r#"(
+    version: 1,
+    kind: Component,
+    variables: [(name: "count", type: "i32")],
+    event_graphs: [(
+        name: "EventGraph",
+        nodes: [
+            (id: 1, key: "event.BeginPlay"),
+            (id: 2, key: "self.macro.Twice"),
+            (id: 3, key: "self.set.count"),
+            (id: 4, key: "self.call.Scaled"),
+            (id: 5, key: "self.get.count"),
+        ],
+        links: [
+            (from: (1, "then"), to: (2, "exec")),
+            (from: (2, "then"), to: (3, "exec")),
+            (from: (5, "Value"), to: (4, "value")),
+            (from: (4, "result"), to: (3, "Value")),
+        ],
+    )],
+    functions: [(
+        name: "Scaled",
+        inputs: [(name: "value", type: "i32")],
+        outputs: [(name: "result", type: "i32")],
+        flags: [pure],
+        locals: [(name: "factor", type: "i32", default: Some(3.0))],
+        nodes: [
+            (id: 1, key: "function.Entry"),
+            (id: 2, key: "local.get.factor"),
+            (id: 3, key: "math.Multiply.i32"),
+            (id: 4, key: "function.Return"),
+        ],
+        links: [
+            (from: (1, "then"), to: (4, "exec")),
+            (from: (1, "value"), to: (3, "A")),
+            (from: (2, "Value"), to: (3, "B")),
+            (from: (3, "Result"), to: (4, "result")),
+        ],
+    )],
+    macros: [(
+        name: "Twice",
+        inputs: [(name: "exec", type: "exec")],
+        outputs: [(name: "then", type: "exec"), (name: "again", type: "exec")],
+        nodes: [
+            (id: 1, key: "macro.Entry"),
+            (id: 2, key: "macro.Exit"),
+            (id: 3, key: "flow.Sequence"),
+        ],
+        links: [
+            (from: (1, "exec"), to: (3, "exec")),
+            (from: (3, "then_0"), to: (2, "then")),
+            (from: (3, "then_1"), to: (2, "again")),
+        ],
+    )],
+)"#,
+        std::path::Path::new("by_hand.graph.ron"),
+    )
+    .unwrap();
+    let made = doc.asset().compile(&registry).graph.expect("compiles");
+    let written = by_hand.compile(&registry).graph.expect("compiles");
+    assert_eq!(made, written);
+}
+
+#[test]
+fn selections_collapse_into_macros_that_may_wait() {
+    let registry = registry();
+    let mut doc = document("collapse_macro");
+    let e = event();
+    let begin = doc
+        .add_node(&e, "event.BeginPlay", [0.0, 0.0], none())
+        .unwrap();
+    let delay = doc
+        .add_node(&e, "latent.Delay", [200.0, 0.0], none())
+        .unwrap();
+    let set = doc
+        .add_node(&e, "self.set.count", [400.0, 0.0], none())
+        .unwrap();
+    doc.connect(&registry, &e, pin(begin, "then"), pin(delay, "exec"))
+        .unwrap();
+    doc.connect(&registry, &e, pin(delay, "then"), pin(set, "exec"))
+        .unwrap();
+    assert!(
+        doc.collapse_to_function(&registry, &e, &[delay, set], "Later")
+            .is_err(),
+        "a function can't wait"
+    );
+    let node = doc
+        .collapse_to_macro(&registry, &e, &[delay, set], "Later")
+        .unwrap();
+    let def = doc.asset().macro_def("Later").unwrap();
+    assert_eq!(
+        def.inputs
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["exec"]
+    );
+    assert!(def.outputs.is_empty());
+    assert_eq!(
+        links(&doc, &e),
+        [Link::new(pin(begin, "then"), pin(node, "exec"))]
+    );
+    assert!(
+        doc.compile(&registry).is_empty(),
+        "{:?}",
+        doc.compile(&registry)
+    );
+    assert!(doc.remove_macro("Later").is_err(), "it is used");
+    doc.rename_macro("Later", "Afterwards").unwrap();
+    assert_eq!(
+        nodes(&doc, &e).last().map(|(_, k)| k.as_str()),
+        Some("self.macro.Afterwards")
+    );
+}
+
+/// A small event graph to arrange: BeginPlay sets `count` from an Add fed by a Get, and
+/// Tick prints it, all piled at the origin.
+fn untidy(name: &str) -> (GraphDocument, Vec<NodeId>) {
+    let registry = registry();
+    let mut doc = document(name);
+    let e = event();
+    let begin = doc
+        .add_node(&e, "event.BeginPlay", [0.0, 0.0], none())
+        .unwrap();
+    let set = doc
+        .add_node(&e, "self.set.count", [5.0, 5.0], none())
+        .unwrap();
+    let get = doc
+        .add_node(&e, "self.get.count", [10.0, 10.0], none())
+        .unwrap();
+    let add = doc
+        .add_node(&e, "math.Add.i32", [15.0, 15.0], none())
+        .unwrap();
+    doc.connect(&registry, &e, pin(begin, "then"), pin(set, "exec"))
+        .unwrap();
+    doc.connect(&registry, &e, pin(get, "Value"), pin(add, "A"))
+        .unwrap();
+    doc.connect(&registry, &e, pin(add, "Result"), pin(set, "Value"))
+        .unwrap();
+    doc.add_comment_box(&e, [-10.0, -10.0], [600.0, 400.0], "Start")
+        .unwrap();
+    (doc, vec![begin, set, get, add])
+}
+
+fn positions(doc: &GraphDocument) -> Vec<(NodeId, [f32; 2])> {
+    doc.asset()
+        .event_graph("EventGraph")
+        .unwrap()
+        .nodes()
+        .iter()
+        .map(|n| (n.id, n.pos))
+        .collect()
+}
+
+#[test]
+fn auto_arrange_is_deterministic_and_undoes_in_one_step() {
+    let registry = registry();
+    let e = event();
+    let (mut doc, ids) = untidy("arrange");
+    let [begin, set, get, add] = ids[..] else {
+        unreachable!()
+    };
+    let before = doc.asset().clone();
+    let steps = doc.history().undo_labels().count();
+    doc.auto_arrange(&registry, &e).unwrap();
+    assert_eq!(doc.history().undo_labels().count(), steps + 1);
+    assert_eq!(doc.history().undo_label(), Some("Auto Arrange"));
+    let arranged = positions(&doc);
+    let at = |id: NodeId| arranged.iter().find(|(n, _)| *n == id).unwrap().1;
+    // Left to right along the wires; the Get feeding the Add sits just before it.
+    assert!(
+        at(get)[0] < at(add)[0] && at(add)[0] < at(set)[0],
+        "{arranged:?}"
+    );
+    assert!(at(begin)[0] < at(set)[0]);
+    // No two nodes share a place.
+    for (i, (_, a)) in arranged.iter().enumerate() {
+        for (_, b) in &arranged[i + 1..] {
+            assert_ne!(a, b, "{arranged:?}");
+        }
+    }
+    // The comment box still holds every node it held.
+    let comment = &doc.asset().event_graph("EventGraph").unwrap().comments[0];
+    for (_, p) in &arranged {
+        assert!(
+            p[0] >= comment.pos[0] && p[1] >= comment.pos[1],
+            "{comment:?}"
+        );
+    }
+
+    // The same graph lands in the same place, wherever its nodes were.
+    doc.auto_arrange(&registry, &e).unwrap();
+    assert_eq!(positions(&doc), arranged, "arranging twice changes nothing");
+    let (mut other, _) = untidy("arrange_other");
+    other.move_items(&e, &[set, add], [700.0, -300.0]).unwrap();
+    other
+        .move_items(&e, &[begin, set, get, add], [-50.0, -40.0])
+        .unwrap();
+    other.auto_arrange(&registry, &e).unwrap();
+    let shift = |p: &[(NodeId, [f32; 2])]| {
+        let min = p
+            .iter()
+            .fold([f32::MAX; 2], |m, (_, q)| [m[0].min(q[0]), m[1].min(q[1])]);
+        p.iter()
+            .map(|(id, q)| (*id, [q[0] - min[0], q[1] - min[1]]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shift(&positions(&other)), shift(&arranged));
+
+    assert!(doc.undo() && doc.undo());
+    assert_eq!(doc.asset(), &before, "one undo step each");
+}
+
+#[test]
+fn align_straighten_duplicate_and_promote() {
+    let registry = registry();
+    let e = event();
+    let (mut doc, ids) = untidy("align");
+    let [begin, set, get, add] = ids[..] else {
+        unreachable!()
+    };
+    doc.move_items(&e, &[set], [300.0, 70.0]).unwrap();
+    doc.end_interaction();
+
+    use ackee_editor_core::graph_arrange::{Alignment, HEADER, ROW};
+    doc.align(&registry, &e, &[get, add, set], Alignment::Top)
+        .unwrap();
+    let at = |doc: &GraphDocument, id| {
+        positions(doc)
+            .into_iter()
+            .find(|(n, _)| *n == id)
+            .unwrap()
+            .1
+    };
+    assert_eq!(at(&doc, get)[1], at(&doc, add)[1]);
+    assert_eq!(at(&doc, add)[1], at(&doc, set)[1]);
+    doc.align(&registry, &e, &[get, add], Alignment::Left)
+        .unwrap();
+    assert_eq!(at(&doc, get)[0], at(&doc, add)[0]);
+    assert!(doc.align(&registry, &e, &[get], Alignment::Left).is_err());
+
+    // Straighten: Set's exec input (its first row) lines up with BeginPlay's `then`.
+    doc.straighten(&registry, &e, &[set]).unwrap();
+    assert_eq!(at(&doc, set)[1], at(&doc, begin)[1]);
+    let _ = (HEADER, ROW);
+
+    // Duplicate copies the selection and the wires inside it.
+    let copies = doc.duplicate(&e, &[get, add]).unwrap();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(doc.history().undo_label(), Some("Duplicate"));
+    let copied = links(&doc, &e)
+        .into_iter()
+        .filter(|l| copies.contains(&l.from.0) && copies.contains(&l.to.0))
+        .count();
+    assert_eq!(copied, 1);
+
+    // Promote an input: the pin's value becomes the variable's default, read by a Get.
+    doc.set_pin_value(&e, add, "B", Some(PropertyLiteral::Number(5.0)))
+        .unwrap();
+    let getter = doc
+        .promote_to_variable(&registry, &e, &pin(add, "B"), PinDir::In, "step")
+        .unwrap();
+    let step = doc.asset().variable("step").unwrap();
+    assert_eq!(step.ty, TypeExpr::parse("i32").unwrap());
+    assert_eq!(step.default, Some(PropertyLiteral::Number(5.0)));
+    assert!(links(&doc, &e).contains(&Link::new(pin(getter, "Value"), pin(add, "B"))));
+    assert!(
+        doc.compile(&registry).is_empty(),
+        "{:?}",
+        doc.compile(&registry)
+    );
+    // An output is stored by a Set; a taken name is refused.
+    let setter = doc
+        .promote_to_variable(&registry, &e, &pin(add, "Result"), PinDir::Out, "total")
+        .unwrap();
+    assert!(links(&doc, &e).contains(&Link::new(pin(add, "Result"), pin(setter, "Value"))));
+    assert!(
+        doc.promote_to_variable(&registry, &e, &pin(add, "A"), PinDir::In, "count")
+            .is_err()
+    );
+    assert!(
+        doc.promote_to_variable(&registry, &e, &pin(set, "exec"), PinDir::In, "nope")
+            .is_err()
+    );
+}
+
+#[test]
+fn struct_outputs_split_and_recombine() {
+    use ackee_engine::reflect::{FieldDesc, StructDesc, TypeDesc};
+    let mut registry = registry();
+    registry.add_struct(
+        "stats.Stats",
+        std::sync::Arc::new(StructDesc {
+            name: "Stats".into(),
+            size: 8,
+            align: 4,
+            fields: vec![
+                FieldDesc::new("Health", TypeDesc::I32, 0),
+                FieldDesc::new("Name", TypeDesc::String, 4),
+            ],
+        }),
+    );
+    let e = event();
+    let mut doc = document("split");
+    let make = doc
+        .add_node(&e, "struct.Make.Stats", [0.0, 0.0], none())
+        .unwrap();
+    let set = doc
+        .add_node(&e, "self.set.count", [300.0, 0.0], none())
+        .unwrap();
+    doc.split_pin(&registry, &e, make, "Value").unwrap();
+    let node = doc
+        .asset()
+        .event_graph("EventGraph")
+        .unwrap()
+        .node(make)
+        .unwrap()
+        .clone();
+    assert!(node.split.contains("Value"));
+    let def = doc.resolve(&registry, &e, make).unwrap();
+    let (_, outputs) = ackee_editor_core::graph_arrange::shown_pins(&node, &def);
+    let names: Vec<_> = outputs.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Value.Health", "Value.Name"]);
+    assert!(
+        doc.split_pin(&registry, &e, set, "then").is_err(),
+        "not a struct"
+    );
+
+    // A field wire keeps the pin split; with none it recombines.
+    doc.connect(&registry, &e, pin(make, "Value.Health"), pin(set, "Value"))
+        .unwrap();
+    assert!(doc.recombine_pin(&e, make, "Value").is_err());
+    doc.disconnect(&e, &pin(set, "Value")).unwrap();
+    doc.recombine_pin(&e, make, "Value").unwrap();
+    // The file only says so while it is split.
+    doc.save().unwrap();
+    assert!(
+        !std::fs::read_to_string(doc.path())
+            .unwrap()
+            .contains("split")
+    );
+}
+
+#[test]
+fn project_search_finds_nodes_in_graphs_that_are_not_open() {
+    let registry = registry();
+    let root = scratch("project_search");
+    let e = event();
+    let mut doc = GraphDocument::with_asset(&root.join("scripts/Door.graph.ron"), {
+        let mut asset = GraphAsset::new(GraphKind::Component);
+        asset.event_graphs.push(ackee_engine::graph::EventGraph {
+            name: "EventGraph".into(),
+            ..Default::default()
+        });
+        asset
+    });
+    doc.add_variable("open_angle", TypeExpr::parse("f32").unwrap())
+        .unwrap();
+    let begin = doc
+        .add_node(&e, "event.BeginPlay", [0.0, 0.0], none())
+        .unwrap();
+    doc.set_node_comment(&e, begin, Some("swings the door open".into()))
+        .unwrap();
+    doc.add_comment_box(&e, [0.0, 0.0], [100.0, 100.0], "Hinge maths")
+        .unwrap();
+    doc.save().unwrap();
+    drop(doc);
+    // Hidden folders are not searched.
+    std::fs::create_dir_all(root.join(".ackee")).unwrap();
+    std::fs::copy(
+        root.join("scripts/Door.graph.ron"),
+        root.join(".ackee/Copy.graph.ron"),
+    )
+    .unwrap();
+
+    use ackee_editor_core::graph_search::{HitKind, search_project};
+    let hits = search_project(&root, Some(&registry), "beginplay");
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].kind, HitKind::Node);
+    assert_eq!(hits[0].node, Some(begin));
+    assert_eq!(hits[0].section, e);
+    assert!(hits[0].path.ends_with("scripts/Door.graph.ron"));
+    let kinds = |query: &str| {
+        search_project(&root, Some(&registry), query)
+            .into_iter()
+            .map(|h| h.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds("open"), [HitKind::Note, HitKind::Variable]);
+    assert_eq!(kinds("HINGE"), [HitKind::Comment]);
+    assert_eq!(kinds("event.BeginPlay"), [HitKind::Node], "keys match too");
+    assert!(kinds("   ").is_empty());
+}

@@ -59,3 +59,18 @@ recent execution path, pin values on hover).
   is open (modules reload underneath it).
 - **Limit:** pin values and settings are edited as RON text rather than typed widgets; node
   layout is manual (no auto-arrange yet); graph tabs don't reopen with the editor.
+
+## Addendum: Phase 38a–c
+
+The limits above are gone. Macros, function signatures and locals are edited in the panel and
+through MCP; pin values have typed editors (`ackee_editor_core::pin_values`) that write the
+same RON a hand-typed value would; and `graph_arrange` adds align, straighten, a deterministic
+auto-arrange (columns by longest path over the wires with back edges dropped, ordered by three
+barycentre sweeps), duplicate, promote to variable and split struct outputs. The canvas's
+layout constants and pin positions moved into `graph_arrange` so the core can arrange what the
+canvas draws. A node's split outputs are a `split` set in the file (left out when empty), since
+splitting is how a node is drawn; wires from `Value.x` worked before and still do whether or not
+the pin is split. Project search (`graph_search`) reads every graph file under the project, so
+it finds nodes in graphs that aren't open. Bookmarks, palette favourites and open graph tabs
+live in `.ackee/user.ron` with the breakpoints. An entity pin's editor offers only `none`: a
+graph is an asset, not part of a scene, so a literal can't name one of a scene's entities.

@@ -18,8 +18,9 @@ use std::path::{Path, PathBuf};
 use ackee_engine::graph::compile::implicit_conversion;
 use ackee_engine::graph::{
     CatalogEntry, Comment, Diagnostic, EventGraph, Function, GraphAsset, GraphBody, GraphContext,
-    GraphKind, Link, Node, NodeDef, NodeId, NodeKind, NodeRegistry, Param, PinDir, PinKind, PinRef,
-    PinType, PropertyLiteral, Section, State, StateMachine, Transition, TypeExpr, Variable,
+    GraphKind, Link, Local, Macro, Node, NodeDef, NodeId, NodeKind, NodeRegistry, Param, PinDir,
+    PinKind, PinRef, PinType, PropertyLiteral, Section, State, StateMachine, Transition, TypeExpr,
+    Variable, is_identifier,
 };
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +63,10 @@ struct Clipboard {
     comments: Vec<Comment>,
 }
 
-fn body<'a>(asset: &'a GraphAsset, section: &Section) -> Result<&'a dyn GraphBody, String> {
+pub(crate) fn body<'a>(
+    asset: &'a GraphAsset,
+    section: &Section,
+) -> Result<&'a dyn GraphBody, String> {
     let found: Option<&dyn GraphBody> = match section {
         Section::EventGraph(name) => asset.event_graph(name).map(|b| b as &dyn GraphBody),
         Section::Function(name) => asset.function(name).map(|b| b as &dyn GraphBody),
@@ -72,7 +76,7 @@ fn body<'a>(asset: &'a GraphAsset, section: &Section) -> Result<&'a dyn GraphBod
     found.ok_or_else(|| format!("the graph has no {}", section_name(section)))
 }
 
-fn body_mut<'a>(
+pub(crate) fn body_mut<'a>(
     asset: &'a mut GraphAsset,
     section: &Section,
 ) -> Result<&'a mut dyn GraphBody, String> {
@@ -739,9 +743,20 @@ impl GraphDocument {
         text: &str,
         at: [f32; 2],
     ) -> Result<Vec<NodeId>, String> {
+        self.paste_as("Paste", section, text, at)
+    }
+
+    /// [`Self::paste`], recorded under `label`.
+    pub(crate) fn paste_as(
+        &mut self,
+        label: &str,
+        section: &Section,
+        text: &str,
+        at: [f32; 2],
+    ) -> Result<Vec<NodeId>, String> {
         let clipboard: Clipboard =
             ron::from_str(text).map_err(|e| format!("the clipboard holds no graph nodes: {e}"))?;
-        self.edit("Paste", None, |asset| {
+        self.edit(label, None, |asset| {
             let body = body_mut(asset, section)?;
             let origin = clipboard
                 .nodes
@@ -794,6 +809,30 @@ impl GraphDocument {
         ids: &[NodeId],
         name: &str,
     ) -> Result<NodeId, String> {
+        self.collapse(registry, section, ids, name, false)
+    }
+
+    /// Moves the selected nodes into a new macro `name` and puts the macro in their place
+    /// (Phase 38a). As [`GraphDocument::collapse_to_function`], except that a macro may wait,
+    /// and its execution wires become pins named `exec` and `then`.
+    pub fn collapse_to_macro(
+        &mut self,
+        registry: &NodeRegistry,
+        section: &Section,
+        ids: &[NodeId],
+        name: &str,
+    ) -> Result<NodeId, String> {
+        self.collapse(registry, section, ids, name, true)
+    }
+
+    fn collapse(
+        &mut self,
+        registry: &NodeRegistry,
+        section: &Section,
+        ids: &[NodeId],
+        name: &str,
+        into_macro: bool,
+    ) -> Result<NodeId, String> {
         if !matches!(section, Section::EventGraph(_) | Section::Function(_)) {
             return Err("only event graphs and functions can be collapsed".into());
         }
@@ -826,7 +865,7 @@ impl GraphDocument {
                 NodeKind::Entry => {
                     return Err(format!("`{}` can't move into a function", def.title));
                 }
-                NodeKind::Latent => {
+                NodeKind::Latent if !into_macro => {
                     return Err(format!("`{}` waits, and functions can't", def.title));
                 }
                 _ => {}
@@ -882,8 +921,13 @@ impl GraphDocument {
                 b.pin()
             ))
         };
-        // One function input per outside pin that feeds the selection.
-        let mut taken = BTreeSet::new();
+        // One input per outside pin that feeds the selection (a macro's execution pins keep
+        // their names free).
+        let mut taken: BTreeSet<String> = if into_macro {
+            BTreeSet::from(["exec".to_owned(), "then".to_owned()])
+        } else {
+            BTreeSet::new()
+        };
         let mut inputs: Vec<(PinRef, Param)> = Vec::new();
         for link in crossing_in.iter().filter(|l| !is_exec(l)) {
             if inputs.iter().any(|(from, _)| from == &link.from) {
@@ -896,8 +940,12 @@ impl GraphDocument {
                 Param::new(param, value_type(&link.from, &link.to)?),
             ));
         }
-        // One function output per selected pin read outside.
-        let mut taken = BTreeSet::new();
+        // One output per selected pin read outside.
+        let mut taken: BTreeSet<String> = if into_macro {
+            BTreeSet::from(["exec".to_owned(), "then".to_owned()])
+        } else {
+            BTreeSet::new()
+        };
         let mut outputs: Vec<(PinRef, Param)> = Vec::new();
         for link in crossing_out.iter().filter(|l| !is_exec(l)) {
             if outputs.iter().any(|(from, _)| from == &link.from) {
@@ -932,6 +980,79 @@ impl GraphDocument {
         let highest = selected.iter().map(|id| id.0).max().unwrap_or(0);
         let entry = NodeId(highest + 1);
         let ret = NodeId(highest + 2);
+        let inner_links: Vec<Link> = links
+            .iter()
+            .filter(|l| inside(&l.from) && inside(&l.to))
+            .cloned()
+            .collect();
+        if into_macro {
+            let mut def = Macro {
+                name: name.to_owned(),
+                ..Macro::default()
+            };
+            if !exec_in.is_empty() {
+                def.inputs.push(Param::new("exec", PinType::Exec));
+            }
+            def.inputs.extend(inputs.iter().map(|(_, p)| p.clone()));
+            if !exec_out.is_empty() {
+                def.outputs.push(Param::new("then", PinType::Exec));
+            }
+            def.outputs.extend(outputs.iter().map(|(_, p)| p.clone()));
+            def.nodes = nodes;
+            def.nodes
+                .push(Node::new(entry, "macro.Entry", [min[0] - 300.0, min[1]]));
+            def.nodes
+                .push(Node::new(ret, "macro.Exit", [max[0] + 300.0, min[1]]));
+            def.links = inner_links;
+            if let Some(target) = exec_in.first() {
+                def.links
+                    .push(Link::new(PinRef::new(entry, "exec"), (*target).clone()));
+            }
+            if let Some(source_pin) = exec_out.first() {
+                def.links
+                    .push(Link::new((*source_pin).clone(), PinRef::new(ret, "then")));
+            }
+            for (outside, param) in &inputs {
+                for link in crossing_in.iter().filter(|l| &l.from == outside) {
+                    def.links
+                        .push(Link::new(PinRef::new(entry, &param.name), link.to.clone()));
+                }
+            }
+            for (inner, param) in &outputs {
+                def.links
+                    .push(Link::new(inner.clone(), PinRef::new(ret, &param.name)));
+            }
+            let key = format!("self.macro.{name}");
+            return self.edit("Collapse to Macro", None, |asset| {
+                asset.macros.push(def);
+                let body = body_mut(asset, section)?;
+                let call = body.next_id();
+                body.links_mut()
+                    .retain(|l| !inside(&l.from) && !inside(&l.to));
+                body.nodes_mut().retain(|n| !selected.contains(&n.id));
+                body.nodes_mut().push(Node::new(
+                    call,
+                    key.as_str(),
+                    [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0],
+                ));
+                let links = body.links_mut();
+                for link in crossing_in.iter().filter(|l| is_exec(l)) {
+                    links.push(Link::new(link.from.clone(), PinRef::new(call, "exec")));
+                }
+                for link in crossing_out.iter().filter(|l| is_exec(l)) {
+                    links.push(Link::new(PinRef::new(call, "then"), link.to.clone()));
+                }
+                for (outside, param) in &inputs {
+                    links.push(Link::new(outside.clone(), PinRef::new(call, &param.name)));
+                }
+                for (inner, param) in &outputs {
+                    for link in crossing_out.iter().filter(|l| &l.from == inner) {
+                        links.push(Link::new(PinRef::new(call, &param.name), link.to.clone()));
+                    }
+                }
+                Ok(call)
+            });
+        }
 
         let mut function = Function {
             name: name.to_owned(),
@@ -952,11 +1073,7 @@ impl GraphDocument {
                 .nodes
                 .push(Node::new(ret, "function.Return", [max[0] + 300.0, min[1]]));
         }
-        function.links = links
-            .iter()
-            .filter(|l| inside(&l.from) && inside(&l.to))
-            .cloned()
-            .collect();
+        function.links = inner_links;
         if let Some(target) = exec_in.first() {
             function
                 .links
@@ -1173,6 +1290,168 @@ impl GraphDocument {
             }
             Ok(())
         })
+    }
+
+    // ----- Macros and locals (Phase 38a) -------------------------------------------------
+
+    /// Adds a macro that passes execution straight through (`exec` in, `then` out), and
+    /// returns its section.
+    pub fn add_macro(&mut self, name: &str) -> Result<Section, String> {
+        check_name(&self.asset, name)?;
+        if matches!(self.asset.kind, GraphKind::Types) {
+            return Err("a types asset holds only structs and enums".into());
+        }
+        self.edit("Add Macro", None, |asset| {
+            asset.macros.push(Macro {
+                name: name.to_owned(),
+                inputs: vec![Param::new("exec", PinType::Exec)],
+                outputs: vec![Param::new("then", PinType::Exec)],
+                nodes: vec![
+                    Node::new(NodeId(1), "macro.Entry", [0.0, 0.0]),
+                    Node::new(NodeId(2), "macro.Exit", [400.0, 0.0]),
+                ],
+                links: vec![Link::new(
+                    PinRef::new(NodeId(1), "exec"),
+                    PinRef::new(NodeId(2), "then"),
+                )],
+                ..Macro::default()
+            });
+            Ok(Section::Macro(name.to_owned()))
+        })
+    }
+
+    /// Replaces a macro's inputs and outputs (execution, wildcard and typed pins), tooltip
+    /// and category, keeping its body. A pin's wires inside the macro go with it when it is
+    /// removed or renamed.
+    pub fn set_macro_signature(
+        &mut self,
+        name: &str,
+        change: impl FnOnce(&mut Macro),
+    ) -> Result<(), String> {
+        let key = format!("macro {name}");
+        self.edit("Edit Macro", Some(&key), |asset| {
+            let def = asset
+                .macros
+                .iter_mut()
+                .find(|m| m.name == name)
+                .ok_or_else(|| format!("no macro `{name}`"))?;
+            let (nodes, links, comments) =
+                (def.nodes.clone(), def.links.clone(), def.comments.clone());
+            change(def);
+            def.name = name.to_owned();
+            let names: BTreeSet<&str> = def
+                .inputs
+                .iter()
+                .chain(&def.outputs)
+                .map(|p| p.name.as_str())
+                .collect();
+            if def
+                .inputs
+                .iter()
+                .chain(&def.outputs)
+                .any(|p| !is_identifier(&p.name))
+            {
+                return Err("a pin name may only use letters, digits and `_`".into());
+            }
+            if names.len() != def.inputs.len() + def.outputs.len() {
+                return Err("two of the macro's pins share a name".into());
+            }
+            (def.nodes, def.links, def.comments) = (nodes, links, comments);
+            // Wires to entry or exit pins that are gone go too.
+            let ends: BTreeMap<NodeId, &str> = def
+                .nodes
+                .iter()
+                .filter(|n| n.key == "macro.Entry" || n.key == "macro.Exit")
+                .map(|n| (n.id, n.key.as_str()))
+                .collect();
+            let inputs: BTreeSet<String> = def.inputs.iter().map(|p| p.name.clone()).collect();
+            let outputs: BTreeSet<String> = def.outputs.iter().map(|p| p.name.clone()).collect();
+            def.links.retain(|l| {
+                let keep = |end: &PinRef| match ends.get(&end.node()) {
+                    Some(&"macro.Entry") => inputs.contains(end.pin()),
+                    Some(_) => outputs.contains(end.pin()),
+                    None => true,
+                };
+                keep(&l.from) && keep(&l.to)
+            });
+            Ok(())
+        })
+    }
+
+    /// Renames a macro and every use of it.
+    pub fn rename_macro(&mut self, old: &str, new: &str) -> Result<(), String> {
+        check_name(&self.asset, new)?;
+        self.edit("Rename Macro", None, |asset| {
+            asset
+                .macros
+                .iter_mut()
+                .find(|m| m.name == old)
+                .ok_or_else(|| format!("no macro `{old}`"))?
+                .name = new.to_owned();
+            rename_keys(
+                asset,
+                &[(format!("self.macro.{old}"), format!("self.macro.{new}"))],
+            );
+            Ok(())
+        })
+    }
+
+    /// Removes a macro nothing uses.
+    pub fn remove_macro(&mut self, name: &str) -> Result<(), String> {
+        let uses = self
+            .find_references(&Reference::Macro(name.to_owned()))
+            .len();
+        if uses > 0 {
+            return Err(format!("`{name}` is used by {uses} node(s)"));
+        }
+        self.edit("Delete Macro", None, |asset| {
+            let before = asset.macros.len();
+            asset.macros.retain(|m| m.name != name);
+            if asset.macros.len() == before {
+                return Err(format!("no macro `{name}`"));
+            }
+            Ok(())
+        })
+    }
+
+    /// Replaces a function's locals. Names must be free in the function (no parameter or
+    /// other local has one) and defaults must be of their type.
+    pub fn set_locals(&mut self, function: &str, locals: Vec<Local>) -> Result<(), String> {
+        let def = self
+            .asset
+            .function(function)
+            .ok_or_else(|| format!("no function `{function}`"))?;
+        let mut names: BTreeSet<&str> = def
+            .inputs
+            .iter()
+            .chain(&def.outputs)
+            .map(|p| p.name.as_str())
+            .collect();
+        for local in &locals {
+            if !is_identifier(&local.name) {
+                return Err(format!(
+                    "`{}` may only use letters, digits and `_`",
+                    local.name
+                ));
+            }
+            if !names.insert(local.name.as_str()) {
+                return Err(format!(
+                    "`{}` is already a name in `{function}`",
+                    local.name
+                ));
+            }
+            if local.ty.names().is_empty()
+                && let Ok(ty) = local.ty.resolve(&|_| None)
+                && let Some(default) = &local.default
+                && default.to_value(&ty).is_none()
+            {
+                return Err(format!(
+                    "the default of `{}` is not of type `{}`",
+                    local.name, local.ty
+                ));
+            }
+        }
+        self.set_function_signature(function, |f| f.locals = locals)
     }
 
     pub fn add_event_graph(&mut self, name: &str) -> Result<Section, String> {
@@ -1459,7 +1738,7 @@ fn state_machine_mut<'a>(
 }
 
 /// A free name for a variable or function of the graph.
-fn check_name(asset: &GraphAsset, name: &str) -> Result<(), String> {
+pub(crate) fn check_name(asset: &GraphAsset, name: &str) -> Result<(), String> {
     if !ackee_engine::graph::is_identifier(name) {
         return Err(format!("`{name}` may only use letters, digits and `_`"));
     }

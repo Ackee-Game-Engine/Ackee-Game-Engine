@@ -51,11 +51,13 @@ pub enum Tab {
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
     Graph(u32),
+    /// Every graph of the project searched, and the graph bookmarks.
+    FindInGraphs,
 }
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -73,6 +75,7 @@ impl Tab {
         Self::History,
         Self::Debugger,
         Self::Problems,
+        Self::FindInGraphs,
     ];
 
     pub fn title(self) -> &'static str {
@@ -96,6 +99,7 @@ impl Tab {
             Self::Library => "Library",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
+            Self::FindInGraphs => "Find in Graphs",
         }
     }
 }
@@ -156,6 +160,13 @@ pub enum PendingAction {
     RecoverAutosave(PathBuf),
     /// Open a graph file in the graph editor.
     OpenGraph(PathBuf),
+    /// Open a graph file at a section, and center a node or restore a view.
+    ShowGraphAt {
+        path: PathBuf,
+        section: ackee_engine::graph::Section,
+        node: Option<ackee_engine::graph::NodeId>,
+        view: Option<([f32; 2], f32)>,
+    },
     Exit,
     /// Generate the entity's ragdoll file from its skeleton.
     GenerateRagdoll(Entity),
@@ -433,6 +444,13 @@ pub struct UiState {
     pub dialog: Option<Dialog>,
     /// Graphs open in the graph editor.
     pub graphs: crate::graph::GraphTabs,
+    /// The Find in Graphs panel's search.
+    pub graph_find: crate::graph_find::FindState,
+    /// The debugger panel's text fields.
+    pub debugger: crate::debugger::DebuggerState,
+    /// The graph tabs last written to the user file (`None` until the ones it lists were
+    /// reopened at start).
+    pub open_graphs: Option<Vec<String>>,
     pub notice: Option<(String, bool, Instant)>,
     /// Every notice, oldest first: the status bar forgets one after six seconds, this doesn't.
     pub notices: Vec<Notice>,
@@ -651,6 +669,9 @@ impl EditorApp {
                 bake_on_gpu: false,
                 dialog: None,
                 graphs: Default::default(),
+                graph_find: Default::default(),
+                debugger: Default::default(),
+                open_graphs: None,
                 notice: None,
                 notices: Vec::new(),
                 unread: 0,
@@ -845,6 +866,42 @@ impl EditorApp {
         }
         if let Some(found) = self.dock.find_tab(&tab) {
             let _ = self.dock.set_active_tab(found);
+        }
+    }
+
+    /// Reopens the graph tabs the user file lists (once, at start), then keeps the list
+    /// there current as tabs open and close.
+    fn sync_open_graphs(&mut self) {
+        let Some(project) = self.editor.project().map(|p| p.dir.clone()) else {
+            return;
+        };
+        if self.ui.open_graphs.is_none() {
+            let listed = self.editor.user_file().open_graphs;
+            for graph in &listed {
+                let path = project.join(graph);
+                if path.is_file() {
+                    let _ = self.open_graph(&path);
+                }
+            }
+            self.ui.open_graphs = Some(listed);
+            return;
+        }
+        let open: Vec<String> = self
+            .ui
+            .graphs
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.doc.path().strip_prefix(&project).ok())
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        if self.ui.open_graphs.as_ref() != Some(&open) {
+            let result = self
+                .editor
+                .update_user_file(|file| file.open_graphs.clone_from(&open));
+            if let Err(error) = result {
+                ackee_engine::core::log::warn!(%error, "cannot remember the open graphs");
+            }
+            self.ui.open_graphs = Some(open);
         }
     }
 
@@ -1193,6 +1250,7 @@ impl EditorApp {
             ui.ctx().copy_text(text);
         }
         self.sync_client_tabs();
+        self.sync_open_graphs();
         self.follow_graph_pause();
         self.shortcuts(ui.ctx());
         crate::import::handle_drops(ui.ctx(), &mut self.editor, &mut self.ui);
@@ -1496,6 +1554,34 @@ impl EditorApp {
             }
             PendingAction::OpenGraph(path) => {
                 let _ = self.open_graph(&path);
+            }
+            PendingAction::ShowGraphAt {
+                path,
+                section,
+                node,
+                view,
+            } => {
+                if let Some(id) = self.open_graph(&path)
+                    && let Some(tab) = self.ui.graphs.tab_mut(id)
+                {
+                    if matches!(
+                        section,
+                        ackee_engine::graph::Section::EventGraph(_)
+                            | ackee_engine::graph::Section::Function(_)
+                            | ackee_engine::graph::Section::Macro(_)
+                    ) {
+                        tab.open_section(section);
+                    }
+                    if let Some((offset, zoom)) = view {
+                        tab.view.offset = egui::vec2(offset[0], offset[1]);
+                        tab.view.zoom = zoom;
+                        tab.framed = true;
+                    }
+                    if let Some(node) = node {
+                        tab.selection = [node].into_iter().collect();
+                        tab.focus_node = Some(node);
+                    }
+                }
             }
             PendingAction::ShowGraphNode {
                 graph,
@@ -3144,7 +3230,7 @@ impl TabViewer for Panels<'_> {
             Tab::Content => crate::content::show(ui, self.editor, self.ui),
             Tab::Console => crate::console::show(ui, self.ui),
             Tab::Scene => crate::settings::scene_settings(ui, self.editor, self.ui),
-            Tab::Profiler => crate::profiler::show(ui, self.ui),
+            Tab::Profiler => crate::profiler::show(ui, self.editor, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::Character => crate::character::panel(ui, self.editor, self.ui),
@@ -3156,6 +3242,7 @@ impl TabViewer for Panels<'_> {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }
             Tab::Graph(id) => crate::graph::show(ui, self.editor, self.ui, *id),
+            Tab::FindInGraphs => crate::graph_find::show(ui, self.editor, self.ui),
         }
     }
 
@@ -3206,6 +3293,7 @@ impl TabViewer for Panels<'_> {
             | Tab::Debugger
             | Tab::Preview
             | Tab::Library
+            | Tab::FindInGraphs
             | Tab::Problems => [false, false],
             _ => [true, true],
         }

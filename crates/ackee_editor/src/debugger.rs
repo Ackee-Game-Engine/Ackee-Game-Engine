@@ -3,10 +3,10 @@
 //! that step it. The canvas still draws all this over the nodes; the panel is the same state
 //! as lists, which is what a call stack and a set of variables are.
 
-use ackee_editor_core::graph_debug::GraphBreakpoint;
+use ackee_editor_core::graph_debug::{BreakpointOptions, GraphBreakpoint, GraphHitCount};
 use ackee_editor_core::graph_editor::section_name;
 use ackee_editor_core::{Editor, PlayState};
-use ackee_engine::graph::vm::StepMode;
+use ackee_engine::graph::vm::{StepMode, StopReason};
 use ackee_engine::graph::{NodeId, Section};
 use egui::{Align2, CornerRadius, FontId, RichText, Sense};
 
@@ -48,9 +48,30 @@ fn short(type_name: &str) -> &str {
     type_name.rsplit('.').next().unwrap_or(type_name)
 }
 
+/// The debugger panel's text fields, by purpose.
+#[derive(Debug, Default)]
+pub struct DebuggerState {
+    pub buffers: std::collections::HashMap<String, String>,
+}
+
 pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let pause = editor.graph_pause().cloned();
     header(ui, editor, pause.as_ref().map(|p| p.type_name.as_str()));
+    match editor.graph_stop_reason() {
+        Some(StopReason::Write { variable, old, new }) => {
+            hint(
+                ui,
+                &format!("Stopped after `{variable}` was written: {old} → {new}"),
+            );
+        }
+        Some(StopReason::ConditionError(error)) => {
+            hint(
+                ui,
+                &format!("Stopped because a breakpoint's condition couldn't be computed: {error}"),
+            );
+        }
+        _ => {}
+    }
 
     // Everything the lists name, resolved against the open graphs in one go.
     let mut stack: Vec<NodeRow> = Vec::new();
@@ -218,9 +239,30 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                                     go_to = Some(row);
                                 }
                             });
+                            breakpoint_options(ui, editor, &mut state.debugger, breakpoint);
+                        }
+                        let data: Vec<_> = editor.graph_data_breakpoints().cloned().collect();
+                        for breakpoint in data {
+                            ui.horizontal(|ui| {
+                                if widgets::icon_button(ui, Icon::Close, "Remove this data breakpoint")
+                                    .clicked()
+                                {
+                                    editor.set_graph_data_breakpoint(breakpoint.clone(), false);
+                                }
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} written ({})",
+                                        breakpoint.variable,
+                                        short(&breakpoint.graph)
+                                    ))
+                                    .color(theme::TEXT_SECONDARY),
+                                );
+                            });
                         }
                     },
                 );
+                watches(ui, editor, &mut state.debugger);
+                held_stops(ui, editor);
             };
             if wide {
                 ui.columns(3, |columns| sections(columns));
@@ -238,6 +280,178 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     }
     if let Some(breakpoint) = remove {
         editor.set_graph_breakpoint(breakpoint, false);
+    }
+}
+
+/// A breakpoint's condition, hit count and hits so far, edited in place.
+fn breakpoint_options(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    state: &mut DebuggerState,
+    breakpoint: &GraphBreakpoint,
+) {
+    let options = editor.graph_breakpoint_options(breakpoint);
+    let hits = editor.graph_breakpoint_hits(breakpoint);
+    let key = format!("{breakpoint:?}");
+    let mut changed: Option<BreakpointOptions> = None;
+    ui.horizontal(|ui| {
+        ui.add_space(22.0);
+        let text = state
+            .buffers
+            .entry(format!("condition {key}"))
+            .or_insert_with(|| options.condition.clone().unwrap_or_default());
+        let field = ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text("condition, e.g. Index == 3")
+                .desired_width(150.0),
+        );
+        if field.lost_focus() {
+            let condition = text.trim();
+            let condition = (!condition.is_empty()).then(|| condition.to_owned());
+            if condition != options.condition {
+                changed = Some(BreakpointOptions {
+                    condition,
+                    ..options.clone()
+                });
+            }
+        }
+        let (mut kind, mut n) = match options.hit_count {
+            None => (0, 1),
+            Some(GraphHitCount::Equals(n)) => (1, n),
+            Some(GraphHitCount::AtLeast(n)) => (2, n),
+            Some(GraphHitCount::MultipleOf(n)) => (3, n),
+        };
+        let before = (kind, n);
+        egui::ComboBox::from_id_salt(format!("hits {key}"))
+            .width(70.0)
+            .selected_text(["every hit", "hit =", "hit ≥", "every nth"][kind])
+            .show_ui(ui, |ui| {
+                for (i, label) in ["every hit", "hit =", "hit ≥", "every nth"]
+                    .iter()
+                    .enumerate()
+                {
+                    ui.selectable_value(&mut kind, i, *label);
+                }
+            });
+        if kind != 0 {
+            ui.add(egui::DragValue::new(&mut n).range(1..=u64::MAX).speed(0.2));
+        }
+        if (kind, n) != before {
+            changed = Some(BreakpointOptions {
+                hit_count: match kind {
+                    1 => Some(GraphHitCount::Equals(n)),
+                    2 => Some(GraphHitCount::AtLeast(n)),
+                    3 => Some(GraphHitCount::MultipleOf(n)),
+                    _ => None,
+                },
+                ..changed.clone().unwrap_or_else(|| options.clone())
+            });
+        }
+        if hits > 0 {
+            ui.label(
+                RichText::new(format!("{hits} hits"))
+                    .size(11.0)
+                    .color(theme::TEXT_TERTIARY),
+            );
+        }
+    });
+    if let Some(options) = changed
+        && let Err(error) = editor.set_graph_breakpoint_options(breakpoint.clone(), options)
+    {
+        ui.label(RichText::new(error).size(11.0).color(theme::ERROR));
+    }
+}
+
+/// Watch expressions and what they are worth in the paused run.
+fn watches(ui: &mut egui::Ui, editor: &mut Editor, state: &mut DebuggerState) {
+    let values = editor.graph_watch_values();
+    let mut watches: Vec<String> = values.iter().map(|(w, _)| w.clone()).collect();
+    let mut changed = false;
+    widgets::card(
+        ui,
+        "debug watches",
+        Icon::Search,
+        theme::TEXT_SECONDARY,
+        "Watches",
+        None,
+        |_| {},
+        |ui| {
+            for (index, (watch, value)) in values.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if widgets::icon_button(ui, Icon::Close, "Remove this watch").clicked() {
+                        watches.remove(index);
+                        changed = true;
+                    }
+                    ui.label(RichText::new(watch).monospace());
+                    match value {
+                        Ok(value) => ui.label(RichText::new(value).color(theme::TEXT)),
+                        Err(error) => {
+                            ui.label(RichText::new(error).size(11.0).color(theme::TEXT_TERTIARY))
+                        }
+                    };
+                });
+            }
+            let text = state.buffers.entry("new watch".into()).or_default();
+            let field = ui.add(
+                egui::TextEdit::singleline(text)
+                    .hint_text("add a watch: a variable, a pin, or maths over them")
+                    .desired_width(f32::INFINITY),
+            );
+            if field.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && !text.trim().is_empty()
+            {
+                watches.push(text.trim().to_owned());
+                text.clear();
+                changed = true;
+            }
+        },
+    );
+    if changed && let Err(error) = editor.set_graph_watches(watches) {
+        ackee_engine::core::log::warn!(%error, "cannot keep the watches");
+    }
+}
+
+/// Stops in graph runs whose caller waited (graph functions called from C++ or Rust): the
+/// run went on, so each is shown as it was.
+fn held_stops(ui: &mut egui::Ui, editor: &mut Editor) {
+    let held = editor.graph_held_stops();
+    if held.is_empty() {
+        return;
+    }
+    let mut clear = false;
+    widgets::card(
+        ui,
+        "debug held",
+        Icon::Stop,
+        theme::graph::BREAKPOINT,
+        &format!("Stops in calls from code ({})", held.len()),
+        None,
+        |_| {},
+        |ui| {
+            hint(
+                ui,
+                "A graph function called from C++ or Rust stopped here. Its caller was waiting for the result, so the run went on; this is what it held at the stop.",
+            );
+            for stop in held.iter().rev() {
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} · node {}",
+                        short(&stop.graph),
+                        section_name(&stop.stop.section),
+                        stop.stop.node.0
+                    ))
+                    .color(theme::TEXT),
+                );
+                for (name, value) in &stop.stop.variables {
+                    variable_row(ui, name, "", &value.to_string());
+                }
+            }
+            clear = ui.small_button("Clear").clicked();
+        },
+    );
+    if clear {
+        editor.clear_graph_held_stops();
     }
 }
 

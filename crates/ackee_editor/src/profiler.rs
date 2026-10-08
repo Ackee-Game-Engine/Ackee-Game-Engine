@@ -1,4 +1,5 @@
-//! The profiler panel: frame times and where the last frame's time went.
+//! The profiler panel: frame times and where the last frame's time went, and (Phase 38d)
+//! the time each graph node takes while playing.
 
 use std::time::Duration;
 
@@ -10,7 +11,8 @@ use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{self, ButtonKind};
 
-pub fn show(ui: &mut egui::Ui, state: &mut UiState) {
+pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &mut UiState) {
+    graph_nodes(ui, editor, state);
     let mut recording = profile::is_enabled();
     let label = if recording { "Recording" } else { "Record" };
     ui.horizontal(|ui| {
@@ -231,5 +233,67 @@ fn scope_table(
                 ui.label(calls.to_string());
                 ui.end_row();
             }
+        });
+}
+
+/// How many of the slowest graph nodes are listed.
+const GRAPH_NODES: usize = 25;
+
+/// Each graph node's runs and time while profiling is on, slowest first; a row goes to the
+/// node.
+fn graph_nodes(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &mut UiState) {
+    let mut on = editor.graph_profiling();
+    egui::CollapsingHeader::new("Graph nodes")
+        .id_salt("profile graph nodes")
+        .default_open(on)
+        .show(ui, |ui| {
+            if ui
+                .checkbox(&mut on, "Time each node while playing")
+                .on_hover_text("From a node's start to the next node's, so its pure inputs count as its own. Turning it on starts the counts over.")
+                .changed()
+            {
+                editor.set_graph_profiling(on);
+            }
+            if !on {
+                return;
+            }
+            let times = editor.graph_node_times();
+            if times.is_empty() {
+                ui.label(RichText::new("No graph has run since profiling started.").weak());
+                return;
+            }
+            egui::Grid::new("profile graph node grid")
+                .striped(true)
+                .num_columns(4)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Node").strong());
+                    ui.label(RichText::new("Runs").strong());
+                    ui.label(RichText::new("Total").strong());
+                    ui.label(RichText::new("Each").strong());
+                    ui.end_row();
+                    for (graph, section, node, time) in times.into_iter().take(GRAPH_NODES) {
+                        let title = state
+                            .graphs
+                            .node_title(editor, &graph, &section, node)
+                            .unwrap_or_else(|| format!("node {}", node.0));
+                        let short = graph.rsplit('.').next().unwrap_or(&graph).to_owned();
+                        if ui
+                            .link(format!("{title} ({short})"))
+                            .on_hover_text(ackee_editor_core::graph_editor::section_name(&section))
+                            .clicked()
+                        {
+                            state.pending = Some(crate::app::PendingAction::ShowGraphNode {
+                                graph: graph.clone(),
+                                section: section.clone(),
+                                node,
+                            });
+                        }
+                        ui.label(time.runs.to_string());
+                        ui.label(format!("{:.3} ms", time.seconds * 1e3));
+                        let each = time.seconds / time.runs.max(1) as f64;
+                        ui.label(format!("{:.2} µs", each * 1e6));
+                        ui.end_row();
+                    }
+                });
         });
 }

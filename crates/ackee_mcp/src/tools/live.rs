@@ -352,9 +352,54 @@ pub const TOOLS: &[ToolDesc] = &[
             ),
             Param::required("node", ParamType::COUNT, "The node's id"),
             Param::optional("on", ParamType::Bool, "Set it, or clear it; set by default"),
+            Param::optional(
+                "condition",
+                ParamType::Text,
+                "Stop only while this holds: an expression over pins and variables (`Index == 3`)",
+            ),
+            Param::optional(
+                "hit_count",
+                ParamType::Text,
+                "Which hits stop: `=3` only the third, `>=3` the third on, `%3` every third",
+            ),
         ],
         result: "every breakpoint the project now holds.",
         read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.data_breakpoint",
+        title: "Graph data breakpoint",
+        summary: "Stops the game right after a graph writes a variable, or no longer.",
+        details: "Reading the variable doesn't stop. The stop says the old and new values.",
+        permission: Permission::Live,
+        params: &[
+            Param::required(
+                "graph",
+                ParamType::Text,
+                "The graph component type, qualified (`demo_graph.Door`)",
+            ),
+            Param::required("variable", ParamType::Text, "The variable's name"),
+            Param::optional("on", ParamType::Bool, "Set it, or clear it; set by default"),
+        ],
+        result: "every data breakpoint the project now holds.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.watch",
+        title: "Watch in a graph",
+        summary: "Computes expressions in the graph run stopped at a breakpoint.",
+        details: "Each is written like a breakpoint's condition: variables, pins by name or \
+                  as `#7.Value`, and the graph's maths.",
+        permission: Permission::Live,
+        params: &[Param::required(
+            "expressions",
+            ParamType::Array(&ParamType::Text),
+            "The expressions",
+        )],
+        result: "each expression with its value, or why it has none.",
+        read_only: true,
         long_running: false,
     },
     ToolDesc {
@@ -472,6 +517,8 @@ impl ToolSet for LiveTools {
             "game.save" => save(session, args),
             "game.load" => load(session, args),
             "graph.breakpoint" => breakpoint(session, args),
+            "graph.data_breakpoint" => data_breakpoint(session, args),
+            "graph.watch" => watch(session, args),
             "graph.step" => graph_step(session, args),
             "graph.pin_value" => pin_value(session, args),
             "graph.trace" => trace(session, args),
@@ -1067,10 +1114,84 @@ fn breakpoint(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolErro
         node: args.int("node")?.max(0) as u32,
     };
     let on = args.bool("on", true)?;
-    session.editor_mut().set_graph_breakpoint(breakpoint, on);
+    let condition = args.opt_text("condition")?.map(str::to_owned);
+    let hit_count = args
+        .opt_text("hit_count")?
+        .map(|text| {
+            use ackee_editor_core::graph_debug::GraphHitCount;
+            let text = text.trim();
+            let (make, n): (fn(u64) -> GraphHitCount, &str) =
+                if let Some(n) = text.strip_prefix(">=") {
+                    (GraphHitCount::AtLeast, n)
+                } else if let Some(n) = text.strip_prefix('%') {
+                    (GraphHitCount::MultipleOf, n)
+                } else {
+                    (GraphHitCount::Equals, text.trim_start_matches('='))
+                };
+            n.trim().parse::<u64>().map(make).map_err(|_| {
+                ToolError::new(format!("`{text}` is not a hit count: `=3`, `>=3` or `%3`"))
+            })
+        })
+        .transpose()?;
+    if on && (condition.is_some() || hit_count.is_some()) {
+        let options = ackee_editor_core::graph_debug::BreakpointOptions {
+            condition,
+            hit_count,
+        };
+        session
+            .editor_mut()
+            .set_graph_breakpoint_options(breakpoint, options)
+            .map_err(ToolError::new)?;
+    } else {
+        session.editor_mut().set_graph_breakpoint(breakpoint, on);
+    }
     Ok(ToolOutput::json(json!({
         "breakpoints": breakpoints_json(session),
     })))
+}
+
+fn data_breakpoint(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let breakpoint = ackee_editor_core::graph_debug::GraphDataBreakpoint {
+        graph: args.text("graph")?.to_string(),
+        variable: args.text("variable")?.to_string(),
+    };
+    let on = args.bool("on", true)?;
+    session
+        .editor_mut()
+        .set_graph_data_breakpoint(breakpoint, on);
+    let all: Vec<Value> = session
+        .editor()
+        .graph_data_breakpoints()
+        .map(|d| json!({ "graph": d.graph, "variable": d.variable }))
+        .collect();
+    Ok(ToolOutput::json(json!({ "data_breakpoints": all })))
+}
+
+fn watch(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let expressions: Vec<String> = args
+        .array("expressions")?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    if session.editor().graph_pause().is_none() {
+        return Err(ToolError::new("no graph is stopped at a breakpoint"));
+    }
+    let editor = session.editor_mut();
+    let previous = editor.graph_watches();
+    editor
+        .set_graph_watches(expressions.clone())
+        .map_err(ToolError::new)?;
+    let values = editor.graph_watch_values();
+    editor.set_graph_watches(previous).map_err(ToolError::new)?;
+    Ok(ToolOutput::json(json!(
+        values
+            .into_iter()
+            .map(|(expression, value)| match value {
+                Ok(value) => json!({ "expression": expression, "value": value }),
+                Err(error) => json!({ "expression": expression, "error": error }),
+            })
+            .collect::<Vec<_>>()
+    )))
 }
 
 fn graph_step(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {

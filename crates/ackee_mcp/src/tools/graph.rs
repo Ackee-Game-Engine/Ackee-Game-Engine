@@ -521,6 +521,109 @@ pub const TOOLS: &[ToolDesc] = &[
         long_running: false,
     },
     ToolDesc {
+        name: "graph.collapse_to_macro",
+        title: "Collapse into a macro",
+        summary: "Moves nodes into a new macro and uses it in their place.",
+        details: "As `graph.collapse_to_function`, except that the nodes may wait and the \
+                  execution wires become the macro's `exec` and `then` pins.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            SECTION,
+            Param::required("nodes", IDS, "The ids to move into the macro"),
+            Param::required("name", ParamType::Text, "The new macro's name"),
+        ],
+        result: "the macro node's id and the new macro's section name.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.arrange",
+        title: "Arrange nodes",
+        summary: "Lays a section out along its wires, or aligns or straightens some nodes.",
+        details: "`auto` arranges the whole section in columns (the same graph always lands in \
+                  the same place); `left`, `right`, `top`, `bottom`, `centre` and `middle` \
+                  line `nodes` up; `straighten` moves each of `nodes` level with the pin \
+                  wired into it. One undo step.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            SECTION,
+            Param::required(
+                "how",
+                ParamType::Text,
+                "`auto`, `left`, `right`, `top`, `bottom`, `centre`, `middle` or `straighten`",
+            ),
+            Param::optional("nodes", IDS, "The nodes to align or straighten"),
+        ],
+        result: "every node's position afterwards.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.find",
+        title: "Find in graphs",
+        summary: "Searches every graph of the project, open or not.",
+        details: "Matches node titles and keys, notes, comment boxes, variables, functions, \
+                  macros, event graphs and declared types, ignoring case; whole and leading \
+                  matches first.",
+        permission: Permission::Read,
+        params: &[
+            Param::required("query", ParamType::Text, "What to look for"),
+            Param::optional("limit", ParamType::COUNT, "At most this many hits (50)"),
+        ],
+        result: "hits with the graph's path, the section, the node and what matched.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.add_macro",
+        title: "Add a macro",
+        summary: "Adds a macro that passes execution through, `exec` in and `then` out.",
+        details: "Its pins can then be changed with `graph.set_macro_signature`.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The macro's name"),
+        ],
+        result: "the new macro's section name.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.set_macro_signature",
+        title: "Change a macro's pins",
+        summary: "Replaces a macro's inputs and outputs; its body stays.",
+        details: "A pin's `type` is `exec`, `wildcard` or a value type. Wires inside the macro \
+                  to a pin that is gone go too.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The macro"),
+            Param::optional("inputs", PARAMS, "Its input pins"),
+            Param::optional("outputs", PARAMS, "Its output pins"),
+        ],
+        result: "the macro's pins as they now stand.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.set_locals",
+        title: "Set a function's locals",
+        summary: "Replaces a function's local variables.",
+        details: "Each local has a `name`, a `type` and an optional `default` written as a \
+                  scene property is.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The function"),
+            Param::required("locals", PARAMS, "The whole list of locals"),
+        ],
+        result: "the function's locals as they now stand.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
         name: "graph.compile",
         title: "Compile the graph",
         summary: "Checks the graph and returns its diagnostics.",
@@ -775,7 +878,10 @@ impl ToolSet for GraphTools {
             "graph.compile" => return self.compile(args),
             "graph.add_connected_node" => return self.add_connected_node(args),
             "graph.connect" => return self.connect(args),
-            "graph.collapse_to_function" => return self.collapse(args),
+            "graph.collapse_to_function" => return self.collapse(args, false),
+            "graph.collapse_to_macro" => return self.collapse(args, true),
+            "graph.arrange" => return self.arrange(args),
+            "graph.find" => return self.find(args),
             _ => {}
         }
         // The rest need only the document.
@@ -974,6 +1080,59 @@ impl ToolSet for GraphTools {
                 }))?;
                 document.end_interaction();
                 Ok(ToolOutput::json(function_json(document, &function)?))
+            }
+            "graph.add_macro" => {
+                let section = failed(document.add_macro(args.text("name")?))?;
+                document.end_interaction();
+                Ok(ToolOutput::json(
+                    json!({ "section": section_name(&section) }),
+                ))
+            }
+            "graph.set_macro_signature" => {
+                let name = args.text("name")?.to_string();
+                let inputs = pin_params_of(args, "inputs")?;
+                let outputs = pin_params_of(args, "outputs")?;
+                failed(document.set_macro_signature(&name, |m| {
+                    if let Some(inputs) = inputs {
+                        m.inputs = inputs;
+                    }
+                    if let Some(outputs) = outputs {
+                        m.outputs = outputs;
+                    }
+                }))?;
+                document.end_interaction();
+                let def = document
+                    .asset()
+                    .macro_def(&name)
+                    .ok_or_else(|| ToolError::new(format!("no macro `{name}`")))?;
+                let pins = |list: &[ackee_engine::graph::asset::Param]| {
+                    list.iter()
+                        .map(|p| json!({ "name": p.name, "type": p.ty.to_string() }))
+                        .collect::<Vec<_>>()
+                };
+                Ok(ToolOutput::json(json!({
+                    "name": name,
+                    "inputs": pins(&def.inputs),
+                    "outputs": pins(&def.outputs),
+                })))
+            }
+            "graph.set_locals" => {
+                let function = args.text("name")?.to_string();
+                let locals = locals_of(args)?;
+                failed(document.set_locals(&function, locals))?;
+                document.end_interaction();
+                let def = document
+                    .asset()
+                    .function(&function)
+                    .ok_or_else(|| ToolError::new(format!("no function `{function}`")))?;
+                Ok(ToolOutput::json(json!({
+                    "name": function,
+                    "locals": def
+                        .locals
+                        .iter()
+                        .map(|l| json!({ "name": l.name, "type": l.ty.to_string() }))
+                        .collect::<Vec<_>>(),
+                })))
             }
             "graph.add_event_graph" => {
                 let section = failed(document.add_event_graph(args.text("name")?))?;
@@ -1241,18 +1400,87 @@ impl GraphTools {
         })))
     }
 
-    fn collapse(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+    fn collapse(&mut self, args: &Args, into_macro: bool) -> Result<ToolOutput, ToolError> {
         let registry = self.registry();
         let ids = ids_of(args, "nodes")?;
         let name = args.text("name")?.to_string();
         let document = self.document(args)?;
         let section = section_of(document, args.opt_text("section")?)?;
-        let call = failed(document.collapse_to_function(&registry, &section, &ids, &name))?;
+        let call = failed(if into_macro {
+            document.collapse_to_macro(&registry, &section, &ids, &name)
+        } else {
+            document.collapse_to_function(&registry, &section, &ids, &name)
+        })?;
         document.end_interaction();
+        let kind = if into_macro { "macro" } else { "function" };
         Ok(ToolOutput::json(json!({
             "call": call.0,
-            "section": format!("function:{name}"),
+            "section": format!("{kind}:{name}"),
         })))
+    }
+
+    fn arrange(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+        use ackee_editor_core::graph_arrange::Alignment;
+        let registry = self.registry();
+        let how = args.text("how")?.to_string();
+        let ids = match args.opt_array("nodes")? {
+            Some(_) => ids_of(args, "nodes")?,
+            None => Vec::new(),
+        };
+        let document = self.document(args)?;
+        let section = section_of(document, args.opt_text("section")?)?;
+        let alignment = match how.as_str() {
+            "auto" | "straighten" => None,
+            "left" => Some(Alignment::Left),
+            "right" => Some(Alignment::Right),
+            "top" => Some(Alignment::Top),
+            "bottom" => Some(Alignment::Bottom),
+            "centre" | "center" => Some(Alignment::Centre),
+            "middle" => Some(Alignment::Middle),
+            other => return Err(ToolError::new(format!("`{other}` is not a way to arrange"))),
+        };
+        failed(match alignment {
+            Some(alignment) => document.align(&registry, &section, &ids, alignment),
+            None if how == "auto" => document.auto_arrange(&registry, &section),
+            None => document.straighten(&registry, &section, &ids),
+        })?;
+        document.end_interaction();
+        let positions: Vec<Value> = document
+            .asset()
+            .bodies()
+            .into_iter()
+            .find(|(s, _)| *s == section)
+            .map(|(_, body)| {
+                body.nodes()
+                    .iter()
+                    .map(|n| json!({ "node": n.id.0, "pos": n.pos }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(ToolOutput::json(json!({ "positions": positions })))
+    }
+
+    fn find(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+        let registry = self.registry();
+        let query = args.text("query")?.to_string();
+        let limit = args.opt_int("limit")?.unwrap_or(50).clamp(1, 500) as usize;
+        let root = self.session.borrow().root().to_path_buf();
+        let hits = ackee_editor_core::graph_search::search_project(&root, Some(&registry), &query);
+        let total = hits.len();
+        let hits: Vec<Value> = hits
+            .into_iter()
+            .take(limit)
+            .map(|hit| {
+                compact([
+                    ("graph", json!(crate::paths::relative(&root, &hit.path))),
+                    ("section", json!(section_name(&hit.section))),
+                    ("node", maybe(hit.node.map(|n| n.0))),
+                    ("kind", json!(format!("{:?}", hit.kind).to_lowercase())),
+                    ("text", json!(hit.text)),
+                ])
+            })
+            .collect();
+        Ok(ToolOutput::json(json!({ "total": total, "hits": hits })))
     }
 
     fn compile(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
@@ -1561,6 +1789,70 @@ fn function_flag_of(name: &str) -> Result<ackee_engine::graph::asset::FunctionFl
             )));
         }
     })
+}
+
+/// Macro pins: like [`params_of`], with `exec` and `wildcard` too.
+fn pin_params_of(
+    args: &Args,
+    name: &str,
+) -> Result<Option<Vec<ackee_engine::graph::asset::Param>>, ToolError> {
+    let Some(values) = args.opt_array(name)? else {
+        return Ok(None);
+    };
+    values
+        .iter()
+        .map(|value| {
+            let object = value
+                .as_object()
+                .ok_or_else(|| ToolError::new(format!("`{name}` holds objects")))?;
+            let pin = object
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::new(format!("a `{name}` entry needs a `name`")))?;
+            let text = object
+                .get("type")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::new(format!("`{pin}` needs a `type`")))?;
+            let ty = ackee_engine::graph::PinType::parse(text)
+                .map_err(|error| ToolError::new(format!("`{text}`: {error}")))?;
+            Ok(ackee_engine::graph::asset::Param::new(pin, ty))
+        })
+        .collect::<Result<Vec<_>, ToolError>>()
+        .map(Some)
+}
+
+/// A function's locals: `name`, `type` and an optional `default` as a scene writes it.
+fn locals_of(args: &Args) -> Result<Vec<ackee_engine::graph::Local>, ToolError> {
+    let values = args
+        .opt_array("locals")?
+        .ok_or_else(|| ToolError::new("`locals` is required"))?;
+    values
+        .iter()
+        .map(|value| {
+            let object = value
+                .as_object()
+                .ok_or_else(|| ToolError::new("`locals` holds objects"))?;
+            let name = object
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::new("a local needs a `name`"))?;
+            let ty = type_of(
+                object
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolError::new(format!("`{name}` needs a `type`")))?,
+            )?;
+            let default = object
+                .get("default")
+                .map(crate::value::literal_from_json)
+                .transpose()?;
+            Ok(ackee_engine::graph::Local {
+                name: name.to_owned(),
+                ty,
+                default,
+            })
+        })
+        .collect()
 }
 
 fn params_of(

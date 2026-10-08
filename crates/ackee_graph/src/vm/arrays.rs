@@ -44,13 +44,9 @@ pub(super) fn array_op(func: MathFn, args: &[Value]) -> Option<Result<Value, Str
             Ok(())
         }),
         (ArrayClear, [array]) => items(array).map(|_| Value::Array(Arc::new(Vec::new()))),
-        (ArrayFind, [array, item]) => items(array).map(|i| {
-            Value::I32(
-                i.iter()
-                    .position(|v| v == item)
-                    .map_or(-1, |at| clamp_len(at)),
-            )
-        }),
+        (ArrayFind, [array, item]) => {
+            items(array).map(|i| Value::I32(i.iter().position(|v| v == item).map_or(-1, clamp_len)))
+        }
         (ArrayContains, [array, item]) => items(array).map(|i| Value::Bool(i.contains(item))),
         (ArrayShuffle, [array, seed]) => {
             let seed = match seed {
@@ -194,7 +190,7 @@ mod tests {
         let mut expected = vec![3, 1, 2];
         let array = ints(&expected);
         assert_eq!(
-            run(MathFn::ArrayLength, &[array.clone()]),
+            run(MathFn::ArrayLength, std::slice::from_ref(&array)),
             Ok(Value::I32(3))
         );
         assert_eq!(

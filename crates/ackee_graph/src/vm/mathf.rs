@@ -172,9 +172,9 @@ mod tests {
             100.0,
         ] {
             let fx = V::F32(x);
-            feed(f(run(Sign, &[fx.clone()])));
+            feed(f(run(Sign, std::slice::from_ref(&fx))));
             feed(run(Sign, &[V::I32(x as i32)]).as_i32().unwrap() as f32);
-            feed(f(run(Frac, &[fx.clone()])));
+            feed(f(run(Frac, std::slice::from_ref(&fx))));
             feed(f(run(Wrap, &[fx.clone(), V::F32(-1.5), V::F32(2.25)])));
             let ranges = [V::F32(-2.0), V::F32(3.0), V::F32(10.0), V::F32(-10.0)];
             let mut args = vec![fx.clone()];

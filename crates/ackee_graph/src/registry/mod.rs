@@ -1699,6 +1699,10 @@ fn identifier_setting(
     }
 }
 
+/// What [`declared_types`] answers: each type by name, and each declaration that failed with
+/// why.
+pub type DeclaredTypes = (Vec<(String, TypeDesc)>, Vec<(String, String)>);
+
 /// The structs and enums a `Types` asset declares, described as reflection describes a
 /// module's (fields laid out as C lays them out), with what went wrong for those that can't
 /// be. Enums come first, so a struct can use any enum of the asset, and a struct can use the
@@ -1706,7 +1710,7 @@ fn identifier_setting(
 pub fn declared_types(
     asset: &GraphAsset,
     named: &dyn Fn(&str) -> Option<TypeDesc>,
-) -> (Vec<(String, TypeDesc)>, Vec<(String, String)>) {
+) -> DeclaredTypes {
     let mut out: Vec<(String, TypeDesc)> = Vec::new();
     let mut errors = Vec::new();
     for decl in &asset.enums {

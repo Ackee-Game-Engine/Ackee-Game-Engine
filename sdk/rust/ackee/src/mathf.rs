@@ -48,7 +48,7 @@ pub fn frac(x: f32) -> f32 {
 /// `x` wrapped into `[min, max)`; `min` when the range is empty or reversed.
 pub fn wrap(x: f32, min: f32, max: f32) -> f32 {
     let range = max - min;
-    if !(range > 0.0) {
+    if range.is_nan() || range <= 0.0 {
         return min;
     }
     let offset = x - min;
@@ -199,15 +199,15 @@ fn scale_by_power_of_two(value: f32, k: i32) -> f32 {
     value * f32::from_bits(((k + 127) as u32) << 23)
 }
 
-/// How far toward its target a value moving at `speed` gets in `dt` seconds: `1 - e^(-speed
-/// * dt)`. Ten steps of 0.1 s cover the same distance as one of 1 s, which is what makes
+/// How far toward its target a value moving at `speed` gets in `dt` seconds,
+/// `1 - e^(-speed·dt)`. Ten steps of 0.1 s cover the same distance as one of 1 s, which is what makes
 /// [`interp_to`] independent of the frame rate. A speed of 0 or less snaps (1); a step of 0 or
 /// less stays (0).
 pub fn interp_alpha(dt: f32, speed: f32) -> f32 {
-    if !(speed > 0.0) {
+    if speed.is_nan() || speed <= 0.0 {
         return 1.0;
     }
-    if !(dt > 0.0) {
+    if dt.is_nan() || dt <= 0.0 {
         return 0.0;
     }
     let rate = speed * dt;
@@ -276,7 +276,7 @@ fn dot4(a: [f32; 4], b: [f32; 4]) -> f32 {
 
 fn normalize4(q: [f32; 4]) -> [f32; 4] {
     let length = dot4(q, q).sqrt();
-    if !(length > 0.0) {
+    if length.is_nan() || length <= 0.0 {
         return [0.0, 0.0, 0.0, 1.0];
     }
     let inv = 1.0 / length;
@@ -313,7 +313,7 @@ pub fn reflect(v: [f32; 3], normal: [f32; 3]) -> [f32; 3] {
 /// The part of `v` along `onto`; zero when `onto` is zero.
 pub fn project(v: [f32; 3], onto: [f32; 3]) -> [f32; 3] {
     let length_squared = dot3(onto, onto);
-    if !(length_squared > 0.0) {
+    if length_squared.is_nan() || length_squared <= 0.0 {
         return [0.0; 3];
     }
     let d = dot3(v, onto);
@@ -330,7 +330,7 @@ pub fn project_on_plane(v: [f32; 3], normal: [f32; 3]) -> [f32; 3] {
 /// cosine, so not fingerprinted).
 pub fn angle(a: [f32; 3], b: [f32; 3]) -> f32 {
     let lengths = dot3(a, a) * dot3(b, b);
-    if !(lengths > 0.0) {
+    if lengths.is_nan() || lengths <= 0.0 {
         return 0.0;
     }
     let cos = dot3(a, b) / lengths.sqrt();
@@ -373,7 +373,7 @@ pub fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 /// The rotation of `angle` radians about `axis` (identity for a zero axis).
 fn axis_angle(axis: [f32; 3], angle: f32) -> [f32; 4] {
     let length = dot3(axis, axis).sqrt();
-    if !(length > 0.0) {
+    if length.is_nan() || length <= 0.0 {
         return [0.0, 0.0, 0.0, 1.0];
     }
     let inv = 1.0 / length;

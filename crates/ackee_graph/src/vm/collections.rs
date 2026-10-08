@@ -243,7 +243,10 @@ mod tests {
         let ints = |values: &[i32]| {
             Value::Array(Arc::new(values.iter().map(|v| Value::I32(*v)).collect()))
         };
-        assert_eq!(run(MathFn::SetToArray, &[a.clone()]), ints(&[1, 3, 5]));
+        assert_eq!(
+            run(MathFn::SetToArray, std::slice::from_ref(&a)),
+            ints(&[1, 3, 5])
+        );
         let union = run(MathFn::SetUnion, &[a.clone(), b.clone()]);
         assert_eq!(run(MathFn::SetToArray, &[union]), ints(&[1, 3, 4, 5]));
         let both = run(MathFn::SetIntersection, &[a.clone(), b.clone()]);

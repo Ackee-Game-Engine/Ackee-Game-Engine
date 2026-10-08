@@ -80,7 +80,7 @@ pub(super) fn op(
         TimerOp::Set => {
             let time = args.first().and_then(Value::as_f32).unwrap_or(0.0);
             let looping = args.get(1).and_then(Value::as_bool).unwrap_or(false);
-            if !(time > 0.0) {
+            if time.is_nan() || time <= 0.0 {
                 return (None, Some(Value::I32(0)));
             }
             // Handles count up from the largest in the table, so a saved table goes on

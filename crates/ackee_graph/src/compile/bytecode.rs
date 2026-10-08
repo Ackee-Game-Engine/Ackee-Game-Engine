@@ -166,10 +166,12 @@ pub enum Instr {
         event: u16,
         args: Box<[Operand]>,
     },
+    /// Calls an engine function. With one output the result goes there; with more, the
+    /// result is a struct whose fields go to the outputs in order.
     CallNative {
         name: NameId,
         args: Box<[Operand]>,
-        out: Option<Reg>,
+        outs: Box<[Reg]>,
     },
     /// Calls a component function on `target` (0 for the graph's own entity).
     CallComponent {
@@ -506,12 +508,12 @@ impl fmt::Display for Disasm<'_> {
                 };
                 write!(f, "CallEvent {name} ({})", self.operands(args))
             }
-            Instr::CallNative { name, args, out } => write!(
+            Instr::CallNative { name, args, outs } => write!(
                 f,
                 "CallNative {} ({}) -> ({})",
                 self.name(*name),
                 self.operands(args),
-                out.map(|o| r(&o)).unwrap_or_default()
+                outs.iter().map(r).collect::<Vec<_>>().join(", ")
             ),
             Instr::CallComponent {
                 component,

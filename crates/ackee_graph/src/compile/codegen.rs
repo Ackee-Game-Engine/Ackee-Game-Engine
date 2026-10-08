@@ -494,12 +494,12 @@ impl<'a> Codegen<'a> {
             args.push(conditions);
         }
         args.extend(self.value_inputs(id));
-        let out = self.value_outputs(id).first().copied();
+        let outs: Box<[Reg]> = self.value_outputs(id).into_iter().take(1).collect();
         let name = self.pools.name(&op.native);
         self.emit(Instr::CallNative {
             name,
             args: args.into_boxed_slice(),
-            out,
+            outs,
         });
     }
 
@@ -587,9 +587,9 @@ impl<'a> Codegen<'a> {
             }
             NodeOp::CallNative(name) => {
                 let args = self.value_inputs(id).into_boxed_slice();
-                let out = self.value_outputs(id).first().copied();
+                let outs = self.value_outputs(id).into_boxed_slice();
                 let name = self.pools.name(name);
-                self.emit(Instr::CallNative { name, args, out });
+                self.emit(Instr::CallNative { name, args, outs });
             }
             NodeOp::CallComponent {
                 component,
@@ -745,7 +745,7 @@ impl<'a> Codegen<'a> {
         let pin_name = node.def.pins[pin].name.as_str();
         match &node.def.op {
             NodeOp::Flow(flow) => self.flow(id, pin_name, flow),
-            NodeOp::Latent(latent) => self.latent(id, *latent),
+            NodeOp::Latent(latent) => self.latent(id, latent),
             NodeOp::FunctionReturn => {
                 let values = self.value_inputs(id).into_boxed_slice();
                 self.emit(Instr::Return { values });
@@ -1109,7 +1109,7 @@ impl<'a> Codegen<'a> {
         self.land(skip);
     }
 
-    fn latent(&mut self, id: NodeId, latent: LatentOp) -> Tail {
+    fn latent(&mut self, id: NodeId, latent: &LatentOp) -> Tail {
         match latent {
             LatentOp::Delay => {
                 let seconds = self.input_named(id, "Duration");
@@ -1121,7 +1121,81 @@ impl<'a> Codegen<'a> {
                 self.tail(id, "then")
             }
             LatentOp::Tween => self.tween(id),
+            LatentOp::Native(name) => self.latent_native(id, name),
         }
+    }
+
+    /// A latent engine function. The arguments are held in registers of their own, so every
+    /// poll sees the values the call started with; then the host starts the call, and the
+    /// node asks once a tick (after the first wait, like every latent node) whether it is
+    /// done. A run that reaches the node while it already waits ends there, as a second run
+    /// reaching a pending Delay does, and starts nothing.
+    fn latent_native(&mut self, id: NodeId, name: &str) -> Tail {
+        let busy = self.state(id, "busy", TypeDesc::Bool);
+        let free = self.emit(Instr::JumpIfNot {
+            cond: Operand::Reg(busy),
+            target: PLACEHOLDER,
+        });
+        self.emit(Instr::Return {
+            values: Box::new([]),
+        });
+        self.land(free);
+        let types: Vec<TypeDesc> = {
+            let node = self.node(id);
+            node.def
+                .pins
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.dir == PinDir::In && !p.kind.is_exec())
+                .map(|(i, _)| node.types[i].clone().unwrap_or(TypeDesc::Bool))
+                .collect()
+        };
+        let inputs = self.value_inputs(id);
+        let mut held = Vec::with_capacity(inputs.len());
+        for (src, ty) in inputs.into_iter().zip(types) {
+            let dst = self.register(ty);
+            self.emit(Instr::Copy { dst, src });
+            held.push(Operand::Reg(dst));
+        }
+        let handle = self.register(TypeDesc::U64);
+        let start = self.pools.name(name);
+        self.emit(Instr::CallNative {
+            name: start,
+            args: held.clone().into_boxed_slice(),
+            outs: Box::new([handle]),
+        });
+        let yes = self.constant(PropertyValue::Bool(true));
+        self.emit(Instr::Copy {
+            dst: busy,
+            src: yes,
+        });
+        let done = self.register(TypeDesc::Bool);
+        let ok = self.register(TypeDesc::Bool);
+        let mut outs = vec![done, ok];
+        outs.extend(self.value_outputs(id));
+        let mut args = vec![Operand::Reg(handle)];
+        args.extend(held);
+        let poll = self.pools.name(&crate::registry::latent_poll_name(name));
+        let head = self.here();
+        self.emit(Instr::WaitTick);
+        self.emit(Instr::CallNative {
+            name: poll,
+            args: args.into_boxed_slice(),
+            outs: outs.into_boxed_slice(),
+        });
+        self.emit(Instr::JumpIfNot {
+            cond: Operand::Reg(done),
+            target: head,
+        });
+        let no = self.constant(PropertyValue::Bool(false));
+        self.emit(Instr::Copy { dst: busy, src: no });
+        let failed = self.emit(Instr::JumpIfNot {
+            cond: Operand::Reg(ok),
+            target: PLACEHOLDER,
+        });
+        self.branch_to(id, "Completed");
+        self.land(failed);
+        self.tail(id, "Failed")
     }
 
     fn tween(&mut self, id: NodeId) -> Tail {

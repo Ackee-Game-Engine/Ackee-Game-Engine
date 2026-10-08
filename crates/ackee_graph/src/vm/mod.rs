@@ -1274,15 +1274,30 @@ impl Exec<'_> {
                     args,
                 }))));
             }
-            Instr::CallNative { name, args, out } => {
+            Instr::CallNative { name, args, outs } => {
                 let values = self.args(frame, args);
                 let name = self.name(*name).to_owned();
                 let result = self
                     .host
                     .call_native(&name, &values)
                     .map_err(|e| self.error(frame, RuntimeErrorKind::Host(e)))?;
-                if let (Some(out), Some(value)) = (out, result) {
-                    Self::set(frame, *out, value);
+                match (&outs[..], result) {
+                    (_, None) | ([], _) => {}
+                    ([out], Some(value)) => Self::set(frame, *out, value),
+                    (outs, Some(Value::Struct(fields))) => {
+                        for (out, (_, value)) in outs.iter().zip(fields.iter()) {
+                            Self::set(frame, *out, value.clone());
+                        }
+                    }
+                    (_, Some(other)) => {
+                        return Err(self.error(
+                            frame,
+                            RuntimeErrorKind::Host(format!(
+                                "`{name}` has several outputs but answered a {}, not a struct",
+                                other.kind_name()
+                            )),
+                        ));
+                    }
                 }
             }
             Instr::CallComponent {

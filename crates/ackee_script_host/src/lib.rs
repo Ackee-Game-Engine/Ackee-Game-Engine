@@ -43,6 +43,7 @@ mod error;
 mod graph;
 mod module;
 mod natives;
+pub use natives::Coverage;
 mod natives_context;
 mod slot;
 mod types;
@@ -1395,7 +1396,27 @@ impl ScriptHost {
 
     /// Functions the engine itself provides to visual scripts and tools.
     pub fn native_functions(&self) -> Vec<FunctionDesc> {
-        natives::natives().iter().map(|n| n.desc.clone()).collect()
+        natives::natives()
+            .iter()
+            .filter(|n| !n.hidden)
+            .map(|n| n.desc.clone())
+            .collect()
+    }
+
+    /// The engine functions as graph nodes: with their palette categories and whether they
+    /// wait (Phase 36).
+    pub fn native_nodes(&self) -> Vec<ackee_graph::NativeNode> {
+        natives::natives()
+            .iter()
+            .filter(|n| !n.hidden)
+            .map(natives::Native::node)
+            .collect()
+    }
+
+    /// How graphs reach each call of the scripting ABI: the engine nodes that go through it,
+    /// or why it has none (Phase 36f). In the ABI table's order.
+    pub fn graph_coverage(&self) -> Vec<natives::Coverage> {
+        natives::coverage()
     }
 
     /// Calls an engine-provided function by name.
@@ -1405,13 +1426,12 @@ impl ScriptHost {
         name: &str,
         args: &[PropertyValue],
     ) -> Result<Option<PropertyValue>, ScriptError> {
-        let native = natives::natives()
-            .iter()
-            .find(|n| n.desc.name == name)
-            .ok_or_else(|| ScriptError::UnknownFunction {
+        let native = natives::find(name).filter(|n| !n.hidden).ok_or_else(|| {
+            ScriptError::UnknownFunction {
                 type_name: "engine".into(),
                 function: name.into(),
-            })?;
+            }
+        })?;
         native
             .desc
             .check_args(args)

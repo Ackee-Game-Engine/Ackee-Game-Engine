@@ -1,5 +1,11 @@
 //! Functions the engine provides by name, described like module functions so tools,
 //! visual scripts (Phase 10) and RPCs (Phase 9) see one registry.
+//!
+//! This is the one description of every engine call a graph can make (Phase 36a). Each row
+//! gives the call's name, parameters and results as reflection v2 types, its palette category,
+//! whether it waits (a latent node), and the ABI calls it goes through. The graph registry's
+//! nodes come from it, and a test holds it to the ABI table: every call there is reached by a
+//! row here or is on [`NOT_FOR_GRAPHS`] with a reason.
 
 use std::sync::OnceLock;
 
@@ -17,6 +23,98 @@ pub(crate) type NativeFn =
 pub(crate) struct Native {
     pub(crate) desc: FunctionDesc,
     pub(crate) call: NativeCall,
+    /// The palette category below `Engine`, `|`-separated.
+    pub(crate) category: &'static str,
+    /// The ABI calls (fields of `AckeeApi`) this function reaches.
+    pub(crate) covers: &'static [&'static str],
+    /// A latent node: the call answers a handle, and `<name>#poll` says how it is doing.
+    pub(crate) latent: bool,
+    /// Not a node of its own: a latent function's poll.
+    pub(crate) hidden: bool,
+}
+
+impl Native {
+    /// Files the function under a palette category and names the ABI calls it reaches.
+    pub(crate) fn at(mut self, category: &'static str, covers: &'static [&'static str]) -> Self {
+        self.category = category;
+        self.covers = covers;
+        self
+    }
+
+    /// The node as the graph registry sees it.
+    pub(crate) fn node(&self) -> ackee_graph::NativeNode {
+        ackee_graph::NativeNode {
+            function: self.desc.clone(),
+            category: self.category.to_owned(),
+            latent: self.latent,
+        }
+    }
+}
+
+/// A latent engine function as its two rows: the start, which answers a `u64` handle, and its
+/// hidden poll, which takes the handle and the start's arguments again and answers
+/// `(done, ok, outputs...)` as a struct. `outputs` are the node's outputs once it is done.
+pub(crate) fn latent(
+    name: &'static str,
+    params: &[(&str, TypeDesc)],
+    outputs: &[(&str, TypeDesc)],
+    start: crate::natives_context::ContextFn,
+    poll: crate::natives_context::ContextFn,
+) -> [Native; 2] {
+    let returns = (!outputs.is_empty()).then(|| outputs_struct(name, outputs));
+    let mut poll_params = vec![("handle", TypeDesc::U64)];
+    poll_params.extend(params.iter().cloned());
+    let mut poll_outputs = vec![("done", TypeDesc::Bool), ("ok", TypeDesc::Bool)];
+    poll_outputs.extend(outputs.iter().cloned());
+    [
+        Native {
+            desc: describe(name, FunctionFlags::default(), params, returns),
+            call: NativeCall::Context(start),
+            category: "",
+            covers: &[],
+            latent: true,
+            hidden: false,
+        },
+        Native {
+            desc: FunctionDesc {
+                flags: FunctionFlags::default(),
+                ..describe(
+                    &ackee_graph::latent_poll_name(name),
+                    FunctionFlags::default(),
+                    &poll_params,
+                    Some(outputs_struct(name, &poll_outputs)),
+                )
+            },
+            call: NativeCall::Context(poll),
+            category: "",
+            covers: &[],
+            latent: false,
+            hidden: true,
+        },
+    ]
+}
+
+/// A struct type the graph registry splits into output pins (its name ends in `.Outputs`).
+pub(crate) fn outputs_struct(name: &str, fields: &[(&str, TypeDesc)]) -> TypeDesc {
+    TypeDesc::Struct(std::sync::Arc::new(ackee_reflect::StructDesc {
+        name: format!("native.{name}.Outputs"),
+        size: 0,
+        align: 1,
+        fields: fields
+            .iter()
+            .map(|(field, ty)| ackee_reflect::FieldDesc::new(*field, ty.clone(), 0))
+            .collect(),
+    }))
+}
+
+/// Several results, in the order of the outputs struct's fields.
+pub(crate) fn results(values: Vec<(&str, PropertyValue)>) -> PropertyValue {
+    PropertyValue::Struct(
+        values
+            .into_iter()
+            .map(|(field, value)| (field.to_owned(), value))
+            .collect(),
+    )
 }
 
 /// How an engine function runs.
@@ -38,6 +136,10 @@ fn native(
     Native {
         desc: describe(name, flags, params, returns),
         call: NativeCall::World(call),
+        category: "",
+        covers: &[],
+        latent: false,
+        hidden: false,
     }
 }
 
@@ -80,6 +182,123 @@ fn vec3(value: &PropertyValue) -> Vec3 {
     }
 }
 
+/// The engine function called `name`, hidden polls included.
+pub(crate) fn find(name: &str) -> Option<&'static Native> {
+    static INDEX: OnceLock<std::collections::HashMap<&'static str, usize>> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        natives()
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.desc.name.as_str(), i))
+            .collect()
+    });
+    index.get(name).map(|&i| &natives()[i])
+}
+
+/// How graphs reach one call of the scripting ABI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Coverage {
+    /// The field of `AckeeApi`.
+    pub call: &'static str,
+    /// The engine nodes that go through it, as `native.<name>` keys.
+    pub nodes: Vec<String>,
+    /// Why it has no node of its own, when it has none.
+    pub excluded: Option<&'static str>,
+}
+
+/// Why the string and array calls have no node.
+const ABI_MEMORY: &str =
+    "the ABI's own memory: graphs hold strings and arrays as values, never ABI buffers";
+/// Why the consent calls have no node.
+const CONSENT: &str = "consent to crash reports and telemetry is the player's, asked by the \
+                       game's own settings screen (ADR 0074): it is not gameplay";
+/// Why the profiling calls have no node.
+const PROFILING: &str = "a scope opened by one node and closed by another is left open by a \
+                         branch or a wait; the Profiler already times each graph component's \
+                         callbacks";
+
+/// The ABI calls graphs reach other ways or have no business making, with the reason.
+pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
+    ("string_assign", ABI_MEMORY),
+    ("string_release", ABI_MEMORY),
+    ("array_resize", ABI_MEMORY),
+    ("array_release", ABI_MEMORY),
+    (
+        "call_function",
+        "graphs call component functions with `call.<Type>.<function>` nodes",
+    ),
+    (
+        "component_get_field",
+        "graphs read component fields with `get.<Type>.<field>` nodes",
+    ),
+    (
+        "component_set_field",
+        "graphs write component fields with `set.<Type>.<field>` nodes",
+    ),
+    (
+        "event_emit",
+        "a graph component's events are its custom events; declaring them for other \
+         components to hear is Phase 37f",
+    ),
+    (
+        "net_call_rpc",
+        "RPC-flagged graph functions and custom events send themselves when called",
+    ),
+    ("net_has_authority", "the built-in `net.HasAuthority` node"),
+    (
+        "net_is_locally_controlled",
+        "the built-in `net.IsLocallyControlled` node",
+    ),
+    ("net_is_server", "the built-in `net.IsServer` node"),
+    ("profile_begin", PROFILING),
+    ("profile_end", PROFILING),
+    ("consent_get", CONSENT),
+    ("consent_set", CONSENT),
+    ("crash_reports_pending", CONSENT),
+];
+
+/// The calls of the scripting ABI, in the order of the host's table (its version fields
+/// left out).
+pub(crate) fn abi_calls() -> Vec<&'static str> {
+    const SOURCE: &str = include_str!("api.rs");
+    let start = SOURCE
+        .find("HOST_API: AckeeApi = AckeeApi {")
+        .expect("the host's ABI table");
+    SOURCE[start..]
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.starts_with("};"))
+        .filter_map(|line| {
+            let field = line.trim().split_once(':')?.0;
+            let plain = !field.is_empty()
+                && field
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            plain.then_some(field)
+        })
+        .filter(|field| !matches!(*field, "abi_major" | "abi_minor" | "struct_size"))
+        .collect()
+}
+
+/// How graphs reach every ABI call, in the table's order.
+pub(crate) fn coverage() -> Vec<Coverage> {
+    abi_calls()
+        .into_iter()
+        .map(|call| Coverage {
+            call,
+            nodes: natives()
+                .iter()
+                .filter(|n| !n.hidden && n.covers.contains(&call))
+                .map(|n| format!("native.{}", n.desc.name))
+                .collect(),
+            excluded: NOT_FOR_GRAPHS
+                .iter()
+                .find(|(name, _)| *name == call)
+                .map(|(_, why)| *why),
+        })
+        .collect()
+}
+
 /// Every engine function, in a stable order.
 pub(crate) fn natives() -> &'static [Native] {
     static NATIVES: OnceLock<Vec<Native>> = OnceLock::new();
@@ -91,7 +310,8 @@ pub(crate) fn natives() -> &'static [Native] {
                 &[("name", TypeDesc::String)],
                 Some(TypeDesc::Entity),
                 |world, args| Ok(Some(entity_bits(find_named(world, text(&args[0]))))),
-            ),
+            )
+            .at("Entities", &["find_entity"]),
             native(
                 "global",
                 FunctionFlags::PURE,
@@ -104,7 +324,8 @@ pub(crate) fn natives() -> &'static [Native] {
                         .unwrap_or(0.0);
                     Ok(Some(PropertyValue::F64(value)))
                 },
-            ),
+            )
+            .at("Game|Globals", &["global_get"]),
             native(
                 "set_global",
                 FunctionFlags::default(),
@@ -124,7 +345,8 @@ pub(crate) fn natives() -> &'static [Native] {
                         .insert(text(&args[0]).to_owned(), value);
                     Ok(None)
                 },
-            ),
+            )
+            .at("Game|Globals", &["global_set"]),
             native(
                 "play_sound",
                 FunctionFlags::default(),
@@ -139,7 +361,8 @@ pub(crate) fn natives() -> &'static [Native] {
                         .push((text(&args[0]).to_owned(), volume));
                     Ok(None)
                 },
-            ),
+            )
+            .at("Audio", &["play_sound"]),
             native(
                 "spawn_prefab",
                 FunctionFlags::default(),
@@ -155,7 +378,8 @@ pub(crate) fn natives() -> &'static [Native] {
                     });
                     Ok(Some(entity_bits(Some(entity))))
                 },
-            ),
+            )
+            .at("Entities", &["spawn_prefab"]),
             native(
                 "raycast",
                 FunctionFlags::PURE,
@@ -174,7 +398,8 @@ pub(crate) fn natives() -> &'static [Native] {
                         .and_then(|p| p.raycast(vec3(&args[0]), vec3(&args[1]), max, None));
                     Ok(Some(entity_bits(hit.map(|h| h.entity))))
                 },
-            ),
+            )
+            .at("Physics|Queries", &["raycast"]),
             native(
                 "set_status",
                 FunctionFlags::default(),
@@ -184,7 +409,8 @@ pub(crate) fn natives() -> &'static [Native] {
                     requests(world).status_text = Some(text(&args[0]).to_owned());
                     Ok(None)
                 },
-            ),
+            )
+            .at("UI", &["set_status_text"]),
             native(
                 "log",
                 FunctionFlags::default(),
@@ -194,9 +420,78 @@ pub(crate) fn natives() -> &'static [Native] {
                     ackee_core::log::info!(target: "script", "{}", text(&args[0]));
                     Ok(None)
                 },
-            ),
+            )
+            .at("Debug", &["log"]),
         ];
         natives.extend(crate::natives_context::natives());
         natives
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn every_abi_call_is_a_node_or_excluded_with_a_reason() {
+        let calls: BTreeSet<&str> = abi_calls().into_iter().collect();
+        assert!(calls.len() > 150, "the parser found the ABI table");
+        let mut missing = Vec::new();
+        for coverage in coverage() {
+            match (coverage.nodes.is_empty(), coverage.excluded) {
+                (true, None) => missing.push(coverage.call),
+                (false, Some(_)) => panic!(
+                    "`{}` has nodes ({:?}) and is excluded too",
+                    coverage.call, coverage.nodes
+                ),
+                _ => {}
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "ABI calls with no node and no reason: {missing:?}"
+        );
+        for native in natives() {
+            for call in native.covers {
+                assert!(
+                    calls.contains(call),
+                    "`{}` says it reaches `{call}`, which the ABI hasn't got",
+                    native.desc.name
+                );
+            }
+        }
+        for (call, _) in NOT_FOR_GRAPHS {
+            assert!(
+                calls.contains(call),
+                "`{call}` is excluded but not in the ABI"
+            );
+        }
+    }
+
+    #[test]
+    fn every_node_has_a_category_and_every_latent_one_a_poll() {
+        let mut names = BTreeSet::new();
+        for native in natives() {
+            assert!(
+                names.insert(native.desc.name.as_str()),
+                "`{}` is described twice",
+                native.desc.name
+            );
+            if native.hidden {
+                continue;
+            }
+            assert!(
+                !native.category.is_empty() && !native.covers.is_empty(),
+                "`{}` has no category or reaches no ABI call",
+                native.desc.name
+            );
+            if native.latent {
+                let poll = find(&ackee_graph::latent_poll_name(&native.desc.name))
+                    .unwrap_or_else(|| panic!("`{}` has no poll", native.desc.name));
+                assert!(poll.hidden);
+            }
+        }
+    }
 }

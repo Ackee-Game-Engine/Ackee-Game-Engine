@@ -195,7 +195,7 @@ fn named_types(ty: &TypeDesc, out: &mut Vec<TypeDesc>) {
 /// components of other modules (graph components by their assets), and libraries.
 pub(crate) fn registry(host: &ScriptHost, world: &World, module: &str) -> NodeRegistry {
     let mut registry = NodeRegistry::with_builtins();
-    registry.add_natives(&host.native_functions());
+    registry.add_native_nodes(&host.native_nodes());
     match world.resource::<EngineComponents>() {
         Some(components) => registry.add_engine_components(components),
         None => registry.add_engine_components(&EngineComponents::with_scene_components()),
@@ -938,10 +938,8 @@ struct Reached {
 impl vm::Host for GraphHost<'_> {
     fn call_native(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         let args: Vec<PropertyValue> = args.iter().map(PropertyValue::from).collect();
-        let native = crate::natives::natives()
-            .iter()
-            .find(|n| n.desc.name == name)
-            .ok_or_else(|| format!("no engine function `{name}`"))?;
+        let native =
+            crate::natives::find(name).ok_or_else(|| format!("no engine function `{name}`"))?;
         native.desc.check_args(&args)?;
         match native.call {
             crate::natives::NativeCall::World(call) => {

@@ -240,11 +240,34 @@ pub enum FlowOp {
 }
 
 /// Suspending actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LatentOp {
     Delay,
     NextTick,
     Tween,
+    /// A latent engine function: the host starts it and the node waits, a tick at a time,
+    /// until the host says it completed or failed (see [`NativeNode::latent`]).
+    Native(String),
+}
+
+/// The host's name for the function that asks how a latent engine function is doing. It takes
+/// the handle the start returned and then the node's arguments again, and returns whether it
+/// is done, whether it succeeded, and the node's outputs.
+pub fn latent_poll_name(native: &str) -> String {
+    format!("{native}#poll")
+}
+
+/// An engine function as a node: how it appears in the palette and whether it waits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeNode {
+    pub function: FunctionDesc,
+    /// The palette category, below `Engine` (`Physics`, `Input|Gamepad`, ...).
+    pub category: String,
+    /// A latent node waits for the host: execution leaves by `Completed` or `Failed`. Its
+    /// call answers a `u64` handle (0 is fine), whatever `function.returns` says; the host
+    /// also offers [`latent_poll_name`] for it, and `function.returns` describes the outputs
+    /// that poll gives when it is done.
+    pub latent: bool,
 }
 
 /// Where an RPC runs (reflection v2's `RPC_*` function flags).
@@ -539,6 +562,8 @@ pub struct CustomEvent {
 pub struct NodeRegistry {
     fixed: BTreeMap<String, NodeDef>,
     natives: BTreeMap<String, FunctionDesc>,
+    /// Palette categories and latency of the engine functions that have them.
+    native_nodes: BTreeMap<String, (String, bool)>,
     components: BTreeMap<String, ComponentDesc>,
     libraries: BTreeMap<String, Vec<FunctionDesc>>,
     macro_libraries: BTreeMap<String, Vec<Macro>>,
@@ -576,6 +601,19 @@ impl NodeRegistry {
         for function in functions {
             if function.flags.contains(FunctionFlags::GRAPH_CALLABLE) {
                 self.natives.insert(function.name.clone(), function.clone());
+            }
+        }
+    }
+
+    /// Engine functions with their categories and latency, as `native.<name>`. A function
+    /// that isn't graph-callable is skipped, as [`NodeRegistry::add_natives`] skips it.
+    pub fn add_native_nodes(&mut self, nodes: &[NativeNode]) {
+        for node in nodes {
+            if node.function.flags.contains(FunctionFlags::GRAPH_CALLABLE) {
+                let name = node.function.name.clone();
+                self.natives.insert(name.clone(), node.function.clone());
+                self.native_nodes
+                    .insert(name, (node.category.clone(), node.latent));
             }
         }
     }
@@ -902,14 +940,58 @@ impl NodeRegistry {
 
     fn native_node(&self, name: &str) -> Result<NodeDef, ResolveError> {
         let function = self.natives.get(name).ok_or(ResolveError::Unknown)?;
+        let (category, latent) = match self.native_nodes.get(name) {
+            Some((category, latent)) if !category.is_empty() => {
+                (format!("Engine|{category}"), *latent)
+            }
+            Some((_, latent)) => ("Engine".to_owned(), *latent),
+            None => ("Engine".to_owned(), false),
+        };
+        if latent {
+            return Ok(Self::latent_native_node(name, &category, function));
+        }
         Ok(self.function_node(
             format!("native.{name}"),
             name.to_owned(),
-            "Engine",
+            &category,
             function,
             false,
             NodeOp::CallNative(name.to_owned()),
         ))
+    }
+
+    /// A latent engine function: execution in, `Completed` and `Failed` out, its parameters
+    /// as inputs and its outputs (the fields after the poll's `done` and `ok`) as outputs.
+    fn latent_native_node(name: &str, category: &str, function: &FunctionDesc) -> NodeDef {
+        let mut pins = vec![
+            PinDef::exec_in("exec"),
+            PinDef::exec_out("Completed"),
+            PinDef::exec_out("Failed"),
+        ];
+        for param in &function.params {
+            pins.push(
+                PinDef::input(&param.name, param.ty.clone())
+                    .with_default(PropertyValue::default_for(&param.ty)),
+            );
+        }
+        match &function.returns {
+            Some(TypeDesc::Struct(outputs)) if outputs.name.ends_with(".Outputs") => {
+                for field in &outputs.fields {
+                    pins.push(PinDef::output(&field.name, field.ty.clone()));
+                }
+            }
+            Some(ty) => pins.push(PinDef::output("Result", ty.clone())),
+            None => {}
+        }
+        NodeDef {
+            key: format!("native.{name}"),
+            title: name.to_owned(),
+            category: category.to_owned(),
+            tooltip: None,
+            kind: NodeKind::Latent,
+            pins,
+            op: NodeOp::Latent(LatentOp::Native(name.to_owned())),
+        }
     }
 
     /// `Type.member` with a possibly qualified type: the member is the last segment.

@@ -53,9 +53,9 @@ pub use compile::{CompileOutput, CompiledGraph, compile};
 pub use diagnostic::{Diagnostic, Location, Section, Severity};
 pub use registry::{
     Accepts, AnimOp, AnimPin, AnimSetting, AnimValue, AnimationNode, CatalogEntry, ComponentDesc,
-    CustomEvent, EventOp, FlowOp, GraphContext, LatentOp, MathFn, MathOp, NetQuery, NodeDef,
-    NodeKind, NodeOp, NodeRegistry, PinDef, PinDir, PinKind, ResolveError, RpcKind, SettingKind,
-    Wildcard, animation_nodes, custom_events,
+    CustomEvent, EventOp, FlowOp, GraphContext, LatentOp, MathFn, MathOp, NativeNode, NetQuery,
+    NodeDef, NodeKind, NodeOp, NodeRegistry, PinDef, PinDir, PinKind, ResolveError, RpcKind,
+    SettingKind, Wildcard, animation_nodes, custom_events, latent_poll_name,
 };
 pub use types::{POSE, PinType, TypeError, TypeExpr, is_identifier};
 pub use vm::{Host, Instance, Program, RuntimeError, Value};

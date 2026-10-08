@@ -288,3 +288,59 @@ fn a_mix_with_a_missing_parent_is_refused() {
     let error = ackee_engine::audio::configure_mix(sim.world_mut(), &section).unwrap_err();
     assert!(error.contains("voices"), "{error}");
 }
+
+/// A sound on an entity driven past the camera (Phase 40c): higher in pitch coming, lower
+/// going, by the ratio the speed of sound says.
+#[test]
+fn a_car_passing_the_camera_rises_then_falls_in_pitch() {
+    use ackee_engine::audio::Spatial;
+    use ackee_engine::core::math::Vec3;
+    use ackee_scene::Transform;
+    let mut sim = run("doppler_pass");
+    let speed = 30.0f32;
+    let start = Vec3::new(-300.0, 0.0, -3.0);
+    let car = sim
+        .world_mut()
+        .spawn_bundle(Transform::from_translation(start));
+    let engine = ackee_engine::audio::play_at(
+        sim.world_mut(),
+        Bus::Sfx,
+        "sounds/wind.wav",
+        start,
+        1.0,
+        Spatial {
+            min_distance: 1.0,
+            max_distance: 1000.0,
+            ..Spatial::default()
+        },
+        true,
+    );
+    ackee_engine::audio::attach(sim.world_mut(), engine, car);
+    let mut pitches = Vec::new();
+    for frame in 1..=1200 {
+        let x = start.x + speed * frame as f32 / 60.0;
+        sim.world_mut()
+            .get_mut::<Transform>(car)
+            .unwrap()
+            .translation = Vec3::new(x, 0.0, -3.0);
+        sim.step().unwrap();
+        let mix = sim
+            .world()
+            .resource::<Audio>()
+            .unwrap()
+            .spatial_mix(engine)
+            .unwrap();
+        pitches.push((x, mix.pitch));
+    }
+    let coming = pitches.iter().find(|(x, _)| *x > -200.0).unwrap().1;
+    let going = pitches.iter().find(|(x, _)| *x > 200.0).unwrap().1;
+    let c = 343.0f32;
+    assert!((coming - c / (c - speed)).abs() < 2e-3, "{coming}");
+    assert!((going - c / (c + speed)).abs() < 2e-3, "{going}");
+    // It falls through 1 as it passes, and never rises again.
+    let mut last = f32::INFINITY;
+    for (x, pitch) in &pitches[1..] {
+        assert!(*pitch <= last + 1e-4, "at {x}: {pitch} after {last}");
+        last = *pitch;
+    }
+}

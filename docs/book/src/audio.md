@@ -64,7 +64,19 @@ pulled towards the middle, so walking through one does not snap it from ear to e
 a bus (`sfx` by default, `ambience` for a bed with a place), so the bus's volume and reverb
 apply to it. A looping one is changed and stopped like any other loop.
 
-The loudness and the pan are worked out in `ackee_audio::spatial` without a device (the pan law
+**Direction.** The pan follows the angle from straight ahead in a straight line, hard over at
+90 degrees, with equal power in the speakers across the sweep, so a sound moves across the
+stereo field at an even rate as the camera turns. A sound behind is panned as its mirror in
+front and given a **rear cue**: up to 4 dB quieter in both ears and low-passed at 6 kHz
+directly behind, so behind and ahead do not sound alike.
+
+**Motion.** A sound attached to an entity, and the camera, have velocities (how far they moved
+in the frame), and the line between them gives a **Doppler** shift: a car passing at 30 m/s is
+about 9% higher coming and 8% lower going. It is clamped to an octave either way, and
+`[audio] doppler = 0.5` in `ackee.toml` gives half the physical amount (0 turns it off); games
+often want less than physics gives.
+
+The loudness, the pan and the pitch are worked out in `ackee_audio::spatial` without a device (the pan law
 is kira's own), so tests read what reaches the speakers. A positional sound's start and what it
 follows are report lines — `spatial 3 loop sfx sounds/engine.ogg 0.9 at 4 0 -2 range 2 40
 inverse` and `spatial 3 attach Truck` — but not its movements, which happen every frame.

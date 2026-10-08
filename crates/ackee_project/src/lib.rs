@@ -514,6 +514,10 @@ pub struct AudioSection {
     /// `[audio.occlusion]`: walls between the listener and a sound (Phase 40b).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub occlusion: Option<AudioOcclusionSection>,
+    /// How much of the physical Doppler shift positional sounds get: 1 when left out, 0 for
+    /// none (Phase 40c).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doppler: Option<f32>,
 }
 
 /// `[audio.occlusion]`: a ray from the listener to each positional sound every fixed tick,
@@ -645,6 +649,7 @@ impl AudioSection {
             && self.snapshots.is_empty()
             && self.master.is_empty()
             && self.occlusion.is_none()
+            && self.doppler.is_none()
     }
 }
 

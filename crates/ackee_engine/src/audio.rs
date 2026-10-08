@@ -228,6 +228,7 @@ pub fn configure_mix(
         return ackee_audio::mix::validate(&config, &fixed);
     };
     audio.configure(&config)?;
+    audio.set_doppler(section.doppler.unwrap_or(1.0));
     crate::sound_occlusion::configure(world, section.occlusion.as_ref());
     // The player's volumes for the project's own buses: the fixed ones had theirs at start.
     for def in &config.buses {
@@ -487,16 +488,29 @@ pub fn update_spatial_audio(world: &mut World) {
     audio.poll();
     // Snapshot blends and bus filter eases move with the frame's time (Phase 40a).
     audio.advance(dt);
+    // Velocities are how far things moved this frame (Phase 40c): a camera or an entity that
+    // jumps gives a large one, which the Doppler shift's clamp keeps to an octave.
+    let velocity = |from: Vec3, to: Vec3| {
+        if dt > 0.0 {
+            (to - from) / dt
+        } else {
+            Vec3::ZERO
+        }
+    };
     if let Some(camera) = camera {
+        let before = audio.listener();
         audio.set_listener(Listener {
             position: camera.translation,
             right: (camera.rotation * Vec3::X).normalize_or(Vec3::X),
+            forward: (camera.rotation * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z),
+            velocity: velocity(before.position, camera.translation),
         });
     }
     let mut gone = Vec::new();
     for (handle, position) in moves {
-        match position {
-            Some(position) if audio.spatial_sound(handle).is_some() => {
+        match (position, audio.spatial_sound(handle).map(|s| s.position)) {
+            (Some(position), Some(before)) => {
+                audio.set_velocity(handle, velocity(before, position));
                 audio.set_position(handle, position);
             }
             _ => gone.push(handle),

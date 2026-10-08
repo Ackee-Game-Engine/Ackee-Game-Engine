@@ -93,6 +93,8 @@ pub struct SpatialSound {
     pub occlusion: f32,
     /// The way through the rooms' portals, where the source is in another room.
     pub route: Option<Route>,
+    /// How fast it is moving, for the Doppler shift (Phase 40c).
+    pub velocity: Vec3,
 }
 
 /// What occlusion does to a sound all the way behind a wall (Phase 40b): it is quieter by
@@ -548,6 +550,11 @@ enum Command {
     },
     Listener(Listener),
     OcclusionSettings(OcclusionSettings),
+    Velocity {
+        handle: SoundHandle,
+        velocity: Vec3,
+    },
+    Doppler(f32),
     Occlusion {
         handle: SoundHandle,
         occlusion: f32,
@@ -630,6 +637,8 @@ pub struct Audio {
     listener: Listener,
     /// What occlusion does (Phase 40b).
     occlusion: OcclusionSettings,
+    /// The Doppler scale (Phase 40c).
+    doppler: f32,
     /// The positional sounds the record still has: loops until they are stopped, one-shots
     /// until the device says they ended.
     spatial: BTreeMap<SoundHandle, SpatialSound>,
@@ -695,6 +704,7 @@ impl Audio {
             snapshot_weights: BTreeMap::new(),
             listener: Listener::default(),
             occlusion: OcclusionSettings::default(),
+            doppler: 1.0,
             spatial: BTreeMap::new(),
             finished: None,
         }
@@ -810,6 +820,7 @@ impl Audio {
                 looping,
                 occlusion: 0.0,
                 route: None,
+                velocity: Vec3::ZERO,
             },
         );
         self.forget_old_one_shots();
@@ -881,8 +892,45 @@ impl Audio {
             &Heard {
                 route: sound.route,
                 gain: self.occlusion.gain(sound.occlusion),
+                velocity: sound.velocity,
+                doppler: self.doppler,
             },
         ))
+    }
+
+    /// Sets how fast a positional sound is moving, for its Doppler shift. The engine sets it
+    /// every frame for sounds that follow an entity.
+    pub fn set_velocity(&mut self, handle: SoundHandle, velocity: Vec3) {
+        let velocity = if velocity.is_finite() {
+            velocity
+        } else {
+            Vec3::ZERO
+        };
+        let Some(sound) = self.spatial.get_mut(&handle) else {
+            return;
+        };
+        if sound.velocity == velocity {
+            return;
+        }
+        sound.velocity = velocity;
+        self.send(Command::Velocity { handle, velocity });
+    }
+
+    /// Scales every Doppler shift: 1 (the default) is the physical amount, 0 none. Games
+    /// often want less than physics gives, so a passing car does not sound like a siren.
+    pub fn set_doppler(&mut self, scale: f32) {
+        let scale = if scale.is_finite() {
+            scale.max(0.0)
+        } else {
+            1.0
+        };
+        self.doppler = scale;
+        self.send(Command::Doppler(scale));
+    }
+
+    /// The Doppler scale.
+    pub fn doppler(&self) -> f32 {
+        self.doppler
     }
 
     /// Sets what occlusion does to a sound all the way behind a wall.
@@ -1503,6 +1551,14 @@ impl Source {
         }
     }
 
+    fn playback_rate(self, rate: f64) -> Self {
+        match self {
+            Self::Static(data) => Self::Static(data.playback_rate(rate)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Streaming(data) => Self::Streaming(data.playback_rate(rate)),
+        }
+    }
+
     fn looped(self) -> Self {
         match self {
             Self::Static(data) => Self::Static(data.loop_region(..)),
@@ -1561,8 +1617,13 @@ struct Voice {
     spatial: Option<VoiceSpatial>,
     /// The voice's own track and its filters (Phase 40a), kept while it plays.
     track: Option<(TrackHandle, FxControl)>,
-    /// The filters gameplay set on it; occlusion's low-pass goes on top.
+    /// The filters gameplay set on it; occlusion's and the rear cue's low-passes go on top.
     filter: FilterSettings,
+    /// Its own playback rate (gameplay's pitch), and the Doppler shift it is multiplied by.
+    rate: f32,
+    doppler: f32,
+    /// How far behind the listener it is, in twentieths, for the rear low-pass.
+    rear: f32,
 }
 
 impl Voice {
@@ -1578,6 +1639,11 @@ impl Voice {
             filter.low_pass = filter
                 .low_pass
                 .min(occlusion.filter(state.occlusion).low_pass);
+        }
+        if self.rear > 0.0 {
+            let rear = FilterSettings::OFF
+                .lerp(FilterSettings::low_pass(spatial::REAR_LOW_PASS), self.rear);
+            filter.low_pass = filter.low_pass.min(rear.low_pass);
         }
         fx.set_filter(filter, seconds);
     }
@@ -1602,6 +1668,16 @@ struct VoiceSpatial {
     /// How far a wall is in the way, and the way through the rooms (Phase 40b).
     occlusion: f32,
     route: Option<Route>,
+    /// How fast it moves (Phase 40c).
+    velocity: Vec3,
+}
+
+/// What the device needs besides a voice to place it: occlusion's settings and the Doppler
+/// scale.
+#[derive(Debug, Clone, Copy)]
+struct Placing {
+    occlusion: OcclusionSettings,
+    doppler: f32,
 }
 
 impl VoiceSpatial {
@@ -1619,12 +1695,7 @@ impl VoiceSpatial {
         self.volume
     }
 
-    fn mix(
-        &mut self,
-        listener: &Listener,
-        now: Instant,
-        occlusion: &OcclusionSettings,
-    ) -> SpatialMix {
+    fn mix(&mut self, listener: &Listener, now: Instant, placing: &Placing) -> SpatialMix {
         let volume = self.volume(now);
         spatial::mix_heard(
             listener,
@@ -1633,27 +1704,37 @@ impl VoiceSpatial {
             &self.spatial,
             &Heard {
                 route: self.route,
-                gain: occlusion.gain(self.occlusion),
+                gain: placing.occlusion.gain(self.occlusion),
+                velocity: self.velocity,
+                doppler: placing.doppler,
             },
         )
     }
 }
 
 /// Sets a positional voice's volume and pan from where the listener is.
-fn apply_spatial(
-    voice: &mut Voice,
-    listener: &Listener,
-    now: Instant,
-    occlusion: &OcclusionSettings,
-) {
+fn apply_spatial(voice: &mut Voice, listener: &Listener, now: Instant, placing: &Placing) {
     let Some(state) = voice.spatial.as_mut() else {
         return;
     };
-    let mix = state.mix(listener, now, occlusion);
+    let mix = state.mix(listener, now, placing);
     voice
         .sound
         .set_volume(linear_to_decibels(mix.gain), tween(0.0));
     voice.sound.set_panning(Panning(mix.pan), tween(0.0));
+    if mix.pitch != voice.doppler {
+        voice.doppler = mix.pitch;
+        voice.sound.set_playback_rate(
+            PlaybackRate(f64::from(voice.rate * voice.doppler)),
+            tween(0.0),
+        );
+    }
+    // In twentieths, so turning the head does not send the filter a change every frame.
+    let rear = (mix.rear * 20.0).round() / 20.0;
+    if rear != voice.rear {
+        voice.rear = rear;
+        voice.send_filter(&placing.occlusion, 0.05);
+    }
 }
 
 fn audio_thread(
@@ -1691,7 +1772,10 @@ fn audio_thread(
     let mut stream_over: Option<u64> = None;
     let mut voices: HashMap<SoundHandle, Voice> = HashMap::new();
     let mut listener = Listener::default();
-    let mut occlusion = OcclusionSettings::default();
+    let mut placing = Placing {
+        occlusion: OcclusionSettings::default(),
+        doppler: 1.0,
+    };
     loop {
         // While a positional sound is fading, wake often enough to move its volume along.
         let fading = voices
@@ -1713,7 +1797,7 @@ fn audio_thread(
         let Some(command) = command else {
             for voice in voices.values_mut() {
                 if voice.spatial.is_some_and(|s| s.fade.is_some()) {
-                    apply_spatial(voice, &listener, now, &occlusion);
+                    apply_spatial(voice, &listener, now, &placing);
                 }
             }
             continue;
@@ -1751,6 +1835,9 @@ fn audio_thread(
                                 spatial: None,
                                 track,
                                 filter: FilterSettings::OFF,
+                                rate: 1.0,
+                                doppler: 1.0,
+                                rear: 0.0,
                             },
                         );
                     }
@@ -1778,11 +1865,13 @@ fn audio_thread(
                     fade: None,
                     occlusion: 0.0,
                     route: None,
+                    velocity: Vec3::ZERO,
                 };
-                let mix = state.mix(&listener, now, &occlusion);
+                let mix = state.mix(&listener, now, &placing);
                 let mut data = data
                     .volume(linear_to_decibels(mix.gain))
-                    .panning(Panning(mix.pan));
+                    .panning(Panning(mix.pan))
+                    .playback_rate(f64::from(mix.pitch));
                 if looping {
                     data = data.looped();
                 }
@@ -1796,6 +1885,9 @@ fn audio_thread(
                                 spatial: Some(state),
                                 track,
                                 filter: FilterSettings::OFF,
+                                rate: 1.0,
+                                doppler: 1.0,
+                                rear: 0.0,
                             },
                         );
                     }
@@ -1810,13 +1902,13 @@ fn audio_thread(
                     && let Some(state) = voice.spatial.as_mut()
                 {
                     state.position = position;
-                    apply_spatial(voice, &listener, now, &occlusion);
+                    apply_spatial(voice, &listener, now, &placing);
                 }
             }
             Command::Listener(moved) => {
                 listener = moved;
                 for voice in voices.values_mut() {
-                    apply_spatial(voice, &listener, now, &occlusion);
+                    apply_spatial(voice, &listener, now, &placing);
                 }
             }
             Command::SetVolume {
@@ -1834,7 +1926,7 @@ fn audio_thread(
                             seconds,
                         });
                         state.volume = volume;
-                        apply_spatial(voice, &listener, now, &occlusion);
+                        apply_spatial(voice, &listener, now, &placing);
                     } else {
                         voice
                             .sound
@@ -1844,9 +1936,11 @@ fn audio_thread(
             }
             Command::SetPitch { handle, rate } => {
                 if let Some(voice) = voices.get_mut(&handle) {
-                    voice
-                        .sound
-                        .set_playback_rate(PlaybackRate(f64::from(rate)), tween(0.0));
+                    voice.rate = rate;
+                    voice.sound.set_playback_rate(
+                        PlaybackRate(f64::from(rate * voice.doppler)),
+                        tween(0.0),
+                    );
                 }
             }
             Command::Stop { handle, seconds } => {
@@ -1890,14 +1984,28 @@ fn audio_thread(
             } => {
                 if let Some(voice) = voices.get_mut(&handle) {
                     voice.filter = filter;
-                    voice.send_filter(&occlusion, seconds);
+                    voice.send_filter(&placing.occlusion, seconds);
                 }
             }
             Command::OcclusionSettings(settings) => {
-                occlusion = settings;
+                placing.occlusion = settings;
                 for voice in voices.values_mut() {
-                    apply_spatial(voice, &listener, now, &occlusion);
-                    voice.send_filter(&occlusion, 0.0);
+                    apply_spatial(voice, &listener, now, &placing);
+                    voice.send_filter(&placing.occlusion, 0.0);
+                }
+            }
+            Command::Doppler(scale) => {
+                placing.doppler = scale;
+                for voice in voices.values_mut() {
+                    apply_spatial(voice, &listener, now, &placing);
+                }
+            }
+            Command::Velocity { handle, velocity } => {
+                if let Some(voice) = voices.get_mut(&handle)
+                    && let Some(state) = voice.spatial.as_mut()
+                {
+                    state.velocity = velocity;
+                    apply_spatial(voice, &listener, now, &placing);
                 }
             }
             Command::Occlusion {
@@ -1911,10 +2019,10 @@ fn audio_thread(
                     let filter_changed = state.occlusion != amount;
                     state.occlusion = amount;
                     state.route = route;
-                    apply_spatial(voice, &listener, now, &occlusion);
+                    apply_spatial(voice, &listener, now, &placing);
                     if filter_changed {
                         // A tick's worth of easing, so the cutoff does not step.
-                        voice.send_filter(&occlusion, 1.0 / 60.0);
+                        voice.send_filter(&placing.occlusion, 1.0 / 60.0);
                     }
                 }
             }

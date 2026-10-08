@@ -164,6 +164,9 @@ pub mod labels {
     /// Fixed update, before gameplay: property clips write their fields (Phase 42a), so
     /// gameplay reads this tick's values.
     pub const PROPERTY_ANIMATION: &str = "property animation";
+    /// Fixed update, after the property clips and before gameplay: sequences' moments and
+    /// tracks (Phase 42b).
+    pub const SEQUENCES: &str = "sequences";
     /// Fixed update, before the animation: advances the weather and the time of day, and
     /// writes the wind every soft body reads.
     pub const WEATHER: &str = "weather";
@@ -415,6 +418,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .label(PROPERTY_ANIMATION)
                 .after(INTERPOLATION)
                 .before(SCRIPTS_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive: events call gameplay code, which may do anything.
+            system(crate::sequences::play_sequences)
+                .label(SEQUENCES)
+                .after(PROPERTY_ANIMATION)
+                .before(SCRIPTS_FIXED)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,

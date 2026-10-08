@@ -53,6 +53,7 @@ pub mod rigs;
 mod runner;
 pub mod schedule;
 mod scripting;
+pub mod sequences;
 pub mod simulation;
 pub mod sound_containers;
 pub mod sound_occlusion;

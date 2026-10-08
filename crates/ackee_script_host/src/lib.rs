@@ -1317,6 +1317,19 @@ impl ScriptHost {
     /// Calls a function of a script component on an entity with reflected arguments.
     /// Returns its result, if it has one. A function flagged as an RPC goes where the
     /// [`FunctionRouter`] says: a call that runs on another machine returns `Ok(None)`.
+    /// The parameter types of `function` of the script component `type_name` on `entity`:
+    /// what a sequence's event keys convert their arguments to (Phase 42b).
+    pub fn function_params(
+        &self,
+        world: &World,
+        entity: Entity,
+        type_name: &str,
+        function: &str,
+    ) -> Result<Vec<ackee_reflect::TypeDesc>, ScriptError> {
+        let call = self.prepare_call(world, entity, type_name, function)?;
+        Ok(call.desc.params.iter().map(|p| p.ty.clone()).collect())
+    }
+
     pub fn call_function(
         &mut self,
         world: &mut World,

@@ -4033,6 +4033,143 @@ impl Default for PropertyAnimationDesc {
     }
 }
 
+/// What a sequence file is called: `<name>.sequence.ron` (Phase 42b).
+pub const SEQUENCE_SUFFIX: &str = ".sequence.ron";
+
+/// A sequence (Phase 42b): a cutscene, a door opening with its light and its sound, a camera
+/// move -- tracks of the scene's entities, named by path from a top-level entity
+/// (`"Villa/Front door/Hinge"`), keyed in seconds from the start.
+///
+/// Every key that is a moment rather than a value (a cut, a clip started, a sound, a burst, an
+/// event) happens once, on the fixed tick whose step reaches its time, in the order of the
+/// tracks below and then of the keys within a track.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SequenceDesc {
+    /// Seconds; 0 for as long as its last key.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub length: f32,
+    /// What its properties, transforms and cameras are left as when it stops, at its end or
+    /// part way.
+    pub stop: SequenceStop,
+    /// Fields keyed over time, transforms among them (`component: "Transform"`), as a
+    /// property clip's tracks are; their `target` is a path from the scene's top.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<PropertyTrack>,
+    /// Which camera the frame is drawn from.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub camera: Vec<CameraCut>,
+    /// Clips started on characters' animators.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub animation: Vec<AnimationKey>,
+    /// Sounds played.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<SoundKey>,
+    /// Emitters burst, started or stopped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub particles: Vec<ParticleKey>,
+    /// Functions of gameplay components -- Rust, C++ or graphs -- called.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<EventKey>,
+}
+
+impl SequenceDesc {
+    /// How long the sequence is: its `length`, or its last key's time.
+    pub fn duration(&self) -> f32 {
+        if self.length > 0.0 {
+            return self.length;
+        }
+        let keys = self
+            .properties
+            .iter()
+            .flat_map(|t| t.keys.iter().map(|k| k.time))
+            .chain(self.camera.iter().map(|k| k.time + k.blend.max(0.0)))
+            .chain(self.animation.iter().map(|k| k.time))
+            .chain(self.audio.iter().map(|k| k.time))
+            .chain(self.particles.iter().map(|k| k.time))
+            .chain(self.events.iter().map(|k| k.time));
+        keys.fold(0.0, f32::max)
+    }
+
+    /// Reads a sequence file.
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let text =
+            ackee_vfs::read_to_string(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        ron::from_str(&text).map_err(|e| format!("`{}`: {e}", path.display()))
+    }
+}
+
+/// What a sequence leaves behind when it stops.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SequenceStop {
+    /// Everything as the sequence last set it.
+    #[default]
+    Keep,
+    /// Every field and camera it touched as it was before it started.
+    Restore,
+}
+
+/// A cut to a camera, or a blend to it over `blend` seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraCut {
+    pub time: f32,
+    /// The camera entity, by path.
+    pub camera: String,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub blend: f32,
+}
+
+/// A clip started on a character.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimationKey {
+    pub time: f32,
+    pub target: String,
+    pub clip: String,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub blend: f32,
+    #[serde(default)]
+    pub looping: bool,
+}
+
+/// A sound played, from the asset directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SoundKey {
+    pub time: f32,
+    pub sound: String,
+    #[serde(default = "one_f32")]
+    pub volume: f32,
+}
+
+fn one_f32() -> f32 {
+    1.0
+}
+
+/// Something done to an emitter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParticleKey {
+    pub time: f32,
+    pub target: String,
+    pub action: ParticleAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParticleAction {
+    Burst(u32),
+    Start,
+    Stop,
+}
+
+/// A function of a gameplay component called: a module's (Rust or C++) or a graph's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventKey {
+    pub time: f32,
+    pub target: String,
+    pub component: String,
+    pub function: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<PropertyLiteral>,
+}
+
 /// A ragdoll for a skinned glTF mesh: physics bodies for its bones, from a `*.ragdoll.ron`
 /// file or generated from the skeleton. Needs an `animator` (every skinned mesh has one).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

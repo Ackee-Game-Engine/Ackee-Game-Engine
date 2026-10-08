@@ -87,7 +87,7 @@ fn run(dir: &Path, background: bool) -> Simulation {
                 24.0,
                 [1.0; 4],
                 TextAlign::Left,
-                &format!("{SCREEN} {progress:.3}"),
+                format!("{SCREEN} {progress:.3}"),
             );
         })
         .after(labels::SCENE_CHANGE)

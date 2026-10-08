@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use ackee_engine::Simulation;
 use ackee_engine::game::{GameAssets, GamePlugin};
-use ackee_engine::net::{LoopbackHub, NetRole, NetworkConditions, Owner, PeerId, Replicated};
+use ackee_engine::net::{
+    LoopbackHub, LoopbackRelayHub, NetRole, NetworkConditions, Owner, PeerId, RelayClient,
+    RelayServer, Replicated, Transport,
+};
 use ackee_engine::netplay::{ClientSession, ServerSession, start_client, start_server, stop};
 use ackee_engine::physics::CollisionLayers;
 use ackee_engine::prelude::*;
@@ -147,10 +150,67 @@ fn fire_at(game: &mut Simulation, shooter: Entity, target: Vec3) {
         .unwrap();
 }
 
+/// How the machines of a test are linked: the loopback transport, or the relay transport over
+/// a stand-in relay service (Phase 44c). Every test here runs over both, unchanged.
+enum Links {
+    Loopback(LoopbackHub),
+    Relay {
+        hub: LoopbackRelayHub,
+        server: Option<u64>,
+    },
+}
+
+impl Links {
+    fn loopback(seed: u64) -> Self {
+        Links::Loopback(LoopbackHub::with_seed(seed))
+    }
+
+    fn relay(seed: u64) -> Self {
+        Links::Relay {
+            hub: LoopbackRelayHub::with_seed(seed),
+            server: None,
+        }
+    }
+
+    fn server(&mut self) -> Option<Box<dyn Transport>> {
+        match self {
+            Links::Loopback(hub) => Some(Box::new(hub.server()?)),
+            Links::Relay { hub, server } => {
+                let transport = RelayServer::new(hub.endpoint());
+                *server = Some(transport.relay_id());
+                Some(Box::new(transport))
+            }
+        }
+    }
+
+    fn client(&self) -> Box<dyn Transport> {
+        self.client_with_conditions(NetworkConditions::PERFECT)
+    }
+
+    fn client_with_conditions(&self, conditions: NetworkConditions) -> Box<dyn Transport> {
+        match self {
+            Links::Loopback(hub) => Box::new(hub.client_with_conditions(conditions)),
+            Links::Relay { hub, server } => Box::new(RelayClient::new(
+                hub.endpoint_with_conditions(conditions),
+                server.expect("the server first"),
+            )),
+        }
+    }
+}
+
 #[test]
 fn the_arena_plays_over_the_network() {
+    the_arena_plays(Links::loopback(17));
+}
+
+/// Phase 44c: the same, over the relay transport.
+#[test]
+fn the_arena_plays_over_the_relay() {
+    the_arena_plays(Links::relay(17));
+}
+
+fn the_arena_plays(mut hub: Links) {
     let module = support::rust_module("net_arena_rust");
-    let hub = LoopbackHub::with_seed(17);
     let mut server = game(&module, "server");
     let mut a = game(&module, "a");
     let mut b = game(&module, "b");
@@ -315,11 +375,20 @@ fn the_arena_plays_over_the_network() {
 
 #[test]
 fn a_cpp_server_takes_rust_clients() {
+    cpp_server_takes_rust_clients(Links::loopback(5));
+}
+
+/// Phase 44c: the same, over the relay transport.
+#[test]
+fn a_cpp_server_takes_rust_clients_over_the_relay() {
+    cpp_server_takes_rust_clients(Links::relay(5));
+}
+
+fn cpp_server_takes_rust_clients(mut hub: Links) {
     let Some(cpp) = support::cpp_module("net_arena_cpp") else {
         return;
     };
     let rust = support::rust_module("net_arena_rust");
-    let hub = LoopbackHub::with_seed(5);
     let mut server = game(&cpp, "cpp_server");
     let mut client = game(&rust, "rust_client");
     start_server(

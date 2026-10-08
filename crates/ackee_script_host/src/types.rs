@@ -43,7 +43,11 @@ pub(crate) unsafe fn c_string(ptr: *const c_char) -> Option<String> {
 
 /// # Safety
 /// `ptr` must be null or valid for `count` entries of `entry_size` bytes.
-unsafe fn table<T: Copy>(ptr: *const T, count: u32, entry_size: usize) -> Result<Vec<T>, String> {
+pub(crate) unsafe fn table<T: Copy>(
+    ptr: *const T,
+    count: u32,
+    entry_size: usize,
+) -> Result<Vec<T>, String> {
     if count == 0 {
         return Ok(Vec::new());
     }

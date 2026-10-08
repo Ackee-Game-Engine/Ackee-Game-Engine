@@ -64,6 +64,115 @@ pub fn derive_struct(input: TokenStream) -> TokenStream {
 ///     fn open(&mut self, ctx: &mut Context<'_>, speed: f32) -> bool { ... }
 /// }
 /// ```
+/// Makes a component a test (ABI 1.30, Phase 44d): `ackee test` loads `scene` headless, spawns
+/// an entity with the component, and plays at most `frames` frames (replaying `replay`, an input
+/// recording, if given) while the component checks the world and reports with
+/// `ctx.test_fail(..)` or `ctx.test_pass()`. The test is named after the component in snake
+/// case unless `name` says otherwise. List the component in `ackee::module!` as any other.
+///
+/// ```ignore
+/// #[ackee::test(scene = "level.ron", frames = 600, replay = "replays/door.ron")]
+/// #[derive(Component, Default)]
+/// struct OpensTheDoor { ... }
+/// ```
+#[proc_macro_attribute]
+pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(
+        attr with syn::punctuated::Punctuated::<syn::MetaNameValue, syn::Token![,]>::parse_terminated
+    );
+    let item = parse_macro_input!(item as syn::ItemStruct);
+    expand_test(&args, &item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+fn expand_test(
+    args: &syn::punctuated::Punctuated<syn::MetaNameValue, syn::Token![,]>,
+    item: &syn::ItemStruct,
+) -> syn::Result<proc_macro2::TokenStream> {
+    let (mut scene, mut replay, mut frames, mut name) = (None, None, None, None);
+    for arg in args {
+        let key = arg
+            .path
+            .get_ident()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let syn::Expr::Lit(syn::ExprLit { lit, .. }) = &arg.value else {
+            return Err(syn::Error::new_spanned(&arg.value, "expected a literal"));
+        };
+        match (key.as_str(), lit) {
+            ("scene", syn::Lit::Str(s)) => scene = Some(s.value()),
+            ("replay", syn::Lit::Str(s)) => replay = Some(s.value()),
+            ("name", syn::Lit::Str(s)) => name = Some(s.value()),
+            ("frames", syn::Lit::Int(i)) => frames = Some(i.base10_parse::<u32>()?),
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    arg,
+                    "expected `scene = \"..\"`, `frames = N`, `replay = \"..\"` or `name = \"..\"`",
+                ));
+            }
+        }
+    }
+    let ident = &item.ident;
+    let scene =
+        scene.ok_or_else(|| syn::Error::new_spanned(ident, "a test needs `scene = \"..\"`"))?;
+    let frames =
+        frames.ok_or_else(|| syn::Error::new_spanned(ident, "a test needs `frames = N`"))?;
+    if frames == 0 {
+        return Err(syn::Error::new_spanned(
+            ident,
+            "a test runs at least one frame",
+        ));
+    }
+    let name = name.unwrap_or_else(|| snake_case(&ident.to_string()));
+    let with_nul = |text: &str| format!("{text}\0");
+    let (name, component, scene) = (
+        with_nul(&name),
+        with_nul(&ident.to_string()),
+        with_nul(&scene),
+    );
+    let replay = match replay {
+        Some(replay) => {
+            let replay = with_nul(&replay);
+            quote!(::core::option::Option::Some(#replay))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+    let (impl_generics, type_generics, where_clause) = item.generics.split_for_impl();
+    Ok(quote! {
+        #item
+
+        impl #impl_generics #ident #type_generics #where_clause {
+            #[doc(hidden)]
+            pub fn __ackee_test() -> ::core::option::Option<::ackee::__private::TestDecl> {
+                ::core::option::Option::Some(::ackee::__private::TestDecl {
+                    name: #name,
+                    component: #component,
+                    scene: #scene,
+                    replay: #replay,
+                    frames: #frames,
+                })
+            }
+        }
+    })
+}
+
+/// `OpensTheDoor` -> `opens_the_door`.
+fn snake_case(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[proc_macro_attribute]
 pub fn functions(attr: TokenStream, item: TokenStream) -> TokenStream {
     if !attr.is_empty() {

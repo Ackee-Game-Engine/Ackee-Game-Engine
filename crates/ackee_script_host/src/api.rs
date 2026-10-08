@@ -254,6 +254,22 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     scene_added_state: crate::api_scenes::scene_added_state,
     scene_change: crate::api_scenes::scene_change,
     scene_change_progress: crate::api_scenes::scene_change_progress,
+    achievement_unlock: crate::api_storefront::achievement_unlock,
+    achievement_unlocked: crate::api_storefront::achievement_unlocked,
+    stat_set: crate::api_storefront::stat_set,
+    stat_get: crate::api_storefront::stat_get,
+    leaderboard_submit: crate::api_storefront::leaderboard_submit,
+    presence_set: crate::api_storefront::presence_set,
+    overlay_active: crate::api_storefront::overlay_active,
+    lobby_create: crate::api_storefront::lobby_create,
+    lobby_join: crate::api_storefront::lobby_join,
+    lobby_leave: crate::api_storefront::lobby_leave,
+    lobby_invite: crate::api_storefront::lobby_invite,
+    lobby_take_invite: crate::api_storefront::lobby_take_invite,
+    net_host_relay: crate::api_storefront::net_host_relay,
+    net_join_relay: crate::api_storefront::net_join_relay,
+    test_fail: crate::api_storefront::test_fail,
+    test_pass: crate::api_storefront::test_pass,
 };
 
 /// What a callback asked of the host that waits until it returns (ABI 1.25).

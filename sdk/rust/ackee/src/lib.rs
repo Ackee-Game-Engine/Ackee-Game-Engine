@@ -60,6 +60,7 @@ mod privacy;
 mod ragdoll;
 mod reflect;
 mod sound;
+mod storefront;
 mod streaming;
 pub mod strings;
 mod terrain;
@@ -70,7 +71,7 @@ mod weather;
 
 use std::ffi::CStr;
 
-pub use ackee_macros::{Component, Enum, Struct, functions};
+pub use ackee_macros::{Component, Enum, Struct, functions, test};
 pub use action::{MontageId, MontageState, SequenceHandle};
 pub use audio::{Bus, Reverb};
 pub use characters::{
@@ -189,6 +190,8 @@ macro_rules! module {
                 DESC.get_or_init(|| {
                     #[allow(unused_imports)]
                     use $crate::__private::NoFunctions as _;
+                    #[allow(unused_imports)]
+                    use $crate::__private::NoTest as _;
                     $crate::__private::ModuleDesc::new(
                         ::core::concat!($name, "\0"),
                         $crate::__private::module_edition!(),
@@ -196,6 +199,7 @@ macro_rules! module {
                             <$component>::__ackee_functions(),
                         )),*],
                     )
+                    .with_tests(::std::vec![$(<$component>::__ackee_test()),*])
                 })
             })
         }
@@ -231,7 +235,7 @@ pub mod __private {
     use ackee_script_api::*;
 
     pub use crate::functions::{
-        EventEntry, FunctionEntry, FunctionTable, NoFunctions, ParamEntry, invoke,
+        EventEntry, FunctionEntry, FunctionTable, NoFunctions, NoTest, ParamEntry, TestDecl, invoke,
     };
     use crate::{Behaviour, Component, Context, LogLevel, Property};
 
@@ -402,6 +406,7 @@ pub mod __private {
         _component_exts: Vec<AckeeComponentExt>,
         _types: TypeRegistry,
         _ext: Box<AckeeModuleExt>,
+        _tests: Vec<AckeeTestInfo>,
     }
 
     // SAFETY: the description only points at `'static` data and this struct's own
@@ -443,6 +448,9 @@ pub mod __private {
                 struct_count: types.structs.len() as u32,
                 struct_info_size: size_of::<AckeeStructInfo>() as u32,
                 structs: types.structs.as_ptr(),
+                test_count: 0,
+                test_info_size: size_of::<AckeeTestInfo>() as u32,
+                tests: std::ptr::null(),
             });
             let desc = AckeeModuleDesc {
                 abi_major: ACKEE_API_VERSION_MAJOR,
@@ -461,7 +469,31 @@ pub mod __private {
                 _component_exts: component_exts,
                 _types: types,
                 _ext: ext,
+                _tests: Vec::new(),
             }
+        }
+
+        /// The module's tests (ABI 1.30), one an entry for the components that declare one.
+        pub fn with_tests(mut self, tests: Vec<Option<crate::functions::TestDecl>>) -> Self {
+            self._tests = tests
+                .into_iter()
+                .flatten()
+                .map(|test| AckeeTestInfo {
+                    name: test.name.as_ptr().cast(),
+                    component: test.component.as_ptr().cast(),
+                    scene: test.scene.as_ptr().cast(),
+                    replay: test
+                        .replay
+                        .map_or(std::ptr::null(), |replay| replay.as_ptr().cast()),
+                    frames: test.frames,
+                })
+                .collect();
+            self._ext.test_count = self._tests.len() as u32;
+            self._ext.tests = match self._tests.is_empty() {
+                true => std::ptr::null(),
+                false => self._tests.as_ptr(),
+            };
+            self
         }
     }
 

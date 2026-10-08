@@ -68,6 +68,7 @@ pub use snapshot::{
 };
 pub use transport::conditioned::{Conditioner, NetworkConditions, REORDER_DELAY};
 pub use transport::loopback::{LoopbackClient, LoopbackHub, LoopbackServer};
+pub use transport::relay::{LoopbackRelay, LoopbackRelayHub, Relay, RelayClient, RelayServer};
 pub use transport::{
     Channel, ConnectionState, DisconnectReason, MAX_MESSAGE_BYTES, MAX_PACKET_BYTES,
     PACKET_PAYLOAD_BYTES, PeerId, PeerStats, SendError, Transport, TransportError, TransportEvent,

@@ -107,6 +107,26 @@ pub trait NoFunctions {
 
 impl<T> NoFunctions for T {}
 
+/// One test a component runs (ABI 1.30): what `#[ackee::test]` declares. Strings end in NUL.
+#[derive(Debug, Clone, Copy)]
+pub struct TestDecl {
+    pub name: &'static str,
+    pub component: &'static str,
+    pub scene: &'static str,
+    pub replay: Option<&'static str>,
+    pub frames: u32,
+}
+
+/// The default for components without `#[ackee::test]`: they run no test. The attribute adds
+/// an inherent `__ackee_test`, which `module!` finds first.
+pub trait NoTest {
+    fn __ackee_test() -> Option<TestDecl> {
+        None
+    }
+}
+
+impl<T> NoTest for T {}
+
 /// Runs a function thunk: converts the arguments, calls `f` with the component and
 /// context, and writes the result. Panics are caught and reported.
 ///

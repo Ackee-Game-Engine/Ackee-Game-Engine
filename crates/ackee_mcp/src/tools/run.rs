@@ -213,6 +213,27 @@ pub const TOOLS: &[ToolDesc] = &[
         long_running: true,
     },
     ToolDesc {
+        name: "test.game",
+        title: "Run the game's own tests",
+        summary: "Runs the tests the project's modules contain (`ackee test`) and summarizes them.",
+        details: "A test is a component (`#[ackee::test]` in Rust, `ACKEE_TEST` in C++) that \
+                  loads a scene headless, plays it for a number of frames (replaying an input \
+                  recording if it names one) and checks the world. Each runs in a process of \
+                  its own, with save slots of its own. A failure names its frame and message.",
+        permission: Permission::Build,
+        params: &[
+            Param::optional(
+                "filter",
+                ParamType::Text,
+                "Only tests whose name contains this",
+            ),
+            Param::optional("output", ParamType::Bool, "Also return every line"),
+        ],
+        result: "how many tests passed and failed, and each failure's test, frame and message.",
+        read_only: false,
+        long_running: true,
+    },
+    ToolDesc {
         name: "build.cook",
         title: "Cook the assets",
         summary: "Cooks the game's assets into a content pack.",
@@ -369,6 +390,7 @@ impl ToolSet for RunTools {
             "profile.capture" => plan.profile(args, ctx),
             "test.parity" => plan.parity(args, ctx),
             "test.cargo" => plan.cargo_test(args, ctx),
+            "test.game" => plan.game_test(args, ctx),
             "build.cook" => plan.cook(args, ctx),
             "build.package" => plan.package(args, ctx),
             "build.bake" => plan.bake(args, ctx),
@@ -617,6 +639,40 @@ impl Plan<'_> {
             ("passed", json!(passed)),
             ("failed", json!(failed)),
             ("failures", json!(names)),
+            (
+                "output",
+                if args.bool("output", false)? {
+                    json!(lines)
+                } else {
+                    Value::Null
+                },
+            ),
+        ])))
+    }
+
+    fn game_test(&self, args: &Args, ctx: &CallCtx<'_>) -> Result<ToolOutput, ToolError> {
+        let mut command = ackee_command()?;
+        command.arg("test").arg(self.dir);
+        if let Some(filter) = args.opt_text("filter")? {
+            command.arg("--filter").arg(filter);
+        }
+        let (ok, lines) = stream(command, ctx)?;
+        let passed = lines.iter().filter(|l| l.starts_with("ok ")).count();
+        let failures: Vec<Value> = lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("FAILED "))
+            .map(|failure| {
+                // `name at frame N: message`
+                let (name, rest) = failure.split_once(" at frame ").unwrap_or((failure, ""));
+                let (frame, message) = rest.split_once(": ").unwrap_or(("", rest));
+                json!({ "test": name, "frame": frame.parse::<u64>().ok(), "message": message })
+            })
+            .collect();
+        Ok(ToolOutput::json(compact([
+            ("ok", json!(ok)),
+            ("passed", json!(passed)),
+            ("failed", json!(failures.len())),
+            ("failures", json!(failures)),
             (
                 "output",
                 if args.bool("output", false)? {

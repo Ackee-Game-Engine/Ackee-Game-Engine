@@ -45,6 +45,23 @@ pub struct ModuleInfo {
     pub language_version: u32,
     pub toolchain: String,
     pub component_types: Vec<String>,
+    /// The module's tests (ABI 1.30, Phase 44d), in name order.
+    pub tests: Vec<ModuleTest>,
+}
+
+/// One test a module has (ABI 1.30's `AckeeTestInfo`): a component that, spawned into a scene
+/// loaded headless, plays it and reports with `test_fail` and `test_pass`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleTest {
+    pub name: String,
+    /// The component that runs it, qualified (`module.Type`).
+    pub component: String,
+    /// The scene, relative to the asset directory.
+    pub scene: String,
+    /// An input recording to replay, relative to the asset directory.
+    pub replay: Option<String>,
+    /// Frames to run at most.
+    pub frames: u32,
 }
 
 impl ModuleInfo {
@@ -394,6 +411,11 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
     // (C++ components register from static initializers, which run in link order, and a
     // statically linked module links in another order), so register them by name.
     components.sort_by(|a, b| a.name.cmp(&b.name));
+    let tests = match (&ext, desc.abi_minor >= ACKEE_STOREFRONT_MINOR) {
+        // SAFETY: forwarded from the caller.
+        (Some(ext), true) => unsafe { read_tests(ext, &name, &components) }.map_err(invalid)?,
+        _ => Vec::new(),
+    };
 
     Ok(ModuleDef {
         info: ModuleInfo {
@@ -402,9 +424,63 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
             language_version: desc.language_version,
             toolchain,
             component_types: components.iter().map(|c| c.name.clone()).collect(),
+            tests,
         },
         components,
     })
+}
+
+/// The tests a module's extension lists, each run by one of its components.
+///
+/// # Safety
+/// The test table in `ext` must be valid as documented for [`AckeeTestInfo`].
+unsafe fn read_tests(
+    ext: &AckeeModuleExt,
+    module: &str,
+    components: &[ComponentDef],
+) -> Result<Vec<ModuleTest>, String> {
+    // SAFETY: forwarded.
+    let infos =
+        unsafe { crate::types::table(ext.tests, ext.test_count, ext.test_info_size as usize) }?;
+    let mut tests = Vec::with_capacity(infos.len());
+    for info in infos {
+        // SAFETY: forwarded; each string is null or NUL-terminated.
+        let (name, component, scene, replay) = unsafe {
+            (
+                crate::types::c_string(info.name),
+                crate::types::c_string(info.component),
+                crate::types::c_string(info.scene),
+                crate::types::c_string(info.replay),
+            )
+        };
+        let name = name
+            .filter(|n| is_identifier(n))
+            .ok_or("a test has no valid name")?;
+        let component = component.ok_or_else(|| format!("test `{name}` names no component"))?;
+        if !components.iter().any(|c| c.name == component) {
+            return Err(format!(
+                "test `{name}` runs `{component}`, which the module does not have"
+            ));
+        }
+        let scene = scene
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("test `{name}` names no scene"))?;
+        if info.frames == 0 {
+            return Err(format!("test `{name}` runs no frames"));
+        }
+        if tests.iter().any(|t: &ModuleTest| t.name == name) {
+            return Err(format!("test `{name}` is declared twice"));
+        }
+        tests.push(ModuleTest {
+            name,
+            component: format!("{module}.{component}"),
+            scene,
+            replay: replay.filter(|r| !r.is_empty()),
+            frames: info.frames,
+        });
+    }
+    tests.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(tests)
 }
 
 /// # Safety
@@ -614,6 +690,7 @@ mod tests {
             language_version: v,
             toolchain: String::new(),
             component_types: vec![],
+            tests: vec![],
         };
         assert_eq!(info(202002).language_label(), "C++20");
         assert_eq!(info(202302).language_label(), "C++23");

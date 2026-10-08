@@ -263,6 +263,16 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("net_is_server", "the built-in `net.IsServer` node"),
     ("profile_begin", PROFILING),
     ("profile_end", PROFILING),
+    (
+        "test_fail",
+        "tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a \
+         graph module declares none",
+    ),
+    (
+        "test_pass",
+        "tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a \
+         graph module declares none",
+    ),
     ("weather_event_count", WEATHER_EVENTS),
     ("weather_event", WEATHER_EVENTS),
     ("consent_get", CONSENT),

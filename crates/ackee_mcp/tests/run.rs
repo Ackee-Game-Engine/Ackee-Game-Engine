@@ -189,6 +189,7 @@ fn every_run_argument_is_read_by_its_handler() {
         "test.cargo",
         json!({ "package": "assistant_demo", "filter": "nothing", "output": true }),
     );
+    harness.call("test.game", json!({ "filter": "nothing", "output": true }));
     harness.call("build.cook", json!({ "out": "dist/game.ackpak" }));
     harness.call("build.package", json!({ "out": "dist", "mode": "static" }));
     harness.call("build.bake", json!({ "scene": "level.ron" }));

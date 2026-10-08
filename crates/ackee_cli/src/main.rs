@@ -30,6 +30,7 @@ mod parity;
 mod paths;
 mod static_player;
 mod templates;
+mod test_runner;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -144,6 +145,11 @@ USAGE:
         rules. With --patch old-dir the package also gets patch/: a pack of only what
         changed since the package in old-dir, and the game.toml that mounts it over it.
         Default output: <project>/dist/<name>/
+    ackee test [project-dir] [--filter text] [--jobs N]
+        Build the module and run the tests it contains (#[ackee::test] in Rust, ACKEE_TEST
+        in C++): each loads its scene headless in a process of its own, plays it (with its
+        input recording, if it names one) and reports. One line a test; a failure names
+        its frame and message, with the test's log.
     ackee parity [sample...] [--samples samples] [--out target/parity]
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
@@ -191,6 +197,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
         "parity" => cmd_parity(rest),
+        "test" => cmd_test(rest),
         "mcp" => cmd_mcp(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
@@ -1108,6 +1115,68 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// `ackee test`: the project's own tests (Phase 44d).
+fn cmd_test(args: &[String]) -> Result<(), String> {
+    let parsed = parse(
+        args,
+        &[],
+        &["--filter", "--jobs", "--one", "--save-dir", "--module"],
+    )?;
+    let project = Project::load(&parsed.project_dir()?)?;
+    // A child the parent started: one test, here, with the module the parent built.
+    if let Some(name) = parsed.value("--one") {
+        let save_dir = parsed
+            .value("--save-dir")
+            .map(PathBuf::from)
+            .ok_or("--one needs --save-dir")?;
+        let module = parsed.value("--module").map(PathBuf::from);
+        test_runner::run_one(&project, module, name, &save_dir)?;
+        return Ok(());
+    }
+    let jobs = match parsed.value("--jobs") {
+        Some(jobs) => jobs
+            .parse::<usize>()
+            .ok()
+            .filter(|&j| j > 0)
+            .ok_or_else(|| format!("--jobs takes a positive number, not `{jobs}`"))?,
+        None => std::thread::available_parallelism().map_or(2, |n| n.get().min(8)),
+    };
+    let outcomes = test_runner::run_all(&project, parsed.value("--filter"), jobs)?;
+    if outcomes.is_empty() {
+        println!("no tests");
+        return Ok(());
+    }
+    let mut failed = 0;
+    for outcome in &outcomes {
+        match &outcome.result {
+            Ok(result) => {
+                println!("{}", result.summary());
+                if !result.passed() {
+                    failed += 1;
+                }
+            }
+            Err(error) => {
+                println!("ERROR {error}");
+                failed += 1;
+            }
+        }
+        if !outcome.result.as_ref().is_ok_and(|r| r.passed()) && !outcome.output.trim().is_empty() {
+            for line in outcome
+                .output
+                .lines()
+                .filter(|l| !l.starts_with("ACKEE_TEST "))
+            {
+                println!("    {line}");
+            }
+        }
+    }
+    println!("{} passed, {failed} failed", outcomes.len() - failed);
+    match failed {
+        0 => Ok(()),
+        _ => Err(format!("{failed} test(s) failed")),
+    }
 }
 
 /// Fails unless `player` was built with deterministic physics.

@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 29;
+pub const ACKEE_API_VERSION_MINOR: u32 = 30;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -135,6 +135,9 @@ pub const ACKEE_ACTION_MINOR: u32 = 28;
 /// The first minor version with [`AckeeApi::scene_add`] to
 /// [`AckeeApi::scene_change_progress`] (Phase 43).
 pub const ACKEE_STREAMING_MINOR: u32 = 29;
+/// The first minor version with [`AckeeApi::achievement_unlock`] to [`AckeeApi::test_pass`],
+/// and with [`AckeeModuleExt::tests`] (Phase 44).
+pub const ACKEE_STOREFRONT_MINOR: u32 = 30;
 
 /// [`AckeeApi::scene_added_state`]: no scene with that handle is added.
 pub const ACKEE_SCENE_NONE: u32 = 0;
@@ -964,6 +967,13 @@ pub struct AckeeModuleExt {
     pub struct_info_size: u32,
     /// Structs used by properties and elements, or null.
     pub structs: *const AckeeStructInfo,
+
+    // ----- ABI 1.30 -------------------------------------------------------------------------
+    pub test_count: u32,
+    /// `sizeof(AckeeTestInfo)` as built by the module.
+    pub test_info_size: u32,
+    /// The module's tests, or null.
+    pub tests: *const AckeeTestInfo,
 }
 
 /// Component callbacks and data added after 1.2.
@@ -2785,6 +2795,87 @@ pub struct AckeeApi {
     /// How far the scene change in progress got, 0 to 1, never going back; negative when no
     /// change is in progress.
     pub scene_change_progress: unsafe extern "C" fn(host: *mut c_void) -> f32,
+
+    // ----- ABI 1.30 -------------------------------------------------------------------------
+    // Platform services (Phase 44b): the store the game was started from, or none. What
+    // gameplay unlocks, sets and submits is recorded by the engine whatever the store said, and
+    // written into the game report, so a replay on any backend checks it.
+    /// Unlocks an achievement (ABI 1.30). Whether this run had not unlocked it before.
+    pub achievement_unlock:
+        unsafe extern "C" fn(host: *mut c_void, id: *const c_char, length: usize) -> bool,
+    /// Whether an achievement is unlocked, in this run or by the store's account.
+    pub achievement_unlocked:
+        unsafe extern "C" fn(host: *mut c_void, id: *const c_char, length: usize) -> bool,
+    /// Sets a stat. False for a value that is not finite.
+    pub stat_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        value: f64,
+    ) -> bool,
+    /// Reads a stat into `out`: as this run set it, or as the store has it. False when neither
+    /// has it.
+    pub stat_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        out: *mut f64,
+    ) -> bool,
+    /// Submits a score to a leaderboard; the store keeps the player's best.
+    pub leaderboard_submit:
+        unsafe extern "C" fn(host: *mut c_void, board: *const c_char, length: usize, score: i64),
+    /// Sets what the player's friends see they are doing (`status`, or the store's own keys);
+    /// an empty value clears the key.
+    pub presence_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        key: *const c_char,
+        key_length: usize,
+        value: *const c_char,
+        value_length: usize,
+    ),
+    /// Whether the store's overlay is over the game.
+    pub overlay_active: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    // Lobbies and the relay (Phase 44c).
+    /// Creates a lobby with the player in it; its id, 0 without lobbies.
+    pub lobby_create:
+        unsafe extern "C" fn(host: *mut c_void, max_members: u32, is_public: bool) -> u64,
+    /// Joins a lobby (found, or the one an invite named). Whether it could.
+    pub lobby_join: unsafe extern "C" fn(host: *mut c_void, id: u64) -> bool,
+    /// Leaves the lobby the player is in.
+    pub lobby_leave: unsafe extern "C" fn(host: *mut c_void),
+    /// Opens the store's page for inviting friends to the lobby. Whether there is one.
+    pub lobby_invite: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// The lobby an invite the player accepted from outside the game names, once; 0 for none.
+    pub lobby_take_invite: unsafe extern "C" fn(host: *mut c_void) -> u64,
+    /// Hosts a listen server over the store's relay for the lobby this player owns, at the end
+    /// of the frame.
+    pub net_host_relay: unsafe extern "C" fn(host: *mut c_void) -> AckeeStatus,
+    /// Joins the lobby's host over the store's relay.
+    pub net_join_relay: unsafe extern "C" fn(host: *mut c_void) -> AckeeStatus,
+    // Tests (Phase 44d): what a test component (`AckeeModuleExt::tests`) reports.
+    /// Fails the test running now, with a message; the first failure is the one reported, with
+    /// its frame. Outside a test, logs it as an error.
+    pub test_fail: unsafe extern "C" fn(host: *mut c_void, message: *const c_char, length: usize),
+    /// Ends the test running now as passed, at the end of the frame.
+    pub test_pass: unsafe extern "C" fn(host: *mut c_void),
+}
+
+/// One test a module has (ABI 1.30, Phase 44d): a component that, spawned into a scene loaded
+/// headless, plays it for at most `frames` frames and reports with `test_fail` and
+/// `test_pass`. A test that runs out of frames without failing passes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeTestInfo {
+    /// NUL-terminated test name, unique in the module.
+    pub name: *const c_char,
+    /// NUL-terminated name of the component that runs it (unqualified, of this module).
+    pub component: *const c_char,
+    /// NUL-terminated scene to load, relative to the project's asset directory.
+    pub scene: *const c_char,
+    /// NUL-terminated input recording to replay, relative to the asset directory, or null.
+    pub replay: *const c_char,
+    /// Frames to run at most.
+    pub frames: u32,
 }
 
 /// [`AckeeApi::nav_find_path`]: no path.
@@ -3034,7 +3125,10 @@ pub const ACKEE_MODULE_DESC_V1_SIZE: usize = 48;
 const _: () = {
     assert!(std::mem::offset_of!(AckeeModuleDesc, ext) == ACKEE_MODULE_DESC_V1_SIZE);
     assert!(size_of::<AckeeModuleDesc>() == 56);
-    assert!(size_of::<AckeeModuleExt>() == 48);
+    // 48 through ABI 1.29; the 1.30 test table adds 16.
+    assert!(std::mem::offset_of!(AckeeModuleExt, test_count) == 48);
+    assert!(size_of::<AckeeModuleExt>() == 64);
+    assert!(size_of::<AckeeTestInfo>() == 40);
     // 80 through ABI 1.8; the 1.9 `flags` field and its padding add 8.
     assert!(size_of::<AckeeComponentExt>() == 88);
     // A 1.4–1.6 module's entries end where the 1.7 callbacks begin.
@@ -3069,7 +3163,8 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, audio_bus_find) == ACKEE_API_1_26_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, sequence_play) == ACKEE_API_1_27_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, scene_add) == ACKEE_API_1_28_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_28_SIZE + 5 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, achievement_unlock) == ACKEE_API_1_29_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_29_SIZE + 16 * 8);
 };
 
 /// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
@@ -3111,6 +3206,11 @@ pub const ACKEE_API_1_27_SIZE: usize = 1776;
 /// module built against 1.28 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_28_SIZE: usize = 1848;
+
+/// The size of [`AckeeApi`] as ABI 1.29 laid it out, which is where the 1.30 entries begin: a
+/// module built against 1.29 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_29_SIZE: usize = 1888;
 
 #[cfg(test)]
 mod tests {

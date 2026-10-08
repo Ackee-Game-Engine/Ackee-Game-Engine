@@ -348,6 +348,7 @@ pub(crate) fn load_module(
         language_version: ackee_graph::GRAPH_VERSION,
         toolchain: format!("ackee_graph {}", env!("CARGO_PKG_VERSION")),
         component_types: components.iter().map(|c| c.name.clone()).collect(),
+        tests: Vec::new(),
     };
     Ok(GraphModule {
         def: ModuleDef { info, components },

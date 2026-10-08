@@ -218,6 +218,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(navigation());
     natives.extend(actions());
     natives.extend(scenes());
+    natives.extend(storefront());
     natives
 }
 
@@ -3887,5 +3888,211 @@ fn scenes() -> Vec<Native> {
             },
         )
         .at("Game|Scenes", &["scene_change_progress"]),
+    ]
+}
+
+// ----- Platform services, lobbies and the relay (ABI 1.30) ---------------------------------
+
+/// A text pin's bytes as an ABI call takes them.
+fn call_text<T>(value: &PropertyValue, f: impl FnOnce(*const std::ffi::c_char, usize) -> T) -> T {
+    let text = text(value);
+    f(text.as_ptr().cast(), text.len())
+}
+
+fn storefront() -> Vec<Native> {
+    vec![
+        context(
+            "unlock_achievement",
+            IMPURE,
+            &[("id", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: the text is readable for the call.
+                let newly = call_text(&args[0], |p, n| unsafe {
+                    (HOST_API.achievement_unlock)(host, p, n)
+                });
+                Ok(Some(PropertyValue::Bool(newly)))
+            },
+        )
+        .at("Game|Platform", &["achievement_unlock"]),
+        context(
+            "achievement_unlocked",
+            PURE,
+            &[("id", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: as above.
+                let unlocked = call_text(&args[0], |p, n| unsafe {
+                    (HOST_API.achievement_unlocked)(host, p, n)
+                });
+                Ok(Some(PropertyValue::Bool(unlocked)))
+            },
+        )
+        .at("Game|Platform", &["achievement_unlocked"]),
+        context(
+            "set_stat",
+            IMPURE,
+            &[("name", TypeDesc::String), ("value", TypeDesc::F64)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let value = number(&args[1]);
+                // SAFETY: as above.
+                let set = call_text(&args[0], |p, n| unsafe {
+                    (HOST_API.stat_set)(host, p, n, value)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Game|Platform", &["stat_set"]),
+        context(
+            "get_stat",
+            PURE,
+            &[("name", TypeDesc::String)],
+            Some(TypeDesc::F64),
+            |host, _, args| {
+                let mut value = 0.0;
+                // SAFETY: as above, and a writable value.
+                call_text(&args[0], |p, n| unsafe {
+                    (HOST_API.stat_get)(host, p, n, &mut value)
+                });
+                Ok(Some(PropertyValue::F64(value)))
+            },
+        )
+        .at("Game|Platform", &["stat_get"]),
+        context(
+            "submit_score",
+            IMPURE,
+            &[("board", TypeDesc::String), ("score", TypeDesc::I64)],
+            None,
+            |host, _, args| {
+                let score = match &args[1] {
+                    PropertyValue::I64(v) => *v,
+                    other => i64::from(int(other)),
+                };
+                // SAFETY: as above.
+                call_text(&args[0], |p, n| unsafe {
+                    (HOST_API.leaderboard_submit)(host, p, n, score)
+                });
+                Ok(None)
+            },
+        )
+        .at("Game|Platform", &["leaderboard_submit"]),
+        context(
+            "set_presence",
+            IMPURE,
+            &[("key", TypeDesc::String), ("value", TypeDesc::String)],
+            None,
+            |host, _, args| {
+                let (key, value) = (text(&args[0]), text(&args[1]));
+                // SAFETY: both texts are readable for the call.
+                unsafe {
+                    (HOST_API.presence_set)(
+                        host,
+                        key.as_ptr().cast(),
+                        key.len(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                    );
+                }
+                Ok(None)
+            },
+        )
+        .at("Game|Platform", &["presence_set"]),
+        context(
+            "overlay_active",
+            PURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                Ok(Some(PropertyValue::Bool(unsafe {
+                    (HOST_API.overlay_active)(host)
+                })))
+            },
+        )
+        .at("Game|Platform", &["overlay_active"]),
+        context(
+            "create_lobby",
+            IMPURE,
+            &[("max_members", TypeDesc::U32), ("public", TypeDesc::Bool)],
+            Some(TypeDesc::U64),
+            |host, _, args| {
+                let public = boolean(&args[1]);
+                // SAFETY: context function contract.
+                let id = unsafe { (HOST_API.lobby_create)(host, unsigned(&args[0]), public) };
+                Ok(Some(PropertyValue::U64(id)))
+            },
+        )
+        .at("Game|Lobbies", &["lobby_create"]),
+        context(
+            "join_lobby",
+            IMPURE,
+            &[("lobby", TypeDesc::U64)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let joined = unsafe { (HOST_API.lobby_join)(host, wide(&args[0])) };
+                Ok(Some(PropertyValue::Bool(joined)))
+            },
+        )
+        .at("Game|Lobbies", &["lobby_join"]),
+        context("leave_lobby", IMPURE, &[], None, |host, _, _| {
+            // SAFETY: context function contract.
+            unsafe { (HOST_API.lobby_leave)(host) };
+            Ok(None)
+        })
+        .at("Game|Lobbies", &["lobby_leave"]),
+        context(
+            "invite_to_lobby",
+            IMPURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                Ok(Some(PropertyValue::Bool(unsafe {
+                    (HOST_API.lobby_invite)(host)
+                })))
+            },
+        )
+        .at("Game|Lobbies", &["lobby_invite"]),
+        context(
+            "take_lobby_invite",
+            IMPURE,
+            &[],
+            Some(TypeDesc::U64),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                Ok(Some(PropertyValue::U64(unsafe {
+                    (HOST_API.lobby_take_invite)(host)
+                })))
+            },
+        )
+        .at("Game|Lobbies", &["lobby_take_invite"]),
+        context(
+            "host_over_relay",
+            IMPURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                Ok(Some(PropertyValue::Bool(
+                    unsafe { (HOST_API.net_host_relay)(host) } == ACKEE_OK,
+                )))
+            },
+        )
+        .at("Game|Lobbies", &["net_host_relay"]),
+        context(
+            "join_over_relay",
+            IMPURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                Ok(Some(PropertyValue::Bool(
+                    unsafe { (HOST_API.net_join_relay)(host) } == ACKEE_OK,
+                )))
+            },
+        )
+        .at("Game|Lobbies", &["net_join_relay"]),
     ]
 }

@@ -38,6 +38,8 @@ mod api_privacy;
 mod api_ragdoll;
 mod api_reflect;
 mod api_scenes;
+mod api_storefront;
+pub use api_storefront::TestState;
 mod api_terrain;
 mod api_time;
 mod api_weather;
@@ -78,7 +80,7 @@ pub use ackee_script_api as ffi;
 pub use api_terrain::{TerrainSample, terrain_sample};
 pub use bindings::{DESTROYED_EVENT, ENTITY_COMPONENT, EventBinding, NET_COMPONENT};
 pub use error::ScriptError;
-pub use module::{Language, ModuleInfo};
+pub use module::{Language, ModuleInfo, ModuleTest};
 
 use api::HostState;
 use module::{ComponentDef, LoadedLibrary};

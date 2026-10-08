@@ -23,6 +23,7 @@
 pub mod conditioned;
 mod endpoint;
 pub mod loopback;
+pub mod relay;
 #[cfg(feature = "udp")]
 pub mod udp;
 

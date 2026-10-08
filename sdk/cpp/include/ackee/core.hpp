@@ -1811,6 +1811,104 @@ protected:
         return static_cast<MontageState>(api().montage_state(context().host, e.raw(), montage.id));
     }
 
+    // ----- ABI 1.30: platform services, lobbies, the relay and tests -------------------------
+    //
+    // What gameplay unlocks, sets and submits is recorded by the engine whatever the store said
+    // and written into the game report. A test component (ACKEE_TEST) reports with test_fail,
+    // check and test_pass.
+
+    /// Whether the host has the ABI 1.30 calls.
+    [[nodiscard]] bool has_storefront() const { return api().abi_minor >= ACKEE_STOREFRONT_MINOR; }
+    /// Unlocks an achievement. Whether this run had not unlocked it before.
+    bool unlock_achievement(std::string_view id) {
+        return has_storefront() && api().achievement_unlock(context().host, id.data(), id.size());
+    }
+    /// Whether an achievement is unlocked, in this run or by the store's account.
+    [[nodiscard]] bool achievement_unlocked(std::string_view id) const {
+        return has_storefront() && api().achievement_unlocked(context().host, id.data(), id.size());
+    }
+    /// Sets a stat. False for a value that is not finite.
+    bool set_stat(std::string_view name, double value) {
+        return has_storefront() && api().stat_set(context().host, name.data(), name.size(), value);
+    }
+    /// A stat: as this run set it, or as the store has it.
+    [[nodiscard]] std::optional<double> stat(std::string_view name) const {
+        double value = 0.0;
+        if (!has_storefront() || !api().stat_get(context().host, name.data(), name.size(), &value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Submits a score to a leaderboard; the store keeps the player's best.
+    void submit_score(std::string_view board, std::int64_t score) {
+        if (has_storefront()) {
+            api().leaderboard_submit(context().host, board.data(), board.size(), score);
+        }
+    }
+    /// Sets what the player's friends see they are doing; an empty value clears the key.
+    void set_presence(std::string_view key, std::string_view value) {
+        if (has_storefront()) {
+            api().presence_set(context().host, key.data(), key.size(), value.data(), value.size());
+        }
+    }
+    /// Whether the store's overlay is over the game: pause for it.
+    [[nodiscard]] bool overlay_active() const { return has_storefront() && api().overlay_active(context().host); }
+    /// Creates a lobby with the player in it; empty without lobbies.
+    std::optional<std::uint64_t> create_lobby(std::uint32_t max_members, bool is_public) {
+        if (!has_storefront()) {
+            return std::nullopt;
+        }
+        const std::uint64_t id = api().lobby_create(context().host, max_members, is_public);
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return id;
+    }
+    /// Joins a lobby. Whether it could.
+    bool join_lobby(std::uint64_t id) { return has_storefront() && api().lobby_join(context().host, id); }
+    /// Leaves the lobby the player is in.
+    void leave_lobby() {
+        if (has_storefront()) {
+            api().lobby_leave(context().host);
+        }
+    }
+    /// Opens the store's page for inviting friends to the lobby.
+    bool invite_to_lobby() { return has_storefront() && api().lobby_invite(context().host); }
+    /// The lobby an invite the player accepted outside the game names, once.
+    std::optional<std::uint64_t> take_lobby_invite() {
+        if (!has_storefront()) {
+            return std::nullopt;
+        }
+        const std::uint64_t id = api().lobby_take_invite(context().host);
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return id;
+    }
+    /// Hosts a listen server over the store's relay for the lobby this player owns.
+    bool host_over_relay() { return has_storefront() && api().net_host_relay(context().host) == ACKEE_OK; }
+    /// Joins the lobby's host over the store's relay.
+    bool join_over_relay() { return has_storefront() && api().net_join_relay(context().host) == ACKEE_OK; }
+    /// Fails the test running now with `message`; the first failure is the test's.
+    void test_fail(std::string_view message) {
+        if (has_storefront()) {
+            api().test_fail(context().host, message.data(), message.size());
+        }
+    }
+    /// Fails the test with `message` unless `condition` holds. Returns `condition`.
+    bool check(bool condition, std::string_view message) {
+        if (!condition) {
+            test_fail(message);
+        }
+        return condition;
+    }
+    /// Ends the test running now as passed.
+    void test_pass() {
+        if (has_storefront()) {
+            api().test_pass(context().host);
+        }
+    }
+
     // ----- ABI 1.29: additive scenes and scene changes ----------------------------------------
 
     /// Whether the host has the ABI 1.29 calls.
@@ -3792,6 +3890,19 @@ const char* rpc_function_name(F function) {
 #endif
 }
 
+/// The tests `ACKEE_TEST` registered (ABI 1.30), in registration order.
+inline std::vector<AckeeTestInfo>& test_registry() {
+    static std::vector<AckeeTestInfo> tests;
+    return tests;
+}
+
+/// What `ACKEE_TEST` leaves behind: a test in the registry.
+struct TestRegistrar {
+    TestRegistrar(const char* name, const char* scene, const char* replay, std::uint32_t frames) {
+        test_registry().push_back(AckeeTestInfo{name, name, scene, replay, frames});
+    }
+};
+
 /// Builds (once) the description returned by `ackee_module_init`.
 [[nodiscard]] inline const AckeeModuleDesc* build_module_desc(const AckeeApi* api, const char* module_name) {
     api_storage() = api;
@@ -3891,6 +4002,9 @@ const char* rpc_function_name(F function) {
         ext.struct_count = static_cast<std::uint32_t>(types.structs().size());
         ext.struct_info_size = static_cast<std::uint32_t>(sizeof(AckeeStructInfo));
         ext.structs = types.structs().data();
+        ext.test_count = static_cast<std::uint32_t>(test_registry().size());
+        ext.test_info_size = static_cast<std::uint32_t>(sizeof(AckeeTestInfo));
+        ext.tests = test_registry().empty() ? nullptr : test_registry().data();
         desc = AckeeModuleDesc{
             ACKEE_API_VERSION_MAJOR,
             ACKEE_API_VERSION_MINOR,

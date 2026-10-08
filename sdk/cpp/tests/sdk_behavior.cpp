@@ -1966,6 +1966,64 @@ AckeeStatus fake_scene_change(void*, const char* path, std::size_t length) {
 }
 float fake_scene_change_progress(void*) { return g_streaming.progress; }
 
+// ABI 1.30: platform services, lobbies, the relay and tests.
+struct StorefrontProbe : ackee::Component {
+    using ackee::Component::achievement_unlocked;
+    using ackee::Component::check;
+    using ackee::Component::create_lobby;
+    using ackee::Component::has_storefront;
+    using ackee::Component::host_over_relay;
+    using ackee::Component::set_presence;
+    using ackee::Component::set_stat;
+    using ackee::Component::stat;
+    using ackee::Component::submit_score;
+    using ackee::Component::take_lobby_invite;
+    using ackee::Component::test_fail;
+    using ackee::Component::test_pass;
+    using ackee::Component::unlock_achievement;
+};
+
+struct FakeStorefront {
+    std::vector<std::string> calls;
+    double kills = 0.0;
+    bool has_kills = false;
+} g_store;
+bool fake_achievement_unlock(void*, const char* id, std::size_t length) {
+    g_store.calls.push_back("unlock " + std::string(id, length));
+    return std::string_view(id, length) == "first_blood";
+}
+bool fake_achievement_unlocked(void*, const char* id, std::size_t length) {
+    return std::string_view(id, length) == "first_blood";
+}
+bool fake_stat_set(void*, const char* name, std::size_t length, double value) {
+    g_store.calls.push_back("stat " + std::string(name, length));
+    g_store.kills = value;
+    g_store.has_kills = true;
+    return true;
+}
+bool fake_stat_get(void*, const char*, std::size_t, double* out) {
+    *out = g_store.kills;
+    return g_store.has_kills;
+}
+void fake_leaderboard_submit(void*, const char* board, std::size_t length, std::int64_t score) {
+    g_store.calls.push_back("score " + std::string(board, length) + " " + std::to_string(score));
+}
+void fake_presence_set(void*, const char* key, std::size_t key_length, const char* value, std::size_t value_length) {
+    g_store.calls.push_back("presence " + std::string(key, key_length) + "=" + std::string(value, value_length));
+}
+bool fake_overlay_active(void*) { return false; }
+std::uint64_t fake_lobby_create(void*, std::uint32_t max_members, bool) { return max_members > 0 ? 77 : 0; }
+bool fake_lobby_join(void*, std::uint64_t id) { return id == 77; }
+void fake_lobby_leave(void*) {}
+bool fake_lobby_invite(void*) { return true; }
+std::uint64_t fake_lobby_take_invite(void*) { return 0; }
+AckeeStatus fake_net_host_relay(void*) { return ACKEE_OK; }
+AckeeStatus fake_net_join_relay(void*) { return ACKEE_ERROR; }
+void fake_test_fail(void*, const char* message, std::size_t length) {
+    g_store.calls.push_back("fail " + std::string(message, length));
+}
+void fake_test_pass(void*) { g_store.calls.push_back("pass"); }
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -2208,6 +2266,22 @@ const AckeeApi g_api{
     fake_scene_added_state,
     fake_scene_change,
     fake_scene_change_progress,
+    fake_achievement_unlock,
+    fake_achievement_unlocked,
+    fake_stat_set,
+    fake_stat_get,
+    fake_leaderboard_submit,
+    fake_presence_set,
+    fake_overlay_active,
+    fake_lobby_create,
+    fake_lobby_join,
+    fake_lobby_leave,
+    fake_lobby_invite,
+    fake_lobby_take_invite,
+    fake_net_host_relay,
+    fake_net_join_relay,
+    fake_test_fail,
+    fake_test_pass,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3024,6 +3098,49 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.30: platform services, lobbies, the relay and tests, here and on 1.29.
+    {
+        StorefrontProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_storefront(), "the fake host is ABI 1.30 or newer");
+        check(probe.unlock_achievement("first_blood") && probe.achievement_unlocked("first_blood") &&
+                  !probe.achievement_unlocked("nope"),
+              "an achievement");
+        check(!probe.stat("kills").has_value() && probe.set_stat("kills", 3.0) && probe.stat("kills") == 3.0,
+              "a stat");
+        probe.submit_score("arena", 40);
+        probe.set_presence("status", "In the arena");
+        check(probe.create_lobby(4, true) == 77u && !probe.take_lobby_invite().has_value() &&
+                  probe.host_over_relay(),
+              "a lobby and its host");
+        check(probe.check(true, "fine") && !probe.check(false, "the door is shut"), "check");
+        probe.test_pass();
+        const std::vector<std::string> calls{"unlock first_blood", "stat kills", "score arena 40",
+                                             "presence status=In the arena", "fail the door is shut", "pass"};
+        check(g_store.calls == calls, "the calls, in order");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_STOREFRONT_MINOR - 1;
+        old_api.achievement_unlock = nullptr;
+        old_api.achievement_unlocked = nullptr;
+        old_api.stat_set = nullptr;
+        old_api.stat_get = nullptr;
+        old_api.lobby_create = nullptr;
+        old_api.net_host_relay = nullptr;
+        old_api.test_fail = nullptr;
+        old_api.test_pass = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        probe.test_fail("unheard");
+        probe.test_pass();
+        check(!probe.has_storefront() && !probe.unlock_achievement("first_blood") &&
+                  !probe.stat("kills").has_value() && !probe.create_lobby(4, true).has_value() &&
+                  !probe.host_over_relay() && g_store.calls.size() == calls.size(),
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

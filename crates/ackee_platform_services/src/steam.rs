@@ -1,0 +1,422 @@
+//! Steamworks through `ackee_steam`, a C shim loaded at run time (ADR 0082).
+//!
+//! The shim (`crates/ackee_steam`) is built against Valve's Steamworks SDK where
+//! `STEAMWORKS_SDK` names it, and as a stub that says so everywhere else; nothing of Valve's is
+//! in this repository. It is looked for in the directory the game names, then beside the
+//! executable, then (for test binaries in `target/<profile>/deps`) in the profile directory.
+//! Valve's own `steam_api64.dll` (`libsteam_api.so`) goes beside it, from the SDK, and Steam
+//! must be running: any of that missing leaves the game on the null backend, with the reason.
+#![expect(
+    unsafe_code,
+    reason = "the Steam shim is loaded and called through FFI"
+)]
+
+use std::ffi::{CString, c_char};
+use std::path::{Path, PathBuf};
+
+use libloading::Library;
+
+use crate::{LeaderboardEntry, Lobby, OverlayPage, PlatformServices};
+
+/// The shim interface this engine speaks; a shim reporting another is not used.
+pub const INTERFACE: u32 = 1;
+
+/// The shim's file name on this platform.
+pub fn library_name() -> String {
+    format!(
+        "{}ackee_steam{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    )
+}
+
+/// Where the shim is looked for, in order.
+fn candidates(dir: Option<&Path>) -> Vec<PathBuf> {
+    let name = library_name();
+    let mut out: Vec<PathBuf> = dir.map(|d| d.join(&name)).into_iter().collect();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        out.push(exe_dir.join(&name));
+        if exe_dir.ends_with("deps")
+            && let Some(profile) = exe_dir.parent()
+        {
+            out.push(profile.join(&name));
+        }
+    }
+    out
+}
+
+type Text = *const c_char;
+
+/// The shim's entry points (`crates/ackee_steam/include/ackee_steam.h`).
+struct Api {
+    shutdown: unsafe extern "C" fn(),
+    run_callbacks: unsafe extern "C" fn(),
+    user_name: unsafe extern "C" fn(*mut c_char, usize) -> usize,
+    achievement_set: unsafe extern "C" fn(Text) -> i32,
+    achievement_get: unsafe extern "C" fn(Text, *mut i32) -> i32,
+    achievement_clear: unsafe extern "C" fn(Text) -> i32,
+    stat_set: unsafe extern "C" fn(Text, f64) -> i32,
+    stat_get: unsafe extern "C" fn(Text, *mut f64) -> i32,
+    stats_store: unsafe extern "C" fn() -> i32,
+    leaderboard_submit: unsafe extern "C" fn(Text, i64) -> i32,
+    presence_set: unsafe extern "C" fn(Text, Text) -> i32,
+    presence_clear: unsafe extern "C" fn(),
+    cloud_write: unsafe extern "C" fn(Text, *const u8, usize) -> i32,
+    cloud_size: unsafe extern "C" fn(Text) -> i64,
+    cloud_read: unsafe extern "C" fn(Text, *mut u8, usize) -> i32,
+    cloud_count: unsafe extern "C" fn() -> u32,
+    cloud_name: unsafe extern "C" fn(u32, *mut c_char, usize) -> usize,
+    overlay_active: unsafe extern "C" fn() -> i32,
+    overlay_open: unsafe extern "C" fn(Text) -> i32,
+    lobby_create: unsafe extern "C" fn(u32, i32) -> u64,
+    lobby_join: unsafe extern "C" fn(u64) -> i32,
+    lobby_leave: unsafe extern "C" fn(),
+    lobby_current: unsafe extern "C" fn() -> u64,
+    lobby_member_count: unsafe extern "C" fn() -> u32,
+    lobby_member_name: unsafe extern "C" fn(u32, *mut c_char, usize) -> usize,
+    lobby_owner_name: unsafe extern "C" fn(*mut c_char, usize) -> usize,
+    lobby_max_members: unsafe extern "C" fn() -> u32,
+    lobby_data_get: unsafe extern "C" fn(Text, *mut c_char, usize) -> usize,
+    lobby_data_set: unsafe extern "C" fn(Text, Text) -> i32,
+    invite_overlay: unsafe extern "C" fn() -> i32,
+    take_invite: unsafe extern "C" fn() -> u64,
+    relay_send: unsafe extern "C" fn(u64, *const u8, usize, i32) -> i32,
+    relay_receive: unsafe extern "C" fn(*mut u64, *mut u8, usize) -> usize,
+    self_id: unsafe extern "C" fn() -> u64,
+    lobby_owner_id: unsafe extern "C" fn() -> u64,
+}
+
+/// The loaded shim, shared by the services and their relay.
+struct Shim {
+    api: Api,
+    /// Kept loaded for as long as `api`'s pointers are used.
+    _library: Library,
+}
+
+/// Steam, through the shim. See the module's documentation.
+pub struct SteamServices {
+    shim: std::sync::Arc<Shim>,
+    /// The lobby data keys set or read, so [`PlatformServices::lobby`] can list them.
+    lobby_keys: std::collections::BTreeSet<String>,
+}
+
+impl std::fmt::Debug for SteamServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SteamServices").finish_non_exhaustive()
+    }
+}
+
+fn c(text: &str) -> CString {
+    CString::new(text.replace('\0', "")).expect("no NULs left")
+}
+
+/// Calls a shim function that writes a string into a buffer and returns its full length.
+fn text(read: impl Fn(*mut c_char, usize) -> usize) -> String {
+    let mut buffer = vec![0u8; 256];
+    let length = read(buffer.as_mut_ptr().cast(), buffer.len());
+    if length >= buffer.len() {
+        buffer = vec![0u8; length + 1];
+        read(buffer.as_mut_ptr().cast(), buffer.len());
+    }
+    buffer.truncate(length.min(buffer.len()));
+    String::from_utf8_lossy(&buffer).into_owned()
+}
+
+impl SteamServices {
+    /// Loads the shim, checks it, and starts Steam for the game `app_id`. The reason when any
+    /// of it fails.
+    pub fn load(app_id: u32, dir: Option<&Path>) -> Result<Self, String> {
+        let candidates = candidates(dir);
+        let path = candidates
+            .iter()
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("no {} beside the game", library_name()))?;
+        // SAFETY: loading the shim runs its initializers, which do nothing but set statics.
+        let library = unsafe { Library::new(path) }
+            .map_err(|e| format!("cannot load `{}`: {e}", path.display()))?;
+        macro_rules! symbol {
+            ($name:literal) => {
+                // SAFETY: the shim exports these with the types `ackee_steam.h` gives them.
+                *unsafe { library.get(concat!("ackee_steam_", $name, "\0").as_bytes()) }.map_err(
+                    |e| format!("`{}` has no ackee_steam_{}: {e}", path.display(), $name),
+                )?
+            };
+        }
+        let interface: unsafe extern "C" fn() -> u32 = symbol!("interface");
+        // SAFETY: a plain call.
+        let found = unsafe { interface() };
+        if found == 0 {
+            return Err(format!(
+                "`{}` was built without the Steamworks SDK (set STEAMWORKS_SDK and rebuild ackee_steam)",
+                path.display()
+            ));
+        }
+        if found != INTERFACE {
+            return Err(format!(
+                "`{}` speaks shim interface {found}, this engine {INTERFACE}",
+                path.display()
+            ));
+        }
+        let init: unsafe extern "C" fn(u32, *mut c_char, usize) -> i32 = symbol!("init");
+        let mut error = vec![0u8; 512];
+        // SAFETY: the buffer is writable for its length.
+        if unsafe { init(app_id, error.as_mut_ptr().cast(), error.len()) } != 1 {
+            let end = error.iter().position(|&b| b == 0).unwrap_or(error.len());
+            return Err(format!(
+                "Steam did not start: {}",
+                String::from_utf8_lossy(&error[..end])
+            ));
+        }
+        let api = Api {
+            shutdown: symbol!("shutdown"),
+            run_callbacks: symbol!("run_callbacks"),
+            user_name: symbol!("user_name"),
+            achievement_set: symbol!("achievement_set"),
+            achievement_get: symbol!("achievement_get"),
+            achievement_clear: symbol!("achievement_clear"),
+            stat_set: symbol!("stat_set"),
+            stat_get: symbol!("stat_get"),
+            stats_store: symbol!("stats_store"),
+            leaderboard_submit: symbol!("leaderboard_submit"),
+            presence_set: symbol!("presence_set"),
+            presence_clear: symbol!("presence_clear"),
+            cloud_write: symbol!("cloud_write"),
+            cloud_size: symbol!("cloud_size"),
+            cloud_read: symbol!("cloud_read"),
+            cloud_count: symbol!("cloud_count"),
+            cloud_name: symbol!("cloud_name"),
+            overlay_active: symbol!("overlay_active"),
+            overlay_open: symbol!("overlay_open"),
+            lobby_create: symbol!("lobby_create"),
+            lobby_join: symbol!("lobby_join"),
+            lobby_leave: symbol!("lobby_leave"),
+            lobby_current: symbol!("lobby_current"),
+            lobby_member_count: symbol!("lobby_member_count"),
+            lobby_member_name: symbol!("lobby_member_name"),
+            lobby_owner_name: symbol!("lobby_owner_name"),
+            lobby_max_members: symbol!("lobby_max_members"),
+            lobby_data_get: symbol!("lobby_data_get"),
+            lobby_data_set: symbol!("lobby_data_set"),
+            invite_overlay: symbol!("invite_overlay"),
+            take_invite: symbol!("take_invite"),
+            relay_send: symbol!("relay_send"),
+            relay_receive: symbol!("relay_receive"),
+            self_id: symbol!("self_id"),
+            lobby_owner_id: symbol!("lobby_owner_id"),
+        };
+        Ok(Self {
+            shim: std::sync::Arc::new(Shim {
+                api,
+                _library: library,
+            }),
+            lobby_keys: Default::default(),
+        })
+    }
+}
+
+impl Drop for SteamServices {
+    fn drop(&mut self) {
+        // SAFETY: Steam was started by `load`.
+        unsafe { (self.shim.api.shutdown)() };
+    }
+}
+
+// SAFETY: the shim's functions are called from the main thread only (the trait's contract);
+// the pointers themselves are plain addresses into a library this value keeps loaded.
+unsafe impl Send for Shim {}
+// SAFETY: as above.
+unsafe impl Sync for Shim {}
+
+/// Steam Datagram Relay through the shim: datagrams to and from players by Steam id (Phase 44c).
+pub struct SteamRelay {
+    shim: std::sync::Arc<Shim>,
+}
+
+impl std::fmt::Debug for SteamRelay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SteamRelay").finish_non_exhaustive()
+    }
+}
+
+impl crate::DatagramRelay for SteamRelay {
+    fn self_id(&self) -> u64 {
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.self_id)() }
+    }
+    fn send(&mut self, to: u64, packet: &[u8]) {
+        // Unreliable: the transport above resends what must arrive.
+        // SAFETY: the packet is readable for its length.
+        unsafe { (self.shim.api.relay_send)(to, packet.as_ptr(), packet.len(), 0) };
+    }
+    fn receive(&mut self) -> Option<(u64, Vec<u8>)> {
+        let mut from = 0;
+        let mut buffer = vec![0u8; 2048];
+        // SAFETY: a writable buffer and sender.
+        let length =
+            unsafe { (self.shim.api.relay_receive)(&mut from, buffer.as_mut_ptr(), buffer.len()) };
+        // Nothing, or longer than any packet the transport makes: not one of ours.
+        if length == 0 || length > buffer.len() {
+            return None;
+        }
+        buffer.truncate(length);
+        Some((from, buffer))
+    }
+}
+
+impl PlatformServices for SteamServices {
+    fn backend(&self) -> &str {
+        "steam"
+    }
+    fn user_name(&self) -> Option<String> {
+        // SAFETY: `text` passes a buffer writable for its length.
+        Some(text(|out, len| unsafe {
+            (self.shim.api.user_name)(out, len)
+        }))
+    }
+    fn update(&mut self) {
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.run_callbacks)() };
+    }
+    fn unlock_achievement(&mut self, id: &str) -> bool {
+        // SAFETY: a NUL-terminated string valid for the call.
+        unsafe { (self.shim.api.achievement_set)(c(id).as_ptr()) == 1 }
+    }
+    fn achievement(&self, id: &str) -> Option<bool> {
+        let mut unlocked = 0;
+        // SAFETY: as above, and a writable flag.
+        (unsafe { (self.shim.api.achievement_get)(c(id).as_ptr(), &mut unlocked) } == 1)
+            .then_some(unlocked != 0)
+    }
+    fn clear_achievement(&mut self, id: &str) -> bool {
+        // SAFETY: as above.
+        unsafe { (self.shim.api.achievement_clear)(c(id).as_ptr()) == 1 }
+    }
+    fn set_stat(&mut self, name: &str, value: f64) -> bool {
+        // SAFETY: as above.
+        value.is_finite() && unsafe { (self.shim.api.stat_set)(c(name).as_ptr(), value) == 1 }
+    }
+    fn stat(&self, name: &str) -> Option<f64> {
+        let mut value = 0.0;
+        // SAFETY: as above.
+        (unsafe { (self.shim.api.stat_get)(c(name).as_ptr(), &mut value) } == 1).then_some(value)
+    }
+    fn store_stats(&mut self) -> bool {
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.stats_store)() == 1 }
+    }
+    fn submit_score(&mut self, board: &str, score: i64) -> bool {
+        // SAFETY: as above.
+        unsafe { (self.shim.api.leaderboard_submit)(c(board).as_ptr(), score) == 1 }
+    }
+    fn scores(&self, _board: &str) -> Option<Vec<LeaderboardEntry>> {
+        // Downloading entries is the next interface's (ADR 0082).
+        None
+    }
+    fn set_presence(&mut self, key: &str, value: &str) -> bool {
+        // SAFETY: as above.
+        unsafe { (self.shim.api.presence_set)(c(key).as_ptr(), c(value).as_ptr()) == 1 }
+    }
+    fn clear_presence(&mut self) {
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.presence_clear)() };
+    }
+    fn cloud_write(&mut self, name: &str, data: &[u8]) -> bool {
+        // SAFETY: the data is readable for its length.
+        unsafe { (self.shim.api.cloud_write)(c(name).as_ptr(), data.as_ptr(), data.len()) == 1 }
+    }
+    fn cloud_read(&self, name: &str) -> Option<Vec<u8>> {
+        let name = c(name);
+        // SAFETY: as above.
+        let size = usize::try_from(unsafe { (self.shim.api.cloud_size)(name.as_ptr()) }).ok()?;
+        let mut data = vec![0u8; size];
+        // SAFETY: the buffer is writable for its length.
+        (unsafe { (self.shim.api.cloud_read)(name.as_ptr(), data.as_mut_ptr(), size) } == 1)
+            .then_some(data)
+    }
+    fn cloud_files(&self) -> Vec<String> {
+        // SAFETY: a plain call.
+        let count = unsafe { (self.shim.api.cloud_count)() };
+        (0..count)
+            // SAFETY: `text` passes a buffer writable for its length.
+            .map(|i| text(|out, len| unsafe { (self.shim.api.cloud_name)(i, out, len) }))
+            .collect()
+    }
+    fn overlay_active(&self) -> bool {
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.overlay_active)() == 1 }
+    }
+    fn open_overlay(&mut self, page: OverlayPage) -> bool {
+        // SAFETY: as above.
+        unsafe { (self.shim.api.overlay_open)(c(page.steam_name()).as_ptr()) == 1 }
+    }
+    fn create_lobby(&mut self, max_members: u32, public: bool) -> Option<u64> {
+        // SAFETY: a plain call; the shim waits for Steam's answer.
+        let id = unsafe { (self.shim.api.lobby_create)(max_members, i32::from(public)) };
+        (id != 0).then_some(id)
+    }
+    fn join_lobby(&mut self, id: u64) -> bool {
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.lobby_join)(id) == 1 }
+    }
+    fn leave_lobby(&mut self) {
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.lobby_leave)() };
+    }
+    fn lobby(&self) -> Option<Lobby> {
+        // SAFETY: plain calls into writable buffers.
+        unsafe {
+            let id = (self.shim.api.lobby_current)();
+            if id == 0 {
+                return None;
+            }
+            let members = (0..(self.shim.api.lobby_member_count)())
+                .map(|i| text(|out, len| (self.shim.api.lobby_member_name)(i, out, len)))
+                .collect();
+            let data = self
+                .lobby_keys
+                .iter()
+                .map(|key| {
+                    let k = c(key);
+                    (
+                        key.clone(),
+                        text(|out, len| (self.shim.api.lobby_data_get)(k.as_ptr(), out, len)),
+                    )
+                })
+                .collect();
+            Some(Lobby {
+                id,
+                owner: text(|out, len| (self.shim.api.lobby_owner_name)(out, len)),
+                members,
+                max_members: (self.shim.api.lobby_max_members)(),
+                data,
+            })
+        }
+    }
+    fn set_lobby_data(&mut self, key: &str, value: &str) -> bool {
+        self.lobby_keys.insert(key.to_owned());
+        // SAFETY: as above.
+        unsafe { (self.shim.api.lobby_data_set)(c(key).as_ptr(), c(value).as_ptr()) == 1 }
+    }
+    fn invite(&mut self, _friend: Option<&str>) -> bool {
+        // Steam picks the friend in its overlay.
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.invite_overlay)() == 1 }
+    }
+    fn take_invite(&mut self) -> Option<u64> {
+        // SAFETY: a plain call.
+        let id = unsafe { (self.shim.api.take_invite)() };
+        (id != 0).then_some(id)
+    }
+    fn relay(&self) -> Option<Box<dyn crate::DatagramRelay>> {
+        Some(Box::new(SteamRelay {
+            shim: std::sync::Arc::clone(&self.shim),
+        }))
+    }
+    fn lobby_host_relay_id(&self) -> Option<u64> {
+        // SAFETY: a plain call.
+        let id = unsafe { (self.shim.api.lobby_owner_id)() };
+        (id != 0).then_some(id)
+    }
+}

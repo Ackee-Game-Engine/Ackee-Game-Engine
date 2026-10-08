@@ -15,6 +15,7 @@ ackee_ecs.workspace = true
 ackee_graph.workspace = true
 ackee_nav.workspace = true
 ackee_net.workspace = true
+ackee_platform_services.workspace = true
 ackee_physics.workspace = true
 ackee_platform.workspace = true
 ackee_ragdoll.workspace = true

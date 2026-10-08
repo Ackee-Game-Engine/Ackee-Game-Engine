@@ -100,6 +100,26 @@ pub struct Manifest {
     /// `[package]`: how `ackee package --chunk` splits the content (Phase 44a).
     #[serde(default)]
     pub package: PackageSection,
+    /// `[platform]`: the stores the game is on (Phase 44b).
+    #[serde(default)]
+    pub platform: PlatformSection,
+}
+
+/// `[platform]` in `ackee.toml` and `game.toml` (Phase 44b): which store's services the game
+/// uses. Without a store, the game runs on the null backend.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlatformSection {
+    /// The game's Steam app id: with one, the game uses Steam where `ackee_steam` and Steam
+    /// are there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_app_id: Option<u32>,
+}
+
+impl PlatformSection {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// `[package]` in `ackee.toml` (Phase 44a).

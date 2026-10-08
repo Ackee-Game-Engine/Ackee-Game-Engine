@@ -66,6 +66,9 @@ pub struct LauncherConfig {
     /// For the dedicated server only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<LauncherServer>,
+    /// The project's `[platform]` (Phase 44b); left out without a store.
+    #[serde(default, skip_serializing_if = "crate::PlatformSection::is_default")]
+    pub platform: crate::PlatformSection,
 }
 
 fn is_default_net(net: &crate::NetSection) -> bool {
@@ -343,6 +346,7 @@ mod tests {
             ui: crate::UiSection::default(),
             debug: crate::DebugSection::default(),
             server: None,
+            platform: Default::default(),
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));

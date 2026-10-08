@@ -286,6 +286,8 @@ pub mod labels {
     pub const RENDER_VOLUMES: &str = "render volumes";
     /// Pre-update: reads the network (a server admits clients, a client applies snapshots).
     pub const NET_RECEIVE: &str = "net receive";
+    pub const PLATFORM_SERVICES: &str = "platform services";
+    pub const RELAY_SESSIONS: &str = "relay sessions";
     /// Pre-update, after receiving: a client moves remote entities to their interpolated pose.
     pub const NET_INTERPOLATE: &str = "net interpolate";
     /// Fixed update, before scripts: a client builds this tick's input command, a server
@@ -353,6 +355,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .resource_mut::<Renderer>(),
     );
     schedule
+        .add_system(
+            Stage::PreUpdate,
+            // The store's callbacks, and last frame's achievements and stats sent (Phase 44b).
+            system(crate::platform_services::update_platform_services)
+                .label(PLATFORM_SERVICES)
+                .before(NET_RECEIVE),
+        )
         .add_system(
             Stage::PreUpdate,
             // Spawns and despawns replicated entities, which upload and release their meshes
@@ -678,6 +687,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             })
             .label(SCRIPTS)
             .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
+            // A session over the store's relay that gameplay asked for (Phase 44c).
+            system(crate::platform_services::start_relay_sessions)
+                .label(RELAY_SESSIONS)
+                .after(SCRIPTS),
         )
         .add_system(
             Stage::Update,
@@ -1559,7 +1575,11 @@ pub fn process_requests(world: &mut World) {
             .resource::<SaveSettings>()
             .map_or(0, |settings| settings.version);
         match ackee_scene::save_slot::write(&path, &capture_scene(world), version) {
-            Ok(()) => ackee_core::log::info!(path = %path.display(), "game saved"),
+            Ok(()) => {
+                ackee_core::log::info!(path = %path.display(), "game saved");
+                // And to the player's cloud storage, where the store has one (Phase 44b).
+                crate::platform_services::upload_save(world, &path);
+            }
             Err(error) => ackee_core::log::error!(%error, "save failed"),
         }
     }
@@ -6457,6 +6477,11 @@ pub struct GameReport {
     /// A hash of every named ragdoll's bone poses (the exact bits, in bone order), so two runs
     /// with the same ragdoll poses report the same number.
     pub ragdolls: std::collections::BTreeMap<String, u64>,
+    /// The achievements gameplay unlocked, the stats it set and the best score it submitted to
+    /// each leaderboard (Phase 44b), whatever the platform services' backend said.
+    pub achievements: Vec<String>,
+    pub stats: std::collections::BTreeMap<String, f64>,
+    pub leaderboards: std::collections::BTreeMap<String, i64>,
     /// A hash of the final pose of every named entity driven by an animation graph or a rig
     /// (the exact bits of every joint, in skeleton order). A graph, a blend space, a
     /// retargeted clip, a foot on a ramp and a face all end up in this one number, which is
@@ -6514,6 +6539,18 @@ impl GameReport {
                 .query_ref::<(&Name, &Transform, &SceneEntity)>()
                 .map(|(name, t, _)| (name.0.clone(), t.translation))
                 .collect(),
+            achievements: world
+                .resource::<crate::platform_services::Services>()
+                .map(|s| s.unlocked.iter().cloned().collect())
+                .unwrap_or_default(),
+            stats: world
+                .resource::<crate::platform_services::Services>()
+                .map(|s| s.stats.clone())
+                .unwrap_or_default(),
+            leaderboards: world
+                .resource::<crate::platform_services::Services>()
+                .map(|s| s.scores.clone())
+                .unwrap_or_default(),
             ragdolls: world
                 .query_ref::<(&Name, &Ragdoll)>()
                 .map(|(name, ragdoll)| (name.0.clone(), bone_pose_hash(ragdoll)))
@@ -6588,8 +6625,35 @@ impl GameReport {
         let surface = self
             .surface
             .map_or_else(String::new, |hash| format!(",\n  \"surface\": {hash}"));
+        // And what gameplay asked of the platform services (Phase 44b), on the same terms.
+        let achievements = match self.achievements.is_empty() {
+            true => String::new(),
+            false => {
+                let names: Vec<String> =
+                    self.achievements.iter().map(|a| format!("{a:?}")).collect();
+                format!(",\n  \"achievements\": [{}]", names.join(", "))
+            }
+        };
+        let numbers = |name: &str, entries: Vec<String>| match entries.is_empty() {
+            true => String::new(),
+            false => format!(",\n  \"{name}\": {{\n{}\n  }}", entries.join(",\n")),
+        };
+        let stats = numbers(
+            "stats",
+            self.stats
+                .iter()
+                .map(|(k, v)| format!("    {k:?}: {v}"))
+                .collect(),
+        );
+        let leaderboards = numbers(
+            "leaderboards",
+            self.leaderboards
+                .iter()
+                .map(|(k, v)| format!("    {k:?}: {v}"))
+                .collect(),
+        );
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -6599,7 +6663,10 @@ impl GameReport {
             hair,
             cloth,
             weather,
-            surface
+            surface,
+            achievements,
+            stats,
+            leaderboards
         )
     }
 }

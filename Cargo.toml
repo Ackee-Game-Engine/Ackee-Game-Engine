@@ -9,6 +9,8 @@ members = [
     "crates/ackee_render",
     "crates/ackee_upscale",
     "crates/ackee_ngx",
+    "crates/ackee_platform_services",
+    "crates/ackee_steam",
     "crates/ackee_asset",
     "crates/ackee_anim",
     "crates/ackee_character",
@@ -81,6 +83,7 @@ authors = ["Ackee Engine contributors"]
 
 [workspace.dependencies]
 ackee_core = { path = "crates/ackee_core" }
+ackee_platform_services = { path = "crates/ackee_platform_services" }
 ackee_ecs = { path = "crates/ackee_ecs" }
 ackee_reflect = { path = "crates/ackee_reflect" }
 ackee_reflect_derive = { path = "crates/ackee_reflect_derive" }

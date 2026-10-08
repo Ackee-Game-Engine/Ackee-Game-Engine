@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 29
+#define ACKEE_API_VERSION_MINOR 30
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -91,6 +91,10 @@
 // The first minor version with [`AckeeApi::scene_add`] to
 // [`AckeeApi::scene_change_progress`] (Phase 43).
 #define ACKEE_STREAMING_MINOR 29
+
+// The first minor version with [`AckeeApi::achievement_unlock`] to [`AckeeApi::test_pass`],
+// and with [`AckeeModuleExt::tests`] (Phase 44).
+#define ACKEE_STOREFRONT_MINOR 30
 
 // [`AckeeApi::scene_added_state`]: no scene with that handle is added.
 #define ACKEE_SCENE_NONE 0
@@ -706,6 +710,10 @@
 // The size of [`AckeeApi`] as ABI 1.28 laid it out, which is where the 1.29 entries begin: a
 // module built against 1.28 reads nothing past it.
 #define ACKEE_API_1_28_SIZE 1848
+
+// The size of [`AckeeApi`] as ABI 1.29 laid it out, which is where the 1.30 entries begin: a
+// module built against 1.29 reads nothing past it.
+#define ACKEE_API_1_29_SIZE 1888
 
 typedef int32_t AckeeStatus;
 
@@ -2300,23 +2308,63 @@ typedef struct {
     bool (*property_clip_stop)(void *host, AckeeEntity entity);
     // Adds the scene at `path` (relative to the asset directory) to the world beside the one
     // playing (ABI 1.29), returning its handle; its entities arrive at the end of the frame,
-    // their ids in a namespace of the scene's own. 0 for an empty path or a world that holds
-    // as many added scenes as it can. A file that is missing or does not parse is found out at
+    // their ids in a namespace of the scene's own. 0 for an empty path, a world that holds as
+    // many added scenes as it can, and on a networked client, whose scenes are the server's. A file that is missing or does not parse is found out at
     // the end of the frame: the log says why and the handle reads as `ACKEE_SCENE_NONE`.
     uint32_t (*scene_add)(void *host, const char *path, size_t length);
     // Takes an added scene's entities out of the world at the end of the frame, through the
-    // same cleanup as any despawn. Whether it was added.
+    // same cleanup as any despawn. Whether it was added; false on a networked client.
     bool (*scene_remove)(void *host, uint32_t handle);
     // Where an added scene is: `ACKEE_SCENE_*`.
     uint32_t (*scene_added_state)(void *host, uint32_t handle);
     // Changes the scene to the one at `path` once it has preloaded, the scene playing now
     // running on (and drawing its loading screen) until then; then it is an ordinary
-    // `scene_load`. Fails, and asks for nothing, for an empty path and while a change is in
-    // progress.
+    // `scene_load`. Fails, and asks for nothing, for an empty path, while a change is in
+    // progress, and on a networked client.
     AckeeStatus (*scene_change)(void *host, const char *path, size_t length);
     // How far the scene change in progress got, 0 to 1, never going back; negative when no
     // change is in progress.
     float (*scene_change_progress)(void *host);
+    // Unlocks an achievement (ABI 1.30). Whether this run had not unlocked it before.
+    bool (*achievement_unlock)(void *host, const char *id, size_t length);
+    // Whether an achievement is unlocked, in this run or by the store's account.
+    bool (*achievement_unlocked)(void *host, const char *id, size_t length);
+    // Sets a stat. False for a value that is not finite.
+    bool (*stat_set)(void *host, const char *name, size_t length, double value);
+    // Reads a stat into `out`: as this run set it, or as the store has it. False when neither
+    // has it.
+    bool (*stat_get)(void *host, const char *name, size_t length, double *out);
+    // Submits a score to a leaderboard; the store keeps the player's best.
+    void (*leaderboard_submit)(void *host, const char *board, size_t length, int64_t score);
+    // Sets what the player's friends see they are doing (`status`, or the store's own keys);
+    // an empty value clears the key.
+    void (*presence_set)(void *host,
+                         const char *key,
+                         size_t key_length,
+                         const char *value,
+                         size_t value_length);
+    // Whether the store's overlay is over the game.
+    bool (*overlay_active)(void *host);
+    // Creates a lobby with the player in it; its id, 0 without lobbies.
+    uint64_t (*lobby_create)(void *host, uint32_t max_members, bool is_public);
+    // Joins a lobby (found, or the one an invite named). Whether it could.
+    bool (*lobby_join)(void *host, uint64_t id);
+    // Leaves the lobby the player is in.
+    void (*lobby_leave)(void *host);
+    // Opens the store's page for inviting friends to the lobby. Whether there is one.
+    bool (*lobby_invite)(void *host);
+    // The lobby an invite the player accepted from outside the game names, once; 0 for none.
+    uint64_t (*lobby_take_invite)(void *host);
+    // Hosts a listen server over the store's relay for the lobby this player owns, at the end
+    // of the frame.
+    AckeeStatus (*net_host_relay)(void *host);
+    // Joins the lobby's host over the store's relay.
+    AckeeStatus (*net_join_relay)(void *host);
+    // Fails the test running now, with a message; the first failure is the one reported, with
+    // its frame. Outside a test, logs it as an error.
+    void (*test_fail)(void *host, const char *message, size_t length);
+    // Ends the test running now as passed, at the end of the frame.
+    void (*test_pass)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -2472,6 +2520,22 @@ typedef struct {
     const AckeeFieldExt *field_ext;
 } AckeeStructInfo;
 
+// One test a module has (ABI 1.30, Phase 44d): a component that, spawned into a scene loaded
+// headless, plays it for at most `frames` frames and reports with `test_fail` and
+// `test_pass`. A test that runs out of frames without failing passes.
+typedef struct {
+    // NUL-terminated test name, unique in the module.
+    const char *name;
+    // NUL-terminated name of the component that runs it (unqualified, of this module).
+    const char *component;
+    // NUL-terminated scene to load, relative to the project's asset directory.
+    const char *scene;
+    // NUL-terminated input recording to replay, relative to the asset directory, or null.
+    const char *replay;
+    // Frames to run at most.
+    uint32_t frames;
+} AckeeTestInfo;
+
 // Module data added after 1.2. Append-only: the host reads only the fields that fit in
 // `struct_size`, and each table entry only up to the table's entry size.
 typedef struct {
@@ -2492,6 +2556,11 @@ typedef struct {
     uint32_t struct_info_size;
     // Structs used by properties and elements, or null.
     const AckeeStructInfo *structs;
+    uint32_t test_count;
+    // `sizeof(AckeeTestInfo)` as built by the module.
+    uint32_t test_info_size;
+    // The module's tests, or null.
+    const AckeeTestInfo *tests;
 } AckeeModuleExt;
 
 // What `ackee_module_init` returns.

@@ -109,6 +109,8 @@ struct Args {
     record: Option<PathBuf>,
     report: Option<PathBuf>,
     save_dir: Option<PathBuf>,
+    /// `game.toml`'s `[platform] steam_app_id` (Phase 44b).
+    steam_app_id: Option<u32>,
     simulate: bool,
     mute: bool,
     title: Option<String>,
@@ -458,6 +460,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
             max: dynamic.max,
         }));
     args.close_on_escape &= config.window.close_on_escape;
+    args.steam_app_id = config.platform.steam_app_id;
     if args.save_dir.is_none() {
         args.save_dir =
             Some(user_save_dir(&config.game.name).unwrap_or_else(|| base.join("saves")));
@@ -1009,6 +1012,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             });
             let root = scene.parent().map(PathBuf::from).unwrap_or_default();
             let save_dir = args.save_dir.clone().unwrap_or_else(|| root.join("saves"));
+            let services_save_dir = save_dir.clone();
             let layers = &args.physics_layers;
             let physics_layers =
                 ackee_engine::physics::CollisionLayers::new(&layers.names, &layers.ignore)
@@ -1035,6 +1039,30 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 .insert_resource(ackee_engine::game::SaveSettings {
                     version: args.save_version,
                 });
+            // The store's services (Phase 44b): Steam for a game with an app id, where the shim
+            // and Steam are there, and never in a headless run, whose report must not depend on
+            // whose machine it ran on.
+            let services = match (headless, args.steam_app_id) {
+                (false, Some(app_id)) => ackee_engine::platform_services::load_backend(
+                    &ackee_engine::platform_services::ServicesConfig {
+                        steam_app_id: Some(app_id),
+                        shim_dir: std::env::current_exe()
+                            .ok()
+                            .and_then(|exe| exe.parent().map(Path::to_path_buf)),
+                    },
+                ),
+                _ => Box::new(ackee_engine::platform_services::NullServices {
+                    reason: Some(match headless {
+                        true => "a headless run".into(),
+                        false => "the game has no Steam app id".into(),
+                    }),
+                }),
+            };
+            ackee_engine::platform_services::install(
+                app.world_mut(),
+                services,
+                Some(&services_save_dir),
+            );
             ackee_engine::audio::set_stream_over_kb(app.world_mut(), args.stream_over_kb);
             if let Err(error) = ackee_engine::audio::configure_mix(app.world_mut(), &args.audio_mix)
             {

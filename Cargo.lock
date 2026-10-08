@@ -195,6 +195,7 @@ dependencies = [
  "ackee_net",
  "ackee_physics",
  "ackee_platform",
+ "ackee_platform_services",
  "ackee_project",
  "ackee_ragdoll",
  "ackee_reflect",
@@ -341,6 +342,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_platform_services"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "ackee_player"
 version = "0.1.0"
 dependencies = [
@@ -465,6 +473,7 @@ dependencies = [
  "ackee_net",
  "ackee_physics",
  "ackee_platform",
+ "ackee_platform_services",
  "ackee_ragdoll",
  "ackee_reflect",
  "ackee_render",
@@ -483,6 +492,13 @@ version = "0.1.0"
 dependencies = [
  "ackee_engine",
  "ackee_project",
+]
+
+[[package]]
+name = "ackee_steam"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

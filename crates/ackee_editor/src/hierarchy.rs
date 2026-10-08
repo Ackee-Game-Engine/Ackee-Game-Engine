@@ -59,6 +59,9 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         let width = ui.available_width();
         widgets::filter_field(ui, &mut state.hierarchy_filter, "Filter entities", width);
     });
+    if editing && !editor.sub_levels().is_empty() {
+        level_picker(ui, editor, state);
+    }
     if !editing {
         egui::Frame::new()
             .fill(theme::STOP.gamma_multiply(0.18))
@@ -185,6 +188,34 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     }
 }
 
+/// The level new entities go to, for a scene with sub-levels: the persistent scene or one of
+/// its sub-levels.
+fn level_picker(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("New entities go to")
+                .size(11.5)
+                .color(theme::TEXT_SECONDARY),
+        );
+        let active = editor.active_level();
+        egui::ComboBox::from_id_salt("active_level")
+            .selected_text(editor.level_name(active))
+            .show_ui(ui, |ui| {
+                for level in 0..=editor.sub_levels().len() as u32 {
+                    let name = if level == 0 {
+                        format!("{} (persistent)", editor.level_name(0))
+                    } else {
+                        editor.level_name(level)
+                    };
+                    if ui.selectable_label(level == active, name).clicked() {
+                        let result = editor.set_active_level(level);
+                        state.report(result);
+                    }
+                }
+            });
+    });
+}
+
 fn drop_color() -> Color32 {
     theme::INFO
 }
@@ -279,8 +310,34 @@ fn show_row(
             icon,
             if selected { theme::ACCENT } else { tint },
         );
-        // The label stops short of the eye and the lock.
-        let label_clip = rect.with_max_x(rect.right() - if editing { 44.0 } else { 0.0 });
+        // A top-level entity of a scene with sub-levels names its level, before the eye.
+        let tag_width = if editing && row.depth == 0 && !editor.sub_levels().is_empty() {
+            let tag = editor.level_name(row.level);
+            let galley = ui.painter().layout_no_wrap(
+                tag,
+                egui::FontId::proportional(10.5),
+                if row.level == editor.active_level() {
+                    theme::ACCENT
+                } else {
+                    theme::TEXT_TERTIARY
+                },
+            );
+            let width = galley.size().x + 8.0;
+            ui.painter().galley(
+                egui::pos2(
+                    rect.right() - 48.0 - width,
+                    rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                theme::TEXT_TERTIARY,
+            );
+            width + 4.0
+        } else {
+            0.0
+        };
+        // The label stops short of the level, the eye and the lock.
+        let label_clip =
+            rect.with_max_x(rect.right() - if editing { 44.0 } else { 0.0 } - tag_width);
         ui.painter().with_clip_rect(label_clip).text(
             egui::pos2(rect.left() + 22.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
@@ -388,6 +445,21 @@ fn show_row(
                 let result = editor.delete_selection();
                 state.report(result);
                 ui.close();
+            }
+            if movable && row.depth == 0 && !editor.sub_levels().is_empty() {
+                ui.menu_button("Move to Level", |ui| {
+                    for level in 0..=editor.sub_levels().len() as u32 {
+                        let name = editor.level_name(level);
+                        if ui
+                            .add_enabled(level != row.level, egui::Button::new(name))
+                            .clicked()
+                        {
+                            let result = editor.move_to_level(row.entity, level);
+                            state.report(result);
+                            ui.close();
+                        }
+                    }
+                });
             }
             if ui
                 .add_enabled(movable && row.depth > 0, egui::Button::new("Unparent"))

@@ -92,6 +92,9 @@ pub struct HierarchyRow {
     pub label: String,
     pub prefab: Option<String>,
     pub kind: EntityKind,
+    /// The level the entity is saved to (Phase 43b): 0 the scene itself, `k` its `k`th
+    /// sub-level. Always 0 while playing.
+    pub level: u32,
 }
 
 /// Where entities go when they are moved in the hierarchy.
@@ -633,9 +636,9 @@ fn remap_selection(old: &Node, new: &Node, selection: &mut [Entity]) {
 pub struct Editor {
     pub(crate) world: World,
     project: Option<Project>,
-    document: SceneFile,
-    path: Option<PathBuf>,
-    asset_root: PathBuf,
+    pub(crate) document: SceneFile,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) asset_root: PathBuf,
     pub(crate) history: History,
     saved_state: u64,
     /// Edit mode: the resolved document's entities.
@@ -653,6 +656,10 @@ pub struct Editor {
     /// Play mode: the gameplay systems (rebuilt when play starts).
     play_schedule: ackee_engine::Schedule,
     pub camera: EditorCamera,
+    /// The open scene's sub-levels (Phase 43b), their entities in the document.
+    pub(crate) sub_level_files: Vec<crate::sub_levels::SubLevelFile>,
+    /// The level new top-level entities go to.
+    pub(crate) active_level: u32,
     /// Models loaded for their skeletons (ragdoll tools), by path; `None` for failures.
     pub(crate) models: HashMap<PathBuf, Option<std::sync::Arc<ackee_engine::asset::ModelData>>>,
     /// How Play plays the scene: alone, or as a server with client worlds.
@@ -758,6 +765,8 @@ impl Editor {
             play_entities: Vec::new(),
             selection: Vec::new(),
             state: PlayState::Editing,
+            sub_level_files: Vec::new(),
+            active_level: 0,
             bounds: MeshBounds::default(),
             audio: options.audio,
             input_map,
@@ -1200,6 +1209,8 @@ impl Editor {
             ..Default::default()
         };
         self.path = None;
+        self.sub_level_files.clear();
+        self.active_level = 0;
         self.after_document_replaced();
     }
 
@@ -1211,6 +1222,7 @@ impl Editor {
         self.document = scene;
         self.asset_root = path.parent().map(Path::to_path_buf).unwrap_or_default();
         self.path = Some(path);
+        self.merge_sub_levels()?;
         self.after_document_replaced();
         ackee_engine::core::log::info!(scene = %self.scene_title(), "opened scene");
         Ok(())
@@ -1476,7 +1488,7 @@ impl Editor {
             .ok_or("this scene has no file yet; use Save As")?;
         self.finish_terrain_stroke();
         self.save_terrains()?;
-        self.document.save(&path).map_err(|e| e.to_string())?;
+        self.save_levels(&path)?;
         self.saved_state = self.history.state_id();
         ackee_engine::core::log::info!(path = %path.display(), "saved scene");
         Ok(path)
@@ -1497,7 +1509,7 @@ impl Editor {
         let path = self.asset_root.join(file_name);
         self.finish_terrain_stroke();
         self.save_terrains()?;
-        self.document.save(&path).map_err(|e| e.to_string())?;
+        self.save_levels(&path)?;
         self.path = Some(path.clone());
         self.saved_state = self.history.state_id();
         // Hidden and locked entities follow the scene to its new name.
@@ -2014,6 +2026,11 @@ impl Editor {
         };
         let mut desc = EntityDesc {
             name: desc.name.as_deref().map(|n| self.unique_name(n)),
+            level: if parent.is_none() {
+                self.active_level
+            } else {
+                0
+            },
             ..desc
         };
         self.give_fresh_ids(&mut desc);
@@ -2138,7 +2155,8 @@ impl Editor {
     /// Gives an entity tree about to be added new authored ids, moving references between
     /// its entities along (so a copied door still points at its copied switch).
     pub(crate) fn give_fresh_ids(&self, desc: &mut EntityDesc) {
-        let mut next = self.document.next_authored_id();
+        // Free in every level's file, so the entity can go to any of them (Phase 43b).
+        let mut next = self.next_local_id();
         let mut renamed = HashMap::new();
         desc.visit_mut(&mut |e| {
             if let Some(old) = e.id {
@@ -2147,6 +2165,11 @@ impl Editor {
             e.id = Some(next);
             next += 1;
         });
+        self.map_entity_refs(desc, &mut |id| renamed.get(&id).copied().unwrap_or(id));
+    }
+
+    /// Rewrites the ids the entity references in a tree's script properties hold.
+    pub(crate) fn map_entity_refs(&self, desc: &mut EntityDesc, f: &mut dyn FnMut(u64) -> u64) {
         let Some(host) = self.world.resource::<ScriptHost>() else {
             return;
         };
@@ -2158,8 +2181,7 @@ impl Editor {
                 let types = host.property_types(&qualified);
                 for (property, literal) in &mut component.properties {
                     if let Some((_, ty)) = types.iter().find(|(n, _)| n == property) {
-                        literal
-                            .map_entity_ids(ty, &mut |id| renamed.get(&id).copied().unwrap_or(id));
+                        literal.map_entity_ids(ty, f);
                     }
                 }
             }
@@ -2727,9 +2749,15 @@ impl Editor {
                             [index] => *index as u32,
                             _ => node.entity.index(),
                         };
+                        let level = self
+                            .document
+                            .entities
+                            .get(tree_path[0])
+                            .map_or(0, |d| d.level);
                         rows.push(HierarchyRow {
                             depth: tree_path.len() - 1,
                             has_children: !node.children.is_empty(),
+                            level,
                             ..row(node.entity, path, fallback, &node.resolved, prefab)
                         });
                     });
@@ -3772,6 +3800,7 @@ fn row(
         path,
         depth: 0,
         has_children: false,
+        level: 0,
         label,
         prefab,
         kind,

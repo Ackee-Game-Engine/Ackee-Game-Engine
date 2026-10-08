@@ -39,6 +39,8 @@ pub mod ragdoll;
 pub mod rooms;
 mod sandbox;
 pub mod sequencer;
+mod sub_levels;
+pub use sub_levels::SubLevelFile;
 pub mod terrain;
 
 pub use camera::{EditorCamera, ViewAngle};

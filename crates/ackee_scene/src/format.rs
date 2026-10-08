@@ -41,6 +41,26 @@ pub struct SceneFile {
     /// a save records so that loading it adds them back. A scene file written by hand has none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub added_scenes: Vec<AddedSceneDesc>,
+    /// Sub-levels (Phase 43b): other scene files that are parts of this one, edited together
+    /// with it in the editor and each saved to its own file. At run time the ones `loaded`
+    /// arrive with this scene as added scenes; the others wait for a streaming volume or for
+    /// gameplay to add them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sub_levels: Vec<SubLevelDesc>,
+}
+
+/// A sub-level of a persistent scene.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubLevelDesc {
+    /// Its scene file, relative to the asset directory.
+    pub path: String,
+    /// Whether it arrives with the persistent scene.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub loaded: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A scene added to the world, as a save records it.
@@ -977,6 +997,11 @@ pub struct EntityDesc {
     /// within the scene; the editor assigns one to every entity it creates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
+    /// Which of a scene's files a top-level entity is saved to while the editor holds a
+    /// persistent scene and its sub-levels together (Phase 43b): 0 the persistent scene, `k`
+    /// its `k`th sub-level. Never written to a file: the file an entity is in says it.
+    #[serde(skip)]
+    pub level: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Prefab file. Like every asset path in scenes and prefabs, relative to the game's
@@ -5477,6 +5502,7 @@ impl SceneFile {
             globals: self.globals.clone(),
             entities: Vec::new(),
             added_scenes: Vec::new(),
+            sub_levels: self.sub_levels.clone(),
         }
     }
 }
@@ -5549,6 +5575,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
                 transform: _,
                 components: _,
                 children: _,
+                level: _,
                 $($field),*
             } = instance;
             $( if $field.is_some() { merged.$field.clone_from($field); } )*

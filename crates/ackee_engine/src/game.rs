@@ -1713,6 +1713,20 @@ pub fn spawn_scene(
     if !scene.added_scenes.is_empty() {
         world.insert_resource(ackee_scene::AddedScenes::from_descs(&scene.added_scenes));
     }
+    // Its sub-levels that come with it (Phase 43b), as added scenes, here rather than at the end
+    // of the frame so the first frame's gameplay finds them.
+    let arriving: Vec<&str> = scene
+        .sub_levels
+        .iter()
+        .filter(|level| level.loaded)
+        .map(|level| level.path.as_str())
+        .collect();
+    if !arriving.is_empty() {
+        for path in arriving {
+            crate::added_scenes::add_scene(world, path);
+        }
+        crate::added_scenes::apply(world, asset_root);
+    }
     // Navigation last: it is collected from the colliders the entities just brought. The
     // cooked file is the loaded scene's, when there is a loaded scene to name it.
     let nav_file = world
@@ -6399,6 +6413,8 @@ pub fn capture_scene(world: &World) -> SceneFile {
             .resource::<ackee_scene::AddedScenes>()
             .map(ackee_scene::AddedScenes::to_descs)
             .unwrap_or_default(),
+        // A save has the sub-levels that were in the world as added scenes, above.
+        sub_levels: Vec::new(),
     }
 }
 

@@ -1015,3 +1015,164 @@ fn sequences_edit_as_undo_steps_and_scrubbing_saves_nothing() {
         start
     );
 }
+
+/// A scene `world.ron` with two sub-levels whose files both have entities 1 and 2.
+fn scene_with_sub_levels(name: &str) -> PathBuf {
+    use ackee_engine::scene::format::{EntityDesc, SceneFile, SubLevelDesc};
+    let dir = root()
+        .join("target/ackee-test-scratch/level_tools")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("levels")).unwrap();
+    let entity = |id: u64, name: &str| EntityDesc {
+        id: Some(id),
+        name: Some(name.into()),
+        ..Default::default()
+    };
+    SceneFile {
+        entities: vec![entity(1, "Sky"), entity(2, "Player start")],
+        sub_levels: vec![
+            SubLevelDesc {
+                path: "levels/town.ron".into(),
+                loaded: true,
+            },
+            SubLevelDesc {
+                path: "levels/forest.ron".into(),
+                loaded: false,
+            },
+        ],
+        ..Default::default()
+    }
+    .save(&dir.join("world.ron"))
+    .unwrap();
+    SceneFile {
+        entities: vec![entity(1, "Inn"), entity(2, "Well")],
+        ..Default::default()
+    }
+    .save(&dir.join("levels/town.ron"))
+    .unwrap();
+    SceneFile {
+        entities: vec![entity(1, "Oak"), entity(2, "Hut")],
+        ..Default::default()
+    }
+    .save(&dir.join("levels/forest.ron"))
+    .unwrap();
+    dir
+}
+
+fn open_scene(path: &Path) -> Editor {
+    Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(path.to_path_buf()),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn sub_levels_are_edited_together_and_saved_apart() {
+    use ackee_engine::scene::format::SceneFile;
+    let dir = scene_with_sub_levels("sub_levels");
+    let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+    let names = |file: &str| -> Vec<(u64, String)> {
+        SceneFile::load(&dir.join(file))
+            .unwrap()
+            .entities
+            .iter()
+            .map(|e| (e.id.unwrap(), e.name.clone().unwrap()))
+            .collect()
+    };
+    let mut editor = open_scene(&dir.join("world.ron"));
+
+    // Every level's entities are in the one outliner, each tagged with its level.
+    let levels: Vec<(String, u32)> = editor
+        .hierarchy()
+        .into_iter()
+        .map(|row| (row.label, row.level))
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            ("Sky".to_owned(), 0),
+            ("Player start".to_owned(), 0),
+            ("Inn".to_owned(), 1),
+            ("Well".to_owned(), 1),
+            ("Oak".to_owned(), 2),
+            ("Hut".to_owned(), 2),
+        ]
+    );
+    assert_eq!(editor.level_name(1), "town");
+    assert_eq!(editor.level_name(2), "forest");
+    // The files' entity 1s are three different entities.
+    let ids: std::collections::BTreeSet<u64> = ["Sky", "Inn", "Oak"]
+        .iter()
+        .map(|n| editor.scene_id(find(&editor, n)).unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3);
+
+    // Saving without a change writes nothing.
+    let before = (
+        read("world.ron"),
+        read("levels/town.ron"),
+        read("levels/forest.ron"),
+    );
+    editor.save().unwrap();
+    assert_eq!(
+        (
+            read("world.ron"),
+            read("levels/town.ron"),
+            read("levels/forest.ron")
+        ),
+        before
+    );
+
+    // Moving the well to the forest changes those two files, and only those.
+    let well = find(&editor, "Well");
+    editor.move_to_level(well, 2).unwrap();
+    assert_eq!(editor.level_of(find(&editor, "Well")), Some(2));
+    editor.save().unwrap();
+    assert_eq!(read("world.ron"), before.0);
+    assert_eq!(names("levels/town.ron"), [(1, "Inn".to_owned())]);
+    // The well's id 2 is the forest's hut's: the well takes a free one.
+    assert_eq!(
+        names("levels/forest.ron"),
+        [
+            (3, "Well".to_owned()),
+            (1, "Oak".to_owned()),
+            (2, "Hut".to_owned())
+        ]
+    );
+
+    // Undo takes it back to the town.
+    editor.undo().unwrap();
+    assert_eq!(editor.level_of(find(&editor, "Well")), Some(1));
+
+    // New top-level entities go to the active level.
+    editor.set_active_level(2).unwrap();
+    let mushroom = editor
+        .create(
+            ackee_engine::scene::format::EntityDesc {
+                name: Some("Mushroom".into()),
+                ..Default::default()
+            },
+            "Create",
+        )
+        .unwrap();
+    assert_eq!(editor.level_of(mushroom), Some(2));
+    assert!(editor.set_active_level(3).is_err());
+    editor.save().unwrap();
+    assert_eq!(read("world.ron"), before.0);
+    assert_eq!(names("levels/town.ron").len(), 2);
+    let forest: Vec<String> = names("levels/forest.ron")
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect();
+    assert_eq!(forest, ["Oak", "Hut", "Mushroom"]);
+
+    // Opened again, the scene is what was saved.
+    let editor = open_scene(&dir.join("world.ron"));
+    assert_eq!(editor.hierarchy().len(), 7);
+    assert_eq!(editor.level_of(find(&editor, "Mushroom")), Some(2));
+}

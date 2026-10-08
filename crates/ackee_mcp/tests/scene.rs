@@ -1047,8 +1047,17 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         portal,
         components,
         children,
+        level,
     );
-    let own_tools = ["id", "prefab", "transform", "components", "children"];
+    // `level` is the editor's own, never written (Phase 43b).
+    let own_tools = [
+        "id",
+        "prefab",
+        "transform",
+        "components",
+        "children",
+        "level",
+    ];
     let mut expected: Vec<&str> = fields
         .into_iter()
         .filter(|field| !own_tools.contains(field))

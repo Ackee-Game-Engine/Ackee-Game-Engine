@@ -28,6 +28,7 @@ const KINDS: &[&str] = &[
     "component",
     "function_library",
     "macro_library",
+    "types",
     "animation",
 ];
 const POS: ParamType = ParamType::Array(&ParamType::Number);
@@ -1073,6 +1074,7 @@ impl GraphTools {
             Some("function_library") => GraphKind::FunctionLibrary,
             Some("macro_library") => GraphKind::MacroLibrary,
             Some("animation") => GraphKind::Animation,
+            Some("types") => GraphKind::Types,
             Some(other) => return Err(ToolError::new(format!("`{other}` is not a kind"))),
         };
         let path = self.session.borrow().project_path(&relative)?;
@@ -1312,6 +1314,7 @@ fn describe(
                 GraphKind::FunctionLibrary => "function_library",
                 GraphKind::MacroLibrary => "macro_library",
                 GraphKind::Animation => "animation",
+                GraphKind::Types => "types",
             }),
         ),
         ("dirty", json!(document.is_dirty())),

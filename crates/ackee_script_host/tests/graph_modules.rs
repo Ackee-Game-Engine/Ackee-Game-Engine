@@ -1543,3 +1543,94 @@ fn graph_timers_run_on_frames_and_travel_in_a_hidden_saved_field() {
         PropertyValue::I32(4)
     );
 }
+
+/// Phase 37g: a module's `Types` asset declares a struct and an enum, and a component of the
+/// same module keeps one in a replicated, saved variable, which reflection reads and writes
+/// as it does a C++ or Rust module's.
+const LOOT_TYPES: &str = r#"(
+    version: 1,
+    kind: Types,
+    structs: [
+        (name: "Loot", fields: [(name: "count", type: "i32"), (name: "kind", type: "Rarity")]),
+    ],
+    enums: [
+        (name: "Rarity", values: [("Common", 0), ("Rare", 5)]),
+    ],
+)
+"#;
+
+const CHEST: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "prize", type: "Loot", flags: [replicated, save_game]),
+        (name: "label", type: "string"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay"),
+                (id: 2, key: "self.set.prize"),
+                (id: 3, key: "struct.Make.Loot", pins: {"count": 3.0, "kind": "Rare"}),
+                (id: 4, key: "event.Tick"),
+                (id: 5, key: "self.set.label"),
+                (id: 6, key: "enum.ToString.Rarity"),
+                (id: 7, key: "self.get.prize"),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (3, "Result"), to: (2, "Value")),
+                (from: (4, "then"), to: (5, "exec")),
+                (from: (7, "Value.kind"), to: (6, "Value")),
+                (from: (6, "Result"), to: (5, "Value")),
+            ],
+        ),
+    ],
+)
+"#;
+
+#[test]
+fn a_types_asset_gives_its_module_structs_and_enums_reflection_sees() {
+    let (mut world, mut host, _dir) = setup("types", &[("Shared", LOOT_TYPES), ("Chest", CHEST)]);
+    let prize = host
+        .fields("graphs.Chest")
+        .into_iter()
+        .find(|f| f.name == "prize")
+        .unwrap();
+    let ackee_reflect::TypeDesc::Struct(loot) = &prize.ty else {
+        panic!("{:?}", prize.ty)
+    };
+    assert_eq!(loot.name, "Loot");
+    assert!(
+        prize
+            .meta
+            .flags
+            .contains(ackee_reflect::FieldFlags::REPLICATED)
+    );
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "graphs.Chest").unwrap();
+    host.update(&mut world, 0.1);
+    let fields = |count: i32, kind: i32| {
+        PropertyValue::Struct(vec![
+            ("count".into(), PropertyValue::I32(count)),
+            ("kind".into(), PropertyValue::Enum(kind)),
+        ])
+    };
+    assert_eq!(
+        property(&host, &world, entity, "graphs.Chest", "prize"),
+        fields(3, 5)
+    );
+    assert_eq!(
+        property(&host, &world, entity, "graphs.Chest", "label"),
+        PropertyValue::String("Rare".into())
+    );
+    // What a load or a replicated update writes, the graph reads.
+    host.set_property(&mut world, entity, "graphs.Chest", "prize", fields(1, 0))
+        .unwrap();
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        property(&host, &world, entity, "graphs.Chest", "label"),
+        PropertyValue::String("Common".into())
+    );
+}

@@ -175,6 +175,25 @@ pub enum MathFn {
     ParseFloat,
     /// `{0}`, `{1}`, ... in the first operand replaced by the rest.
     Format,
+    /// Phase 37g, maps and sets (the `collections` modules): sorted arrays of entries.
+    MapAdd,
+    MapRemove,
+    /// Two outputs: the value (the type's zero when absent) and whether it was there.
+    MapFind,
+    MapContains,
+    MapLength,
+    MapKeys,
+    MapValues,
+    MapClear,
+    SetAdd,
+    SetRemove,
+    SetContains,
+    SetLength,
+    SetToArray,
+    SetClear,
+    SetUnion,
+    SetIntersection,
+    SetDifference,
 }
 
 impl MathFn {
@@ -531,6 +550,7 @@ pub(super) fn generated() -> Vec<NodeDef> {
             group: 0,
             array: false,
             accepts: Accepts::Enum,
+            part: super::Part::Whole,
         })
     };
     for func in [Equal, NotEqual] {

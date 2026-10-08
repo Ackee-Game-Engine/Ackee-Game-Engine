@@ -412,10 +412,25 @@ impl<'a> Codegen<'a> {
                     .filter(|(p, _)| matches!(p.kind, PinKind::Wildcard(_)))
                     .and_then(|(_, ty)| ty.as_ref().map(TypeDesc::kind))
                     .unwrap_or_else(|| op.ty.kind());
-                let args = self.value_inputs(id).into_boxed_slice();
+                let func = op.func;
+                let mut args = self.value_inputs(id);
+                if func == MathFn::MapFind {
+                    // What `Value` reads when the key is absent: its type's zero.
+                    let node = self.node(id);
+                    let ty = node
+                        .def
+                        .pins
+                        .iter()
+                        .zip(&node.types)
+                        .find(|(p, _)| p.dir == PinDir::Out && p.name == "Value")
+                        .and_then(|(_, ty)| ty.clone())
+                        .unwrap_or(TypeDesc::Bool);
+                    args.push(self.constant(PropertyValue::default_for(&ty)));
+                }
+                let args = args.into_boxed_slice();
                 let outs = self.value_outputs(id).into_boxed_slice();
                 self.emit(Instr::Math {
-                    func: op.func,
+                    func,
                     kind,
                     args,
                     outs,

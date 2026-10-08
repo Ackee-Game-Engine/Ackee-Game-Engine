@@ -7,7 +7,7 @@ use ackee_scene::format::PropertyLiteral;
 
 use super::{
     Accepts, CustomEvent, EventOp, FlowOp, GraphContext, LatentOp, NetQuery, NodeDef, NodeKind,
-    NodeOp, NodeRegistry, PinDef, PinDir, PinKind, ResolveError, RpcKind, Wildcard,
+    NodeOp, NodeRegistry, Part, PinDef, PinDir, PinKind, ResolveError, RpcKind, Wildcard,
     identifier_setting, invalid, setting,
 };
 use crate::types::{PinType, TypeExpr};
@@ -185,6 +185,7 @@ pub(super) fn fixed() -> Vec<NodeDef> {
         group: 0,
         array: false,
         accepts: Accepts::Blendable,
+        part: Part::Whole,
     });
     nodes.push(def(
         "latent.Delay",
@@ -721,6 +722,11 @@ pub(super) fn custom_event_settings(
     })?;
     if reliable && rpc.is_none() {
         return Err(invalid("only RPC events are `reliable`"));
+    }
+    if let Some((param, _)) = params.iter().find(|(_, ty)| ty.has_collection()) {
+        return Err(invalid(format!(
+            "`{param}` is a map or set, which other languages calling the event can't pass"
+        )));
     }
     Ok(CustomEvent {
         name,

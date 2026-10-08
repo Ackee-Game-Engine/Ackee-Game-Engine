@@ -29,6 +29,7 @@ mod animation;
 mod arrays;
 mod builtins;
 mod check;
+mod collections;
 mod dispatch;
 mod math;
 mod structs;
@@ -75,6 +76,7 @@ pub fn ease_enum() -> Arc<ackee_reflect::EnumDesc> {
 pub(crate) fn ease_pin() -> PinDef {
     PinDef::input("Ease", TypeDesc::Enum(ease_enum())).with_default(PropertyValue::Enum(0))
 }
+pub use crate::types::is_collection_name;
 pub use dispatch::{ENTITY_COMPONENT, NET_COMPONENT};
 pub use math::{MathFn, MathOp};
 pub use structs::{EnumOp, StructOp};
@@ -96,6 +98,21 @@ pub enum Accepts {
     /// Types [`latent.Tween`](NodeOp::Latent) can blend: floats, vectors, colors and
     /// rotations.
     Blendable,
+    /// A map's entries (on an `array` pin: a `map<K, V>`).
+    Map,
+    /// A set's entries (on an `array` pin: a `set<T>`).
+    Set,
+}
+
+/// Which part of its group's type a wildcard pin carries: the whole type, or, for a map's or
+/// set's entry, its key or value. A part pin never decides the group's type; the map or set
+/// pin does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Part {
+    #[default]
+    Whole,
+    Key,
+    Value,
 }
 
 /// A pin whose type comes from what is connected. Pins of one node with the same `group`
@@ -105,6 +122,7 @@ pub struct Wildcard {
     pub group: u8,
     pub array: bool,
     pub accepts: Accepts,
+    pub part: Part,
 }
 
 impl Wildcard {
@@ -113,6 +131,7 @@ impl Wildcard {
             group,
             array: false,
             accepts: Accepts::Any,
+            part: Part::Whole,
         }
     }
 }
@@ -149,11 +168,18 @@ impl fmt::Display for PinKind {
                     Accepts::Any => "",
                     Accepts::Enum => " enum",
                     Accepts::Blendable => " blendable",
+                    Accepts::Map => return write!(f, "map<wildcard {}>", w.group),
+                    Accepts::Set => return write!(f, "set<wildcard {}>", w.group),
+                };
+                let part = match w.part {
+                    Part::Whole => "",
+                    Part::Key => "key of ",
+                    Part::Value => "value of ",
                 };
                 if w.array {
-                    write!(f, "array<wildcard {}{accepts}>", w.group)
+                    write!(f, "array<{part}wildcard {}{accepts}>", w.group)
                 } else {
-                    write!(f, "wildcard {}{accepts}", w.group)
+                    write!(f, "{part}wildcard {}{accepts}", w.group)
                 }
             }
         }
@@ -656,6 +682,7 @@ impl NodeRegistry {
             .into_iter()
             .chain(math::generated())
             .chain(arrays::nodes())
+            .chain(collections::nodes())
         {
             registry.add_fixed(def);
         }

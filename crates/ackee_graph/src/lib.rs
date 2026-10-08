@@ -54,7 +54,7 @@ pub use diagnostic::{Diagnostic, Location, Section, Severity};
 pub use registry::{
     Accepts, AnimOp, AnimPin, AnimSetting, AnimValue, AnimationNode, CatalogEntry, ComponentDesc,
     CustomEvent, EventOp, FlowOp, GraphContext, LatentOp, MathFn, MathOp, NativeNode, NetQuery,
-    NodeDef, NodeKind, NodeOp, NodeRegistry, PinDef, PinDir, PinKind, ResolveError, RpcKind,
+    NodeDef, NodeKind, NodeOp, NodeRegistry, Part, PinDef, PinDir, PinKind, ResolveError, RpcKind,
     SettingKind, Wildcard, animation_nodes, custom_events, latent_poll_name,
 };
 pub use types::{POSE, PinType, TypeError, TypeExpr, is_identifier};

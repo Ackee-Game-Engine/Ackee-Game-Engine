@@ -1637,3 +1637,198 @@ fn timer_nodes_need_an_event_without_parameters() {
         assert!(messages.contains(message), "{messages}");
     }
 }
+
+#[test]
+fn maps_and_sets_live_in_locals_and_transient_variables() {
+    let text = asset(
+        r#"(name: "stock", type: "map<string,i32>", flags: [transient]), (name: "apples", type: "i32"),
+           (name: "found", type: "bool"), (name: "missing", type: "bool"), (name: "names", type: "array<string>"),
+           (name: "unique", type: "i32")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "self.set.stock"),
+        (id: 3, key: "map.Add", pins: {"Key": "pear", "Value": 2.0}),
+        (id: 4, key: "map.Add", pins: {"Key": "apple", "Value": 5.0}),
+        (id: 5, key: "self.get.stock"),
+        (id: 6, key: "self.set.apples"),
+        (id: 7, key: "map.Find", pins: {"Key": "apple"}),
+        (id: 8, key: "self.set.found"),
+        (id: 9, key: "self.set.missing"),
+        (id: 10, key: "map.Find", pins: {"Key": "kiwi"}),
+        (id: 11, key: "logic.Not"),
+        (id: 12, key: "self.set.names"),
+        (id: 13, key: "map.Keys"),
+        (id: 14, key: "self.set.unique"),
+        (id: 15, key: "self.call.CountUnique"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (5, "Value"), to: (4, "Map")),
+        (from: (4, "Result"), to: (3, "Map")),
+        (from: (3, "Result"), to: (2, "Value")),
+        (from: (2, "then"), to: (6, "exec")),
+        (from: (5, "Value"), to: (7, "Map")),
+        (from: (7, "Value"), to: (6, "Value")),
+        (from: (6, "then"), to: (8, "exec")),
+        (from: (7, "Found"), to: (8, "Value")),
+        (from: (8, "then"), to: (9, "exec")),
+        (from: (5, "Value"), to: (10, "Map")),
+        (from: (10, "Found"), to: (11, "Value")),
+        (from: (11, "Result"), to: (9, "Value")),
+        (from: (9, "then"), to: (12, "exec")),
+        (from: (5, "Value"), to: (13, "Map")),
+        (from: (13, "Result"), to: (12, "Value")),
+        (from: (12, "then"), to: (15, "exec")),
+        (from: (15, "then"), to: (14, "exec")),
+        (from: (15, "count"), to: (14, "Value")),
+        "#,
+        r#"(
+            name: "CountUnique",
+            outputs: [(name: "count", type: "i32")],
+            locals: [(name: "seen", type: "set<i32>")],
+            nodes: [
+                (id: 1, key: "function.Entry"),
+                (id: 2, key: "local.set.seen"),
+                (id: 3, key: "set.Add", pins: {"Key": 3.0}),
+                (id: 4, key: "set.Add", pins: {"Key": 1.0}),
+                (id: 5, key: "set.Add", pins: {"Key": 3.0}),
+                (id: 6, key: "local.get.seen"),
+                (id: 7, key: "function.Return"),
+                (id: 8, key: "set.Length"),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (6, "Value"), to: (5, "Set")),
+                (from: (5, "Result"), to: (4, "Set")),
+                (from: (4, "Result"), to: (3, "Set")),
+                (from: (3, "Result"), to: (2, "Value")),
+                (from: (2, "then"), to: (7, "exec")),
+                (from: (6, "Value"), to: (8, "Set")),
+                (from: (8, "Result"), to: (7, "count")),
+            ],
+        )"#,
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    let var = |name: &str| instance.variable(&program, name).unwrap().clone();
+    assert_eq!(var("apples"), Value::I32(5));
+    assert_eq!(var("found"), Value::Bool(true));
+    assert_eq!(var("missing"), Value::Bool(true));
+    assert_eq!(
+        var("names"),
+        Value::Array(std::sync::Arc::new(vec![
+            Value::String("apple".into()),
+            Value::String("pear".into())
+        ])),
+        "keys come in key order"
+    );
+    assert_eq!(var("unique"), Value::I32(2));
+}
+
+#[test]
+fn maps_and_sets_stay_inside_the_graph() {
+    for (variables, functions, message) in [
+        (
+            r#"(name: "m", type: "map<i32,f32>")"#,
+            "",
+            "a map or set variable is transient",
+        ),
+        (
+            r#"(name: "m", type: "set<string>", flags: [transient, replicated])"#,
+            "",
+            "a map or set variable is transient",
+        ),
+        (
+            r#"(name: "m", type: "map<f32,i32>", flags: [transient])"#,
+            "",
+            "a map or set key",
+        ),
+        (
+            "",
+            r#"(name: "F", inputs: [(name: "m", type: "set<i32>")], nodes: [(id: 1, key: "function.Entry")])"#,
+            "`m` is a map or set",
+        ),
+    ] {
+        let text = asset(
+            variables,
+            r#"(id: 1, key: "event.BeginPlay")"#,
+            "",
+            functions,
+        );
+        let messages = support::messages(&support::compile(&text)).join("\n");
+        assert!(messages.contains(message), "{message}: {messages}");
+    }
+}
+
+#[test]
+fn types_assets_declare_structs_and_enums_for_other_graphs() {
+    let types = support::parse(
+        r#"(
+    version: 1,
+    kind: Types,
+    structs: [
+        (name: "Loot", fields: [(name: "Count", type: "i32"), (name: "Kind", type: "Rarity"), (name: "Name", type: "string")]),
+    ],
+    enums: [
+        (name: "Rarity", values: [("Common", 0), ("Rare", 5)]),
+    ],
+)"#,
+    );
+    assert!(types.validate().is_empty(), "{:?}", types.validate());
+    let mut registry = support::registry();
+    registry.add_graph("loot.Shared", &types);
+    assert!(types.compile(&registry).graph.is_some());
+    let Some(ackee_reflect::TypeDesc::Struct(loot)) = registry.named_type("loot.Loot") else {
+        panic!("the struct is registered under its module");
+    };
+    // Laid out as C lays it out: i32, enum (i32), then a string at 8.
+    assert_eq!(
+        loot.fields.iter().map(|f| f.offset).collect::<Vec<_>>(),
+        [0, 4, 8]
+    );
+
+    let text = asset(
+        r#"(name: "prize", type: "Loot"), (name: "rare", type: "string")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "self.set.prize"),
+        (id: 3, key: "struct.Make.Loot", pins: {"Count": 2.0, "Kind": "Rare", "Name": "gem"}),
+        (id: 4, key: "self.set.rare"),
+        (id: 5, key: "enum.ToString.Rarity"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (3, "Result"), to: (2, "Value")),
+        (from: (2, "then"), to: (4, "exec")),
+        (from: (2, "Value.Kind"), to: (5, "Value")),
+        (from: (5, "Result"), to: (4, "Value")),
+        "#,
+        "",
+    );
+    let output = support::parse(&text).compile(&registry);
+    let messages = support::messages(&output);
+    let program = Program::new(output.graph.unwrap_or_else(|| panic!("{messages:#?}")));
+    let mut instance = program.instantiate();
+    fire(
+        &program,
+        &mut instance,
+        &mut Recorder::default(),
+        EventOp::BeginPlay,
+        &[],
+    );
+    assert_eq!(
+        instance.variable(&program, "rare"),
+        Some(&Value::String("Rare".into()))
+    );
+
+    // A struct may only use what comes before it, and a types asset holds nothing else.
+    let bad = support::parse(
+        r#"(version: 1, kind: Types, structs: [(name: "A", fields: [(name: "b", type: "B")]), (name: "B", fields: [(name: "x", type: "i32")])])"#,
+    );
+    let mut registry = support::registry();
+    registry.add_graph("bad.Bad", &bad);
+    let messages = support::messages(&bad.compile(&registry)).join("\n");
+    assert!(messages.contains("`A`"), "{messages}");
+}

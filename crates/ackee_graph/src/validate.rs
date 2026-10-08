@@ -385,6 +385,19 @@ impl GraphAsset {
                     format!("the default value is not of type `{}`", variable.ty),
                 ));
             }
+            // A map or set lives in the graph only (Phase 37g): reflection, saves and the
+            // replication schema have no such type.
+            if variable.ty.has_collection()
+                && (!variable.has_flag(VariableFlag::Transient)
+                    || variable.has_flag(VariableFlag::Replicated)
+                    || variable.has_flag(VariableFlag::SaveGame))
+            {
+                out.push(Diagnostic::error(
+                    here(),
+                    "a map or set variable is transient and neither replicated nor saved: \
+                     the graph keeps it, nothing else",
+                ));
+            }
             if variable.has_flag(VariableFlag::Transient)
                 && variable.has_flag(VariableFlag::SaveGame)
             {
@@ -457,6 +470,21 @@ impl GraphAsset {
                 &here,
                 out,
             );
+            let collection = function
+                .inputs
+                .iter()
+                .chain(&function.outputs)
+                .find(|p| p.ty.value().is_some_and(TypeExpr::has_collection));
+            if let Some(param) = collection {
+                out.push(Diagnostic::error(
+                    here(),
+                    format!(
+                        "`{}` is a map or set, which other languages calling the function \
+                         can't pass: use a local",
+                        param.name
+                    ),
+                ));
+            }
             let rpcs = function.flags.iter().filter(|f| f.is_rpc()).count();
             if rpcs > 1 {
                 out.push(Diagnostic::error(here(), "a function is one kind of RPC"));

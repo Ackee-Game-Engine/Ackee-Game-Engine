@@ -17,6 +17,7 @@
 //! instance stays usable: the event's work so far is kept, and later events run normally.
 
 mod arrays;
+mod collections;
 pub mod debug;
 mod flow;
 mod math;
@@ -1655,7 +1656,16 @@ impl Exec<'_> {
                     heap = self.args(frame, args);
                     &heap
                 };
-                if let Some(parsed) = strings::parse(*func, values) {
+                if *func == MathFn::MapFind {
+                    // The codegen passes the value type's zero after the map and the key.
+                    let (args, zero) = values.split_at(values.len().saturating_sub(1));
+                    let zero = zero.first().cloned().unwrap_or_default();
+                    let found = collections::find(args, zero)
+                        .map_err(|e| self.error(frame, RuntimeErrorKind::Math(e)))?;
+                    for (out, value) in outs.iter().zip(found) {
+                        Self::set(frame, *out, value);
+                    }
+                } else if let Some(parsed) = strings::parse(*func, values) {
                     let parsed =
                         parsed.map_err(|e| self.error(frame, RuntimeErrorKind::Math(e)))?;
                     for (out, value) in outs.iter().zip(parsed) {

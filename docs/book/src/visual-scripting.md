@@ -19,6 +19,7 @@ A graph lives in a `*.graph.ron` file in the asset directory. Each file is one o
 | `Component` | A gameplay component: variables, event graphs, functions and macros |
 | `FunctionLibrary` | Functions any graph can call (no variables or event graphs) |
 | `MacroLibrary` | Macros any graph can use, and nothing else |
+| `Types` | Structs and enums the module's graphs, and other modules' code, use as they use a C++ or Rust module's |
 
 The editor writes these files, but they are plain text and meant to be reviewed and merged
 like code:
@@ -258,6 +259,41 @@ Graphs follow the same networking rules as C++ and Rust components (see
 - **Authority.** `net.HasAuthority` splits execution between the machine that decides an
   entity's state and the others; `net.IsLocallyControlled` tells whether this machine's player
   controls it.
+
+Every built-in node is in the [Graph nodes](reference/graph-nodes.md) list, which is generated
+from the registry, so it can't leave one out. Phase 37 added what a designer reaches for first:
+
+- **Arrays** (`array.*`): Make, Get, Set, Length, Add, Insert, Remove, Find, Contains, a
+  seeded Shuffle and a stable Sort, and loops that break (`flow.ForEachWithBreak`,
+  `flow.ForLoopWithBreak`) or run backwards (`flow.ReverseForEach`). An array is a value: a node
+  that changes one answers a new one, so writing it back is a `self.set` after it.
+- **Structs and enums**: `struct.Make`, `struct.Break` and `struct.SetMembers` for any
+  reflected struct, a struct output split where it is linked from (`Value.Health`),
+  `enum.ToString`, `enum.FromString` and `flow.ForEachEnum`. A `Types` asset declares structs and
+  enums of the module's own.
+- **Maths**: Sign, Frac, Wrap, MapRange, InRange, NearlyEqual, SmoothStep, Step, logarithms,
+  bitwise operations and shifts, frame-rate-independent `math.InterpTo` for floats, vectors and
+  rotations, Reflect, Project, ClampLength, RotateAround, Euler angles, forward, right and up.
+  They are the SDKs' `mathf` functions, so a graph computes the same bits as C++ and Rust.
+  `random.*` nodes draw from a stream the graph owns: a `u64` variable named by the `stream`
+  setting, so one graph's draws never shift another's.
+- **Text**: Substring, Split, Join, Replace, Find, Upper and Lower (ASCII), Trim, StartsWith,
+  EndsWith, Compare, ParseInt and ParseFloat (with `Success`), and `string.Format` with `{0}`
+  placeholders: the SDKs' `strings` helpers, byte for byte.
+- **Flow**: `flow.MultiGate`, `latent.RetriggerableDelay`, `latent.WaitUntil` (asked once per
+  fixed tick), and timers: `timer.Set` runs a custom event after a time, once or looping, and
+  answers a handle for `timer.Clear`, `Pause`, `Unpause`, `IsActive` and `Remaining`. Timers are
+  kept in a hidden saved variable, so a save or a hot reload carries them.
+- **Events across entities**: a component graph declares `events` in its asset and raises them
+  with `event.Emit.<name>`; C++, Rust and other graphs hear them. `event.Bind.<Component>.<event>`
+  binds one of the graph's custom events (its `handler` setting) to the event of a component
+  on another entity, and handlers run in the order they were bound; C++ and Rust bind with
+  `bind_event`. `event.Destroyed` runs as the entity is despawned, and a server's graphs hear
+  `event.ClientConnected` and `event.ClientDisconnected`. `native.has_component`,
+  `add_component`, `remove_component` and `find_all_with_component` reach components by type.
+- **Maps and sets**: `map<K, V>` and `set<T>` (keys are integers, strings, entities or enums)
+  with `map.*` and `set.*` nodes, kept in key order. They live in the graph only: in locals,
+  and in variables that are transient and neither replicated nor saved.
 
 When a graph is checked, a node nobody knows (a module that isn't loaded) is a warning. Wrong
 settings, pin values of the wrong type, links between pins that can't connect, events inside

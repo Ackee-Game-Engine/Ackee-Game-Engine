@@ -32,6 +32,7 @@ mod check;
 mod collections;
 mod dispatch;
 mod math;
+mod reference;
 mod structs;
 mod timers;
 
@@ -79,6 +80,7 @@ pub(crate) fn ease_pin() -> PinDef {
 pub use crate::types::is_collection_name;
 pub use dispatch::{ENTITY_COMPONENT, NET_COMPONENT};
 pub use math::{MathFn, MathOp};
+pub use reference::{node_reference, node_reference_path};
 pub use structs::{EnumOp, StructOp};
 pub use timers::{TIMERS_VARIABLE, TimerOp, timer_table_type, uses_timers};
 

@@ -56,6 +56,7 @@
 - [Limits](limits.md)
 - [Command-line tool](reference/cli.md)
 - [MCP tools](reference/mcp-tools.md)
+- [Graph nodes](reference/graph-nodes.md)
 - [Engine nodes](reference/graph-engine-nodes.md)
 - [Project files](reference/project-files.md)
 - [Character side-car files](reference/character-sidecars.md)

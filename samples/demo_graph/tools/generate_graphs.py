@@ -176,11 +176,18 @@ def vec3(g, key, **inputs):
 
 
 def text(g, *parts):
-    """string.Append over literal and pin parts, left to right."""
-    result = parts[0]
-    for part in parts[1:]:
-        result = g.pure("string.Append", A=result, B=part)
-    return result
+    """One string.Format over literal and pin parts, left to right: the literals become the
+    format (braces doubled) and each pin a numbered placeholder."""
+    fmt, inputs = "", {}
+    for part in parts:
+        if isinstance(part, str):
+            fmt += part.replace("{", "{{").replace("}", "}}")
+        else:
+            fmt += "{%d}" % len(inputs)
+            inputs[f"Arg{len(inputs)}"] = part
+    inputs = {"Format": fmt, **inputs}
+    node = g.node("string.Format", inputs, settings={"args": len(inputs) - 1}, pure=True)
+    return Out(node, "Result")
 
 
 # ----- PlayerController -------------------------------------------------------------------------
@@ -222,15 +229,14 @@ def player_controller():
     direction = g.node("self.set.direction", {"Value": vec3(g, "Add",
         A=g.pure("math.Scale.vec3", Value=forward, Scale=g.pure("native.axis", name="MoveForward")),
         B=g.pure("math.Scale.vec3", Value=right, Scale=g.pure("native.axis", name="MoveRight")))})
-    too_long = g.node("flow.Branch", {"Condition": f32(g, "Greater", A=vec3(g, "Length", Value=g.get("direction")), B=1.0)})
-    normalize = g.node("self.set.direction", {"Value": vec3(g, "Normalize", Value=g.get("direction"))})
-    g.chain(tick, direction, too_long)
-    g.then(too_long, normalize, "True")
+    # Shortened to length 1 when longer: the same reciprocal scaling as `normalize`.
+    limit = g.node("self.set.direction", {"Value": g.pure("math.ClampLength.vec3",
+        Value=g.get("direction"), Max=1.0)})
+    g.chain(tick, direction, limit)
 
     fall = g.node("self.set.vertical_velocity", {"Value": f32(g, "Subtract",
         A=g.get("vertical_velocity"), B=f32(g, "Multiply", A=g.get("gravity"), B=dt))})
-    g.then(too_long, fall, "False")
-    g.then(normalize, fall)
+    g.chain(limit, fall)
 
     jump_now = g.node("flow.Branch", {"Condition": g.pure("logic.And",
         A=g.get("grounded"), B=g.pure("native.action_pressed", name="Jump"))})

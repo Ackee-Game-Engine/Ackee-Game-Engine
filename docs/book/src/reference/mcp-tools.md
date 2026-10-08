@@ -1005,7 +1005,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `path` | path | required | Where to write it |
-| `kind` | component \| function_library \| macro_library \| animation | optional | What it holds; a component by default |
+| `kind` | component \| function_library \| macro_library \| types \| animation | optional | What it holds; a component by default |
 
 Returns: the graph as `graph.describe` reports it.
 

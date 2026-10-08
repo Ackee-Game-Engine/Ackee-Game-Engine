@@ -68,9 +68,10 @@ USAGE:
         `ackee mcp --attach` bridges an assistant to. With --live-link it listens for
         Blender's Ackee add-on (written to <project>/.ackee/livelink.json) for this
         session, as the Live link preference does for every session.
-    ackee render [project-dir] --out <dir> [--replay input.ron] [--frames N]
-                 [--size WxH] [--samples N]
-        Render a replay offline, one PNG a frame, as fast or as slowly as it takes: no
+    ackee render [project-dir] --out <dir> [--replay input.ron | --sequence s.sequence.ron]
+                 [--frames N] [--size WxH] [--samples N]
+        Render a replay or a sequence offline, one PNG a frame, as fast or as slowly as it
+        takes (a sequence's frames default to its length at 60 a second): no
         window, no frame budget, and none of the temporal filtering a game leans on.
         --samples accumulates that many jittered sub-frames into each frame, which is
         both the anti-aliasing and the motion blur -- a shutter open for the whole frame
@@ -565,8 +566,18 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
         &["--release"],
-        &["--out", "--replay", "--frames", "--size", "--samples"],
+        &[
+            "--out",
+            "--replay",
+            "--sequence",
+            "--frames",
+            "--size",
+            "--samples",
+        ],
     )?;
+    if parsed.value("--replay").is_some() && parsed.value("--sequence").is_some() {
+        return Err("ackee render takes a replay or a sequence, not both".to_owned());
+    }
     let out = parsed
         .value("--out")
         .ok_or("ackee render needs --out <dir> to write the frames into")?;
@@ -604,13 +615,37 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
         "--headless-size",
         parsed.value("--size").unwrap_or("1920x1080"),
     ]);
-    command.args(["--frames", parsed.value("--frames").unwrap_or("60")]);
+    // A sequence plays to its end unless --frames says otherwise: its length at 60 a second,
+    // and the frame that shows its last key.
+    let sequence_frames = match (parsed.value("--sequence"), &project.manifest.game) {
+        (Some(path), Some(game)) => {
+            let assets = project
+                .dir
+                .join(&game.scene)
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| project.dir.clone());
+            let desc = ackee_engine::scene::format::SequenceDesc::load(&assets.join(path))?;
+            Some(((desc.duration() * 60.0).ceil() as u32 + 1).to_string())
+        }
+        (Some(_), None) => return Err("a sequence needs a project with a [game] scene".into()),
+        _ => None,
+    };
+    let frames = parsed
+        .value("--frames")
+        .map(str::to_owned)
+        .or(sequence_frames)
+        .unwrap_or_else(|| "60".to_owned());
+    command.args(["--frames", &frames]);
     command.args([
         "--capture-samples",
         parsed.value("--samples").unwrap_or("1"),
     ]);
     if let Some(replay) = parsed.value("--replay") {
         command.args(["--replay", replay]);
+    }
+    if let Some(sequence) = parsed.value("--sequence") {
+        command.args(["--sequence", sequence]);
     }
     let status = command
         .status()

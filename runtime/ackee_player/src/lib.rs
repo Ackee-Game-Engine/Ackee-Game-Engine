@@ -104,6 +104,8 @@ struct Args {
     scene: Option<PathBuf>,
     input: Option<PathBuf>,
     replay: Option<PathBuf>,
+    /// A sequence started on the first tick, as `ackee render --sequence` plays one.
+    sequence: Option<String>,
     record: Option<PathBuf>,
     report: Option<PathBuf>,
     save_dir: Option<PathBuf>,
@@ -212,6 +214,7 @@ fn parse_args() -> Result<Args, String> {
             "--scene" => args.scene = Some(value("--scene")?.into()),
             "--input" => args.input = Some(value("--input")?.into()),
             "--replay" => args.replay = Some(value("--replay")?.into()),
+            "--sequence" => args.sequence = Some(value("--sequence")?.into()),
             "--record" => args.record = Some(value("--record")?.into()),
             "--report" => args.report = Some(value("--report")?.into()),
             "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),
@@ -1045,6 +1048,13 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 app.world_mut().insert_resource(InputReplay(recording));
                 // Recordings are frame-indexed: replay them at a fixed 60 Hz so every run
                 // (windowed or headless, any display refresh rate) plays out the same.
+                app.set_fixed_delta(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+            }
+            if let Some(path) = &args.sequence {
+                app.world_mut()
+                    .insert_resource(ackee_engine::sequences::StartSequence(path.clone()));
+                // A sequence keys seconds of fixed ticks: at 60 Hz, as a replay is, every run
+                // draws the same frames.
                 app.set_fixed_delta(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
             }
             if let Some(path) = args.record.clone() {

@@ -36,6 +36,8 @@ pub enum Tab {
     Material,
     /// An emitter's settings with a live preview (Phase 41f).
     Particles,
+    /// A sequence's tracks on a timeline (Phase 42c).
+    Sequencer,
     /// The asset selected in the content browser on its own: a model orbited, a texture a
     /// channel at a time, a material on a sphere.
     Preview,
@@ -59,12 +61,13 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
         Self::Material,
         Self::Particles,
+        Self::Sequencer,
         Self::Preview,
         Self::Inspector,
         Self::Content,
@@ -95,6 +98,7 @@ impl Tab {
             Self::Place => "Place Actors",
             Self::Material => "Material",
             Self::Particles => "Particles",
+            Self::Sequencer => "Sequencer",
             Self::Preview => "Preview",
             Self::Character => "Character",
             Self::History => "History",
@@ -193,6 +197,8 @@ pub enum PendingAction {
     OpenMaterial(PathBuf),
     /// Open a particles file in the Particles tab.
     OpenParticles(PathBuf),
+    /// Open a sequence in the Sequencer tab.
+    OpenSequence(PathBuf),
     /// Show an asset: its folder in the content browser, and itself in the inspector.
     ShowAsset(PathBuf),
     /// Bring a panel forward, opening it if it was closed.
@@ -306,6 +312,8 @@ pub struct UiState {
     pub material: crate::material::MaterialPanel,
     /// The Particles tab's emitter, its edits and its preview.
     pub particles: crate::particles::ParticlePanel,
+    /// The Sequencer tab's sequence, its playhead and its scrub.
+    pub sequencer: crate::sequencer::SequencePanel,
     /// The Place Actors panel's search, and the presets placed lately.
     pub place_search: String,
     pub recent_presets: Vec<ackee_editor_core::Preset>,
@@ -606,6 +614,7 @@ impl EditorApp {
                 measure: Default::default(),
                 material: Default::default(),
                 particles: Default::default(),
+                sequencer: Default::default(),
                 place_search: String::new(),
                 recent_presets: Vec::new(),
                 show: Default::default(),
@@ -1677,6 +1686,12 @@ impl EditorApp {
                     if self.ui.report(result).is_some() {
                         self.show_tab(Tab::Particles);
                     }
+                }
+            }
+            PendingAction::OpenSequence(path) => {
+                let result = self.ui.sequencer.open(&mut self.editor, &path);
+                if self.ui.report(result).is_some() {
+                    self.show_tab(Tab::Sequencer);
                 }
             }
             PendingAction::ShowAsset(path) => {
@@ -3247,6 +3262,7 @@ impl TabViewer for Panels<'_> {
             Tab::Place => crate::place::show(ui, self.editor, self.ui),
             Tab::Material => crate::material::show(ui, self.editor, self.ui),
             Tab::Particles => crate::particles::show(ui, self.editor, self.ui),
+            Tab::Sequencer => crate::sequencer::show(ui, self.editor, self.ui),
             Tab::Preview => crate::asset::preview_tab(ui, self.editor, self.ui),
             Tab::Inspector => crate::inspector::show(ui, self.editor, self.ui),
             Tab::Content => crate::content::show(ui, self.editor, self.ui),

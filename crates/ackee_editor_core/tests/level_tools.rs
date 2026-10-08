@@ -919,3 +919,99 @@ fn particle_files_and_emitters_are_edited_and_previewed() {
     editor.undo().unwrap();
     assert_eq!(editor.description(floor).and_then(|d| d.particles), None);
 }
+
+/// Phase 42c: a sequence's edits undo and redo through the editor's history; scrubbing shows
+/// the sequence in the world and changes neither the scene's descriptions, the saved files
+/// nor the history, and ending it puts the world back.
+#[test]
+fn sequences_edit_as_undo_steps_and_scrubbing_saves_nothing() {
+    use ackee_editor_core::sequencer::{SequenceScrub, set_key};
+    use ackee_engine::scene::format::{PropertyLiteral, PropertyTrack};
+    let dir = scratch("sequences");
+    let mut editor = open(&dir);
+    let folder = dir.join("demo_assets");
+    let path = editor.new_sequence_file(&folder).unwrap();
+    assert!(path.ends_with("New Sequence.sequence.ron"));
+    let floor = find(&editor, "Floor");
+    let target = editor.sequence_path(floor).unwrap();
+    assert_eq!(target, "Floor");
+    let start = editor.world().get::<Transform>(floor).unwrap().translation;
+
+    // A track on the floor's position, keyed from the world at 0 and by hand at 2 s.
+    editor
+        .edit_sequence(&path, "Add Track", |desc| {
+            desc.properties.push(PropertyTrack {
+                target: target.clone(),
+                component: "Transform".into(),
+                field: "translation".into(),
+                keys: Vec::new(),
+            });
+            Ok(())
+        })
+        .unwrap();
+    editor.key_from_world(&path, 0, 0.0).unwrap();
+    let raised = start + Vec3::new(0.0, 4.0, 0.0);
+    let desc = editor
+        .edit_sequence(&path, "Key", |desc| {
+            set_key(
+                &mut desc.properties[0],
+                2.0,
+                PropertyLiteral::Vector(raised.to_array().map(f64::from).to_vec()),
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(desc.properties[0].keys.len(), 2);
+    assert_eq!(editor.history().undo_label(), Some("Key"));
+    editor.undo().unwrap();
+    assert_eq!(
+        editor.load_sequence_file(&path).unwrap().properties[0]
+            .keys
+            .len(),
+        1
+    );
+    editor.redo().unwrap();
+    let desc = editor.load_sequence_file(&path).unwrap();
+    assert_eq!(desc.properties[0].keys.len(), 2);
+
+    // Scrubbing to 1 s raises the floor half way, in the world only.
+    let scene_file = std::fs::read_to_string(dir.join("demo_assets/level.ron")).unwrap();
+    let described = editor.description(floor);
+    let undo = editor.history().undo_label().map(str::to_owned);
+    let dirty = editor.is_dirty();
+    let mut scrub = SequenceScrub::default();
+    editor.scrub_sequence(&mut scrub, &desc, 1.0);
+    let shown = editor.world().get::<Transform>(floor).unwrap().translation;
+    assert!(
+        (shown - (start + Vec3::new(0.0, 2.0, 0.0))).length() < 1e-4,
+        "{shown}"
+    );
+    editor.scrub_sequence(&mut scrub, &desc, 2.0);
+    assert!((editor.world().get::<Transform>(floor).unwrap().translation - raised).length() < 1e-4);
+    assert_eq!(
+        editor.description(floor),
+        described,
+        "the description is untouched"
+    );
+    assert_eq!(
+        editor.history().undo_label().map(str::to_owned),
+        undo,
+        "no step is made"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("demo_assets/level.ron")).unwrap(),
+        scene_file,
+        "the scene file is untouched"
+    );
+    assert_eq!(
+        editor.is_dirty(),
+        dirty,
+        "the scene is no more edited than it was"
+    );
+    editor.end_scrub(&mut scrub);
+    assert!(!scrub.is_active());
+    assert_eq!(
+        editor.world().get::<Transform>(floor).unwrap().translation,
+        start
+    );
+}

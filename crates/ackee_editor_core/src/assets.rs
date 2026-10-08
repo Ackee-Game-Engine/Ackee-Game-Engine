@@ -16,6 +16,8 @@ pub enum AssetKind {
     Material,
     /// An emitter's settings (`*.particles.ron`): what a sub-emitter names (Phase 41).
     Particles,
+    /// A cutscene or a scripted moment (`*.sequence.ron`, Phase 42).
+    Sequence,
     PhysicsMaterial,
     /// Everything one character is made of, by name (`*.character.ron`).
     Character,
@@ -56,6 +58,7 @@ impl AssetKind {
             Self::ModelSettings => "Model settings",
             Self::Material => "Material",
             Self::Particles => "Particles",
+            Self::Sequence => "Sequence",
             Self::PhysicsMaterial => "Physics material",
             Self::Character => "Character",
             Self::Ragdoll => "Ragdoll",
@@ -133,6 +136,7 @@ pub fn classify(path: &Path) -> AssetKind {
         }
         "ron" if path.to_string_lossy().ends_with(".material.ron") => AssetKind::Material,
         "ron" if path.to_string_lossy().ends_with(".particles.ron") => AssetKind::Particles,
+        "ron" if path.to_string_lossy().ends_with(".sequence.ron") => AssetKind::Sequence,
         "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
         "ron" if path.to_string_lossy().ends_with(".ragdoll.ron") => AssetKind::Ragdoll,
         "ron" if path.to_string_lossy().ends_with(".terrain.ron") => AssetKind::Terrain,

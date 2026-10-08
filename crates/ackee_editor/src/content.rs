@@ -208,6 +208,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     command = Some(AssetCommand::NewParticles);
                     ui.close();
                 }
+                if ui.button("New Sequence").clicked() {
+                    command = Some(AssetCommand::NewSequence);
+                    ui.close();
+                }
                 if ui.button("Show in File Manager").clicked() {
                     command = Some(AssetCommand::Reveal(dir.clone()));
                     ui.close();
@@ -243,6 +247,7 @@ enum AssetCommand {
     Assign(PathBuf),
     NewMaterial,
     NewParticles,
+    NewSequence,
     Rename(PathBuf),
     Duplicate(PathBuf),
     Delete(PathBuf),
@@ -301,6 +306,7 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
     item(ui, "New Folder", AssetCommand::NewFolder);
     item(ui, "New Material", AssetCommand::NewMaterial);
     item(ui, "New Particles", AssetCommand::NewParticles);
+    item(ui, "New Sequence", AssetCommand::NewSequence);
     chosen
 }
 
@@ -425,6 +431,12 @@ fn run(
         AssetCommand::NewMaterial => {
             if let Some(path) = state.report(editor.new_material_file(dir)) {
                 state.pending = Some(PendingAction::OpenMaterial(path));
+            }
+            refresh(state);
+        }
+        AssetCommand::NewSequence => {
+            if let Some(path) = state.report(editor.new_sequence_file(dir)) {
+                state.pending = Some(PendingAction::OpenSequence(path));
             }
             refresh(state);
         }
@@ -917,6 +929,7 @@ pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) 
         },
         AssetKind::Material => state.pending = Some(PendingAction::OpenMaterial(entry.path)),
         AssetKind::Particles => state.pending = Some(PendingAction::OpenParticles(entry.path)),
+        AssetKind::Sequence => state.pending = Some(PendingAction::OpenSequence(entry.path)),
         _ => {}
     }
 }
@@ -937,6 +950,7 @@ pub(crate) fn look(kind: AssetKind) -> (Icon, Color32) {
         AssetKind::Terrain => (Icon::Mountain, Color32::from_rgb(140, 190, 110)),
         AssetKind::Foliage => (Icon::Particles, Color32::from_rgb(110, 170, 90)),
         AssetKind::Particles => (Icon::Spark, Color32::from_rgb(250, 190, 90)),
+        AssetKind::Sequence => (Icon::Play, Color32::from_rgb(150, 200, 250)),
         AssetKind::Texture => (Icon::Image, Color32::from_rgb(240, 150, 110)),
         AssetKind::Sound => (Icon::Sound, Color32::from_rgb(110, 210, 220)),
         AssetKind::InputMap | AssetKind::InputRecording => {

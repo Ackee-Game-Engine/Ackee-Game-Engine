@@ -708,6 +708,9 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         AssetKind::Particles => ron::from_str::<ackee_engine::scene::format::ParticlesDesc>(text)
             .map(drop)
             .or_else(|e| refuse(format!("invalid particles: {e}"))),
+        AssetKind::Sequence => ron::from_str::<ackee_engine::scene::format::SequenceDesc>(text)
+            .map(drop)
+            .or_else(|e| refuse(format!("invalid sequence: {e}"))),
         AssetKind::PhysicsMaterial => PhysicsMaterialDesc::parse(text, path)
             .map(drop)
             .or_else(|e| refuse(e.to_string())),

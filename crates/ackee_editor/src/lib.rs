@@ -34,6 +34,7 @@ mod place;
 mod prefs;
 mod problems;
 mod profiler;
+mod sequencer;
 mod settings;
 mod terrain;
 pub mod theme;

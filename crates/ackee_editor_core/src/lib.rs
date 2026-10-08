@@ -38,6 +38,7 @@ pub mod prefab;
 pub mod ragdoll;
 pub mod rooms;
 mod sandbox;
+pub mod sequencer;
 pub mod terrain;
 
 pub use camera::{EditorCamera, ViewAngle};

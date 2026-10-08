@@ -137,8 +137,18 @@ pub fn find_path(world: &World, path: &str) -> Option<Entity> {
     find_target(world, root, &rest.join("/"))
 }
 
+/// A sequence to start on the first fixed tick, by path: what `ackee render --sequence` asks
+/// the player for.
+#[derive(Debug, Clone)]
+pub struct StartSequence(pub String);
+
 /// Fixed update: moves every playing sequence on by the fixed step.
 pub fn play_sequences(world: &mut World) {
+    if let Some(StartSequence(path)) = world.remove_resource::<StartSequence>()
+        && let Err(error) = play(world, &path)
+    {
+        ackee_core::log::error!(%error, "the sequence did not start");
+    }
     let Some(sequences) = world.resource_mut::<Sequences>() else {
         return;
     };

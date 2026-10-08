@@ -1001,6 +1001,7 @@ impl ParticleCompute {
     }
 
     /// Uploads the frame's particles and emitters, ready for [`ParticleCompute::run`].
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,

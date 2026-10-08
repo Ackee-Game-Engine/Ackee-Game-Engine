@@ -218,7 +218,7 @@ fn parse_args() -> Result<Args, String> {
             "--scene" => args.scene = Some(value("--scene")?.into()),
             "--input" => args.input = Some(value("--input")?.into()),
             "--replay" => args.replay = Some(value("--replay")?.into()),
-            "--sequence" => args.sequence = Some(value("--sequence")?.into()),
+            "--sequence" => args.sequence = Some(value("--sequence")?),
             "--record" => args.record = Some(value("--record")?.into()),
             "--report" => args.report = Some(value("--report")?.into()),
             "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),

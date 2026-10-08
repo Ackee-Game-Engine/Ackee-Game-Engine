@@ -142,3 +142,23 @@ execution model that:
   9.9–10.2×, since a graph object's state is spread over several allocations (`docs/perf.md`).
   Superinstructions and registers stored beside the variables are the next steps if needed.
   Keeping the program counter in a local variable made the loop slower and was dropped.
+
+## Addendum: Phase 38e
+
+- **Superinstructions** (`LoadVarMath`, `MathStoreVar`, `MathJump`) are made by `Program::new`
+  from the compiled code, so compiled graphs and their disassembly don't change. A fused
+  instruction replaces the first of a pair whose second can only be reached from it
+  (`compile::landings`) and leaves the second in place; it does both and skips the second, or
+  only the first when the debugger is on, the budget is down to its last instruction, or the
+  operands aren't the two numbers or bools the fast path takes. So a debugged run, a run that
+  runs out of budget and an error all happen exactly where they did. The pairs are the commonest
+  fusable ones in the samples (`cargo run -p ackee_script_host --example instruction_pairs`).
+- **Pure nodes of constants are computed when compiled**, with the VM's own maths, and their
+  registers start at the result. Caching other pure nodes per event run was not done: a pure
+  node reading a variable, a component or the world can see a different value after any impure
+  node, and every consumer is one, so a cache would change what graphs compute; for pure nodes
+  of event parameters alone, the flag a cache needs costs about what the node does.
+- **Stale registers are cleared**: an event graph's pure outputs holding strings, arrays or
+  structs are reset when an event ends with no other run of that graph under way, waiting or
+  paused, so a large old value isn't kept alive. Pure nodes run again before anything reads
+  them, so no graph can tell.

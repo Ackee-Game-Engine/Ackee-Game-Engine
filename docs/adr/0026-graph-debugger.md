@@ -61,3 +61,24 @@ other components in the frame, and (in the editor) the user interface all run on
 - **Limit:** while a run is paused, the rest of its frame has already happened, so a component
   updated after the paused one saw the world without the paused event's remaining work. The
   debugger can't stop inside a graph function another component (or the engine) called.
+
+## Addendum: Phase 38d
+
+- **Breakpoints carry options.** A `Breakpoint` has an optional `Condition` and `HitCount`, and
+  counts its hits (only while the condition holds). A condition is a small expression language
+  (`vm/condition.rs`) computed with the VM's own `math` entry, so it answers what the nodes
+  would; names are variables, a function's or event graph's value outputs by pin name, or
+  `#id.Pin`. A condition that can't be computed stops the run with
+  `StopReason::ConditionError`, rather than being ignored. Re-setting an unchanged breakpoint
+  keeps its hits, since the editor re-applies breakpoints every frame.
+- **Data breakpoints** are per variable slot, checked on `StoreVar` only while debugging (one
+  branch on a local already in the loop). The stop is between instructions, after the write;
+  `paused_stack` names the writing node, and `resume` doesn't skip the next node's stop.
+- **Runs the host waits on stop through a handler.** The limit above stands for pausing — a
+  caller in C++ or Rust needs the outputs now — so a `BreakHandler` is called at the stop with a
+  `SyncStop` (place, reason, pin values, variables) and answers a `StepMode`, which the run then
+  follows. Tools and tests step through such calls; the editor's handler records the stop
+  (listed as a held stop in the Debugger panel) and continues, since the editor's frame can't
+  block on the user.
+- **Profiling** times each node from its start to the next node's start, with `web_time`
+  (wasm-safe); off, it costs nothing beyond the existing debugging check.

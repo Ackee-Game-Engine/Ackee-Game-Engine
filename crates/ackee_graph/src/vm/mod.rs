@@ -18,6 +18,7 @@
 
 mod arrays;
 mod collections;
+mod condition;
 pub mod debug;
 mod flow;
 mod math;
@@ -31,7 +32,10 @@ use std::fmt;
 
 use ackee_reflect::PropertyValue;
 
-pub use debug::{Debugger, StackEntry, StepMode, TraceEntry};
+pub use debug::{
+    BreakHandler, Breakpoint, Condition, Debugger, HitCount, NodeTime, Scope, StackEntry, StepMode,
+    StopReason, SyncStop, TraceEntry,
+};
 pub use value::Value;
 
 use crate::compile::{Body, BodyKind, CompiledGraph, Instr, LocalCall, Operand, Origin, Reg};
@@ -230,12 +234,21 @@ pub struct Program {
 }
 
 impl Program {
-    pub fn new(graph: CompiledGraph) -> Self {
-        let constants = graph.constants.iter().map(Value::from).collect();
+    pub fn new(mut graph: CompiledGraph) -> Self {
+        crate::compile::fuse(&mut graph);
+        let constants: Vec<Value> = graph.constants.iter().map(Value::from).collect();
         let registers = graph
             .bodies
             .iter()
-            .map(|b| b.registers.iter().map(Value::default_for_slot).collect())
+            .map(|b| {
+                let mut registers: Vec<Value> =
+                    b.registers.iter().map(Value::default_for_slot).collect();
+                // Pure nodes of constants were computed when compiled.
+                for (reg, constant) in &b.initial {
+                    registers[reg.0 as usize] = constants[constant.0 as usize].clone();
+                }
+                registers
+            })
             .collect();
         let stops = graph
             .bodies
@@ -666,7 +679,9 @@ pub fn resume(
         mode,
         depth: frames.len(),
     });
-    let top = frames.last().map(|f| (f.body, f.pc));
+    // A run stopped by a write stopped between nodes: the next node's own stop is still due.
+    let wrote = matches!(debug.reason.take(), Some(StopReason::Write { .. }));
+    let top = frames.last().map(|f| (f.body, f.pc)).filter(|_| !wrote);
     let mut exec = Exec::new(program, host, true);
     exec.resumed_at = top;
     let result = exec.run(instance, frames, None);
@@ -683,7 +698,10 @@ pub fn resume(
 
 /// Where the instance's paused run is: its call stack, innermost frame first.
 pub fn paused_stack(program: &Program, instance: &Instance) -> Option<Vec<StackEntry>> {
-    let frames = instance.debug.as_deref()?.paused.as_ref()?;
+    let debug = instance.debug.as_deref()?;
+    let frames = debug.paused.as_ref()?;
+    // Stopped by a write, the innermost frame is just past the writing instruction.
+    let wrote = matches!(debug.reason, Some(StopReason::Write { .. }));
     Some(
         frames
             .iter()
@@ -691,7 +709,7 @@ pub fn paused_stack(program: &Program, instance: &Instance) -> Option<Vec<StackE
             .enumerate()
             .map(|(i, frame)| {
                 let body = &program.graph.bodies[frame.body as usize];
-                let node = if i == 0 {
+                let node = if i == 0 && !wrote {
                     program.stops[frame.body as usize]
                         .get(frame.pc as usize)
                         .copied()
@@ -700,7 +718,7 @@ pub fn paused_stack(program: &Program, instance: &Instance) -> Option<Vec<StackE
                     None
                 }
                 .unwrap_or_else(|| {
-                    let pc = if i == 0 {
+                    let pc = if i == 0 && !wrote {
                         frame.pc
                     } else {
                         frame.pc.saturating_sub(1)
@@ -752,6 +770,123 @@ pub fn pin_value(
         .locals
         .get(reg.0 as usize)
         .cloned()
+}
+
+/// A math operation on constants, computed as a run would: what the compiler folds pure nodes
+/// of constants with. `None` for the operations a run treats specially (several results,
+/// random streams) and for errors, which the node then raises when it runs.
+pub(crate) fn fold_math(
+    func: MathFn,
+    kind: ackee_reflect::PropertyType,
+    values: &[Value],
+) -> Option<Value> {
+    if func == MathFn::MapFind
+        || func == MathFn::Break
+        || func.is_random()
+        || strings::parse(func, values).is_some()
+    {
+        return None;
+    }
+    math::math(func, kind, values).ok()
+}
+
+/// A variable's slot (its place in the graph's variable order), for
+/// [`Debugger::set_data_breakpoint`].
+pub fn variable_slot(program: &Program, name: &str) -> Option<usize> {
+    program.graph.variables.iter().position(|v| v.name == name)
+}
+
+/// What an expression ([`Condition`] syntax) is worth now: in the paused run's innermost
+/// frame, or else with the registers of event graph `section` (they persist between events)
+/// or the variables alone. The debugger's watches.
+pub fn watch(
+    program: &Program,
+    instance: &Instance,
+    section: Option<&Section>,
+    expression: &str,
+) -> Result<Value, String> {
+    let condition = Condition::parse(expression)?;
+    let paused = instance
+        .debug
+        .as_deref()
+        .and_then(|d| d.paused.as_ref())
+        .and_then(|frames| frames.last());
+    let (body, locals): (Option<u16>, Option<&[Value]>) = match paused {
+        Some(frame) => {
+            let locals = if frame.holding
+                || !matches!(
+                    program.graph.bodies[frame.body as usize].kind,
+                    BodyKind::EventGraph
+                ) {
+                &frame.locals[..]
+            } else {
+                &instance.ubergraphs[frame.body as usize][..]
+            };
+            (Some(frame.body), Some(locals))
+        }
+        None => {
+            match section.and_then(|s| program.graph.bodies.iter().position(|b| &b.section == s)) {
+                Some(index) if matches!(program.graph.bodies[index].kind, BodyKind::EventGraph) => {
+                    (Some(index as u16), Some(&instance.ubergraphs[index][..]))
+                }
+                _ => (None, None),
+            }
+        }
+    };
+    condition.value(&FrameScope {
+        program,
+        variables: &instance.variables,
+        body,
+        locals,
+    })
+}
+
+/// A frame's pins and the instance's variables, for conditions and watches.
+struct FrameScope<'a> {
+    program: &'a Program,
+    variables: &'a [Value],
+    body: Option<u16>,
+    locals: Option<&'a [Value]>,
+}
+
+impl FrameScope<'_> {
+    fn slots(&self) -> &[crate::compile::PinSlot] {
+        self.body
+            .map_or(&[][..], |b| &self.program.graph.bodies[b as usize].pins[..])
+    }
+
+    fn register(&self, reg: Reg) -> Result<Value, String> {
+        self.locals
+            .and_then(|l| l.get(reg.0 as usize))
+            .cloned()
+            .ok_or_else(|| "the pin has no value here".to_owned())
+    }
+}
+
+impl Scope for FrameScope<'_> {
+    fn name(&self, name: &str) -> Result<Value, String> {
+        if let Some(slot) = variable_slot(self.program, name) {
+            return Ok(self.variables[slot].clone());
+        }
+        let mut found = self.slots().iter().filter(|p| p.pin == name);
+        match (found.next(), found.next()) {
+            (Some(slot), None) => self.register(slot.reg),
+            (Some(a), Some(b)) => Err(format!(
+                "nodes {} and {} both have `{name}`: write `#{}.{name}`",
+                a.node.0, b.node.0, a.node.0
+            )),
+            _ => Err(format!("no variable or pin here is named `{name}`")),
+        }
+    }
+
+    fn pin(&self, node: crate::asset::NodeId, pin: &str) -> Result<Value, String> {
+        let slot = self
+            .slots()
+            .iter()
+            .find(|p| p.node == node && p.pin == pin)
+            .ok_or_else(|| format!("node {} has no value output `{pin}` here", node.0))?;
+        self.register(slot.reg)
+    }
 }
 
 #[cold]
@@ -824,6 +959,7 @@ impl Exec<'_> {
         match self.run_frame(instance, &mut frame, 1) {
             Ok(Transfer::Return(_)) => {
                 Self::release(instance, &mut frame);
+                self.event_done(instance, entry.body, &[]);
                 Ok(())
             }
             Ok(transfer) => {
@@ -917,6 +1053,33 @@ impl Exec<'_> {
         }
     }
 
+    /// An event graph's run finished: its pure nodes' shared values (strings, arrays) are
+    /// cleared, unless another run of that graph is still under way (in this call stack,
+    /// waiting or paused) and might read one again before re-running its node.
+    #[inline]
+    fn event_done(&self, instance: &mut Instance, body: u16, stack: &[Frame]) {
+        let program = self.program;
+        let scratch = &program.graph.bodies[body as usize].scratch;
+        if scratch.is_empty()
+            || !self.is_graph(body)
+            || stack.iter().any(|f| f.body == body)
+            || instance.suspended.iter().any(|s| s.frame.body == body)
+            || instance
+                .debug
+                .as_deref()
+                .is_some_and(|d| d.paused.is_some())
+        {
+            return;
+        }
+        let registers = &mut instance.ubergraphs[body as usize];
+        if registers.is_empty() {
+            return;
+        }
+        for reg in scratch {
+            registers[reg.0 as usize].clone_from(&program.registers[body as usize][reg.0 as usize]);
+        }
+    }
+
     /// Gives an event graph's registers back to the instance.
     #[inline]
     fn release(instance: &mut Instance, frame: &mut Frame) {
@@ -965,6 +1128,7 @@ impl Exec<'_> {
         };
         if let Transfer::Return(values) = transfer {
             Self::release(instance, frame);
+            self.event_done(instance, frame.body, &[]);
             return Ok(Outcome::Done(values));
         }
         let mut frames = std::mem::take(&mut instance.spare);
@@ -1012,6 +1176,7 @@ impl Exec<'_> {
                 Transfer::Return(values) => {
                     let mut done = frames.pop().expect("running");
                     Self::release(instance, &mut done);
+                    self.event_done(instance, done.body, frames);
                     let Some(caller) = frames.last_mut() else {
                         return Ok(Outcome::Done(values));
                     };
@@ -1056,7 +1221,8 @@ impl Exec<'_> {
         }
     }
 
-    /// Whether the debugger stops the run where `frame` is, recording the node in the trace.
+    /// Whether the debugger stops the run where `frame` is, recording the node in the trace
+    /// (and timing it, when profiling).
     #[cold]
     #[inline(never)]
     fn stops_here(&mut self, instance: &mut Instance, frame: &Frame, depth: usize) -> bool {
@@ -1071,21 +1237,121 @@ impl Exec<'_> {
             return false;
         }
         let tick = instance.ticks;
-        let section = &self.program.graph.bodies[frame.body as usize].section;
+        let program = self.program;
+        let section = &program.graph.bodies[frame.body as usize].section;
         let Some(debug) = instance.debug.as_deref_mut() else {
             return false;
         };
         debug.record(tick, section, node);
-        if !debug.wants_stop(section, node, depth) {
+        debug.time(Some((section, node)));
+        let reason = if debug.step_wants(depth) {
+            Some(StopReason::Step)
+        } else if let Some(breakpoint) = debug.breakpoint(section, node) {
+            let holds = match breakpoint.condition.clone() {
+                None => Ok(true),
+                Some(condition) => condition.holds(&FrameScope {
+                    program,
+                    variables: &instance.variables,
+                    body: Some(frame.body),
+                    locals: Some(&frame.locals),
+                }),
+            };
+            let debug = instance.debug.as_deref_mut().expect("debugging");
+            match holds {
+                Ok(true) => debug.hit(section, node).then_some(StopReason::Breakpoint),
+                Ok(false) => None,
+                Err(error) => Some(StopReason::ConditionError(error)),
+            }
+        } else {
+            None
+        };
+        match reason {
+            Some(reason) => self.stop(instance, frame, depth, node, reason),
+            None => false,
+        }
+    }
+
+    /// The graph wrote variable `slot` (it held `old`): whether a data breakpoint stops the
+    /// run there.
+    #[cold]
+    #[inline(never)]
+    fn wrote(
+        &mut self,
+        instance: &mut Instance,
+        frame: &Frame,
+        depth: usize,
+        slot: usize,
+        old: Value,
+    ) -> bool {
+        if !instance
+            .debug
+            .as_deref()
+            .is_some_and(|d| d.has_data_breakpoint(slot))
+        {
             return false;
         }
+        let body = &self.program.graph.bodies[frame.body as usize];
+        let node = body
+            .origins
+            .get(frame.pc as usize)
+            .map_or(crate::asset::NodeId(0), |o| o.node);
+        let reason = StopReason::Write {
+            variable: self.program.graph.variables[slot].name.clone(),
+            old,
+            new: instance.variables[slot].clone(),
+        };
+        self.stop(instance, frame, depth, node, reason)
+    }
+
+    /// Stops the run at `node` if it can wait; otherwise hands the stop to the break handler
+    /// (which answers how to go on), or counts it missed.
+    fn stop(
+        &mut self,
+        instance: &mut Instance,
+        frame: &Frame,
+        depth: usize,
+        node: crate::asset::NodeId,
+        reason: StopReason,
+    ) -> bool {
+        let program = self.program;
+        let body = &program.graph.bodies[frame.body as usize];
+        let debug = instance.debug.as_deref_mut().expect("debugging");
         if self.pausable && debug.paused.is_none() {
             debug.step = None;
-            true
-        } else {
-            debug.miss();
-            false
+            debug.reason = Some(reason);
+            return true;
         }
+        let Some(handler) = debug.handler.clone() else {
+            debug.miss();
+            return false;
+        };
+        debug.sync();
+        let stop = SyncStop {
+            section: body.section.clone(),
+            node,
+            reason,
+            depth,
+            pins: body
+                .pins
+                .iter()
+                .filter_map(|p| {
+                    let value = frame.locals.get(p.reg.0 as usize)?.clone();
+                    Some((p.node, p.pin.clone(), value))
+                })
+                .collect(),
+            variables: program
+                .graph
+                .variables
+                .iter()
+                .zip(&instance.variables)
+                .map(|(v, value)| (v.name.clone(), value.clone()))
+                .collect(),
+        };
+        let mode = (handler.0)(&stop);
+        if let Some(debug) = instance.debug.as_deref_mut() {
+            debug.step_from(mode, depth);
+        }
+        false
     }
 
     #[inline]
@@ -1149,6 +1415,21 @@ impl Exec<'_> {
         frame: &mut Frame,
         depth: usize,
     ) -> Result<Transfer, Fault> {
+        let result = self.run_instructions(instance, frame, depth);
+        // The node timed last stops with the frame (profiling only).
+        if let Some(debug) = instance.debug.as_deref_mut() {
+            debug.time(None);
+        }
+        result
+    }
+
+    #[inline(always)]
+    fn run_instructions(
+        &mut self,
+        instance: &mut Instance,
+        frame: &mut Frame,
+        depth: usize,
+    ) -> Result<Transfer, Fault> {
         let program = self.program;
         let body = &program.graph.bodies[frame.body as usize];
         let debugging = instance.debug.is_some();
@@ -1187,8 +1468,78 @@ impl Exec<'_> {
                     Self::set(frame, *dst, value);
                 }
                 Instr::StoreVar { slot, src } => {
-                    instance.variables[*slot as usize] = self.peek(frame, *src).clone();
+                    let value = self.peek(frame, *src).clone();
+                    let old = std::mem::replace(&mut instance.variables[*slot as usize], value);
+                    if debugging
+                        && instance
+                            .debug
+                            .as_deref()
+                            .is_some_and(Debugger::watches_writes)
+                        && self.wrote(instance, frame, depth, *slot as usize, old)
+                    {
+                        frame.pc = next;
+                        return Ok(Transfer::Pause);
+                    }
                 }
+                Instr::LoadVarMath {
+                    slot,
+                    dst,
+                    func,
+                    a,
+                    b,
+                    out,
+                } => {
+                    let value = instance.variables[*slot as usize].clone();
+                    Self::set(frame, *dst, value);
+                    if !debugging
+                        && self.budget > 0
+                        && let Some(Ok(value)) =
+                            math::binary(*func, self.peek(frame, *a), self.peek(frame, *b))
+                    {
+                        self.budget -= 1;
+                        Self::set(frame, *out, value);
+                        next += 1;
+                    }
+                }
+                Instr::MathStoreVar {
+                    math,
+                    func,
+                    a,
+                    b,
+                    out,
+                    slot,
+                } => match math::binary(*func, self.peek(frame, *a), self.peek(frame, *b)) {
+                    Some(Ok(value)) => {
+                        if !debugging && self.budget > 0 {
+                            self.budget -= 1;
+                            instance.variables[*slot as usize] = value.clone();
+                            next += 1;
+                        }
+                        Self::set(frame, *out, value);
+                    }
+                    _ => next = self.step(instance, frame, math, next)?.next(),
+                },
+                Instr::MathJump {
+                    math,
+                    func,
+                    a,
+                    b,
+                    out,
+                    when,
+                    target,
+                } => match math::binary(*func, self.peek(frame, *a), self.peek(frame, *b)) {
+                    Some(Ok(value)) => {
+                        if !debugging
+                            && self.budget > 0
+                            && let Value::Bool(cond) = value
+                        {
+                            self.budget -= 1;
+                            next = if cond == *when { target.0 } else { next + 1 };
+                        }
+                        Self::set(frame, *out, value);
+                    }
+                    _ => next = self.step(instance, frame, math, next)?.next(),
+                },
                 Instr::Jump { target } => next = target.0,
                 Instr::JumpIf { cond, target } => {
                     if self.bool(frame, *cond)? {
@@ -1702,6 +2053,9 @@ impl Exec<'_> {
             | Instr::JumpIf { .. }
             | Instr::JumpIfNot { .. }
             | Instr::CallLocal { .. }
+            | Instr::LoadVarMath { .. }
+            | Instr::MathStoreVar { .. }
+            | Instr::MathJump { .. }
             | Instr::Ret => unreachable!("run_frame runs these itself"),
         }
         Ok(Flow::Next(next))

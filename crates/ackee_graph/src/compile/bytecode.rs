@@ -287,6 +287,160 @@ pub enum Instr {
     WaitElapsed {
         dst: Reg,
     },
+    // Superinstructions (Phase 38e). [`crate::vm::Program::new`] puts one in place of the
+    // first of two instructions where the second is reached only from the first (see
+    // [`landings`]); the second stays where it was. The fused one does both and skips the
+    // second, or does just the first when the debugger is on, the budget has one instruction
+    // left or the operands aren't two numbers or bools, so a debugged run steps through the
+    // code as compiled.
+    /// [`Instr::LoadVar`] then a two-operand [`Instr::Math`].
+    LoadVarMath {
+        slot: u16,
+        dst: Reg,
+        func: MathFn,
+        a: Operand,
+        b: Operand,
+        out: Reg,
+    },
+    /// A two-operand [`Instr::Math`] (`math`, as it was) then [`Instr::StoreVar`] of its result.
+    MathStoreVar {
+        math: Box<Instr>,
+        func: MathFn,
+        a: Operand,
+        b: Operand,
+        out: Reg,
+        slot: u16,
+    },
+    /// A two-operand [`Instr::Math`] (`math`, as it was) then a jump to `target` when its
+    /// result is `when` ([`Instr::JumpIf`] or [`Instr::JumpIfNot`]).
+    MathJump {
+        math: Box<Instr>,
+        func: MathFn,
+        a: Operand,
+        b: Operand,
+        out: Reg,
+        when: bool,
+        target: Label,
+    },
+}
+
+/// Where a run can arrive other than from the instruction before: jump and call targets,
+/// event entries, the debugger's stops, and the instruction after anything that can leave
+/// the frame (a call, a wait) or jump. Only the instructions that just compute fall through
+/// to a place that isn't one.
+pub fn landings(graph: &CompiledGraph, body: &Body) -> std::collections::BTreeSet<u32> {
+    let mut at = std::collections::BTreeSet::new();
+    let index = graph.bodies.iter().position(|b| std::ptr::eq(b, body));
+    for entry in &graph.events {
+        if Some(entry.body as usize) == index {
+            at.insert(entry.entry.0);
+        }
+    }
+    for (label, _) in &body.stops {
+        at.insert(label.0);
+    }
+    for (i, instr) in body.code.iter().enumerate() {
+        let after = i as u32 + 1;
+        match instr {
+            Instr::Jump { target }
+            | Instr::JumpIf { target, .. }
+            | Instr::JumpIfNot { target, .. }
+            | Instr::CallLocal { target }
+            | Instr::MathJump { target, .. } => {
+                at.insert(target.0);
+            }
+            Instr::Switch { cases, default, .. } => {
+                at.insert(default.0);
+                at.extend(cases.iter().map(|(_, label)| label.0));
+            }
+            _ => {}
+        }
+        let computes = matches!(
+            instr,
+            Instr::Copy { .. }
+                | Instr::Math { .. }
+                | Instr::Convert { .. }
+                | Instr::Select { .. }
+                | Instr::ArrayLen { .. }
+                | Instr::MakeArray { .. }
+                | Instr::ArrayGet { .. }
+                | Instr::Struct { .. }
+                | Instr::Enum { .. }
+                | Instr::LoadVar { .. }
+                | Instr::StoreVar { .. }
+        );
+        if !computes {
+            at.insert(after);
+        }
+    }
+    at
+}
+
+/// Puts superinstructions in place of the pairs they fuse (see [`Instr::LoadVarMath`]).
+pub fn fuse(graph: &mut CompiledGraph) {
+    for b in 0..graph.bodies.len() {
+        let landings = landings(graph, &graph.bodies[b]);
+        let code = &mut graph.bodies[b].code;
+        for i in 0..code.len().saturating_sub(1) {
+            if landings.contains(&(i as u32 + 1)) {
+                continue;
+            }
+            let fused = match (&code[i], &code[i + 1]) {
+                (
+                    Instr::LoadVar { dst, slot },
+                    Instr::Math {
+                        func, args, outs, ..
+                    },
+                ) if args.len() == 2 && outs.len() == 1 => Some(Instr::LoadVarMath {
+                    slot: *slot,
+                    dst: *dst,
+                    func: *func,
+                    a: args[0],
+                    b: args[1],
+                    out: outs[0],
+                }),
+                (
+                    math @ Instr::Math {
+                        func, args, outs, ..
+                    },
+                    second,
+                ) if args.len() == 2 && outs.len() == 1 => match second {
+                    Instr::StoreVar {
+                        slot,
+                        src: Operand::Reg(src),
+                    } if *src == outs[0] => Some(Instr::MathStoreVar {
+                        math: Box::new(math.clone()),
+                        func: *func,
+                        a: args[0],
+                        b: args[1],
+                        out: outs[0],
+                        slot: *slot,
+                    }),
+                    Instr::JumpIf {
+                        cond: Operand::Reg(cond),
+                        target,
+                    }
+                    | Instr::JumpIfNot {
+                        cond: Operand::Reg(cond),
+                        target,
+                    } if *cond == outs[0] => Some(Instr::MathJump {
+                        math: Box::new(math.clone()),
+                        func: *func,
+                        a: args[0],
+                        b: args[1],
+                        out: outs[0],
+                        when: matches!(second, Instr::JumpIf { .. }),
+                        target: *target,
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(fused) = fused {
+                code[i] = fused;
+            }
+        }
+    }
 }
 
 /// The graph's own function or custom event an RPC runs here.
@@ -336,6 +490,13 @@ pub struct Body {
     pub stops: Vec<(Label, Origin)>,
     /// The registers holding nodes' value outputs, for the debugger to read.
     pub pins: Vec<PinSlot>,
+    /// Registers that start at a value rather than their type's zero: the outputs of pure
+    /// nodes whose inputs are all constants, computed when the graph was compiled.
+    pub initial: Vec<(Reg, ConstId)>,
+    /// Pure nodes' outputs holding strings, arrays or structs: an event graph's are cleared
+    /// when an event ends with no other waiting, so an old value isn't kept alive. Pure nodes
+    /// run again before anything reads them, so nothing a graph does can tell.
+    pub scratch: Vec<Reg>,
 }
 
 /// A value output pin of a node (not one inside a macro) and the register holding it.
@@ -736,6 +897,52 @@ impl fmt::Display for Disasm<'_> {
                 self.operand(start)
             ),
             Instr::WaitElapsed { dst } => write!(f, "WaitElapsed {}", r(dst)),
+            Instr::LoadVarMath {
+                slot,
+                dst,
+                func,
+                a,
+                b,
+                out,
+            } => write!(
+                f,
+                "LoadVarMath {} <- var{slot}; {func:?} {} <- {}, {}",
+                r(dst),
+                r(out),
+                self.operand(a),
+                self.operand(b)
+            ),
+            Instr::MathStoreVar {
+                func,
+                a,
+                b,
+                out,
+                slot,
+                ..
+            } => write!(
+                f,
+                "MathStoreVar {func:?} {} <- {}, {}; var{slot} <- {}",
+                r(out),
+                self.operand(a),
+                self.operand(b),
+                r(out)
+            ),
+            Instr::MathJump {
+                func,
+                a,
+                b,
+                out,
+                when,
+                target,
+                ..
+            } => write!(
+                f,
+                "MathJump {func:?} {} <- {}, {}; if {when} -> {}",
+                r(out),
+                self.operand(a),
+                self.operand(b),
+                target.0
+            ),
         }
     }
 }

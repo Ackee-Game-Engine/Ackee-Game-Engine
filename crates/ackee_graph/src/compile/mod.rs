@@ -24,7 +24,7 @@ use ackee_reflect::{FunctionFlags, PropertyValue};
 
 pub use bytecode::{
     AnimNode, Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, LocalCall, NameId,
-    Operand, Origin, PinSlot, Reg, SlotType, VariableSlot,
+    Operand, Origin, PinSlot, Reg, SlotType, VariableSlot, fuse, landings,
 };
 pub use expand::{MAX_EXPANSION, MAX_MACRO_DEPTH};
 pub use typing::implicit_conversion;
@@ -301,6 +301,8 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
             origins: std::mem::take(&mut codegen.origins),
             stops,
             pins,
+            initial: std::mem::take(&mut codegen.initial).into_iter().collect(),
+            scratch: std::mem::take(&mut codegen.scratch).into_iter().collect(),
         });
     }
     if has_errors(&diagnostics) {

@@ -11,7 +11,7 @@
 //! depends on the node registry, so a node whose key no build knows survives loading and
 //! saving untouched (see [`GraphAsset::unknown_keys`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -489,6 +489,11 @@ pub struct Node {
     /// A note shown above the node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// Struct outputs the canvas shows split into a pin per field (`Value` shown as
+    /// `Value.x`, `Value.y`, ...). Only how the node is drawn: a wire from `Value.x` takes the
+    /// field whether or not the pin is split.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub split: BTreeSet<String>,
 }
 
 impl Node {
@@ -500,6 +505,7 @@ impl Node {
             pins: BTreeMap::new(),
             settings: BTreeMap::new(),
             comment: None,
+            split: BTreeSet::new(),
         }
     }
 }

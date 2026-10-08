@@ -151,6 +151,12 @@ pub(super) struct Codegen<'a> {
     /// Output pins something reads.
     used: BTreeSet<(NodeId, usize)>,
     origin: Origin,
+    /// Registers that start at a value: pure nodes whose inputs are all constants, computed
+    /// when compiled (Phase 38e).
+    pub initial: BTreeMap<Reg, ConstId>,
+    /// Pure nodes' outputs that hold strings, arrays and other shared values, cleared when an
+    /// event ends (Phase 38e).
+    pub scratch: BTreeSet<Reg>,
 }
 
 const PLACEHOLDER: Label = Label(u32::MAX);
@@ -186,6 +192,41 @@ impl<'a> Codegen<'a> {
                 node: NodeId(0),
                 inner: None,
             },
+            initial: BTreeMap::new(),
+            scratch: BTreeSet::new(),
+        }
+    }
+
+    /// A math node's result when every input is a constant, computed now with the VM's own
+    /// operations, as a constant; `None` when it can't be computed or isn't a value a constant
+    /// holds exactly.
+    fn fold(&mut self, func: MathFn, kind: PropertyType, args: &[Operand]) -> Option<ConstId> {
+        let values: Vec<crate::vm::Value> = args
+            .iter()
+            .map(|a| match a {
+                Operand::Const(c) => {
+                    Some(crate::vm::Value::from(&self.pools.constants[c.0 as usize]))
+                }
+                Operand::Reg(_) => None,
+            })
+            .collect::<Option<_>>()?;
+        let value = crate::vm::fold_math(func, kind, &values)?;
+        let constant = PropertyValue::from(&value);
+        (crate::vm::Value::from(&constant) == value).then_some(())?;
+        Some(self.pools.constant(constant))
+    }
+
+    /// Notes a pure node's output register for clearing when the event ends, when its type
+    /// holds a shared value.
+    fn note_scratch(&mut self, regs: &[Reg]) {
+        for reg in regs {
+            let shared = matches!(
+                self.registers[reg.0 as usize].value(),
+                Some(TypeDesc::String | TypeDesc::Asset | TypeDesc::Array(_) | TypeDesc::Struct(_))
+            );
+            if shared && !self.initial.contains_key(reg) {
+                self.scratch.insert(*reg);
+            }
         }
     }
 
@@ -427,24 +468,36 @@ impl<'a> Codegen<'a> {
                         .unwrap_or(TypeDesc::Bool);
                     args.push(self.constant(PropertyValue::default_for(&ty)));
                 }
-                let args = args.into_boxed_slice();
-                let outs = self.value_outputs(id).into_boxed_slice();
+                let outs = self.value_outputs(id);
+                // Constant inputs make a constant: the node is computed once, here, and its
+                // register starts at the result.
+                if outs.len() == 1
+                    && args.iter().all(|a| matches!(a, Operand::Const(_)))
+                    && let Some(constant) = self.fold(func, kind, &args)
+                {
+                    self.initial.insert(outs[0], constant);
+                    self.origin = saved;
+                    return;
+                }
+                self.note_scratch(&outs);
                 self.emit(Instr::Math {
                     func,
                     kind,
-                    args,
-                    outs,
+                    args: args.into_boxed_slice(),
+                    outs: outs.into_boxed_slice(),
                 });
             }
             NodeOp::MakeArray(_) => {
                 let items = self.value_inputs(id).into_boxed_slice();
                 let dst = self.output_named(id, "Result");
+                self.note_scratch(&[dst]);
                 self.emit(Instr::MakeArray { dst, items });
             }
             NodeOp::Struct { op, fields } => {
                 let (op, fields) = (*op, Arc::from(fields.as_slice()));
                 let args = self.value_inputs(id).into_boxed_slice();
                 let outs = self.value_outputs(id).into_boxed_slice();
+                self.note_scratch(&outs);
                 self.emit(Instr::Struct {
                     op,
                     fields,

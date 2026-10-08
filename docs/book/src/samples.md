@@ -25,6 +25,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Import gallery (asset import) | `samples/import_gallery_rust` | `samples/import_gallery_cpp` | A small gallery built from files other tools wrote and the import pipeline brought in: an FBX plinth in centimetres with Z up carrying a `UCX_` hull and a `_LOD1`, an OBJ with a PBR MTL, a meshopt-compressed glTF, and a Poly Haven texture set with a DirectX normal map made into a material; the sources and what the import wrote committed side by side |
 | Tower (navigation) | `samples/nav_tower_rust` | `samples/nav_tower_cpp` | Three kinds of agent chasing a target through a two-storey building: a walker that takes the stair and drops off the balcony, a brute too wide for the stair that rides a lift switched on while its car stands at a floor, a wisp that flies, a pond that costs more to wade, and a door that rebuilds the navigation when it opens |
 | Hound (behaviour) | `samples/hound_rust` | `samples/hound_cpp` | A hound that is a behaviour graph: it walks between two posts, goes to look where it heard the player sprint, chases what it sees round a mill that blocks its sight and bites what it catches, with three seconds of memory |
+| Buggy (vehicles) | `samples/buggy_rust` | `samples/buggy_cpp` | A buggy on the island's beach road: the physics' vehicle with sphere-cast wheels, an automatic gearbox and a handbrake, its wheels drawn where the physics puts them, an engine drone, tyre and skid sounds and a thump when it lands |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 | Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
@@ -214,6 +215,26 @@ none, the player starts again at the gate. Components: `Player`, `Hound`. Assets
 `samples/hound_assets` (boxes and primitives only). `replays/chase.ron` is what `ackee parity`
 and the tests replay; the report has the hound's place, whether it hunts or is curious, the
 bites and the player's health.
+
+## Buggy
+
+```bash
+target/debug/ackee run samples/buggy_rust
+```
+
+W and S (or the left stick) are the throttle and brake, A and D steer, Space is the handbrake.
+The buggy on the island's beach road (`terrain_assets/buggy.ron`, with the island sample's
+terrain, sea and sun) is the physics' [vehicle](vehicles.md): four wheels that sphere-cast the
+terrain's height field, rear-wheel drive through a five-speed automatic, the handbrake on the
+rear wheels. The module hands it the player's input on the fixed step, draws its four wheels
+where the physics puts them, follows it with the camera, and plays Phase 40's sounds through
+it: the engine drone louder with the revs, the tyres with the speed while on the ground, a skid
+while any wheel slides and a thump when it lands from a jump.
+
+Components: `Buggy`, `ChaseCamera`. Sounds: `terrain_assets/sounds/engine.flac`,
+`tyres_roll.flac`, `tyres_skid.flac` and `land.flac`, made by `scripts/make_vehicle_sounds.py`.
+`replays/drive.ron` is what `ackee parity` and the tests replay; the report counts landings,
+airborne and skidding frames, the top speed and the gear, and hashes the vehicle.
 
 ## Cornell box
 

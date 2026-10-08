@@ -435,6 +435,7 @@ either way each is offered exactly once. See [Clip events](animation-graphs.md#c
 | `ctx.blackboard_float(me, "alarm")` / `ctx.set_blackboard_entity(me, "target", Some(e))` / `ctx.blackboard_is_set(me, "target")` (ABI 1.31) | `blackboard_float(me, "alarm")` (an `std::optional`), the same names |
 | `ctx.start_behaviour(me, "ai/hound.behaviour.ron")` / `ctx.behaviour_task(me)` / `ctx.finish_behaviour_task(me, "bite", true)` (ABI 1.31) | same names |
 | `ctx.report_noise(at, 14.0, Some(me))` / `ctx.report_damage(victim, Some(me), 25.0)` / `ctx.perception_target(me)` / `ctx.env_query(me, "ai/cover.query.ron")` (ABI 1.31) | same names |
+| `ctx.set_vehicle_input(me, VehicleInput { throttle, brake, steer, handbrake })` / `ctx.vehicle_state(me)` / `ctx.vehicle_wheel(me, 0)` (ABI 1.32) | same names (`vehicle_state` an `std::optional`) |
 | `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
 | `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
 | `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |

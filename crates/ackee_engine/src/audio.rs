@@ -373,6 +373,44 @@ pub fn blend_snapshot(world: &mut World, name: &str, weight: f32, seconds: f32) 
     known
 }
 
+/// Plays a voice of the sound container at `path` (a `*.sound.ron` asset, relative to the
+/// asset directory) at `volume` times what the container chooses, and returns its handle,
+/// stopped like a loop's (Phase 40d).
+pub fn play_container(world: &mut World, path: &str, volume: f32) -> SoundHandle {
+    let handle = allocate(world);
+    request(
+        world,
+        AudioRequest::Container {
+            handle: handle.0,
+            path: path.to_owned(),
+            position: None,
+            volume,
+        },
+    );
+    handle
+}
+
+/// [`play_container`] at a point, heard as the container's `spatial` says (the default
+/// [`Spatial`] where it says nothing).
+pub fn play_container_at(
+    world: &mut World,
+    path: &str,
+    position: Vec3,
+    volume: f32,
+) -> SoundHandle {
+    let handle = allocate(world);
+    request(
+        world,
+        AudioRequest::Container {
+            handle: handle.0,
+            path: path.to_owned(),
+            position: Some(position.to_array()),
+            volume,
+        },
+    );
+    handle
+}
+
 /// Takes a bus's reverb from the scene's reverb zones and sends it towards `reverb` over
 /// `seconds` (ABI 1.19's `sound_set_reverb`). The zones leave the bus alone until
 /// [`clear_bus_reverb`] hands it back. [`ReverbSettings::OFF`] silences the reverb and keeps
@@ -559,6 +597,26 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
             }
             request => request,
         };
+        // A container's voice draws from the sound random numbers before it reaches the audio.
+        let request = match request {
+            AudioRequest::Container {
+                handle,
+                path,
+                position,
+                volume,
+            } => {
+                crate::sound_containers::play(
+                    world,
+                    root,
+                    SoundHandle(handle),
+                    &path,
+                    position.map(Vec3::from_array),
+                    volume,
+                );
+                continue;
+            }
+            request => request,
+        };
         // The reverb requests reach the zones' state as well as the audio.
         let request = match request {
             AudioRequest::BusReverb {
@@ -659,7 +717,8 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
             }
             AudioRequest::BusReverb { .. }
             | AudioRequest::ClearBusReverb { .. }
-            | AudioRequest::Attach { .. } => {}
+            | AudioRequest::Attach { .. }
+            | AudioRequest::Container { .. } => {}
         }
     }
 }

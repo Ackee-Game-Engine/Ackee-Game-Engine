@@ -44,6 +44,7 @@ mod fx;
 pub mod mix;
 pub mod reverb;
 pub mod spatial;
+pub mod voices;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -73,6 +74,7 @@ pub use mix::{BusDef, BusMix, DuckDef, MasterDynamics, MixConfig, Snapshot, Snap
 use reverb::{ReverbControl, ReverbEffectBuilder};
 pub use reverb::{ReverbPreset, ReverbSettings};
 pub use spatial::{Heard, Listener, Rolloff, Route, Spatial, SpatialMix};
+use voices::{VoiceChange, VoiceEntry, Voices};
 
 /// Positional one-shots the record keeps at most without a device to say when they end; the
 /// oldest goes first. A device reports each one's end, so with one this is never reached.
@@ -330,6 +332,21 @@ pub enum AudioEvent {
         weight: f32,
         seconds: f32,
     },
+    /// A sound container played a voice (Phase 40d): which file it chose, at what volume and
+    /// pitch, and where.
+    Container {
+        handle: SoundHandle,
+        container: String,
+        bus: Bus,
+        path: PathBuf,
+        volume: f32,
+        pitch: f32,
+        position: Option<Vec3>,
+    },
+    /// A container's voice stopped being mixed, kept in time.
+    VoiceVirtual { handle: SoundHandle },
+    /// A virtual voice came back, this many seconds into its file.
+    VoiceReal { handle: SoundHandle, offset: f64 },
 }
 
 /// The words a report line gives filter settings: the low-pass and the high-pass, then the EQ
@@ -464,6 +481,30 @@ impl AudioEvent {
                 weight,
                 seconds,
             } => format!("snapshot {name} {} {}", number(*weight), number(*seconds)),
+            AudioEvent::Container {
+                handle,
+                container,
+                bus,
+                path,
+                volume,
+                pitch,
+                position,
+            } => {
+                let mut line = format!(
+                    "container {handle} {container} {bus} {} {} {}",
+                    file(path),
+                    number(*volume),
+                    number(*pitch)
+                );
+                if let Some(p) = position {
+                    line += &format!(" at {} {} {}", number(p.x), number(p.y), number(p.z));
+                }
+                line
+            }
+            AudioEvent::VoiceVirtual { handle } => format!("voice {handle} virtual"),
+            AudioEvent::VoiceReal { handle, offset } => {
+                format!("voice {handle} real {}", number(*offset as f32))
+            }
         })
     }
 }
@@ -555,6 +596,26 @@ enum Command {
         velocity: Vec3,
     },
     Doppler(f32),
+    /// A container's voice (Phase 40d), from `offset` seconds into its file.
+    PlayVoice {
+        handle: SoundHandle,
+        bus: Bus,
+        path: PathBuf,
+        volume: f32,
+        pitch: f32,
+        place: Option<(Vec3, Spatial)>,
+        looping: bool,
+        offset: f64,
+    },
+    /// Stop mixing a voice and keep what it needs to start again.
+    ParkVoice {
+        handle: SoundHandle,
+    },
+    /// Start a parked voice again, `offset` seconds into its file.
+    UnparkVoice {
+        handle: SoundHandle,
+        offset: f64,
+    },
     Occlusion {
         handle: SoundHandle,
         occlusion: f32,
@@ -563,6 +624,29 @@ enum Command {
     /// Sounds larger than this many bytes stream (Phase 39b).
     StreamOver(Option<u64>),
     Shutdown,
+}
+
+/// A voice a sound container plays (Phase 40d), with what the engine chose for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContainerVoice {
+    pub handle: SoundHandle,
+    /// The container's asset, as the report names it.
+    pub container: String,
+    /// The container's number and its limit on voices mixed at once.
+    pub group: u32,
+    pub limit: u32,
+    /// Higher keeps playing when there are too many.
+    pub priority: u8,
+    pub bus: Bus,
+    /// The file chosen.
+    pub path: PathBuf,
+    pub volume: f32,
+    pub pitch: f32,
+    /// Where it plays, for a positional container.
+    pub place: Option<(Vec3, Spatial)>,
+    pub looping: bool,
+    /// The file's length in seconds.
+    pub length: f64,
 }
 
 /// What the record keeps for each bus.
@@ -639,6 +723,9 @@ pub struct Audio {
     occlusion: OcclusionSettings,
     /// The Doppler scale (Phase 40c).
     doppler: f32,
+    /// The containers' voices and the clock they are kept in time by (Phase 40d).
+    voices: Voices,
+    clock: f64,
     /// The positional sounds the record still has: loops until they are stopped, one-shots
     /// until the device says they ended.
     spatial: BTreeMap<SoundHandle, SpatialSound>,
@@ -705,6 +792,8 @@ impl Audio {
             listener: Listener::default(),
             occlusion: OcclusionSettings::default(),
             doppler: 1.0,
+            voices: Voices::default(),
+            clock: 0.0,
             spatial: BTreeMap::new(),
             finished: None,
         }
@@ -1051,6 +1140,9 @@ impl Audio {
         self.live.remove(&handle);
         self.spatial.remove(&handle);
         self.send(Command::Stop { handle, seconds });
+        if self.voices.remove(handle) {
+            self.settle_voices();
+        }
     }
 
     /// Whether a loop has been started and not stopped.
@@ -1226,6 +1318,123 @@ impl Audio {
         }
         for bus in Bus::all() {
             self.send_mix(bus, dt as f32);
+        }
+        self.clock += dt;
+        for handle in self.voices.end(self.clock) {
+            self.live.remove(&handle);
+            self.spatial.remove(&handle);
+        }
+        self.settle_voices();
+    }
+
+    /// Plays a voice of a sound container (Phase 40d): the engine has chosen its file, volume
+    /// and pitch. It counts against its container's voice limit and the table's, and may start
+    /// virtual (see [`voices`]). Stopped like a loop, with [`Audio::stop`].
+    pub fn play_container(&mut self, voice: ContainerVoice) {
+        let ContainerVoice {
+            handle,
+            container,
+            group,
+            limit,
+            priority,
+            bus,
+            path,
+            volume,
+            pitch,
+            place,
+            looping,
+            length,
+        } = voice;
+        let pitch = if pitch.is_finite() {
+            pitch.clamp(0.125, 8.0)
+        } else {
+            1.0
+        };
+        self.events.push(AudioEvent::Container {
+            handle,
+            container,
+            bus,
+            path: path.clone(),
+            volume,
+            pitch,
+            position: place.map(|(p, _)| p),
+        });
+        self.live.insert(handle);
+        if let Some((position, spatial)) = place {
+            // Kept until its voice ends by the clock, not by the device.
+            self.spatial.insert(
+                handle,
+                SpatialSound {
+                    bus,
+                    position,
+                    volume,
+                    spatial: spatial.clamped(),
+                    looping: true,
+                    occlusion: 0.0,
+                    route: None,
+                    velocity: Vec3::ZERO,
+                },
+            );
+        }
+        self.voices.add(
+            handle,
+            VoiceEntry {
+                group,
+                limit: limit.max(1),
+                priority,
+                start: self.clock,
+                length,
+                pitch,
+                looping,
+                real: true,
+            },
+        );
+        self.send(Command::PlayVoice {
+            handle,
+            bus,
+            path,
+            volume,
+            pitch,
+            place: place.map(|(p, s)| (p, s.clamped())),
+            looping,
+            offset: 0.0,
+        });
+        self.settle_voices();
+    }
+
+    /// Whether a container's voice is being mixed; `None` for a handle that names none.
+    pub fn voice_is_real(&self, handle: SoundHandle) -> Option<bool> {
+        self.voices.get(handle).map(|v| v.real)
+    }
+
+    /// How far into its file a container's voice is now, real or virtual.
+    pub fn voice_offset(&self, handle: SoundHandle) -> Option<f64> {
+        self.voices.get(handle).map(|v| v.offset(self.clock))
+    }
+
+    /// The most container voices mixed at once (64 unless set).
+    pub fn set_max_voices(&mut self, max: u32) {
+        self.voices.max_real = max.max(1);
+        self.settle_voices();
+    }
+
+    /// The record's clock, in seconds: what [`Audio::advance`] has added up.
+    pub fn clock(&self) -> f64 {
+        self.clock
+    }
+
+    fn settle_voices(&mut self) {
+        for change in self.voices.settle(self.clock) {
+            match change {
+                VoiceChange::Virtual(handle) => {
+                    self.events.push(AudioEvent::VoiceVirtual { handle });
+                    self.send(Command::ParkVoice { handle });
+                }
+                VoiceChange::Real(handle, offset) => {
+                    self.events.push(AudioEvent::VoiceReal { handle, offset });
+                    self.send(Command::UnparkVoice { handle, offset });
+                }
+            }
         }
     }
 
@@ -1559,6 +1768,18 @@ impl Source {
         }
     }
 
+    /// Starts `seconds` into the file.
+    fn start_at(self, seconds: f64) -> Self {
+        if seconds <= 0.0 {
+            return self;
+        }
+        match self {
+            Self::Static(data) => Self::Static(data.start_position(seconds)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Streaming(data) => Self::Streaming(data.start_position(seconds)),
+        }
+    }
+
     fn looped(self) -> Self {
         match self {
             Self::Static(data) => Self::Static(data.loop_region(..)),
@@ -1624,6 +1845,25 @@ struct Voice {
     doppler: f32,
     /// How far behind the listener it is, in twentieths, for the rear low-pass.
     rear: f32,
+    /// For a container's voice, what it takes to start it again after it was parked.
+    replay: Option<Replay>,
+}
+
+/// What a parked voice needs to start again (Phase 40d).
+#[derive(Debug, Clone, Copy)]
+struct Replay {
+    bus: Bus,
+    volume: f32,
+    looping: bool,
+}
+
+/// A container's voice that is not being mixed: what it was playing and where.
+struct Parked {
+    replay: Replay,
+    path: PathBuf,
+    spatial: Option<VoiceSpatial>,
+    filter: FilterSettings,
+    rate: f32,
 }
 
 impl Voice {
@@ -1737,6 +1977,66 @@ fn apply_spatial(voice: &mut Voice, listener: &Listener, now: Instant, placing: 
     }
 }
 
+/// Starts a container's voice `offset` seconds into its file, on a track of its own: at first,
+/// or again after it was parked. `None` after logging why not.
+fn start_parked(
+    parked: Parked,
+    offset: f64,
+    (mixer, cache, pinned, stream_over): (
+        &mut Mixer,
+        &mut SoundCache,
+        &HashSet<PathBuf>,
+        Option<u64>,
+    ),
+    (listener, now, placing): (&Listener, Instant, &Placing),
+) -> Option<Voice> {
+    let Parked {
+        replay,
+        path,
+        mut spatial,
+        filter,
+        rate,
+    } = parked;
+    let data = source(cache, pinned, &path, stream_over)?.start_at(offset);
+    let (gain, pan, doppler) = match spatial.as_mut() {
+        Some(state) => {
+            let mix = state.mix(listener, now, placing);
+            (mix.gain, mix.pan, mix.pitch)
+        }
+        None => (replay.volume, 0.0, 1.0),
+    };
+    let mut data = data
+        .volume(linear_to_decibels(gain))
+        .panning(Panning(pan))
+        .playback_rate(f64::from(rate * doppler));
+    if replay.looping {
+        data = data.looped();
+    }
+    match mixer.play_on_own_track(replay.bus, data) {
+        Ok((sound, track)) => {
+            let mut voice = Voice {
+                sound,
+                path,
+                spatial,
+                track,
+                filter,
+                rate,
+                doppler,
+                rear: 0.0,
+                replay: Some(replay),
+            };
+            if filter != FilterSettings::OFF || voice.spatial.is_some_and(|s| s.occlusion > 0.0) {
+                voice.send_filter(&placing.occlusion, 0.0);
+            }
+            Some(voice)
+        }
+        Err(error) => {
+            ackee_core::log::warn!(%error, "cannot play a container's voice");
+            None
+        }
+    }
+}
+
 fn audio_thread(
     commands: Receiver<Command>,
     ready: Sender<bool>,
@@ -1771,6 +2071,7 @@ fn audio_thread(
     let mut cache = SoundCache::new(budget);
     let mut stream_over: Option<u64> = None;
     let mut voices: HashMap<SoundHandle, Voice> = HashMap::new();
+    let mut parked: HashMap<SoundHandle, Parked> = HashMap::new();
     let mut listener = Listener::default();
     let mut placing = Placing {
         occlusion: OcclusionSettings::default(),
@@ -1838,6 +2139,7 @@ fn audio_thread(
                                 rate: 1.0,
                                 doppler: 1.0,
                                 rear: 0.0,
+                                replay: None,
                             },
                         );
                     }
@@ -1886,8 +2188,9 @@ fn audio_thread(
                                 track,
                                 filter: FilterSettings::OFF,
                                 rate: 1.0,
-                                doppler: 1.0,
+                                doppler: mix.pitch,
                                 rear: 0.0,
+                                replay: None,
                             },
                         );
                     }
@@ -1903,6 +2206,78 @@ fn audio_thread(
                 {
                     state.position = position;
                     apply_spatial(voice, &listener, now, &placing);
+                } else if let Some(state) = parked.get_mut(&handle).and_then(|p| p.spatial.as_mut())
+                {
+                    state.position = position;
+                }
+            }
+            Command::PlayVoice {
+                handle,
+                bus,
+                path,
+                volume,
+                pitch,
+                place,
+                looping,
+                offset,
+            } => {
+                let replay = Replay {
+                    bus,
+                    volume,
+                    looping,
+                };
+                let state = place.map(|(position, spatial)| VoiceSpatial {
+                    position,
+                    spatial,
+                    volume,
+                    fade: None,
+                    occlusion: 0.0,
+                    route: None,
+                    velocity: Vec3::ZERO,
+                });
+                let parked_voice = Parked {
+                    replay,
+                    path,
+                    spatial: state,
+                    filter: FilterSettings::OFF,
+                    rate: pitch,
+                };
+                if let Some(voice) = start_parked(
+                    parked_voice,
+                    offset,
+                    (&mut mixer, &mut cache, &pinned, stream_over),
+                    (&listener, now, &placing),
+                ) {
+                    voices.insert(handle, voice);
+                }
+            }
+            Command::ParkVoice { handle } => {
+                if let Some(mut voice) = voices.remove(&handle)
+                    && let Some(replay) = voice.replay
+                {
+                    voice.sound.stop(tween(0.02));
+                    parked.insert(
+                        handle,
+                        Parked {
+                            replay,
+                            path: voice.path,
+                            spatial: voice.spatial,
+                            filter: voice.filter,
+                            rate: voice.rate,
+                        },
+                    );
+                }
+            }
+            Command::UnparkVoice { handle, offset } => {
+                if let Some(parked_voice) = parked.remove(&handle)
+                    && let Some(voice) = start_parked(
+                        parked_voice,
+                        offset,
+                        (&mut mixer, &mut cache, &pinned, stream_over),
+                        (&listener, now, &placing),
+                    )
+                {
+                    voices.insert(handle, voice);
                 }
             }
             Command::Listener(moved) => {
@@ -1947,6 +2322,7 @@ fn audio_thread(
                 if let Some(mut voice) = voices.remove(&handle) {
                     voice.sound.stop(tween(seconds));
                 }
+                parked.remove(&handle);
             }
             Command::BusVolume {
                 bus,
@@ -2117,6 +2493,12 @@ fn decode(
             None
         }
     }
+}
+
+/// A sound file's length in seconds, decoding it (Phase 40d: a container's voices are kept in
+/// time by it). Read from a mounted pack or the disk.
+pub fn clip_seconds(path: &Path) -> Result<f64, String> {
+    load_sound(path).map(|data| data.duration().as_secs_f64())
 }
 
 /// Decodes a sound from a mounted pack or the disk.
@@ -2635,6 +3017,60 @@ mod tests {
                 .event_lines(Path::new(""))
                 .iter()
                 .all(|l| !l.contains("occlu"))
+        );
+    }
+
+    fn footstep(handle: u32, priority: u8, file: &str) -> ContainerVoice {
+        ContainerVoice {
+            handle: SoundHandle(handle),
+            container: "steps.sound.ron".into(),
+            group: 1,
+            limit: 2,
+            priority,
+            bus: Bus::Sfx,
+            path: file.into(),
+            volume: 0.9,
+            pitch: 1.0,
+            place: None,
+            looping: false,
+            length: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_container_past_its_limit_parks_a_voice_and_brings_it_back_in_time() {
+        let mut audio = Audio::silent();
+        audio.play_container(footstep(1, 50, "a.wav"));
+        audio.advance(0.1);
+        audio.play_container(footstep(2, 50, "b.wav"));
+        audio.advance(0.1);
+        audio.play_container(footstep(3, 50, "c.wav"));
+        assert_eq!(
+            audio.voice_is_real(SoundHandle(1)),
+            Some(false),
+            "the oldest went"
+        );
+        assert!(audio.is_playing(SoundHandle(1)), "kept in time");
+        audio.advance(0.1);
+        audio.stop(SoundHandle(2), 0.0);
+        assert_eq!(audio.voice_is_real(SoundHandle(1)), Some(true));
+        // Back where it would have been: 0.3 s in.
+        assert!((audio.voice_offset(SoundHandle(1)).unwrap() - 0.3).abs() < 1e-6);
+        for _ in 0..10 {
+            audio.advance(0.1);
+        }
+        assert!(!audio.is_playing(SoundHandle(1)), "ended by the clock");
+        assert_eq!(audio.voice_is_real(SoundHandle(3)), None);
+        assert_eq!(
+            audio.event_lines(Path::new("")),
+            [
+                "container 1 steps.sound.ron sfx a.wav 0.9 1",
+                "container 2 steps.sound.ron sfx b.wav 0.9 1",
+                "container 3 steps.sound.ron sfx c.wav 0.9 1",
+                "voice 1 virtual",
+                "loop 2 stop",
+                "voice 1 real 0.3",
+            ]
         );
     }
 }

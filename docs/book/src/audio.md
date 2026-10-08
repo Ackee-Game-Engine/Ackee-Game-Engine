@@ -159,6 +159,49 @@ Bus filters, voice filters and snapshots are report lines:
 "bus music filter lp 800 hp 0 0.5", "loop 3 filter lp 20000 hp 400 0", "snapshot underwater 1 0.5"
 ```
 
+## Sound containers
+
+A **sound container** is one name for a set of variations: a `*.sound.ron` asset that says
+which files it can play, how to choose among them and how many may play at once.
+
+```ron
+(
+    variations: [(path: "sounds/step1.wav"), (path: "sounds/step2.wav"), (path: "sounds/step3.wav", weight: 0.5)],
+    mode: Random,           // Random (by weight), Sequence (in order) or Shuffle (each once a round)
+    avoid_repeat: true,     // Random: never the same file twice running
+    volume: (0.8, 1.0),     // drawn evenly between the two
+    pitch: (0.95, 1.05),
+    bus: "sfx",
+    voice_limit: 4,         // mixed at once
+    priority: 128,          // 0 to 255; higher keeps playing
+    spatial: Some((min_distance: 1.0, max_distance: 30.0)),
+)
+```
+
+```rust
+audio::play_container(world, "sounds/steps.sound.ron", 1.0);
+audio::play_container_at(world, "sounds/gunshot.sound.ron", muzzle, 1.0);
+```
+
+Each voice's file, volume and pitch are drawn from the **sound random numbers**: a stream
+seeded from the scene's seed beside gameplay's own, so the same seed and the same calls give
+the same voices in C++, Rust and graphs, and adding a sound to a game does not change any
+random number its gameplay draws.
+
+**Voice limits.** Past a container's `voice_limit`, or past 64 voices mixed from every
+container at once, the lowest-priority voice (the oldest of equals) goes **virtual**: it is not
+mixed but is kept in time, so when there is room again it comes back where it would have been
+in its file, and a short one that would have finished by then never comes back. A virtual
+voice of higher priority takes the place of a lower one. Voices end when their file would have,
+at their pitch, whether or not there is a device, so the report and a replay agree.
+
+The report says what each voice chose and when one went virtual or came back:
+
+```text
+"container 4 sounds/steps.sound.ron sfx sounds/step2.wav 0.912 1.031",
+"voice 2 virtual", "voice 2 real 0.25"
+```
+
 ## Walls and rooms
 
 With an `[audio.occlusion]` section, every positional sound is tested each fixed tick against

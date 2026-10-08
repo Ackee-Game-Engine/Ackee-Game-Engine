@@ -1002,6 +1002,7 @@ impl GamePlugin {
         world.insert_resource(StatusText::default());
         world.insert_resource(SceneEnvironment::default());
         world.insert_resource(GameRandom(Rng::new(1)));
+        world.insert_resource(crate::sound_containers::SoundRandom::for_seed(1));
         world.insert_resource(UiCanvas::default());
         world.insert_resource(ackee_render::ui::UiTextures::default());
         // Fonts gameplay loads are relative to the asset directory; the runner adds the
@@ -1660,6 +1661,9 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
         renderer.set_grading(grade);
     }
     world.insert_resource(GameRandom(Rng::new(u64::from(environment.seed))));
+    world.insert_resource(crate::sound_containers::SoundRandom::for_seed(u64::from(
+        environment.seed,
+    )));
     // Before the entities spawn, because a groom and a garment each decide which simulation
     // moves them when they are installed and never change their minds afterwards: a simulation
     // that swapped engines mid-scene would be a head of hair, or a cape, that jumped.

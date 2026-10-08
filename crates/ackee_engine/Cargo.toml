@@ -30,6 +30,7 @@ ackee_report.workspace = true
 ackee_scene.workspace = true
 ackee_script_host.workspace = true
 ackee_vfs.workspace = true
+ron.workspace = true
 pollster.workspace = true
 serde.workspace = true
 winit.workspace = true

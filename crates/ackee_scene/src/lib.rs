@@ -173,6 +173,14 @@ pub enum AudioRequest {
         weight: f32,
         seconds: f32,
     },
+    /// Play a voice of a sound container (Phase 40d): `path` is the `*.sound.ron` asset,
+    /// relative to the asset directory; at a point for a positional one.
+    Container {
+        handle: u32,
+        path: String,
+        position: Option<[f32; 3]>,
+        volume: f32,
+    },
 }
 
 /// Filter settings in a request: `ackee_audio::FilterSettings` without the dependency.

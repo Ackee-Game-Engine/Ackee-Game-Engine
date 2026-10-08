@@ -344,3 +344,64 @@ fn a_car_passing_the_camera_rises_then_falls_in_pitch() {
         last = *pitch;
     }
 }
+
+/// A footsteps container (Phase 40d): its choices are the same run after run, past its voice
+/// limit the oldest goes virtual, and voices end by the clock with no device.
+#[test]
+fn a_container_chooses_by_the_seed_and_keeps_to_its_limit() {
+    let lines = || {
+        let mut sim = run("container_steps");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ackee-test-scratch/audio/container_steps");
+        std::fs::write(
+            dir.join("steps.sound.ron"),
+            r#"(
+                variations: [(path: "sounds/thunder.wav"), (path: "sounds/rain.wav"), (path: "sounds/wind.wav")],
+                avoid_repeat: true,
+                volume: (0.5, 1.0),
+                pitch: (0.9, 1.1),
+                voice_limit: 2,
+            )"#,
+        )
+        .unwrap();
+        let mut handles = Vec::new();
+        for _ in 0..3 {
+            handles.push(ackee_engine::audio::play_container(
+                sim.world_mut(),
+                "steps.sound.ron",
+                1.0,
+            ));
+            sim.step().unwrap();
+        }
+        let audio = sim.world().resource::<Audio>().unwrap();
+        assert_eq!(
+            audio.voice_is_real(handles[0]),
+            Some(false),
+            "past the limit of two"
+        );
+        assert_eq!(audio.voice_is_real(handles[2]), Some(true));
+        // The tone is a second long: two seconds later every voice has ended.
+        for _ in 0..150 {
+            sim.step().unwrap();
+        }
+        let audio = sim.world().resource::<Audio>().unwrap();
+        assert!(handles.iter().all(|h| !audio.is_playing(*h)));
+        GameReport::capture(sim.world()).sounds
+    };
+    let first = lines();
+    assert_eq!(first, lines(), "the same seed, the same voices");
+    assert_eq!(first.len(), 4, "{first:?}");
+    assert!(
+        first[0].starts_with("container 1 steps.sound.ron sfx sounds/"),
+        "{first:?}"
+    );
+    assert_eq!(first[3], "voice 1 virtual");
+    let files: Vec<&str> = first[..3]
+        .iter()
+        .map(|line| line.split(' ').nth(4).unwrap())
+        .collect();
+    assert!(
+        files.windows(2).all(|w| w[0] != w[1]),
+        "avoid_repeat: {files:?}"
+    );
+}

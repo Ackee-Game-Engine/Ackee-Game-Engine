@@ -132,9 +132,19 @@ impl Behaviour for DayCycle {
         if self.wind_loop == 0 {
             // Started silent and faded up by the levels below, so that a run that opens clear
             // opens quiet rather than opening on a gale and correcting.
-            self.wind_loop = ctx.play_loop("sounds/wind_bed.wav", 0.0).0;
-            self.rain_loop = ctx.play_loop("sounds/rain_bed.wav", 0.0).0;
-            self.snow_loop = ctx.play_loop("sounds/snow_bed.wav", 0.0).0;
+            // Each bed is a looping sound container on the ambience bus (ABI 1.27), which the
+            // thunder ducks; an older engine plays the files as plain loops.
+            let bed = |ctx: &mut Context<'_>, name: &str| {
+                if ctx.has_heard() {
+                    ctx.play_container(&format!("sounds/{name}.sound.ron"), 0.0)
+                        .0
+                } else {
+                    ctx.play_loop(&format!("sounds/{name}.wav"), 0.0).0
+                }
+            };
+            self.wind_loop = bed(ctx, "wind_bed");
+            self.rain_loop = bed(ctx, "rain_bed");
+            self.snow_loop = bed(ctx, "snow_bed");
         }
 
         let Some(weather) = ctx.weather() else {

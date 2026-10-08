@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 26;
+pub const ACKEE_API_VERSION_MINOR: u32 = 27;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -126,6 +126,16 @@ pub const ACKEE_EVENT_BIND_MINOR: u32 = 25;
 /// The first minor version with [`AckeeApi::audio_bus_volume_set`] to
 /// [`AckeeApi::character_resize`] (Phase 39).
 pub const ACKEE_SHIPSHAPE_MINOR: u32 = 26;
+/// The first minor version with [`AckeeApi::audio_bus_find`] to [`AckeeApi::music_stop`]
+/// (Phase 40).
+pub const ACKEE_HEARD_MINOR: u32 = 27;
+
+/// [`AckeeApi::music_play`], [`AckeeApi::music_stinger`] and [`AckeeApi::music_stop`]: at once.
+pub const ACKEE_QUANTIZE_NOW: u32 = 0;
+/// On the next beat of the music that can be heard.
+pub const ACKEE_QUANTIZE_BEAT: u32 = 1;
+/// On the next bar line of the music that can be heard.
+pub const ACKEE_QUANTIZE_BAR: u32 = 2;
 
 /// [`AckeeApi::foot_features_set`]: foot locking, a planted foot pinned where it landed until
 /// the animation lifts it.
@@ -2596,6 +2606,82 @@ pub struct AckeeApi {
     /// controller and a capsule collider.
     pub character_resize:
         unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, half_height: f32) -> bool,
+
+    // ----- ABI 1.27 -------------------------------------------------------------------------
+    /// A bus's number by name (ABI 1.27): `ACKEE_BUS_*` for the fixed four, and one of the
+    /// project's own (`[[audio.bus]]`) for the others, for every call that takes a bus; -1 for a
+    /// name that is no bus. `name` is UTF-8, pointer and length.
+    pub audio_bus_find:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> i32,
+    /// Sends a bus's filters towards a low-pass at `low_pass` Hz and a high-pass at `high_pass`
+    /// Hz over `seconds` (20000 and above, and 0, are off), at the end of the frame. A
+    /// snapshot playing applies on top.
+    pub audio_bus_filter_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        bus: u32,
+        low_pass: f32,
+        high_pass: f32,
+        seconds: f32,
+    ) -> AckeeStatus,
+    /// Sends one of the project's snapshots (`[audio.snapshots.<name>]`) towards `weight`
+    /// (0 out, 1 all the way in) over `seconds`; an error for a name the project has none of.
+    pub audio_snapshot_blend: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        weight: f32,
+        seconds: f32,
+    ) -> AckeeStatus,
+    /// Sends a loop's or a positional sound's own filters towards `low_pass` and `high_pass`
+    /// over `seconds`, as [`AckeeApi::audio_bus_filter_set`] does a bus's. Occlusion's
+    /// low-pass goes on top.
+    pub sound_filter_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        handle: u32,
+        low_pass: f32,
+        high_pass: f32,
+        seconds: f32,
+    ) -> AckeeStatus,
+    /// Plays a voice of the sound container at `path` (a `*.sound.ron` asset, relative to the
+    /// asset directory) at `volume` times what it chooses, and returns its handle, stopped
+    /// like a loop's with [`AckeeApi::sound_stop`]; 0 for a path that is not UTF-8. A
+    /// container that does not load plays nothing (and says so in the log).
+    pub sound_container_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        volume: f32,
+    ) -> u32,
+    /// [`AckeeApi::sound_container_play`] at a point, heard as the container's `spatial` says.
+    pub sound_container_play_at: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        position: *const AckeeVec3,
+        volume: f32,
+    ) -> u32,
+    /// Plays the `*.music.ron` track at `path` on `quantize` (`ACKEE_QUANTIZE_*`) of the one
+    /// playing, fading that one out over `fade` seconds from there; at once with none playing.
+    pub music_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        quantize: u32,
+        fade: f32,
+    ) -> AckeeStatus,
+    /// Plays a one-shot on `quantize` of the music, on the music's bus.
+    pub music_stinger: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        quantize: u32,
+        volume: f32,
+    ) -> AckeeStatus,
+    /// Sends the music's intensity towards `value` (0 to 1) over `seconds`: stems fade in and
+    /// out across their ranges as it moves.
+    pub music_intensity_set: unsafe extern "C" fn(host: *mut c_void, value: f32, seconds: f32),
+    /// Fades the music out over `fade` seconds from `quantize` of what is playing.
+    pub music_stop: unsafe extern "C" fn(host: *mut c_void, quantize: u32, fade: f32),
 }
 
 /// [`AckeeApi::nav_find_path`]: no path.
@@ -2877,7 +2963,8 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, foot_state) == 1592);
     assert!(std::mem::offset_of!(AckeeApi, event_bind) == ACKEE_API_1_24_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, audio_bus_volume_set) == ACKEE_API_1_25_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_25_SIZE + 6 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, audio_bus_find) == ACKEE_API_1_26_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_26_SIZE + 10 * 8);
 };
 
 /// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
@@ -2904,6 +2991,11 @@ pub const ACKEE_API_1_24_SIZE: usize = 1600;
 /// module built against 1.25 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_25_SIZE: usize = 1648;
+
+/// The size of [`AckeeApi`] as ABI 1.26 laid it out, which is where the 1.27 entries begin: a
+/// module built against 1.26 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_26_SIZE: usize = 1696;
 
 #[cfg(test)]
 mod tests {

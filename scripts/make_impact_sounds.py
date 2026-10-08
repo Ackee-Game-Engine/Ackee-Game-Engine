@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Synthesizes the ragdoll playground's impact sounds (Phase 40f), so the sample ships no
-recorded audio.
+"""Synthesizes the ragdoll playground's impact sounds (Phase 40f) and the net arena's gunfire
+(Phase 40), so the samples ship no recorded audio.
 
     python scripts/make_impact_sounds.py
 
@@ -16,7 +16,9 @@ import struct
 from pathlib import Path
 
 RATE = 22050
-OUT = Path(__file__).resolve().parent.parent / "samples" / "ragdoll_playground_assets" / "sounds"
+SAMPLES = Path(__file__).resolve().parent.parent / "samples"
+OUT = SAMPLES / "ragdoll_playground_assets" / "sounds"
+ARENA = SAMPLES / "net_arena_assets" / "sounds"
 
 
 def crc8(data):
@@ -97,6 +99,9 @@ def main():
     for index, (cutoff, body) in enumerate([(1800, 95), (2400, 120), (1500, 80)], start=1):
         write_flac(OUT / f"thud{index}.flac", render(0.22, index, cutoff, body, 26.0))
     write_flac(OUT / "clack.flac", render(0.12, 9, 5200, 340, 48.0))
+    ARENA.mkdir(parents=True, exist_ok=True)
+    for index, (cutoff, body) in enumerate([(7000, 160), (6200, 140), (7600, 180)], start=1):
+        write_flac(ARENA / f"shot{index}.flac", render(0.3, 20 + index, cutoff, body, 18.0))
 
 
 if __name__ == "__main__":

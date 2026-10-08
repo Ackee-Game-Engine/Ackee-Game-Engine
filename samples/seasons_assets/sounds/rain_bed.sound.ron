@@ -1,0 +1,9 @@
+// The rain bed (Phase 40): one file, looped, on the ambience bus, started silent
+// and faded by `DayCycle`.
+(
+    variations: [(path: "sounds/rain_bed.wav")],
+    bus: "ambience",
+    voice_limit: 1,
+    priority: 220,
+    looping: true,
+)

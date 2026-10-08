@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 26
+#define ACKEE_API_VERSION_MINOR 27
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -79,6 +79,19 @@
 // The first minor version with [`AckeeApi::audio_bus_volume_set`] to
 // [`AckeeApi::character_resize`] (Phase 39).
 #define ACKEE_SHIPSHAPE_MINOR 26
+
+// The first minor version with [`AckeeApi::audio_bus_find`] to [`AckeeApi::music_stop`]
+// (Phase 40).
+#define ACKEE_HEARD_MINOR 27
+
+// [`AckeeApi::music_play`], [`AckeeApi::music_stinger`] and [`AckeeApi::music_stop`]: at once.
+#define ACKEE_QUANTIZE_NOW 0
+
+// On the next beat of the music that can be heard.
+#define ACKEE_QUANTIZE_BEAT 1
+
+// On the next bar line of the music that can be heard.
+#define ACKEE_QUANTIZE_BAR 2
 
 // [`AckeeApi::foot_features_set`]: foot locking, a planted foot pinned where it landed until
 // the animation lifts it.
@@ -649,6 +662,10 @@
 // The size of [`AckeeApi`] as ABI 1.25 laid it out, which is where the 1.26 entries begin: a
 // module built against 1.25 reads nothing past it.
 #define ACKEE_API_1_25_SIZE 1648
+
+// The size of [`AckeeApi`] as ABI 1.26 laid it out, which is where the 1.27 entries begin: a
+// module built against 1.26 reads nothing past it.
+#define ACKEE_API_1_26_SIZE 1696
 
 typedef int32_t AckeeStatus;
 
@@ -2140,6 +2157,62 @@ typedef struct {
     // capsule would overlap something solid; false too for an entity without a character
     // controller and a capsule collider.
     bool (*character_resize)(void *host, AckeeEntity entity, float half_height);
+    // A bus's number by name (ABI 1.27): `ACKEE_BUS_*` for the fixed four, and one of the
+    // project's own (`[[audio.bus]]`) for the others, for every call that takes a bus; -1 for a
+    // name that is no bus. `name` is UTF-8, pointer and length.
+    int32_t (*audio_bus_find)(void *host, const char *name, size_t length);
+    // Sends a bus's filters towards a low-pass at `low_pass` Hz and a high-pass at `high_pass`
+    // Hz over `seconds` (20000 and above, and 0, are off), at the end of the frame. A
+    // snapshot playing applies on top.
+    AckeeStatus (*audio_bus_filter_set)(void *host,
+                                        uint32_t bus,
+                                        float low_pass,
+                                        float high_pass,
+                                        float seconds);
+    // Sends one of the project's snapshots (`[audio.snapshots.<name>]`) towards `weight`
+    // (0 out, 1 all the way in) over `seconds`; an error for a name the project has none of.
+    AckeeStatus (*audio_snapshot_blend)(void *host,
+                                        const char *name,
+                                        size_t length,
+                                        float weight,
+                                        float seconds);
+    // Sends a loop's or a positional sound's own filters towards `low_pass` and `high_pass`
+    // over `seconds`, as [`AckeeApi::audio_bus_filter_set`] does a bus's. Occlusion's
+    // low-pass goes on top.
+    AckeeStatus (*sound_filter_set)(void *host,
+                                    uint32_t handle,
+                                    float low_pass,
+                                    float high_pass,
+                                    float seconds);
+    // Plays a voice of the sound container at `path` (a `*.sound.ron` asset, relative to the
+    // asset directory) at `volume` times what it chooses, and returns its handle, stopped
+    // like a loop's with [`AckeeApi::sound_stop`]; 0 for a path that is not UTF-8. A
+    // container that does not load plays nothing (and says so in the log).
+    uint32_t (*sound_container_play)(void *host, const char *path, size_t length, float volume);
+    // [`AckeeApi::sound_container_play`] at a point, heard as the container's `spatial` says.
+    uint32_t (*sound_container_play_at)(void *host,
+                                        const char *path,
+                                        size_t length,
+                                        const AckeeVec3 *position,
+                                        float volume);
+    // Plays the `*.music.ron` track at `path` on `quantize` (`ACKEE_QUANTIZE_*`) of the one
+    // playing, fading that one out over `fade` seconds from there; at once with none playing.
+    AckeeStatus (*music_play)(void *host,
+                              const char *path,
+                              size_t length,
+                              uint32_t quantize,
+                              float fade);
+    // Plays a one-shot on `quantize` of the music, on the music's bus.
+    AckeeStatus (*music_stinger)(void *host,
+                                 const char *path,
+                                 size_t length,
+                                 uint32_t quantize,
+                                 float volume);
+    // Sends the music's intensity towards `value` (0 to 1) over `seconds`: stems fade in and
+    // out across their ranges as it moves.
+    void (*music_intensity_set)(void *host, float value, float seconds);
+    // Fades the music out over `fade` seconds from `quantize` of what is playing.
+    void (*music_stop)(void *host, uint32_t quantize, float fade);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

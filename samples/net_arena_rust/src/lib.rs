@@ -205,6 +205,9 @@ impl Player {
         let direction = direction.normalize();
         self.shots += 1;
         ctx.set_global("shots", ctx.global("shots") + 1.0);
+        // The shot's sound, from the muzzle: a container's voice, occluded by the arena's walls
+        // and ducking the ambience (Phase 40; the project's `[audio]`).
+        ctx.play_container_at("sounds/shot.sound.ron", origin, 1.0);
         let mask = ctx.layer_mask(SHOT_LAYERS);
         let Some(hit) = ctx.raycast_layers(origin, direction, 60.0, Some(me), mask) else {
             return;

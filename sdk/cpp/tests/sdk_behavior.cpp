@@ -1739,7 +1739,7 @@ struct FakeShipshape {
     std::uint32_t mask = 0;
 } g_ship;
 AckeeStatus fake_audio_bus_volume_set(void*, std::uint32_t bus, float volume) {
-    if (bus > ACKEE_BUS_MUSIC) {
+    if (bus > 4) { // the four fixed buses and the fake project's `dialogue`
         return ACKEE_ERROR;
     }
     g_ship.bus = bus;
@@ -1779,6 +1779,89 @@ std::uint32_t fake_overlap_capsule(void*, const AckeeVec3* center, float half_he
 bool fake_character_resize(void*, AckeeEntity, float half_height) {
     g_ship.half_height = half_height;
     return half_height <= 0.6f;
+}
+
+// ABI 1.27: the mix, sound containers and music.
+struct HeardProbe : ackee::Component {
+    using ackee::Component::blend_snapshot;
+    using ackee::Component::find_bus;
+    using ackee::Component::has_heard;
+    using ackee::Component::music_stinger;
+    using ackee::Component::play_container;
+    using ackee::Component::play_container_at;
+    using ackee::Component::play_music;
+    using ackee::Component::set_bus_filter;
+    using ackee::Component::set_bus_volume;
+    using ackee::Component::set_music_intensity;
+    using ackee::Component::set_sound_filter;
+    using ackee::Component::stop_music;
+};
+
+struct FakeHeard {
+    std::string last;
+    std::uint32_t bus = 99;
+    float low = -1.0f, high = -1.0f, seconds = -1.0f, weight = -1.0f, volume = -1.0f;
+    std::uint32_t sound = 0;
+    AckeeVec3 position{};
+    std::uint32_t quantize = 99;
+    float intensity = -1.0f;
+    std::uint32_t next = 40;
+} g_heard;
+std::int32_t fake_audio_bus_find(void*, const char* name, std::size_t length) {
+    const std::string_view n(name, length);
+    return n == "music" ? 3 : n == "dialogue" ? 4 : -1;
+}
+AckeeStatus fake_audio_bus_filter_set(void*, std::uint32_t bus, float low, float high, float seconds) {
+    g_heard.bus = bus;
+    g_heard.low = low;
+    g_heard.high = high;
+    g_heard.seconds = seconds;
+    return ACKEE_OK;
+}
+AckeeStatus fake_audio_snapshot_blend(void*, const char* name, std::size_t length, float weight, float seconds) {
+    g_heard.last.assign(name, length);
+    g_heard.weight = weight;
+    g_heard.seconds = seconds;
+    return g_heard.last == "underwater" ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_sound_filter_set(void*, std::uint32_t sound, float low, float high, float seconds) {
+    g_heard.sound = sound;
+    g_heard.low = low;
+    g_heard.high = high;
+    g_heard.seconds = seconds;
+    return ACKEE_OK;
+}
+std::uint32_t fake_sound_container_play(void*, const char* path, std::size_t length, float volume) {
+    g_heard.last.assign(path, length);
+    g_heard.volume = volume;
+    return ++g_heard.next;
+}
+std::uint32_t fake_sound_container_play_at(void*, const char* path, std::size_t length, const AckeeVec3* at,
+                                           float volume) {
+    g_heard.last.assign(path, length);
+    g_heard.position = *at;
+    g_heard.volume = volume;
+    return ++g_heard.next;
+}
+AckeeStatus fake_music_play(void*, const char* path, std::size_t length, std::uint32_t quantize, float fade) {
+    g_heard.last.assign(path, length);
+    g_heard.quantize = quantize;
+    g_heard.seconds = fade;
+    return quantize <= ACKEE_QUANTIZE_BAR ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_music_stinger(void*, const char* path, std::size_t length, std::uint32_t quantize, float volume) {
+    g_heard.last.assign(path, length);
+    g_heard.quantize = quantize;
+    g_heard.volume = volume;
+    return ACKEE_OK;
+}
+void fake_music_intensity_set(void*, float value, float seconds) {
+    g_heard.intensity = value;
+    g_heard.seconds = seconds;
+}
+void fake_music_stop(void*, std::uint32_t quantize, float fade) {
+    g_heard.quantize = quantize;
+    g_heard.seconds = fade;
 }
 
 const AckeeApi g_api{
@@ -1999,6 +2082,16 @@ const AckeeApi g_api{
     fake_overlap_box,
     fake_overlap_capsule,
     fake_character_resize,
+    fake_audio_bus_find,
+    fake_audio_bus_filter_set,
+    fake_audio_snapshot_blend,
+    fake_sound_filter_set,
+    fake_sound_container_play,
+    fake_sound_container_play_at,
+    fake_music_play,
+    fake_music_stinger,
+    fake_music_intensity_set,
+    fake_music_stop,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2765,6 +2858,64 @@ int main() {
         check(!probe.has_shipshape() && !probe.set_bus_volume(ackee::Bus::Music, 0.5f) &&
                   probe.bus_volume(ackee::Bus::Music) == 1.0f && probe.overlap_sphere(ackee::Vec3{}, 1.0f).empty() &&
                   !probe.resize_character(0.2f),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.27: the mix, sound containers and music, here and on 1.26.
+    {
+        HeardProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_heard(), "the fake host is ABI 1.27 or newer");
+        const auto dialogue = probe.find_bus("dialogue");
+        check(dialogue.has_value() && static_cast<std::uint32_t>(*dialogue) == 4 &&
+                  probe.find_bus("music") == ackee::Bus::Music && !probe.find_bus("nowhere").has_value(),
+              "buses found by name, the project's own included");
+        check(probe.set_bus_filter(*dialogue, 3000.0f, 200.0f, 0.5f) && g_heard.bus == 4 && g_heard.low == 3000.0f &&
+                  g_heard.high == 200.0f && g_heard.seconds == 0.5f,
+              "a bus's filters");
+        check(probe.set_bus_volume(*dialogue, 0.4f) && g_ship.bus == 4, "a project's bus takes a volume too");
+        check(probe.blend_snapshot("underwater", 1.0f, 2.0f) && g_heard.weight == 1.0f &&
+                  !probe.blend_snapshot("pause", 1.0f),
+              "a snapshot, and one the project has not");
+        const ackee::Sound step = probe.play_container("sounds/steps.sound.ron", 0.8f);
+        check(step.handle == 41 && g_heard.last == "sounds/steps.sound.ron" && g_heard.volume == 0.8f,
+              "a container's voice");
+        const ackee::Sound shot = probe.play_container_at("sounds/shot.sound.ron", ackee::Vec3{1.0f, 2.0f, 3.0f});
+        check(shot.handle == 42 && g_heard.position.z == 3.0f && g_heard.volume == 1.0f, "and one at a point");
+        check(probe.set_sound_filter(step, 900.0f, 0.0f) && g_heard.sound == 41 && g_heard.low == 900.0f,
+              "a loop's filters");
+        check(probe.play_music("music/combat.music.ron", ackee::Quantize::Bar, 1.5f) &&
+                  g_heard.quantize == ACKEE_QUANTIZE_BAR && g_heard.seconds == 1.5f,
+              "music on the bar");
+        check(probe.music_stinger("music/hit.ogg") && g_heard.quantize == ACKEE_QUANTIZE_BEAT,
+              "a stinger on the beat by default");
+        probe.set_music_intensity(0.7f, 2.0f);
+        check(g_heard.intensity == 0.7f && g_heard.seconds == 2.0f, "the intensity");
+        probe.stop_music(ackee::Quantize::Now, 3.0f);
+        check(g_heard.quantize == ACKEE_QUANTIZE_NOW && g_heard.seconds == 3.0f, "and a stop");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_HEARD_MINOR - 1;
+        old_api.audio_bus_find = nullptr;
+        old_api.audio_bus_filter_set = nullptr;
+        old_api.audio_snapshot_blend = nullptr;
+        old_api.sound_filter_set = nullptr;
+        old_api.sound_container_play = nullptr;
+        old_api.sound_container_play_at = nullptr;
+        old_api.music_play = nullptr;
+        old_api.music_stinger = nullptr;
+        old_api.music_intensity_set = nullptr;
+        old_api.music_stop = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        probe.set_music_intensity(0.1f);
+        probe.stop_music();
+        check(!probe.has_heard() && !probe.find_bus("music").has_value() &&
+                  !probe.set_bus_filter(ackee::Bus::Sfx, 500.0f, 0.0f) && !probe.blend_snapshot("underwater", 1.0f) &&
+                  !probe.play_container("a.sound.ron").is_valid() && !probe.play_music("a.music.ron") &&
+                  g_heard.intensity == 0.7f,
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

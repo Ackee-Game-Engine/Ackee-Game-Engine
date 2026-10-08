@@ -40,6 +40,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppActor",
             "probe_cpp20.CppConcierge",
             "probe_cpp20.CppGamer",
+            "probe_cpp20.CppHeard",
             "probe_cpp20.CppInventory",
             "probe_cpp20.CppListener",
             "probe_cpp20.CppMixer",
@@ -60,6 +61,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppActor",
             "probe_cpp23.CppConcierge",
             "probe_cpp23.CppGamer",
+            "probe_cpp23.CppHeard",
             "probe_cpp23.CppInventory",
             "probe_cpp23.CppListener",
             "probe_cpp23.CppMixer",
@@ -374,6 +376,21 @@ fn cpp_bus_reverb_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_reverb(&mut host, &mut world, &format!("{target}.CppMixer"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.27: the mix, sound containers and music from C++ gameplay code, through the same
+/// check the Rust probe runs (`heard_from_gameplay_code` in `rust_modules.rs`).
+#[test]
+fn cpp_heard_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_heard(&mut host, &mut world, &format!("{target}.CppHeard"));
         host.unload_all(&mut world);
     }
 }

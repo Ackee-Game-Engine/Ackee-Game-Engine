@@ -47,6 +47,9 @@ public:
         const ackee::Vec3 aim = direction.normalized();
         shots += 1;
         set_global("shots", global("shots") + 1.0);
+        // The shot's sound, from the muzzle: a container's voice, occluded by the arena's walls
+        // and ducking the ambience (Phase 40; the project's `[audio]`).
+        play_container_at("sounds/shot.sound.ron", origin, 1.0f);
         const ackee::LayerMask mask = layer_mask({"arena", "crate", "player"});
         const auto hit = raycast_layers(origin, aim, 60.0f, me, mask);
         if (!hit) {

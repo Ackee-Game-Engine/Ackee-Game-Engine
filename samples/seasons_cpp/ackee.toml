@@ -6,6 +6,18 @@ language = "cpp"
 scene = "../seasons_assets/level.ron"
 input = "../seasons_assets/input.ron"
 
+# Sound design (Phase 40): the beds are looping containers on the ambience bus, which a
+# thunderclap (on sfx) ducks, and the hut's walls muffle what is on the other side of them.
+[[audio.duck]]
+bus = "ambience"
+by = "sfx"
+amount_db = -8
+threshold_db = -10
+release = 1.2
+
+[audio.occlusion]
+layer = "default"
+
 [window]
 title = "Ackee Seasons (C++)"
 

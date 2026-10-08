@@ -1,0 +1,11 @@
+// The arena's gunfire (Phase 40): three cracks a little apart in pitch, never the same twice
+// running, eight at most at once and the oldest going virtual past that.
+(
+    variations: [(path: "sounds/shot1.flac"), (path: "sounds/shot2.flac"), (path: "sounds/shot3.flac")],
+    avoid_repeat: true,
+    volume: (0.85, 1.0),
+    pitch: (0.94, 1.06),
+    voice_limit: 8,
+    priority: 160,
+    spatial: Some((min_distance: 2.0, max_distance: 60.0)),
+)

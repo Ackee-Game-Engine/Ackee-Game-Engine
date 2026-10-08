@@ -117,21 +117,24 @@ impl Context<'_> {
     /// Sets `bus`'s volume (1 as mixed, 0 silent) at the end of the frame; the player's
     /// settings keep it, so it is set again at the next start: an options menu's slider.
     /// `false` on a host without the call.
-    pub fn set_bus_volume(&mut self, bus: Bus, volume: f32) -> bool {
+    /// A project's own bus, found with [`Context::find_bus`], works too.
+    pub fn set_bus_volume(&mut self, bus: impl Into<crate::BusId>, volume: f32) -> bool {
         if !self.has_shipshape() {
             return false;
         }
         // SAFETY: no pointers.
-        unsafe { (self.api().audio_bus_volume_set)(self.raw.host, bus as u32, volume) == ACKEE_OK }
+        unsafe {
+            (self.api().audio_bus_volume_set)(self.raw.host, bus.into().0, volume) == ACKEE_OK
+        }
     }
 
     /// `bus`'s volume as last set (1 until it is, and on a host without the call).
-    pub fn bus_volume(&self, bus: Bus) -> f32 {
+    pub fn bus_volume(&self, bus: impl Into<crate::BusId>) -> f32 {
         if !self.has_shipshape() {
             return 1.0;
         }
         // SAFETY: no pointers.
-        unsafe { (self.api().audio_bus_volume_get)(self.raw.host, bus as u32) }
+        unsafe { (self.api().audio_bus_volume_get)(self.raw.host, bus.into().0) }
     }
 
     /// Hands `bus`'s reverb back to the scene's reverb zones, easing over `seconds` to what

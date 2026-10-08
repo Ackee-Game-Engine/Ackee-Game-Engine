@@ -19,5 +19,16 @@ snapshot_rate = 20
 port = 7777
 max_clients = 16
 
+# Sound design (Phase 40): shots are a container's voices, heard through the arena's walls
+# muffled, and they duck the ambience.
+[audio.occlusion]
+layer = "arena"
+
+[[audio.duck]]
+bus = "ambience"
+by = "sfx"
+amount_db = -6
+threshold_db = -12
+
 [window]
 title = "Ackee Net Arena (Rust)"

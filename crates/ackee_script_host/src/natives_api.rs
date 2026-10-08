@@ -520,6 +520,219 @@ fn physics() -> Vec<Native> {
             },
         )
         .at("Audio|Buses", &["audio_bus_volume_get"]),
+        // ABI 1.27: the mix, sound containers and music (Phase 40).
+        context(
+            "audio_bus_find",
+            PURE,
+            &[("name", TypeDesc::String)],
+            Some(TypeDesc::I32),
+            |host, _, args| {
+                let name = text(&args[0]);
+                // SAFETY: the name is readable for the call.
+                let bus =
+                    unsafe { (HOST_API.audio_bus_find)(host, name.as_ptr().cast(), name.len()) };
+                Ok(Some(PropertyValue::I32(bus)))
+            },
+        )
+        .at("Audio|Buses", &["audio_bus_find"]),
+        context(
+            "audio_bus_filter_set",
+            IMPURE,
+            &[
+                ("bus", TypeDesc::I32),
+                ("low_pass", TypeDesc::F32),
+                ("high_pass", TypeDesc::F32),
+                ("seconds", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let bus = u32::try_from(int(&args[0])).unwrap_or(u32::MAX);
+                // SAFETY: context function contract.
+                let status = unsafe {
+                    (HOST_API.audio_bus_filter_set)(
+                        host,
+                        bus,
+                        float(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Audio|Buses", &["audio_bus_filter_set"]),
+        context(
+            "audio_snapshot_blend",
+            IMPURE,
+            &[
+                ("name", TypeDesc::String),
+                ("weight", TypeDesc::F32),
+                ("seconds", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let name = text(&args[0]);
+                // SAFETY: the name is readable for the call.
+                let status = unsafe {
+                    (HOST_API.audio_snapshot_blend)(
+                        host,
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[1]),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Audio|Buses", &["audio_snapshot_blend"]),
+        context(
+            "sound_filter_set",
+            IMPURE,
+            &[
+                ("handle", TypeDesc::U32),
+                ("low_pass", TypeDesc::F32),
+                ("high_pass", TypeDesc::F32),
+                ("seconds", TypeDesc::F32),
+            ],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let status = unsafe {
+                    (HOST_API.sound_filter_set)(
+                        host,
+                        unsigned(&args[0]),
+                        float(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                    )
+                };
+                done(status, || "the cutoffs are not numbers".into())
+            },
+        )
+        .at("Audio|Loops", &["sound_filter_set"]),
+        context(
+            "sound_container_play",
+            IMPURE,
+            &[("path", TypeDesc::Asset), ("volume", TypeDesc::F32)],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let path = text(&args[0]);
+                // SAFETY: the path is readable for the call.
+                let handle = unsafe {
+                    (HOST_API.sound_container_play)(
+                        host,
+                        path.as_ptr().cast(),
+                        path.len(),
+                        float(&args[1]),
+                    )
+                };
+                Ok(Some(PropertyValue::U32(handle)))
+            },
+        )
+        .at("Audio|Containers", &["sound_container_play"]),
+        context(
+            "sound_container_play_at",
+            IMPURE,
+            &[
+                ("path", TypeDesc::Asset),
+                ("position", TypeDesc::Vec3),
+                ("volume", TypeDesc::F32),
+            ],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let path = text(&args[0]);
+                // SAFETY: the path and position are readable for the call.
+                let handle = unsafe {
+                    (HOST_API.sound_container_play_at)(
+                        host,
+                        path.as_ptr().cast(),
+                        path.len(),
+                        &v3(&args[1]),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::U32(handle)))
+            },
+        )
+        .at("Audio|Containers", &["sound_container_play_at"]),
+        context(
+            "music_play",
+            IMPURE,
+            &[
+                ("path", TypeDesc::Asset),
+                ("quantize", TypeDesc::I32),
+                ("fade", TypeDesc::F32),
+            ],
+            None,
+            |host, _, args| {
+                let path = text(&args[0]);
+                let at = u32::try_from(int(&args[1])).unwrap_or(u32::MAX);
+                // SAFETY: the path is readable for the call.
+                let status = unsafe {
+                    (HOST_API.music_play)(
+                        host,
+                        path.as_ptr().cast(),
+                        path.len(),
+                        at,
+                        float(&args[2]),
+                    )
+                };
+                done(status, || "quantize is 0 (now), 1 (beat) or 2 (bar)".into())
+            },
+        )
+        .at("Audio|Music", &["music_play"]),
+        context(
+            "music_stinger",
+            IMPURE,
+            &[
+                ("path", TypeDesc::Asset),
+                ("quantize", TypeDesc::I32),
+                ("volume", TypeDesc::F32),
+            ],
+            None,
+            |host, _, args| {
+                let path = text(&args[0]);
+                let at = u32::try_from(int(&args[1])).unwrap_or(u32::MAX);
+                // SAFETY: the path is readable for the call.
+                let status = unsafe {
+                    (HOST_API.music_stinger)(
+                        host,
+                        path.as_ptr().cast(),
+                        path.len(),
+                        at,
+                        float(&args[2]),
+                    )
+                };
+                done(status, || "quantize is 0 (now), 1 (beat) or 2 (bar)".into())
+            },
+        )
+        .at("Audio|Music", &["music_stinger"]),
+        context(
+            "music_intensity_set",
+            IMPURE,
+            &[("value", TypeDesc::F32), ("seconds", TypeDesc::F32)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.music_intensity_set)(host, float(&args[0]), float(&args[1])) };
+                Ok(None)
+            },
+        )
+        .at("Audio|Music", &["music_intensity_set"]),
+        context(
+            "music_stop",
+            IMPURE,
+            &[("quantize", TypeDesc::I32), ("fade", TypeDesc::F32)],
+            None,
+            |host, _, args| {
+                let at = u32::try_from(int(&args[0])).unwrap_or(u32::MAX);
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.music_stop)(host, at, float(&args[1])) };
+                Ok(None)
+            },
+        )
+        .at("Audio|Music", &["music_stop"]),
         context(
             "layer_mask",
             PURE,

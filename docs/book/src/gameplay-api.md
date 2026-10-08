@@ -421,6 +421,9 @@ either way each is offered exactly once. See [Clip events](animation-graphs.md#c
 | `ctx.play_sound("sounds/jump.wav", volume)` | `play_sound("sounds/jump.wav", volume)` |
 | `ctx.set_bus_reverb(Bus::Sfx, Reverb::CAVERN, 0.5)` / `ctx.clear_bus_reverb(Bus::Sfx, 0.5)` (ABI 1.19) | `set_bus_reverb(ackee::Bus::Sfx, ackee::Reverb::cavern(), 0.5f)` / `clear_bus_reverb(...)` |
 | `ctx.set_bus_volume(Bus::Music, 0.3)` / `ctx.bus_volume(Bus::Music)` (ABI 1.26; kept in the player's settings) | `set_bus_volume(ackee::Bus::Music, 0.3f)` / `bus_volume(ackee::Bus::Music)` |
+| `ctx.find_bus("dialogue")` / `ctx.set_bus_filter(bus, 800.0, 0.0, 0.5)` / `ctx.blend_snapshot("underwater", 1.0, 0.5)` (ABI 1.27) | `find_bus("dialogue")` / `set_bus_filter(bus, 800.0f, 0.0f, 0.5f)` / `blend_snapshot("underwater", 1.0f, 0.5f)` |
+| `ctx.play_container("sounds/steps.sound.ron", 1.0)` / `ctx.play_container_at(path, position, 1.0)` / `ctx.set_sound_filter(sound, 900.0, 0.0, 0.25)` (ABI 1.27) | `play_container("sounds/steps.sound.ron")` / `play_container_at(path, position)` / `set_sound_filter(sound, 900.0f, 0.0f)` |
+| `ctx.play_music("music/boss.music.ron", Quantize::Bar, 1.5)` / `ctx.music_stinger(path, Quantize::Beat, 1.0)` / `ctx.set_music_intensity(0.8, 2.0)` / `ctx.stop_music(Quantize::Bar, 3.0)` (ABI 1.27) | `play_music(path, ackee::Quantize::Bar, 1.5f)` / `music_stinger(path)` / `set_music_intensity(0.8f, 2.0f)` / `stop_music()` |
 | `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
 | `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
 | `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |

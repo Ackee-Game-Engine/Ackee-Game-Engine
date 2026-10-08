@@ -1,0 +1,9 @@
+// The snow bed (Phase 40): one file, looped, on the ambience bus, started silent
+// and faded by `DayCycle`.
+(
+    variations: [(path: "sounds/snow_bed.wav")],
+    bus: "ambience",
+    voice_limit: 1,
+    priority: 220,
+    looping: true,
+)

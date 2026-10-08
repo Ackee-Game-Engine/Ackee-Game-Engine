@@ -1361,6 +1361,140 @@ pub fn check_display(
 /// ABI 1.19: the bus reverb calls from a module (`Mixer` in the Rust probe, `CppMixer` in the
 /// C++ one): each posts the request the engine applies, the SDKs' presets are the engine's
 /// number for number, and a bus the SDK cannot name is refused before it reaches the host.
+/// Builds the frozen ABI 1.26 probe module and returns its path.
+pub fn probe_abi_1_26() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_26");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_26", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_26 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_26"))
+    })
+    .clone()
+}
+
+/// Every ABI 1.27 call through a probe's `Heard` (Phase 40g): a project's bus found by name
+/// and filtered, a snapshot the project has and one it has not, a container's voices with and
+/// without a place under handles from the audio's counter, a loop's filter, and the music,
+/// each the request the engine applies.
+pub fn check_heard(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_audio::{Audio, Bus, BusDef, MixConfig, Snapshot};
+    use ackee_reflect::PropertyValue::{self, Bool, I32};
+    use ackee_scene::{AudioRequest, EngineRequests, Transform};
+
+    world.insert_resource(EngineRequests::default());
+    let mut audio = Audio::silent();
+    audio
+        .configure(&MixConfig {
+            buses: vec![BusDef {
+                name: "dialogue".into(),
+                parent: "master".into(),
+            }],
+            snapshots: [("underwater".to_owned(), Snapshot::default())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        })
+        .unwrap();
+    let first = audio.next_handle().0 + 1;
+    world.insert_resource(audio);
+    let dialogue = Bus::parse("dialogue").unwrap().index();
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(world, entity, type_name).unwrap();
+    host.call_function(world, entity, type_name, "mix", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.mix: {error}"));
+    let get = |name: &str| host.get_property(world, entity, type_name, name);
+    let expect = |name: &str, value: PropertyValue| {
+        assert_eq!(get(name), Some(value), "{type_name}: {name}");
+    };
+    expect("bus", I32(i32::from(dialogue)));
+    expect("filter_ok", Bool(true));
+    expect("snapshot_ok", Bool(true));
+    expect("missing_ok", Bool(false));
+    expect("voice", I32(first as i32));
+    expect("placed", I32(first as i32 + 1));
+    expect("voice_filter_ok", Bool(true));
+    expect("music_ok", Bool(true));
+    expect("stinger_ok", Bool(true));
+    let requests = world
+        .resource_mut::<EngineRequests>()
+        .map(|r| std::mem::take(&mut r.audio))
+        .unwrap_or_default();
+    let off = ackee_audio::FilterSettings::OFF
+        .eq
+        .map(|b| [b.freq, b.gain_db, b.q]);
+    let filter = |low_pass: f32, high_pass: f32| ackee_scene::FilterRequest {
+        low_pass,
+        high_pass,
+        eq: off,
+    };
+    assert_eq!(
+        requests,
+        [
+            AudioRequest::BusFilter {
+                bus: dialogue,
+                filter: filter(800.0, 100.0),
+                seconds: 0.5
+            },
+            AudioRequest::Snapshot {
+                name: "underwater".into(),
+                weight: 1.0,
+                seconds: 1.0
+            },
+            AudioRequest::Container {
+                handle: first,
+                path: "sounds/steps.sound.ron".into(),
+                position: None,
+                volume: 0.9
+            },
+            AudioRequest::Container {
+                handle: first + 1,
+                path: "sounds/shot.sound.ron".into(),
+                position: Some([1.0, 2.0, 3.0]),
+                volume: 1.0
+            },
+            AudioRequest::VoiceFilter {
+                handle: first,
+                filter: filter(900.0, 0.0),
+                seconds: 0.25
+            },
+            AudioRequest::MusicPlay {
+                path: "music/explore.music.ron".into(),
+                quantize: 2,
+                fade: 1.5
+            },
+            AudioRequest::MusicStinger {
+                path: "music/hit.wav".into(),
+                quantize: 1,
+                volume: 0.8
+            },
+            AudioRequest::MusicIntensity {
+                value: 0.6,
+                seconds: 2.0
+            },
+            AudioRequest::MusicStop {
+                quantize: 0,
+                fade: 0.5
+            },
+        ],
+        "{type_name}"
+    );
+}
+
 /// Every ABI 1.26 call through a probe's `Shipper` (Phase 39e): a bus volume set and read
 /// back (kept in the player's settings), the three overlap queries against a physics world,
 /// and a character's crouch and refused stand under a low ceiling.

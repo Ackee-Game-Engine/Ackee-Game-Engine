@@ -38,6 +38,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Concierge",
             "probe_rust.Despawner",
             "probe_rust.Gamer",
+            "probe_rust.Heard",
             "probe_rust.Inventory",
             "probe_rust.Listener",
             "probe_rust.Mixer",
@@ -446,6 +447,47 @@ fn bus_reverb_from_gameplay_code() {
     host.unload_all(&mut world);
 }
 
+/// A module built against ABI 1.26 (Phase 39's calls) loads on a newer host and finds
+/// `audio_bus_volume_get` where 1.26 put it (Phase 40g).
+#[test]
+fn frozen_abi_1_26_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_26())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_26");
+    let ty = "probe_abi_1_26.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_26"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("has_itself"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("music_volume"),
+        Some(PropertyValue::F32(1.0)),
+        "a bus never set is at 1"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.27: the mix, sound containers and music from Rust gameplay code. The C++ half is
+/// `cpp_heard_from_gameplay_code`; both go through `common::check_heard`.
+#[test]
+fn heard_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_heard(&mut host, &mut world, "probe_rust.Heard");
+    host.unload_all(&mut world);
+}
+
 /// ABI 1.26: bus volumes, overlap queries and a crouch from Rust gameplay code. The C++ half
 /// is `cpp_shipshape_from_gameplay_code`; both go through `common::check_shipshape`.
 #[test]
@@ -620,6 +662,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Added",
             "probe_rust.Concierge",
             "probe_rust.Gamer",
+            "probe_rust.Heard",
             "probe_rust.Inventory",
             "probe_rust.Listener",
             "probe_rust.Mixer",

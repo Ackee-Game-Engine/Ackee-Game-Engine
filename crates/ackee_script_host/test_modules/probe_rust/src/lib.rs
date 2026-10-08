@@ -1631,6 +1631,59 @@ impl Shipper {
 
 impl Behaviour for Shipper {}
 
+/// Every ABI 1.27 call from gameplay code: a bus found by name and filtered, snapshots (one
+/// the project has and one it has not), a container's voices with and without a place, a
+/// loop's filter, and the music. `CppHeard` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Heard {
+    #[property]
+    bus: i32,
+    #[property]
+    filter_ok: bool,
+    #[property]
+    snapshot_ok: bool,
+    #[property]
+    missing_ok: bool,
+    #[property]
+    voice: i32,
+    #[property]
+    placed: i32,
+    #[property]
+    voice_filter_ok: bool,
+    #[property]
+    music_ok: bool,
+    #[property]
+    stinger_ok: bool,
+}
+
+#[ackee::functions]
+impl Heard {
+    #[function]
+    fn mix(&mut self, ctx: &mut Context<'_>) {
+        let dialogue = ctx.find_bus("dialogue");
+        self.bus = dialogue.map_or(-1, |bus| bus.0 as i32);
+        self.filter_ok = dialogue.is_some_and(|bus| ctx.set_bus_filter(bus, 800.0, 100.0, 0.5));
+        self.snapshot_ok = ctx.blend_snapshot("underwater", 1.0, 1.0);
+        self.missing_ok = ctx.blend_snapshot("pause", 1.0, 0.0);
+        let voice = ctx.play_container("sounds/steps.sound.ron", 0.9);
+        self.voice = voice.0 as i32;
+        self.placed = ctx
+            .play_container_at(
+                "sounds/shot.sound.ron",
+                ackee::Vec3::new(1.0, 2.0, 3.0),
+                1.0,
+            )
+            .0 as i32;
+        self.voice_filter_ok = ctx.set_sound_filter(voice, 900.0, 0.0, 0.25);
+        self.music_ok = ctx.play_music("music/explore.music.ron", ackee::Quantize::Bar, 1.5);
+        self.stinger_ok = ctx.music_stinger("music/hit.wav", ackee::Quantize::Beat, 0.8);
+        ctx.set_music_intensity(0.6, 2.0);
+        ctx.stop_music(ackee::Quantize::Now, 0.5);
+    }
+}
+
+impl Behaviour for Heard {}
+
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.
 #[derive(Component, Debug, Default)]

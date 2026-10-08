@@ -3881,6 +3881,10 @@ name = "probe_abi_1_25"
 version = "0.1.0"
 
 [[package]]
+name = "probe_abi_1_26"
+version = "0.1.0"
+
+[[package]]
 name = "probe_rust"
 version = "0.1.0"
 dependencies = [

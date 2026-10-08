@@ -632,6 +632,41 @@ private:
 };
 ACKEE_REGISTER(CppShipper);
 
+// Every ABI 1.27 call from gameplay code, like `Heard` in the Rust probe.
+class CppHeard : public ackee::Component {
+    ACKEE_COMPONENT(CppHeard)
+public:
+    ACKEE_PROPERTY(std::int32_t, bus) = 0;
+    ACKEE_PROPERTY(bool, filter_ok) = false;
+    ACKEE_PROPERTY(bool, snapshot_ok) = false;
+    ACKEE_PROPERTY(bool, missing_ok) = false;
+    ACKEE_PROPERTY(std::int32_t, voice) = 0;
+    ACKEE_PROPERTY(std::int32_t, placed) = 0;
+    ACKEE_PROPERTY(bool, voice_filter_ok) = false;
+    ACKEE_PROPERTY(bool, music_ok) = false;
+    ACKEE_PROPERTY(bool, stinger_ok) = false;
+
+    void mix() {
+        const auto dialogue = find_bus("dialogue");
+        bus = dialogue ? static_cast<std::int32_t>(*dialogue) : -1;
+        filter_ok = dialogue && set_bus_filter(*dialogue, 800.0f, 100.0f, 0.5f);
+        snapshot_ok = blend_snapshot("underwater", 1.0f, 1.0f);
+        missing_ok = blend_snapshot("pause", 1.0f, 0.0f);
+        const ackee::Sound sound = play_container("sounds/steps.sound.ron", 0.9f);
+        voice = static_cast<std::int32_t>(sound.handle);
+        placed = static_cast<std::int32_t>(
+            play_container_at("sounds/shot.sound.ron", ackee::Vec3{1.0f, 2.0f, 3.0f}, 1.0f).handle);
+        voice_filter_ok = set_sound_filter(sound, 900.0f, 0.0f, 0.25f);
+        music_ok = play_music("music/explore.music.ron", ackee::Quantize::Bar, 1.5f);
+        stinger_ok = music_stinger("music/hit.wav", ackee::Quantize::Beat, 0.8f);
+        set_music_intensity(0.6f, 2.0f);
+        stop_music(ackee::Quantize::Now, 0.5f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(mix))
+};
+ACKEE_REGISTER(CppHeard);
+
 // Every ABI 1.20 window mode and monitor call, like `Screener` in the Rust probe.
 class CppScreener : public ackee::Component {
     ACKEE_COMPONENT(CppScreener)

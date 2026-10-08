@@ -571,6 +571,16 @@ enum class Bus : std::uint32_t {
     Music = ACKEE_BUS_MUSIC,
 };
 
+/// Where a musical change lands (ABI 1.27), for `Component::play_music` and friends.
+enum class Quantize : std::uint32_t {
+    /// At once.
+    Now = ACKEE_QUANTIZE_NOW,
+    /// On the next beat of the music that can be heard.
+    Beat = ACKEE_QUANTIZE_BEAT,
+    /// On the next bar line.
+    Bar = ACKEE_QUANTIZE_BAR,
+};
+
 /// How a positional sound fades between its minimum and maximum distances (ABI 1.22).
 enum class Rolloff : std::uint32_t {
     /// The inverse-distance law of a real point source, eased to reach silence at the maximum.
@@ -1618,6 +1628,81 @@ protected:
             return 1.0f;
         }
         return api().audio_bus_volume_get(context().host, static_cast<std::uint32_t>(bus));
+    }
+
+    // ----- ABI 1.27: the mix, sound containers and music --------------------------------------
+
+    /// Whether the host has the ABI 1.27 calls.
+    [[nodiscard]] bool has_heard() const { return api().abi_minor >= ACKEE_HEARD_MINOR; }
+    /// The bus called `name`: one of the fixed four, or one of the project's own
+    /// (`[[audio.bus]]`), which every call that takes a `Bus` accepts. Empty for a name that
+    /// is no bus, and on an older host.
+    [[nodiscard]] std::optional<Bus> find_bus(std::string_view name) const {
+        if (!has_heard()) {
+            return std::nullopt;
+        }
+        const std::int32_t index = api().audio_bus_find(context().host, name.data(), name.size());
+        if (index < 0) {
+            return std::nullopt;
+        }
+        return static_cast<Bus>(static_cast<std::uint32_t>(index));
+    }
+    /// Sends `bus`'s filters towards a low-pass at `low_pass` Hz and a high-pass at `high_pass`
+    /// Hz over `seconds` (20000 and up, and 0, are off). A snapshot playing applies on top.
+    bool set_bus_filter(Bus bus, float low_pass, float high_pass, float seconds = 0.0f) {
+        return has_heard() && api().audio_bus_filter_set(context().host, static_cast<std::uint32_t>(bus),
+                                                          low_pass, high_pass, seconds) == ACKEE_OK;
+    }
+    /// Sends one of the project's snapshots towards `weight` (0 out, 1 in) over `seconds`;
+    /// false for a name the project has none of.
+    bool blend_snapshot(std::string_view name, float weight, float seconds = 0.0f) {
+        return has_heard() &&
+               api().audio_snapshot_blend(context().host, name.data(), name.size(), weight, seconds) == ACKEE_OK;
+    }
+    /// Sends a loop's or a positional sound's own filters towards `low_pass` and `high_pass`
+    /// over `seconds`; occlusion's low-pass goes on top.
+    bool set_sound_filter(Sound sound, float low_pass, float high_pass, float seconds = 0.0f) {
+        return has_heard() &&
+               api().sound_filter_set(context().host, sound.handle, low_pass, high_pass, seconds) == ACKEE_OK;
+    }
+    /// Plays a voice of the sound container at `path` (a `*.sound.ron` asset) at `volume`
+    /// times what it chooses; stopped like a loop.
+    Sound play_container(std::string_view path, float volume = 1.0f) {
+        if (!has_heard()) {
+            return Sound{};
+        }
+        return Sound{api().sound_container_play(context().host, path.data(), path.size(), volume)};
+    }
+    /// `play_container` at a point, heard as the container's `spatial` says.
+    Sound play_container_at(std::string_view path, Vec3 position, float volume = 1.0f) {
+        if (!has_heard()) {
+            return Sound{};
+        }
+        const AckeeVec3 raw{position.x, position.y, position.z};
+        return Sound{api().sound_container_play_at(context().host, path.data(), path.size(), &raw, volume)};
+    }
+    /// Plays the `*.music.ron` track at `path` on `at` of the one playing, fading that one out
+    /// over `fade` seconds from there.
+    bool play_music(std::string_view path, Quantize at = Quantize::Bar, float fade = 0.0f) {
+        return has_heard() && api().music_play(context().host, path.data(), path.size(),
+                                               static_cast<std::uint32_t>(at), fade) == ACKEE_OK;
+    }
+    /// Plays a one-shot on `at` of the music, on the music's bus.
+    bool music_stinger(std::string_view path, Quantize at = Quantize::Beat, float volume = 1.0f) {
+        return has_heard() && api().music_stinger(context().host, path.data(), path.size(),
+                                                  static_cast<std::uint32_t>(at), volume) == ACKEE_OK;
+    }
+    /// Sends the music's intensity towards `value` (0 to 1) over `seconds`.
+    void set_music_intensity(float value, float seconds = 0.0f) {
+        if (has_heard()) {
+            api().music_intensity_set(context().host, value, seconds);
+        }
+    }
+    /// Fades the music out over `fade` seconds from `at` of what is playing.
+    void stop_music(Quantize at = Quantize::Bar, float fade = 0.0f) {
+        if (has_heard()) {
+            api().music_stop(context().host, static_cast<std::uint32_t>(at), fade);
+        }
     }
 
     // ----- ABI 1.20: the window's mode and the monitors -----------------------------------------

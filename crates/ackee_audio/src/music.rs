@@ -19,7 +19,7 @@
 //! bar line (the one it is on, if it is exactly on one) and fades the old track out from there.
 //! With nothing playing, everything starts at once.
 
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use kira::Frame;
 use kira::info::Info;
@@ -453,11 +453,8 @@ fn mix_into(
 
 impl Sound for MusicSound {
     fn on_start_processing(&mut self) {
-        loop {
-            match self.receiver.try_recv() {
-                Ok(command) => self.command(command),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
+        while let Ok(command) = self.receiver.try_recv() {
+            self.command(command);
         }
         for track in &mut self.tracks {
             for stem in &mut track.stems {

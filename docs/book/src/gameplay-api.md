@@ -427,6 +427,8 @@ either way each is offered exactly once. See [Clip events](animation-graphs.md#c
 | `ctx.play_sequence("cutscenes/intro.sequence.ron")` / `ctx.sequence_time(handle)` / `ctx.stop_sequence(handle)` (ABI 1.28) | `play_sequence("cutscenes/intro.sequence.ron")` / `sequence_time(handle)` / `stop_sequence(handle)` |
 | `ctx.play_property_clip(door, "clips/door.propclip.ron")` / `ctx.stop_property_clip(door)` (ABI 1.28) | `play_property_clip(door, "clips/door.propclip.ron")` / `stop_property_clip(door)` |
 | `ctx.play_montage(me, "UpperBody", "montages/punch.montage.ron", None)` / `ctx.montage_state(me, id)` / `ctx.jump_montage(me, "UpperBody", "Finish")` / `ctx.stop_montage(me, "UpperBody", 0.2)` (ABI 1.28) | `play_montage(me, "UpperBody", "montages/punch.montage.ron")` / `montage_state(me, id)` / `jump_montage(me, "UpperBody", "Finish")` / `stop_montage(me, "UpperBody")` |
+| `ctx.add_scene("levels/town.ron")` / `ctx.added_scene(handle)` / `ctx.remove_scene(handle)` (ABI 1.29) | `add_scene("levels/town.ron")` / `added_scene(handle)` / `remove_scene(handle)` |
+| `ctx.change_scene("levels/next.ron")` / `ctx.scene_change_progress()` (ABI 1.29) | `change_scene("levels/next.ron")` / `scene_change_progress()` |
 | `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
 | `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
 | `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |

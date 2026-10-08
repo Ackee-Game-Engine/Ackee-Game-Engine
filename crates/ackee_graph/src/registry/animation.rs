@@ -177,6 +177,27 @@ pub fn animation_nodes() -> &'static [AnimationNode] {
             ],
             impure: false,
         },
+        // Where gameplay's montages play (Phase 42d): the pose passed through, with any
+        // montage played into the slot of this name layered over it below the mask root.
+        AnimationNode {
+            key: "anim.Slot",
+            title: "Slot",
+            category: BLENDING,
+            native: Some("anim.slot"),
+            settings: &[],
+            pins: &[
+                pose("Source"),
+                AnimPin {
+                    name: "Slot",
+                    value: AnimValue::Text("UpperBody"),
+                },
+                AnimPin {
+                    name: "MaskRoot",
+                    value: AnimValue::Text(""),
+                },
+            ],
+            impure: false,
+        },
         AnimationNode {
             key: "anim.Additive",
             title: "Additive",

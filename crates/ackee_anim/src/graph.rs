@@ -31,6 +31,7 @@ use glam::{Quat, Vec3};
 
 use crate::blend_space::{weights_1d, weights_2d};
 use crate::inertialize::Inertializer;
+use crate::montage::{Montage, MontageEnd, MontageResult};
 use crate::motion_matching::MotionDatabase;
 use crate::pose::{Pose, RootMotion};
 use crate::state_machine::{Blending, MachineState, StateMachineDef};
@@ -84,6 +85,14 @@ pub enum PoseExpr {
         base: PoseHandle,
         additive: PoseHandle,
         weight: f32,
+    },
+    /// Where a montage may play (Phase 42d): `source` passed through, with whatever montage
+    /// gameplay played into the slot `name` layered over it under the subtree of `mask_root`
+    /// (all of the skeleton if empty or unknown).
+    Slot {
+        source: PoseHandle,
+        name: Arc<str>,
+        mask_root: Arc<str>,
     },
     StateMachine {
         node: u32,
@@ -383,6 +392,11 @@ pub struct GraphState {
     groups: BTreeMap<Arc<str>, GroupPhase>,
     matches: BTreeMap<u32, MatchSlot>,
     tick: u64,
+    /// The montage playing in each slot (Phase 42d).
+    montages: BTreeMap<Arc<str>, crate::montage::MontagePlay>,
+    next_montage: u32,
+    /// Montages that have ended since [`GraphState::take_montage_ends`] was last asked.
+    montage_ends: Vec<crate::montage::MontageEnd>,
 }
 
 /// What one tick produced besides the pose.
@@ -434,6 +448,76 @@ impl GraphState {
                 events: evaluation.events,
             },
         )
+    }
+
+    /// Plays `montage` into the slot `slot`, from `section` (its start if `None` or unknown),
+    /// returning its id. A montage already playing there is interrupted.
+    pub fn play_montage(&mut self, slot: &str, montage: Montage, section: Option<&str>) -> u32 {
+        self.next_montage += 1;
+        let id = self.next_montage;
+        let start = section
+            .and_then(|s| montage.section(s))
+            .unwrap_or(0.0)
+            .max(0.0);
+        let play = crate::montage::MontagePlay {
+            id,
+            montage,
+            time: start,
+            elapsed: 0.0,
+            stopping: None,
+            weight: 0.0,
+        };
+        if let Some(old) = self.montages.insert(Arc::from(slot), play) {
+            self.montage_ends.push(MontageEnd {
+                id: old.id,
+                slot: Arc::from(slot),
+                result: MontageResult::Interrupted,
+            });
+        }
+        id
+    }
+
+    /// Jumps the montage in `slot` to one of its sections. Whether it could.
+    pub fn jump_montage(&mut self, slot: &str, section: &str) -> bool {
+        let Some(play) = self.montages.get_mut(slot) else {
+            return false;
+        };
+        match play.montage.section(section) {
+            Some(time) => {
+                play.time = time.max(0.0);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Eases the montage in `slot` out over `seconds` (at once for 0), ending it as stopped.
+    /// Whether one was playing.
+    pub fn stop_montage(&mut self, slot: &str, seconds: f32) -> bool {
+        let Some(play) = self.montages.get_mut(slot) else {
+            return false;
+        };
+        if play.stopping.is_none() {
+            play.stopping = Some((play.elapsed, seconds.max(0.0), play.weight));
+        }
+        true
+    }
+
+    /// The montage in a slot: its id, seconds into its clip, and the weight it was drawn at.
+    pub fn montage(&self, slot: &str) -> Option<(u32, f32, f32)> {
+        self.montages
+            .get(slot)
+            .map(|play| (play.id, play.time, play.weight))
+    }
+
+    /// Whether the montage `id` is playing in any slot.
+    pub fn montage_playing(&self, id: u32) -> bool {
+        self.montages.values().any(|play| play.id == id)
+    }
+
+    /// The montages that ended since this was last asked, in the order they ended.
+    pub fn take_montage_ends(&mut self) -> Vec<MontageEnd> {
+        std::mem::take(&mut self.montage_ends)
     }
 
     /// The state a machine node is in, for the debugger and the tests.
@@ -607,6 +691,60 @@ impl GraphState {
                 let (mut pose, motion) = self.pose(e, base, weight, depth + 1);
                 let (over, _) = self.pose(e, additive, weight * additive_weight, depth + 1);
                 pose.add(&over, &e.rest, additive_weight);
+                (pose, motion)
+            }
+            PoseExpr::Slot {
+                source,
+                name,
+                mask_root,
+            } => {
+                // What is under the slot runs whatever plays over it: a montage on the upper
+                // body leaves the legs' machine exactly where it would have been.
+                let (mut pose, motion) = self.pose(e, source, weight, depth + 1);
+                let set = e.set;
+                let Some(play) = self.montages.get_mut(&name) else {
+                    return (pose, motion);
+                };
+                let Some(clip) = set.clip(&play.montage.clip) else {
+                    let id = play.id;
+                    self.montages.remove(&name);
+                    self.montage_ends.push(MontageEnd {
+                        id,
+                        slot: name,
+                        result: MontageResult::Completed,
+                    });
+                    return (pose, motion);
+                };
+                let duration = clip.duration.max(0.0);
+                let from = play.time;
+                let to = (from + e.delta * play.montage.speed.max(0.0)).min(duration);
+                play.time = to;
+                play.elapsed += e.delta;
+                let blend = play.weight_at(duration);
+                play.weight = blend;
+                if blend * weight > 0.0 {
+                    let clip_name: Arc<str> = Arc::from(play.montage.clip.as_str());
+                    fire(e, &clip_name, from, to, duration, false);
+                }
+                let over = Pose::sample(&set.skeleton, set.morphs, clip, to);
+                let mask = match set.skeleton.joint_index(&mask_root) {
+                    Some(root) => JointMask::subtree(&set.skeleton, root),
+                    None => JointMask::all(set.skeleton.joints.len()),
+                };
+                pose.blend_masked(&over, blend, &mask);
+                let stopped = play.stopping.is_some() && blend <= 0.0;
+                if to >= duration || stopped {
+                    let id = play.id;
+                    self.montages.remove(&name);
+                    self.montage_ends.push(MontageEnd {
+                        id,
+                        slot: name,
+                        result: match stopped {
+                            true => MontageResult::Stopped,
+                            false => MontageResult::Completed,
+                        },
+                    });
+                }
                 (pose, motion)
             }
             PoseExpr::StateMachine {
@@ -979,6 +1117,7 @@ impl GraphState {
             PoseExpr::Layer { base, .. } | PoseExpr::Additive { base, .. } => {
                 self.remaining(e, *base, depth + 1)
             }
+            PoseExpr::Slot { source, .. } => self.remaining(e, *source, depth + 1),
             PoseExpr::StateMachine { node, states, .. } => self
                 .machines
                 .get(node)

@@ -33,6 +33,7 @@ pub mod graph;
 pub mod humanoid;
 pub mod ik;
 pub mod inertialize;
+pub mod montage;
 pub mod motion_matching;
 pub mod pose;
 pub mod retarget;
@@ -48,6 +49,7 @@ pub use graph::{
 };
 pub use humanoid::HumanoidRole;
 pub use inertialize::Inertializer;
+pub use montage::{MONTAGE_SUFFIX, Montage, MontageEnd, MontageResult, MontageSection};
 pub use motion_matching::{DatabaseClip, FeatureWeights, MatchJoints, MotionDatabase};
 pub use pose::{Pose, RootMotion};
 pub use retarget::{RETARGET_SUFFIX, RetargetProfile, retarget_clip};

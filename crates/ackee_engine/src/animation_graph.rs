@@ -70,6 +70,7 @@ pub const HANDLED_NATIVES: &[&str] = &[
     "anim.blend_space_2d",
     "anim.blend",
     "anim.layer",
+    "anim.slot",
     "anim.additive",
     "anim.state_machine",
     "anim.motion_match",
@@ -194,6 +195,19 @@ pub struct AnimationGraph {
     /// Whether a runtime error has been reported for this entity; one line per graph, not one
     /// a tick.
     reported: bool,
+    /// How each montage this graph played ended, by id (Phase 42d).
+    montage_results: BTreeMap<u32, ackee_anim::MontageResult>,
+}
+
+/// Where a montage is, as gameplay asks after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MontageState {
+    /// No montage with that id was played on this graph.
+    Unknown,
+    Playing,
+    Completed,
+    Interrupted,
+    Stopped,
 }
 
 impl Component for AnimationGraph {}
@@ -238,6 +252,51 @@ impl AnimationGraph {
             velocity: [0.0, 0.0],
             events: Vec::new(),
             reported: false,
+            montage_results: BTreeMap::new(),
+        }
+    }
+
+    /// Plays a montage into a slot of the graph (Phase 42d), from `section` if it names one,
+    /// returning its id. A montage already playing there is interrupted, and says so.
+    pub fn play_montage(
+        &mut self,
+        slot: &str,
+        montage: ackee_anim::Montage,
+        section: Option<&str>,
+    ) -> u32 {
+        let id = self.state.play_montage(slot, montage, section);
+        self.collect_montage_ends();
+        id
+    }
+
+    /// Eases a slot's montage out over `seconds`. Whether one was playing.
+    pub fn stop_montage(&mut self, slot: &str, seconds: f32) -> bool {
+        self.state.stop_montage(slot, seconds)
+    }
+
+    /// Jumps a slot's montage to one of its sections. Whether it could.
+    pub fn jump_montage(&mut self, slot: &str, section: &str) -> bool {
+        self.state.jump_montage(slot, section)
+    }
+
+    /// Where the montage `id` is.
+    pub fn montage_state(&self, id: u32) -> MontageState {
+        if let Some(result) = self.montage_results.get(&id) {
+            return match result {
+                ackee_anim::MontageResult::Completed => MontageState::Completed,
+                ackee_anim::MontageResult::Interrupted => MontageState::Interrupted,
+                ackee_anim::MontageResult::Stopped => MontageState::Stopped,
+            };
+        }
+        match self.state.montage_playing(id) {
+            true => MontageState::Playing,
+            false => MontageState::Unknown,
+        }
+    }
+
+    fn collect_montage_ends(&mut self) {
+        for end in self.state.take_montage_ends() {
+            self.montage_results.insert(end.id, end.result);
         }
     }
 
@@ -336,6 +395,7 @@ impl AnimationGraph {
         self.pose = pose;
         self.root = output.root_motion;
         self.events = output.events;
+        self.collect_montage_ends();
         self.ragdoll_weight = self.arena.ragdoll_weight;
         Ok(())
     }
@@ -616,6 +676,11 @@ impl Host for ArenaHost<'_> {
                 layer: handle(name, args, 2)?,
                 weight: number(name, args, 3)?,
                 mask_root: text(name, args, 4)?,
+            }),
+            "anim.slot" => self.arena.push(PoseExpr::Slot {
+                source: handle(name, args, 1)?,
+                name: text(name, args, 2)?,
+                mask_root: text(name, args, 3)?,
             }),
             "anim.additive" => self.arena.push(PoseExpr::Additive {
                 base: handle(name, args, 1)?,

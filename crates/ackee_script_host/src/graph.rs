@@ -241,10 +241,16 @@ pub(crate) fn registry(host: &ScriptHost, world: &World, module: &str) -> NodeRe
             events: host.events(&name),
         });
     }
-    for (name, (asset_module, asset)) in &host.graph_assets {
-        if asset_module != module {
-            registry.add_graph(name, asset);
-        }
+    // Other modules' graph types first, so their components' fields resolve; then the rest,
+    // in name order so the registry is the same however the map is laid out.
+    let mut others: Vec<_> = host
+        .graph_assets
+        .iter()
+        .filter(|(_, (asset_module, _))| asset_module != module)
+        .collect();
+    others.sort_by_key(|(name, (_, asset))| (asset.kind != GraphKind::Types, (*name).clone()));
+    for (name, (_, asset)) in others {
+        registry.add_graph(name, asset);
     }
     registry
 }
@@ -294,14 +300,20 @@ pub(crate) fn load_module(
         assets.push((path, stem, asset));
     }
     let registered = |stem: &str, asset: &GraphAsset| match asset.kind {
-        GraphKind::Component => format!("{name}.{stem}"),
+        // Types are qualified with the module, as a C++ or Rust module's are.
+        GraphKind::Component | GraphKind::Types => format!("{name}.{stem}"),
         GraphKind::FunctionLibrary | GraphKind::MacroLibrary | GraphKind::Animation => {
             stem.to_owned()
         }
     };
     let mut registry = registry(host, world, name);
-    for (_, stem, asset) in &assets {
-        registry.add_graph(&registered(stem, asset), asset);
+    // Types first, so components' variables and functions can use them.
+    for types_first in [true, false] {
+        for (_, stem, asset) in &assets {
+            if (asset.kind == GraphKind::Types) == types_first {
+                registry.add_graph(&registered(stem, asset), asset);
+            }
+        }
     }
 
     let mut components = Vec::new();
@@ -326,7 +338,7 @@ pub(crate) fn load_module(
             }
             // Macro libraries compile where they are used, and animation graphs are refused
             // above.
-            GraphKind::MacroLibrary | GraphKind::Animation => {}
+            GraphKind::MacroLibrary | GraphKind::Animation | GraphKind::Types => {}
         }
     }
     components.sort_by(|a, b| a.name.cmp(&b.name));
@@ -494,7 +506,11 @@ fn component_def(
         layout,
         fields: fields.clone(),
         functions,
-        events: Vec::new(),
+        // The events it declares, as the registry described them for other graphs.
+        events: registry
+            .component(&name)
+            .map(|c| c.events.clone())
+            .unwrap_or_default(),
         vtable: VTABLE,
         graph: Some(Arc::new(GraphRuntime {
             name,
@@ -1179,6 +1195,55 @@ impl vm::Host for GraphHost<'_> {
         } else {
             Err(format!("the RPC `{component}.{function}` was refused"))
         }
+    }
+
+    fn emit_event(&mut self, event: &str, args: &[Value]) -> Result<(), String> {
+        let entity = self.entity;
+        let component = self.component.to_owned();
+        let args: Vec<PropertyValue> = args.iter().map(PropertyValue::from).collect();
+        crate::api::with_host(self.host, Err("no host".to_owned()), |state, _| {
+            state.events.push(crate::ScriptEvent {
+                entity,
+                component,
+                name: event.to_owned(),
+                args,
+            });
+            Ok(())
+        })
+    }
+
+    fn bind_event(
+        &mut self,
+        bind: bool,
+        source: u64,
+        _component: &str,
+        event: &str,
+        handler: &str,
+    ) -> Result<(), String> {
+        let binding = crate::EventBinding {
+            source: self.target(source),
+            event: event.to_owned(),
+            listener: self.entity,
+            component: self.component.to_owned(),
+            function: handler.to_owned(),
+        };
+        crate::api::with_host(self.host, Err("no host".to_owned()), |state, world| {
+            // SAFETY: the host outlives every callback it runs.
+            let Some(script_host) = (unsafe { state.script_host.as_ref() }) else {
+                return Err("no host".to_owned());
+            };
+            if !bind {
+                state
+                    .requests
+                    .push(crate::api::HostRequest::Unbind(binding));
+                return Ok(());
+            }
+            let binding = script_host
+                .check_binding(world, binding)
+                .map_err(|e| e.to_string())?;
+            state.requests.push(crate::api::HostRequest::Bind(binding));
+            Ok(())
+        })
     }
 }
 

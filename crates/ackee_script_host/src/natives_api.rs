@@ -14,7 +14,8 @@ use ackee_script_api::{
     ACKEE_ASSET_FAILED, ACKEE_ASSET_READY, ACKEE_OK, AckeeCharacterMove, AckeeColor,
     AckeeDisplayMode, AckeeEntity, AckeeFootState, AckeeMonitor, AckeeNavHit, AckeeNavPoint,
     AckeeQuat, AckeeRagdollState, AckeeRayHit, AckeeRect, AckeeShape, AckeeShapeHit,
-    AckeeSoundSpatial, AckeeStatus, AckeeTransform, AckeeVec2, AckeeVec3, AckeeWindowMode,
+    AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3,
+    AckeeWindowMode,
 };
 
 use crate::api::HOST_API;
@@ -191,6 +192,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(ragdolls());
     natives.extend(hierarchy());
     natives.extend(entities());
+    natives.extend(components());
     natives.extend(input());
     natives.extend(gamepads());
     natives.extend(time());
@@ -1009,6 +1011,156 @@ fn entities() -> Vec<Native> {
             },
         )
         .at("Entities", &["entity_is_alive"]),
+    ]
+}
+
+// ----- Components by type (ABI 1.25) --------------------------------------------------------
+
+fn component_name() -> (&'static str, TypeDesc) {
+    ("component", TypeDesc::String)
+}
+
+/// Calls an API function taking an entity and a component name.
+///
+/// # Safety
+/// As for a context function.
+unsafe fn on_component<T>(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    component: &str,
+    f: unsafe extern "C" fn(*mut c_void, AckeeEntity, AckeeStr) -> T,
+) -> T {
+    let name = AckeeStr {
+        data: component.as_ptr().cast(),
+        length: component.len(),
+    };
+    // SAFETY: the name is valid for the call and `host` is live.
+    unsafe { f(host, entity, name) }
+}
+
+/// Script components found, added and removed by their type's name (`module.Type`, or a
+/// short name only one module uses).
+fn components() -> Vec<Native> {
+    vec![
+        context(
+            "has_component",
+            PURE,
+            &[entity(), component_name()],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let has = unsafe {
+                    on_component(
+                        host,
+                        target(me, &args[0]),
+                        text(&args[1]),
+                        HOST_API.component_has,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(has)))
+            },
+        )
+        .at("Entities|Components", &["component_has"]),
+        // The entity again when it has the component, so the result can feed a `call.*`,
+        // `get.*` or `set.*` node's Target; none otherwise.
+        context(
+            "get_component",
+            PURE,
+            &[entity(), component_name()],
+            Some(TypeDesc::Entity),
+            |host, me, args| {
+                let entity = target(me, &args[0]);
+                // SAFETY: context function contract.
+                let has =
+                    unsafe { on_component(host, entity, text(&args[1]), HOST_API.component_has) };
+                Ok(Some(if has {
+                    out_entity(entity)
+                } else {
+                    PropertyValue::Entity(0)
+                }))
+            },
+        )
+        .at("Entities|Components", &["component_has"]),
+        context(
+            "add_component",
+            IMPURE,
+            &[entity(), component_name()],
+            None,
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let status = unsafe {
+                    on_component(
+                        host,
+                        target(me, &args[0]),
+                        text(&args[1]),
+                        HOST_API.component_add,
+                    )
+                };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err(format!("`{}` can't be added", text(&args[1])))
+                }
+            },
+        )
+        .at("Entities|Components", &["component_add"]),
+        context(
+            "remove_component",
+            IMPURE,
+            &[entity(), component_name()],
+            None,
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let status = unsafe {
+                    on_component(
+                        host,
+                        target(me, &args[0]),
+                        text(&args[1]),
+                        HOST_API.component_remove,
+                    )
+                };
+                if status == ACKEE_OK {
+                    Ok(None)
+                } else {
+                    Err(format!("`{}` isn't there to remove", text(&args[1])))
+                }
+            },
+        )
+        .at("Entities|Components", &["component_remove"]),
+        context(
+            "find_all_with_component",
+            PURE,
+            &[component_name()],
+            Some(TypeDesc::Array(Box::new(TypeDesc::Entity))),
+            |host, _, args| {
+                let name = text(&args[0]);
+                let abi = AckeeStr {
+                    data: name.as_ptr().cast(),
+                    length: name.len(),
+                };
+                let mut out = vec![AckeeEntity::default(); 64];
+                loop {
+                    // SAFETY: context function contract; `out` holds its length.
+                    let count = unsafe {
+                        (HOST_API.entities_with_component)(
+                            host,
+                            abi,
+                            out.as_mut_ptr(),
+                            out.len() as u32,
+                        )
+                    } as usize;
+                    if count <= out.len() {
+                        out.truncate(count);
+                        break;
+                    }
+                    out.resize(count, AckeeEntity::default());
+                }
+                Ok(Some(PropertyValue::Array(
+                    out.into_iter().map(out_entity).collect(),
+                )))
+            },
+        )
+        .at("Entities|Components", &["entities_with_component"]),
     ]
 }
 

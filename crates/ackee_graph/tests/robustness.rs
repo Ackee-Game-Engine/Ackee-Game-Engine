@@ -119,11 +119,12 @@ fn every_target_takes_empty_extreme_and_oversized_inputs() {
 fn built_graphs_read_back_and_some_compile() {
     let fixture = Fixture::new();
     let mut compiled = 0;
-    // Three streams: how many of a stream's graphs compile depends on how many nodes the
-    // catalog offers (a node added anywhere reshuffles every pick after it), and one stream
-    // can be unlucky -- across seeds it ranges from 6 to 26 in 300. Phase 37's array nodes
-    // left the first two at 18 between them, so a third keeps the test about the generator.
-    for seed in [0x0ACE_E0A5_5E75, 2, 3] {
+    // Six streams: how many of a stream's graphs compile depends on how many nodes the
+    // catalog offers (a node added anywhere reshuffles every pick after it, and nodes with
+    // settings the generator doesn't fill rarely compile), and one stream can be unlucky --
+    // across seeds it ranges from 3 to 26 in 300. Phase 37's nodes left three streams at 20
+    // between them, so three more keep the test about the generator.
+    for seed in [0x0ACE_E0A5_5E75, 2, 3, 4, 5, 6] {
         let mut rng = Rng::new(seed);
         for _ in 0..300 {
             let asset = build(&fixture, &mut rng);
@@ -135,7 +136,7 @@ fn built_graphs_read_back_and_some_compile() {
         }
     }
     // The generator should reach code generation sometimes, not only the checks.
-    assert!(compiled > 20, "{compiled} of 900 compiled");
+    assert!(compiled > 20, "{compiled} of 1800 compiled");
 }
 
 #[test]

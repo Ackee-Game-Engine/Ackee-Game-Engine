@@ -94,6 +94,79 @@ impl GraphAsset {
                     ));
                 }
             }
+            GraphKind::Types => {
+                if !self.variables.is_empty()
+                    || !self.event_graphs.is_empty()
+                    || !self.functions.is_empty()
+                    || !self.macros.is_empty()
+                {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a types asset holds only structs and enums",
+                    ));
+                }
+                let mut names = std::collections::BTreeSet::new();
+                for name in self
+                    .structs
+                    .iter()
+                    .map(|s| &s.name)
+                    .chain(self.enums.iter().map(|e| &e.name))
+                {
+                    if !is_identifier(name) {
+                        out.push(Diagnostic::error(
+                            asset(),
+                            format!("`{name}` is not a valid type name"),
+                        ));
+                    } else if !names.insert(name.as_str()) {
+                        out.push(Diagnostic::error(
+                            asset(),
+                            format!("the type `{name}` is declared twice"),
+                        ));
+                    }
+                }
+                for decl in &self.structs {
+                    let mut fields = std::collections::BTreeSet::new();
+                    if decl.fields.is_empty() {
+                        out.push(Diagnostic::error(
+                            asset(),
+                            format!("the struct `{}` has no fields", decl.name),
+                        ));
+                    }
+                    for field in &decl.fields {
+                        if !is_identifier(&field.name) || !fields.insert(field.name.as_str()) {
+                            out.push(Diagnostic::error(
+                                asset(),
+                                format!(
+                                    "the struct `{}` has a field `{}` that is invalid or \
+                                     repeated",
+                                    decl.name, field.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+                for decl in &self.enums {
+                    let mut values = std::collections::BTreeSet::new();
+                    if decl.values.is_empty() {
+                        out.push(Diagnostic::error(
+                            asset(),
+                            format!("the enum `{}` has no values", decl.name),
+                        ));
+                    }
+                    for (name, _) in &decl.values {
+                        if !is_identifier(name) || !values.insert(name.as_str()) {
+                            out.push(Diagnostic::error(
+                                asset(),
+                                format!(
+                                    "the enum `{}` has a value `{name}` that is invalid or \
+                                     repeated",
+                                    decl.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
             GraphKind::Animation => {
                 if self.event_graphs.len() != 1 {
                     out.push(Diagnostic::error(
@@ -128,6 +201,39 @@ impl GraphAsset {
                             "the engine replicates an animator's parameters itself",
                         ));
                     }
+                }
+            }
+        }
+        if (!self.structs.is_empty() || !self.enums.is_empty()) && self.kind != GraphKind::Types {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a types asset declares structs and enums",
+            ));
+        }
+        if !self.events.is_empty() && self.kind != GraphKind::Component {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a component graph declares events",
+            ));
+        }
+        let mut events = std::collections::BTreeSet::new();
+        for event in &self.events {
+            if !is_identifier(&event.name) || !events.insert(event.name.as_str()) {
+                out.push(Diagnostic::error(
+                    asset(),
+                    format!("the event `{}` is invalid or declared twice", event.name),
+                ));
+            }
+            for param in &event.params {
+                if param.ty.has_collection() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!(
+                            "the event `{}` has a map or set parameter, which other languages \
+                             can't take",
+                            event.name
+                        ),
+                    ));
                 }
             }
         }

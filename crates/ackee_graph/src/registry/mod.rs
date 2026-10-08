@@ -29,6 +29,7 @@ mod animation;
 mod arrays;
 mod builtins;
 mod check;
+mod dispatch;
 mod math;
 mod structs;
 mod timers;
@@ -74,6 +75,7 @@ pub fn ease_enum() -> Arc<ackee_reflect::EnumDesc> {
 pub(crate) fn ease_pin() -> PinDef {
     PinDef::input("Ease", TypeDesc::Enum(ease_enum())).with_default(PropertyValue::Enum(0))
 }
+pub use dispatch::{ENTITY_COMPONENT, NET_COMPONENT};
 pub use math::{MathFn, MathOp};
 pub use structs::{EnumOp, StructOp};
 pub use timers::{TIMERS_VARIABLE, TimerOp, timer_table_type, uses_timers};
@@ -391,6 +393,16 @@ pub enum NodeOp {
     Struct {
         op: StructOp,
         fields: Vec<String>,
+    },
+    /// Raises one of the component graph's declared events (`event.Emit.*`).
+    Emit(String),
+    /// Binds (or unbinds) the graph's custom event `handler` to the event `event` of a
+    /// component (`component`, qualified, or `entity`) of the `Target` entity.
+    Bind {
+        bind: bool,
+        component: String,
+        event: String,
+        handler: String,
     },
     /// A draw from the graph's random stream, the `u64` variable `stream` (`random.*`).
     Random {
@@ -784,12 +796,17 @@ impl NodeRegistry {
                     .iter()
                     .filter_map(|v| v.field(&|n| self.named_type(n)).ok())
                     .collect();
+                let events = asset
+                    .events
+                    .iter()
+                    .filter_map(|e| self.event_desc(e))
+                    .collect();
                 self.add_component(ComponentDesc {
                     name: name.to_owned(),
                     fields,
                     read_only: Vec::new(),
                     functions,
-                    events: Vec::new(),
+                    events,
                 });
             }
             GraphKind::FunctionLibrary => {
@@ -803,7 +820,32 @@ impl NodeRegistry {
             // runs for an animator, not a component, library or macro library. Its own
             // functions and macros still resolve inside it, through `ctx.asset`.
             GraphKind::Animation => {}
+            GraphKind::Types => {
+                // Qualified with the module, as a C++ or Rust module's types are.
+                let owner = name.split('.').next().unwrap_or(name);
+                for (type_name, ty) in declared_types(asset, &|n| self.named_type(n)).0 {
+                    self.add_type(&format!("{owner}.{type_name}"), ty);
+                }
+            }
         }
+    }
+
+    /// A declared event of a component graph, as reflection describes events; `None` when
+    /// a parameter's type doesn't resolve (the asset's compile reports it).
+    fn event_desc(&self, event: &crate::asset::EventDecl) -> Option<EventDesc> {
+        Some(EventDesc {
+            name: event.name.clone(),
+            params: event
+                .params
+                .iter()
+                .map(|p| {
+                    Some(ParamDesc {
+                        name: p.name.clone(),
+                        ty: self.resolve_type(&p.ty).ok()?,
+                    })
+                })
+                .collect::<Option<_>>()?,
+        })
     }
 
     fn params(&self, params: &[Param]) -> Option<Vec<ParamDesc>> {
@@ -927,6 +969,15 @@ impl NodeRegistry {
             "anim" if ctx.asset.is_animation() => animation::node(rest, &node.settings),
             "anim" => Err(ResolveError::Unknown),
             "event" if rest == "RepNotify" => builtins::rep_notify(&node.settings, ctx),
+            "event" if rest.starts_with("Emit.") => {
+                dispatch::emit_node(self, &rest["Emit.".len()..], ctx)
+            }
+            "event" if rest.starts_with("Bind.") => {
+                dispatch::bind_node(self, true, &rest["Bind.".len()..], &node.settings, ctx)
+            }
+            "event" if rest.starts_with("Unbind.") => {
+                dispatch::bind_node(self, false, &rest["Unbind.".len()..], &node.settings, ctx)
+            }
             "flow" => builtins::flow(self, rest, &node.settings),
             "array" => arrays::make(rest, &node.settings),
             "struct" => structs::struct_node(self, rest, &node.settings),
@@ -1502,6 +1553,9 @@ impl NodeRegistry {
         for key in timers::catalog(asset) {
             push(key);
         }
+        for key in dispatch::catalog(self, asset) {
+            push(key);
+        }
         if let Some(function) = ctx.function() {
             for local in &function.locals {
                 push(node(format!("local.get.{}", local.name)));
@@ -1614,4 +1668,79 @@ fn identifier_setting(
             "the setting `{name}` must be a name (letters, digits and `_`)"
         )))
     }
+}
+
+/// The structs and enums a `Types` asset declares, described as reflection describes a
+/// module's (fields laid out as C lays them out), with what went wrong for those that can't
+/// be. Enums come first, so a struct can use any enum of the asset, and a struct can use the
+/// structs declared before it. `named` finds every other type.
+pub fn declared_types(
+    asset: &GraphAsset,
+    named: &dyn Fn(&str) -> Option<TypeDesc>,
+) -> (Vec<(String, TypeDesc)>, Vec<(String, String)>) {
+    let mut out: Vec<(String, TypeDesc)> = Vec::new();
+    let mut errors = Vec::new();
+    for decl in &asset.enums {
+        out.push((
+            decl.name.clone(),
+            TypeDesc::Enum(Arc::new(EnumDesc {
+                name: decl.name.clone(),
+                values: decl.values.clone(),
+            })),
+        ));
+    }
+    for decl in &asset.structs {
+        let mut offset = 0usize;
+        let mut align = 1usize;
+        let mut fields = Vec::new();
+        let mut failed = false;
+        for field in &decl.fields {
+            let local = |n: &str| {
+                out.iter()
+                    .find(|(name, _)| name == n)
+                    .map(|(_, ty)| ty.clone())
+                    .or_else(|| named(n))
+            };
+            if field.ty.has_collection() {
+                errors.push((
+                    decl.name.clone(),
+                    format!(
+                        "the field `{}` is a map or set, which only a graph's locals and \
+                         transient variables can be",
+                        field.name
+                    ),
+                ));
+                failed = true;
+                continue;
+            }
+            match field.ty.resolve(&local) {
+                Ok(ty) => {
+                    offset = offset.next_multiple_of(ty.align());
+                    align = align.max(ty.align());
+                    fields.push(FieldDesc::new(field.name.clone(), ty.clone(), offset));
+                    offset += ty.size();
+                }
+                Err(e) => {
+                    errors.push((
+                        decl.name.clone(),
+                        format!("the field `{}`: {e}", field.name),
+                    ));
+                    failed = true;
+                }
+            }
+        }
+        if failed {
+            continue;
+        }
+        out.push((
+            decl.name.clone(),
+            TypeDesc::Struct(Arc::new(StructDesc {
+                name: decl.name.clone(),
+                size: offset.next_multiple_of(align),
+                align,
+                fields,
+            })),
+        ));
+    }
+    (out, errors)
 }

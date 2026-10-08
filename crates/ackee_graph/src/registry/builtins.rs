@@ -107,6 +107,27 @@ pub(super) fn fixed() -> Vec<NodeDef> {
         physics("ContactForce"),
     ));
 
+    // Every entity's last event, heard by its own graphs before `EndPlay` and by bindings
+    // to it after it has gone; and a server's clients coming and going.
+    nodes.push(event(
+        "Destroyed",
+        Vec::new(),
+        EventOp::Component {
+            component: super::dispatch::ENTITY_COMPONENT.to_owned(),
+            event: "Destroyed".to_owned(),
+        },
+    ));
+    for name in ["ClientConnected", "ClientDisconnected"] {
+        nodes.push(event(
+            name,
+            vec![PinDef::output("Client", TypeDesc::I32)],
+            EventOp::Component {
+                component: super::dispatch::NET_COMPONENT.to_owned(),
+                event: name.to_owned(),
+            },
+        ));
+    }
+
     // The weather's, raised once on the edge rather than every tick. `Distance` is measured
     // from the entity the handler is on, so a bolt a kilometre off is near for whoever is
     // standing under it.

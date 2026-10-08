@@ -101,6 +101,24 @@ pub trait Host {
     ) -> Result<bool, String> {
         Ok(true)
     }
+
+    /// Raises one of the graph component's declared events with its arguments.
+    fn emit_event(&mut self, event: &str, _args: &[Value]) -> Result<(), String> {
+        Err(format!("this host can't raise `{event}`"))
+    }
+
+    /// Binds (or unbinds) the graph's custom event `handler` to `event` of `component` on
+    /// the entity `source` (0 for this one).
+    fn bind_event(
+        &mut self,
+        _bind: bool,
+        _source: u64,
+        _component: &str,
+        event: &str,
+        _handler: &str,
+    ) -> Result<(), String> {
+        Err(format!("this host can't bind to `{event}`"))
+    }
 }
 
 /// A host that offers nothing: every request fails.
@@ -1552,6 +1570,35 @@ impl Exec<'_> {
                 if let (Some(dst), Some(out)) = (dst, out) {
                     Self::set(frame, *dst, out);
                 }
+            }
+            Instr::Emit { event, args } => {
+                let values = self.args(frame, args);
+                let name = self.name(*event).to_owned();
+                self.host.emit_event(&name, &values).map_err(|e| {
+                    self.error(frame, RuntimeErrorKind::Host(format!("{name}: {e}")))
+                })?;
+            }
+            Instr::Bind {
+                bind,
+                source,
+                component,
+                event,
+                handler,
+            } => {
+                let source = match self.get(frame, *source) {
+                    Value::Entity(bits) => bits,
+                    _ => 0,
+                };
+                let (component, event, handler) = (
+                    self.name(*component).to_owned(),
+                    self.name(*event).to_owned(),
+                    self.name(*handler).to_owned(),
+                );
+                self.host
+                    .bind_event(*bind, source, &component, &event, &handler)
+                    .map_err(|e| {
+                        self.error(frame, RuntimeErrorKind::Host(format!("{event}: {e}")))
+                    })?;
             }
             Instr::WaitFixedTick => {
                 let resume = Resume::NextFixedTick(instance.fixed_ticks);

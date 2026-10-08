@@ -241,8 +241,15 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ),
     (
         "event_emit",
-        "a graph component's events are its custom events; declaring them for other \
-         components to hear is Phase 37f",
+        "a graph emits the events its asset declares with `event.Emit.<name>` nodes",
+    ),
+    (
+        "event_bind",
+        "graphs bind with `event.Bind.<Component>.<event>` nodes, which name the handler",
+    ),
+    (
+        "event_unbind",
+        "graphs unbind with `event.Unbind.<Component>.<event>` nodes",
     ),
     (
         "net_call_rpc",

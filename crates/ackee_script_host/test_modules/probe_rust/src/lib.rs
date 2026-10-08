@@ -1064,7 +1064,7 @@ ackee::module!(
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
         Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper,
-        Strider
+        Strider, Listener
     ]
 );
 
@@ -1073,7 +1073,8 @@ ackee::module!(
     "probe_rust",
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
-        Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper, Strider
+        Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper, Strider,
+        Listener
     ]
 );
 
@@ -1150,6 +1151,67 @@ impl Strider {
 }
 
 impl Behaviour for Strider {}
+
+/// Every ABI 1.25 call from gameplay code (`CppListener` in the C++ probe does the same): a
+/// handler bound to another entity's event, and components found, added and removed by type.
+/// Each call of the handler takes the next number of the world's `seq` global, so a test sees
+/// who was called in what order, whatever the language.
+#[derive(Component, Debug, Default)]
+pub struct Listener {
+    /// What the bound events carried, added up, and how many arrived.
+    #[property]
+    heard: i32,
+    #[property]
+    calls: i32,
+    /// The `seq` the last call took.
+    #[property]
+    seq: f64,
+    /// What the component calls answered.
+    #[property]
+    bound: bool,
+    #[property]
+    has_inventory: bool,
+    #[property]
+    with_inventory: i32,
+}
+
+#[ackee::functions]
+impl Listener {
+    #[function]
+    fn on_rang(&mut self, ctx: &mut Context<'_>, count: i32) {
+        self.heard += count;
+        self.calls += 1;
+        self.seq = ctx.global("seq");
+        ctx.set_global("seq", self.seq + 1.0);
+    }
+
+    #[function]
+    fn listen(&mut self, ctx: &mut Context<'_>, source: Entity, event: &str, bind: bool) {
+        let me = ctx.entity();
+        self.bound = if bind {
+            ctx.bind_event(source, event, me, "Listener", "on_rang")
+        } else {
+            ctx.unbind_event(source, event, me, "Listener", "on_rang")
+        };
+    }
+
+    #[function]
+    fn survey(&mut self, ctx: &mut Context<'_>, other: Entity) {
+        self.has_inventory = ctx.has_component(other, "Inventory");
+        self.with_inventory = ctx.entities_with("probe_rust.Inventory").len() as i32;
+    }
+
+    #[function]
+    fn equip(&mut self, ctx: &mut Context<'_>, other: Entity, add: bool) -> bool {
+        if add {
+            ctx.add_component(other, "Inventory")
+        } else {
+            ctx.remove_component(other, "Inventory")
+        }
+    }
+}
+
+impl Behaviour for Listener {}
 
 /// The assets the probes preload and ask about: two they ask for, one the empty path the host
 /// refuses, and two whose preloads the test has already finished (one well, one badly).

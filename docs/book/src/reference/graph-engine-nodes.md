@@ -136,6 +136,16 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.spawn` |  | `Result`: entity | `spawn` |
 | `native.spawn_prefab` | `path`: asset, `position`: vec3 | `Result`: entity | `spawn_prefab` |
 
+## Entities / Components
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.add_component` | `entity`: entity, `component`: string |  | `component_add` |
+| `native.find_all_with_component` (pure) | `component`: string | `Result`: array<entity> | `entities_with_component` |
+| `native.get_component` (pure) | `entity`: entity, `component`: string | `Result`: entity | `component_has` |
+| `native.has_component` (pure) | `entity`: entity, `component`: string | `Result`: bool | `component_has` |
+| `native.remove_component` | `entity`: entity, `component`: string |  | `component_remove` |
+
 ## Game
 
 | Node | Inputs | Outputs | ABI calls |
@@ -463,7 +473,7 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `array_resize` | the ABI's own memory: graphs hold strings and arrays as values, never ABI buffers |
 | `array_release` | the ABI's own memory: graphs hold strings and arrays as values, never ABI buffers |
 | `call_function` | graphs call component functions with `call.<Type>.<function>` nodes |
-| `event_emit` | a graph component's events are its custom events; declaring them for other components to hear is Phase 37f |
+| `event_emit` | a graph emits the events its asset declares with `event.Emit.<name>` nodes |
 | `component_get_field` | graphs read component fields with `get.<Type>.<field>` nodes |
 | `component_set_field` | graphs write component fields with `set.<Type>.<field>` nodes |
 | `net_is_server` | the built-in `net.IsServer` node |
@@ -475,3 +485,5 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `consent_get` | consent to crash reports and telemetry is the player's, asked by the game's own settings screen (ADR 0074): it is not gameplay |
 | `consent_set` | consent to crash reports and telemetry is the player's, asked by the game's own settings screen (ADR 0074): it is not gameplay |
 | `crash_reports_pending` | consent to crash reports and telemetry is the player's, asked by the game's own settings screen (ADR 0074): it is not gameplay |
+| `event_bind` | graphs bind with `event.Bind.<Component>.<event>` nodes, which name the handler |
+| `event_unbind` | graphs unbind with `event.Unbind.<Component>.<event>` nodes |

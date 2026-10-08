@@ -218,7 +218,22 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     asset_state: crate::api_time::asset_state,
     foot_features_set: crate::api_characters::foot_features_set,
     foot_state: crate::api_characters::foot_state,
+    event_bind: crate::bindings::event_bind,
+    event_unbind: crate::bindings::event_unbind,
+    component_has: crate::bindings::component_has,
+    component_add: crate::bindings::component_add,
+    component_remove: crate::bindings::component_remove,
+    entities_with_component: crate::bindings::entities_with_component,
 };
+
+/// What a callback asked of the host that waits until it returns (ABI 1.25).
+#[derive(Debug, Clone)]
+pub(crate) enum HostRequest {
+    Bind(crate::EventBinding),
+    Unbind(crate::EventBinding),
+    Add(Entity, String),
+    Remove(Entity, String),
+}
 
 /// State behind the opaque `host` pointer during script callbacks.
 pub(crate) struct HostState {
@@ -235,6 +250,8 @@ pub(crate) struct HostState {
     active_entities: Vec<Entity>,
     /// Events emitted during the callbacks, delivered afterwards.
     pub(crate) events: Vec<ScriptEvent>,
+    /// Bindings and components added or removed during the callbacks, applied afterwards.
+    pub(crate) requests: Vec<HostRequest>,
     /// Text read from engine components, kept alive until the callbacks finish.
     pub(crate) engine_text: Vec<String>,
     /// Set while this state belongs to a worker running a chunk of a parallel type's ticks.
@@ -262,6 +279,7 @@ impl HostState {
             active_objects: Vec::new(),
             active_entities: Vec::new(),
             events: Vec::new(),
+            requests: Vec::new(),
             engine_text: Vec::new(),
             parallel: false,
             refused: Vec::new(),

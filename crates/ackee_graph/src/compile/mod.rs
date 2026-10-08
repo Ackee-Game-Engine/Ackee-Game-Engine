@@ -86,6 +86,26 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
         return CompileOutput::failed(diagnostics);
     }
     let mut graph = CompiledGraph::default();
+    if asset.kind == GraphKind::Types {
+        // What its declarations need from elsewhere must resolve; the registry already holds
+        // its own types, but a struct may use only enums and the structs before it.
+        let (_, errors) = crate::registry::declared_types(asset, &|n| {
+            registry
+                .named_type(n)
+                .filter(|_| !asset.structs.iter().any(|s| s.name == n))
+        });
+        for (name, message) in errors {
+            diagnostics.push(Diagnostic::error(
+                Location::asset(),
+                format!("`{name}`: {message}"),
+            ));
+        }
+        let failed = has_errors(&diagnostics);
+        return CompileOutput {
+            graph: (!failed).then_some(graph),
+            diagnostics,
+        };
+    }
     if asset.kind == GraphKind::MacroLibrary {
         return CompileOutput {
             graph: Some(graph),

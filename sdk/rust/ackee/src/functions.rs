@@ -234,6 +234,122 @@ impl Context<'_> {
         }
     }
 
+    /// Whether the engine binds handlers to other entities' events and finds, adds and
+    /// removes components by type (ABI 1.25).
+    pub fn has_event_bindings(&self) -> bool {
+        self.api().abi_minor >= ACKEE_EVENT_BIND_MINOR
+    }
+
+    /// Binds the function `function` of the component `component` on `listener` to the event
+    /// `event` that a component of `source` emits (ABI 1.25). Each time `source` emits it, the
+    /// function is called with the event's arguments at the start of the next update; the
+    /// bindings of one event are called in the order they were made, and a binding ends when
+    /// either entity is despawned. Every entity also raises `Destroyed` as it goes. Takes
+    /// effect when the callback returns. False, binding nothing, when the listener hasn't got
+    /// the component, the component the function, the source the event, or the function's
+    /// parameters aren't the event's; and on an engine older than 1.25.
+    pub fn bind_event(
+        &mut self,
+        source: Entity,
+        event: &str,
+        listener: Entity,
+        component: &str,
+        function: &str,
+    ) -> bool {
+        if !self.has_event_bindings() {
+            return false;
+        }
+        // SAFETY: the strings are valid for the call.
+        unsafe {
+            (self.api().event_bind)(
+                self.raw.host,
+                source.0,
+                raw_str(event),
+                listener.0,
+                raw_str(component),
+                raw_str(function),
+            ) == ACKEE_OK
+        }
+    }
+
+    /// Ends a binding [`Context::bind_event`] made.
+    pub fn unbind_event(
+        &mut self,
+        source: Entity,
+        event: &str,
+        listener: Entity,
+        component: &str,
+        function: &str,
+    ) -> bool {
+        if !self.has_event_bindings() {
+            return false;
+        }
+        // SAFETY: the strings are valid for the call.
+        unsafe {
+            (self.api().event_unbind)(
+                self.raw.host,
+                source.0,
+                raw_str(event),
+                listener.0,
+                raw_str(component),
+                raw_str(function),
+            ) == ACKEE_OK
+        }
+    }
+
+    /// Whether `entity` has the script component `component` (`module.Type`, or a short name
+    /// one module uses). False on an engine older than 1.25.
+    pub fn has_component(&self, entity: Entity, component: &str) -> bool {
+        // SAFETY: the string is valid for the call.
+        self.has_event_bindings()
+            && unsafe { (self.api().component_has)(self.raw.host, entity.0, raw_str(component)) }
+    }
+
+    /// Adds the script component `component` to `entity` when the callback returns; it begins
+    /// play on the next update. False for a type no module has or one the entity holds.
+    pub fn add_component(&mut self, entity: Entity, component: &str) -> bool {
+        // SAFETY: the string is valid for the call.
+        self.has_event_bindings()
+            && unsafe {
+                (self.api().component_add)(self.raw.host, entity.0, raw_str(component)) == ACKEE_OK
+            }
+    }
+
+    /// Removes the script component `component` from `entity` when the callback returns,
+    /// after its `on_end_play`. False when the entity hasn't got it.
+    pub fn remove_component(&mut self, entity: Entity, component: &str) -> bool {
+        // SAFETY: the string is valid for the call.
+        self.has_event_bindings()
+            && unsafe {
+                (self.api().component_remove)(self.raw.host, entity.0, raw_str(component))
+                    == ACKEE_OK
+            }
+    }
+
+    /// The entities holding the script component `component`, oldest first.
+    pub fn entities_with(&self, component: &str) -> Vec<Entity> {
+        if !self.has_event_bindings() {
+            return Vec::new();
+        }
+        let mut out = vec![AckeeEntity::default(); 16];
+        loop {
+            // SAFETY: the string is valid for the call and `out` holds its length.
+            let count = unsafe {
+                (self.api().entities_with_component)(
+                    self.raw.host,
+                    raw_str(component),
+                    out.as_mut_ptr(),
+                    out.len() as u32,
+                )
+            } as usize;
+            if count <= out.len() {
+                out.truncate(count);
+                return out.into_iter().map(Entity).collect();
+            }
+            out.resize(count, AckeeEntity::default());
+        }
+    }
+
     /// Reads a reflected property of a component on another entity. Text is copied.
     pub fn field(&self, entity: Entity, component: &str, field: &str) -> Option<OwnedValue> {
         // SAFETY: a zeroed value is valid.

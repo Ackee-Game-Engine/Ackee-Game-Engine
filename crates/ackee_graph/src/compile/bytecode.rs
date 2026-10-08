@@ -250,6 +250,20 @@ pub enum Instr {
         args: Box<[Operand]>,
         dst: Option<Reg>,
     },
+    /// Raises the graph's declared event `event` with `args` ([`crate::vm::Host::emit_event`]).
+    Emit {
+        event: NameId,
+        args: Box<[Operand]>,
+    },
+    /// Binds or unbinds the graph's custom event `handler` to `event` of `component` on the
+    /// entity `source` (0 for this one) ([`crate::vm::Host::bind_event`]).
+    Bind {
+        bind: bool,
+        source: Operand,
+        component: NameId,
+        event: NameId,
+        handler: NameId,
+    },
     /// Waits for the next fixed tick ([`crate::vm::fixed_tick`]).
     WaitFixedTick,
     /// [`Instr::WaitSeconds`], except that a run reaching it while another waits there starts
@@ -668,6 +682,24 @@ impl fmt::Display for Disasm<'_> {
             Instr::WaitSeconds { seconds } => write!(f, "WaitSeconds {}", self.operand(seconds)),
             Instr::WaitTick => f.write_str("WaitTick"),
             Instr::WaitFixedTick => f.write_str("WaitFixedTick"),
+            Instr::Emit { event, args } => {
+                write!(f, "Emit {} [{}]", self.name(*event), self.operands(args))
+            }
+            Instr::Bind {
+                bind,
+                source,
+                component,
+                event,
+                handler,
+            } => write!(
+                f,
+                "{} {}.{} on {} -> {}",
+                if *bind { "Bind" } else { "Unbind" },
+                self.name(*component),
+                self.name(*event),
+                self.operand(source),
+                self.name(*handler)
+            ),
             Instr::Timer {
                 op,
                 slot,

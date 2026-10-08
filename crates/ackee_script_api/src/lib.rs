@@ -67,6 +67,9 @@
 //! for menus, and assets preloaded on the I/O workers with how far each has got. 1.24 adds feet
 //! that stay put (Phase 35): foot locking, toe roll and stride warping switched per foot at run
 //! time, and what each foot is doing (pinned and where, how far it rolled, its stride ratio).
+//! 1.25 adds listening across entities (Phase 37f): one component's function bound to another
+//! entity's event, called in the order bindings were made, and script components found, added
+//! and removed by type.
 
 #![allow(non_camel_case_types)]
 
@@ -75,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 24;
+pub const ACKEE_API_VERSION_MINOR: u32 = 25;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -117,6 +120,9 @@ pub const ACKEE_TIME_CONTROL_MINOR: u32 = 23;
 pub const ACKEE_PRELOAD_MINOR: u32 = 23;
 /// The first minor version with [`AckeeApi::foot_features_set`] and [`AckeeApi::foot_state`].
 pub const ACKEE_FOOT_FEATURES_MINOR: u32 = 24;
+/// The first minor version with [`AckeeApi::event_bind`] to
+/// [`AckeeApi::entities_with_component`].
+pub const ACKEE_EVENT_BIND_MINOR: u32 = 25;
 
 /// [`AckeeApi::foot_features_set`]: foot locking, a planted foot pinned where it landed until
 /// the animation lifts it.
@@ -2479,6 +2485,65 @@ pub struct AckeeApi {
         length: usize,
         out: *mut AckeeFootState,
     ) -> AckeeStatus,
+
+    // ----- ABI 1.25 -------------------------------------------------------------------------
+    /// Binds the function `function` of the script component `component` (qualified,
+    /// `module.Type`, or a short name only one module uses) on `listener` to the event `event`
+    /// that a component of `source` emits (ABI 1.25). Each time `source` emits it, the function
+    /// is called with the event's arguments at the start of the next update, after the
+    /// listeners on `source` itself; the bindings of one event are called in the order they
+    /// were made. Binding the same function to the same event again does nothing. A binding
+    /// ends when either entity is despawned.
+    ///
+    /// Takes effect when the callback returns. Fails, binding nothing, when the listener has
+    /// no such component, the component no such function, no component of `source` declares
+    /// the event, or the function's parameters are not the event's.
+    pub event_bind: unsafe extern "C" fn(
+        host: *mut c_void,
+        source: AckeeEntity,
+        event: AckeeStr,
+        listener: AckeeEntity,
+        component: AckeeStr,
+        function: AckeeStr,
+    ) -> AckeeStatus,
+    /// Ends a binding [`AckeeApi::event_bind`] made, when the callback returns. Unbinding what
+    /// isn't bound does nothing.
+    pub event_unbind: unsafe extern "C" fn(
+        host: *mut c_void,
+        source: AckeeEntity,
+        event: AckeeStr,
+        listener: AckeeEntity,
+        component: AckeeStr,
+        function: AckeeStr,
+    ) -> AckeeStatus,
+    /// Whether `entity` has the script component `component`.
+    pub component_has:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, component: AckeeStr) -> bool,
+    /// Adds the script component `component` to `entity` when the callback returns; it begins
+    /// play on the next update. Fails for a type no module has, an entity already holding it,
+    /// and in a parallel tick.
+    pub component_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        component: AckeeStr,
+    ) -> AckeeStatus,
+    /// Removes the script component `component` from `entity` when the callback returns,
+    /// after its `on_end_play`; its bindings end. Fails for an entity without it, and in a
+    /// parallel tick.
+    pub component_remove: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        component: AckeeStr,
+    ) -> AckeeStatus,
+    /// The entities holding the script component `component`, oldest first: up to `capacity`
+    /// of them written to `out`, and how many there are returned, so a caller with too small a
+    /// buffer can ask again. 0 for a type no module has.
+    pub entities_with_component: unsafe extern "C" fn(
+        host: *mut c_void,
+        component: AckeeStr,
+        out: *mut AckeeEntity,
+        capacity: u32,
+    ) -> u32,
 }
 
 /// [`AckeeApi::nav_find_path`]: no path.
@@ -2756,7 +2821,10 @@ const _: () = {
     // ABI 1.23's last entry, and where 1.24's begin.
     assert!(std::mem::offset_of!(AckeeApi, asset_state) == 1576);
     assert!(std::mem::offset_of!(AckeeApi, foot_features_set) == ACKEE_API_1_23_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_23_SIZE + 2 * 8);
+    // ABI 1.24's last entry, and where 1.25's begin.
+    assert!(std::mem::offset_of!(AckeeApi, foot_state) == 1592);
+    assert!(std::mem::offset_of!(AckeeApi, event_bind) == ACKEE_API_1_24_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_24_SIZE + 6 * 8);
 };
 
 /// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
@@ -2773,6 +2841,11 @@ pub const ACKEE_API_1_22_SIZE: usize = 1528;
 /// module built against 1.23 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_23_SIZE: usize = 1584;
+
+/// The size of [`AckeeApi`] as ABI 1.24 laid it out, which is where the 1.25 entries begin: a
+/// module built against 1.24 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_24_SIZE: usize = 1600;
 
 #[cfg(test)]
 mod tests {

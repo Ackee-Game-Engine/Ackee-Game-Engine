@@ -864,6 +864,46 @@ public:
 };
 ACKEE_REGISTER(CppStrider);
 
+// Every ABI 1.25 call from gameplay code, like `Listener` in the Rust probe: a handler bound to
+// another entity's event, and components found, added and removed by type. Each call of the
+// handler takes the next number of the world's `seq` global.
+class CppListener : public ackee::Component {
+    ACKEE_COMPONENT(CppListener)
+public:
+    ACKEE_PROPERTY(std::int32_t, heard) = 0;
+    ACKEE_PROPERTY(std::int32_t, calls) = 0;
+    ACKEE_PROPERTY(double, seq) = 0.0;
+    ACKEE_PROPERTY(bool, bound) = false;
+    ACKEE_PROPERTY(bool, has_inventory) = false;
+    ACKEE_PROPERTY(std::int32_t, with_inventory) = 0;
+
+    void on_rang(std::int32_t count) {
+        heard += count;
+        calls += 1;
+        seq = global("seq");
+        set_global("seq", seq + 1.0);
+    }
+
+    void listen(ackee::Entity source, std::string_view event, bool bind) {
+        bound = bind ? bind_event(source, event, entity(), "CppListener", "on_rang")
+                     : unbind_event(source, event, entity(), "CppListener", "on_rang");
+    }
+
+    void survey(ackee::Entity other) {
+        has_inventory = has_component(other, "CppInventory");
+        with_inventory = static_cast<std::int32_t>(entities_with("CppInventory").size());
+    }
+
+    bool equip(ackee::Entity other, bool add) {
+        return add ? add_component(other, "CppInventory") : remove_component(other, "CppInventory");
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(on_rang, ackee::params("count")),
+                    ACKEE_FUNCTION(listen, ackee::params("source", "event", "bind")),
+                    ACKEE_FUNCTION(survey, ackee::params("other")), ACKEE_FUNCTION(equip, ackee::params("other", "add")))
+};
+ACKEE_REGISTER(CppListener);
+
 // A type whose ticks run on several threads at once (ABI 1.9), like `Parallel` in the Rust
 // probe. Must give the same report as it does, and the same on any thread count.
 class CppParallel : public ackee::Component {

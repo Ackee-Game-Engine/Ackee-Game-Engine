@@ -60,6 +60,9 @@ pub enum GraphKind {
     /// An animation graph (`*.animgraph.ron`): parameters in, one pose out, evaluated once
     /// per animator per fixed tick.
     Animation,
+    /// Structs and enums (Phase 37g) that the module's graphs, and every other module's code,
+    /// use as they use a C++ or Rust module's; nothing else.
+    Types,
 }
 
 impl GraphKind {
@@ -102,6 +105,59 @@ pub struct GraphAsset {
     pub functions: Vec<Function>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<Macro>,
+    /// Component graphs (Phase 37f): the events the component emits (`event.Emit.<name>`),
+    /// which C++, Rust and other graphs hear as they hear a module component's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<EventDecl>,
+    /// `Types` assets (Phase 37g): the structs they declare.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub structs: Vec<StructDecl>,
+    /// `Types` assets (Phase 37g): the enums they declare.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub enums: Vec<EnumDecl>,
+}
+
+/// A named, typed slot: an event's parameter or a struct's field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldDecl {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: TypeExpr,
+}
+
+impl FieldDecl {
+    pub fn new(name: impl Into<String>, ty: TypeExpr) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+        }
+    }
+}
+
+/// An event a component graph emits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventDecl {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<FieldDecl>,
+}
+
+/// A struct a `Types` asset declares: its fields in order, laid out as C lays them out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StructDecl {
+    pub name: String,
+    pub fields: Vec<FieldDecl>,
+}
+
+/// An enum a `Types` asset declares: its values' names and numbers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnumDecl {
+    pub name: String,
+    pub values: Vec<(String, i32)>,
 }
 
 /// A state machine of an animation graph: states holding a pose, and the transitions between

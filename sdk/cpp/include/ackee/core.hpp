@@ -2823,6 +2823,84 @@ protected:
                                 values.data(), static_cast<std::uint32_t>(values.size())) == ACKEE_OK;
     }
 
+    // ----- ABI 1.25: listening across entities, components by type -------------------------
+
+    /// Whether the engine binds handlers to other entities' events and finds, adds and removes
+    /// components by type (ABI 1.25).
+    [[nodiscard]] bool has_event_bindings() const { return api().abi_minor >= ACKEE_EVENT_BIND_MINOR; }
+
+    /// Binds the function `function` of the component `component` on `listener` to the event
+    /// `event` that a component of `source` emits. Each time `source` emits it, the function is
+    /// called with the event's arguments at the start of the next update; the bindings of one
+    /// event are called in the order they were made, and a binding ends when either entity is
+    /// despawned. Every entity also raises `Destroyed` as it goes. Takes effect when the callback
+    /// returns. False, binding nothing, when the listener hasn't got the component, the component
+    /// the function, the source the event, or the function's parameters aren't the event's; and
+    /// on an engine older than 1.25.
+    bool bind_event(Entity source, std::string_view event, Entity listener, std::string_view component,
+                    std::string_view function) {
+        return has_event_bindings() &&
+               api().event_bind(context().host, source.raw(), AckeeStr{event.data(), event.size()}, listener.raw(),
+                                AckeeStr{component.data(), component.size()},
+                                AckeeStr{function.data(), function.size()}) == ACKEE_OK;
+    }
+
+    /// Ends a binding `bind_event` made.
+    bool unbind_event(Entity source, std::string_view event, Entity listener, std::string_view component,
+                      std::string_view function) {
+        return has_event_bindings() &&
+               api().event_unbind(context().host, source.raw(), AckeeStr{event.data(), event.size()}, listener.raw(),
+                                  AckeeStr{component.data(), component.size()},
+                                  AckeeStr{function.data(), function.size()}) == ACKEE_OK;
+    }
+
+    /// Whether `e` has the script component `component` ("module.Type", or a short name one
+    /// module uses). False on an engine older than 1.25.
+    [[nodiscard]] bool has_component(Entity e, std::string_view component) const {
+        return has_event_bindings() &&
+               api().component_has(context().host, e.raw(), AckeeStr{component.data(), component.size()});
+    }
+
+    /// Adds the script component `component` to `e` when the callback returns; it begins play
+    /// on the next update. False for a type no module has or one the entity holds.
+    bool add_component(Entity e, std::string_view component) {
+        return has_event_bindings() &&
+               api().component_add(context().host, e.raw(), AckeeStr{component.data(), component.size()}) ==
+                   ACKEE_OK;
+    }
+
+    /// Removes the script component `component` from `e` when the callback returns, after its
+    /// `on_end_play`. False when the entity hasn't got it.
+    bool remove_component(Entity e, std::string_view component) {
+        return has_event_bindings() &&
+               api().component_remove(context().host, e.raw(), AckeeStr{component.data(), component.size()}) ==
+                   ACKEE_OK;
+    }
+
+    /// The entities holding the script component `component`, oldest first.
+    [[nodiscard]] std::vector<Entity> entities_with(std::string_view component) const {
+        std::vector<Entity> found;
+        if (!has_event_bindings()) {
+            return found;
+        }
+        std::vector<AckeeEntity> raw(16);
+        for (;;) {
+            const std::uint32_t count =
+                api().entities_with_component(context().host, AckeeStr{component.data(), component.size()},
+                                              raw.data(), static_cast<std::uint32_t>(raw.size()));
+            if (count <= raw.size()) {
+                raw.resize(count);
+                break;
+            }
+            raw.resize(count);
+        }
+        found.reserve(raw.size());
+        for (const AckeeEntity& e : raw) {
+            found.emplace_back(e);
+        }
+        return found;
+    }
+
     /// Reads a reflected property of a component on an entity.
     [[nodiscard]] std::optional<Value> get_field(Entity e, std::string_view component, std::string_view field) const {
         AckeeValue out{};

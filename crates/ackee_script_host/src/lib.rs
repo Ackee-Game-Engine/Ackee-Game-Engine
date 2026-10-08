@@ -39,6 +39,7 @@ mod api_reflect;
 mod api_terrain;
 mod api_time;
 mod api_weather;
+mod bindings;
 mod error;
 mod graph;
 mod module;
@@ -73,6 +74,7 @@ use ackee_script_api::{ACKEE_OK, AckeeEntity, AckeeInvokeFn, AckeeValue};
 
 pub use ackee_script_api as ffi;
 pub use api_terrain::{TerrainSample, terrain_sample};
+pub use bindings::{DESTROYED_EVENT, ENTITY_COMPONENT, EventBinding, NET_COMPONENT};
 pub use error::ScriptError;
 pub use module::{Language, ModuleInfo};
 
@@ -165,6 +167,10 @@ pub struct ScriptHost {
     /// Parallel types already warned about reaching outside the subset, so the message is
     /// once per type rather than once per entity per frame.
     warned_parallel: std::collections::HashSet<String>,
+    /// Functions bound to other entities' events (ABI 1.25), in the order they were bound.
+    bindings: Vec<EventBinding>,
+    /// Calls those bindings queued, run at the start of the next update.
+    bound_calls: Vec<bindings::BoundCall>,
 }
 
 /// Input for a script's entity from somewhere other than this machine's devices: on a
@@ -591,6 +597,8 @@ impl ScriptHost {
             graph_assets: HashMap::new(),
             graph_events: Vec::new(),
             warned_parallel: std::collections::HashSet::new(),
+            bindings: Vec::new(),
+            bound_calls: Vec::new(),
         }
     }
 
@@ -1461,8 +1469,10 @@ impl ScriptHost {
         entity: Entity,
         name: &str,
     ) -> Option<(String, EventDesc)> {
-        self.type_by_name.values().find_map(|&index| {
-            let ty = self.ty(index);
+        // In load order, so which of two components declaring the name wins never changes.
+        self.types.iter().find_map(|ty| {
+            // SAFETY: type records are never freed.
+            let ty = unsafe { ty.as_ref() };
             if ty.vtable.is_none() || !world.has_by_id(entity, ty.component_id) {
                 return None;
             }
@@ -1505,6 +1515,8 @@ impl ScriptHost {
                 );
             }
         }
+        let requests = std::mem::take(&mut state.requests);
+        self.apply_requests(world, requests);
         for entity in state.take_despawns() {
             self.despawn(world, entity);
         }
@@ -1524,6 +1536,7 @@ impl ScriptHost {
                 self.graph_events.push(event.clone());
             }
         }
+        self.queue_bound_calls(&events);
         for event in &events {
             for (name, handler) in &mut self.event_handlers {
                 if *name == event.name {
@@ -1562,6 +1575,7 @@ impl ScriptHost {
     pub fn update(&mut self, world: &mut World, delta_seconds: f32) {
         self.elapsed += f64::from(delta_seconds);
         self.run_graph_events(world);
+        self.run_bound_calls(world);
         self.events.clear();
         self.dispatch(world, delta_seconds, true, None, "on_tick", |vtable| {
             vtable.on_tick
@@ -1590,6 +1604,25 @@ impl ScriptHost {
         self.dispatch_client(world, client, "on_client_connected", |vtable| {
             vtable.on_client_connected
         });
+        self.publish_client_event(world, client, "ClientConnected");
+    }
+
+    /// Raises a client's `ClientConnected` or `ClientDisconnected` on every scripted entity,
+    /// for graphs (`event.ClientConnected`), which have no vtable callback for it.
+    fn publish_client_event(&mut self, world: &World, client: u32, name: &str) {
+        let events = self
+            .scripted_entities(world)
+            .into_iter()
+            .map(|entity| ScriptEvent {
+                entity,
+                component: NET_COMPONENT.to_owned(),
+                name: name.to_owned(),
+                args: vec![PropertyValue::I32(
+                    i32::try_from(client).unwrap_or(i32::MAX),
+                )],
+            })
+            .collect();
+        self.deliver(events);
     }
 
     /// Tells every script instance that has begun play that client `client` left
@@ -1598,6 +1631,7 @@ impl ScriptHost {
         self.dispatch_client(world, client, "on_client_disconnected", |vtable| {
             vtable.on_client_disconnected
         });
+        self.publish_client_event(world, client, "ClientDisconnected");
     }
 
     fn dispatch_client(
@@ -1973,6 +2007,17 @@ impl ScriptHost {
         if !world.is_alive(entity) {
             return false;
         }
+        let destroyed = ScriptEvent {
+            entity,
+            component: ENTITY_COMPONENT.to_owned(),
+            name: DESTROYED_EVENT.to_owned(),
+            args: Vec::new(),
+        };
+        // The entity's own graphs hear `Destroyed` first, while it is still whole.
+        self.run_graph_event_now(world, &destroyed);
+        // A listener being despawned is called no more; bindings to this entity's events
+        // still hear its `Destroyed`.
+        self.drop_bindings(entity, true);
         let mut state = HostState::new(self);
         for &ty_ptr in &self.types {
             // SAFETY: type records are never freed and not mutated here.
@@ -2028,8 +2073,92 @@ impl ScriptHost {
                 }
             }
         }
+        let mut events = events;
+        events.push(destroyed);
         self.deliver(events);
+        self.drop_bindings(entity, false);
         despawned
+    }
+
+    /// Runs `event` on the graphs of its entity at once, rather than at the next update.
+    fn run_graph_event_now(&mut self, world: &mut World, event: &ScriptEvent) {
+        let mut state = HostState::new(self);
+        for &ty_ptr in &self.types {
+            // SAFETY: type records are never freed and not mutated here.
+            let ty = unsafe { ty_ptr.as_ref() };
+            let Some(graph) = ty.graph.clone() else {
+                continue;
+            };
+            if !graph::handles(&graph, &event.component, &event.name) {
+                continue;
+            }
+            let Some(slot) = world.get_by_id(event.entity, ty.component_id) else {
+                continue;
+            };
+            // SAFETY: the component is a live `ScriptSlot`.
+            let slot = unsafe { *slot.cast::<ScriptSlot>().as_ptr() };
+            if slot.object.is_null() || !slot.begun {
+                continue;
+            }
+            state.call_object(world, event.entity, slot.object, |ctx| {
+                // SAFETY: the object is live and active; `ctx` is valid for the call.
+                unsafe {
+                    graph::run_component_event(
+                        &graph,
+                        slot.object,
+                        (*ctx).host,
+                        event.entity,
+                        &event.component,
+                        &event.name,
+                        &event.args,
+                    );
+                }
+                ACKEE_OK
+            });
+        }
+        self.finish(world, state);
+    }
+
+    /// Runs one script component's `on_end_play` (or its graph's `EndPlay`), if it began.
+    fn end_play_one(&mut self, world: &mut World, entity: Entity, qualified: &str) {
+        let Some(&index) = self.type_by_name.get(qualified) else {
+            return;
+        };
+        let ty_ptr = self.types[index];
+        // SAFETY: type records are never freed and not mutated here.
+        let ty = unsafe { ty_ptr.as_ref() };
+        let (Some(vtable), Some(slot)) = (ty.vtable, world.get_by_id(entity, ty.component_id))
+        else {
+            return;
+        };
+        // SAFETY: the component is a live `ScriptSlot`.
+        let slot = unsafe { *slot.cast::<ScriptSlot>().as_ptr() };
+        if !slot.begun || slot.object.is_null() {
+            return;
+        }
+        let mut state = HostState::new(self);
+        if let Some(graph) = ty.graph.clone() {
+            state.call_object(world, entity, slot.object, |ctx| {
+                // SAFETY: the object is live and active; `ctx` is valid.
+                unsafe {
+                    graph::run_lifecycle(
+                        &graph,
+                        slot.object,
+                        (*ctx).host,
+                        entity,
+                        graph::Lifecycle::EndPlay,
+                    );
+                }
+                ACKEE_OK
+            });
+        } else if let Some(end) = vtable.on_end_play {
+            let status = state.call_object(world, entity, slot.object, |ctx| {
+                // SAFETY: `object` is a live object of this type.
+                unsafe { end(slot.object.cast(), ctx) }
+            });
+            report_failure(status, "on_end_play", ty, entity);
+        }
+        self.finish(world, state);
     }
 
     fn release(&self, world: &mut World, entity: Entity) {

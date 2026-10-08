@@ -1707,7 +1707,7 @@ Graphs are a third gameplay language "on the same footing" as C++ and Rust, but 
 ## Phase 37: The graph library. Milestone: "Batteries in the Graph"
 What a designer reaches for in Blueprints in the first hour and does not find here. Graphs can declare array and struct variables, but no node builds, reads or changes them, apart from `ForEach`. There are no string operations beyond append, length and contains, no frame-rate-independent interpolation, no bitwise operations, and no `bool` to `i32` conversion, so `Select` cannot take a branch condition. Graphs cannot declare events of their own. ADR 0025 records both this and the missing ClientConnected and ClientDisconnected events. Every new node computes exactly what the SDKs compute, as the generated math nodes already do.
 
-- [ ] **37a — Arrays.** New VM instructions behind the internal-only `ArrayGet`, `ArrayLen` and `MakeArray`:
+- [x] **37a — Arrays.** New VM instructions behind the internal-only `ArrayGet`, `ArrayLen` and `MakeArray`:
   - Make, Get, Set, Length, IsEmpty, Last
   - Add, Insert, RemoveAt, RemoveItem, Clear
   - Find, Contains
@@ -1715,8 +1715,12 @@ What a designer reaches for in Blueprints in the first hour and does not find he
   - `flow.ForEachWithBreak` and `flow.ReverseForEach`
 
   Arrays still cannot be RPC parameters, as `registry/check.rs` already rules. Tests: each node against `Vec` in Rust and `std::vector` in C++; a sort of equal keys keeps its order.
-- [ ] **37b — Structs and enums.** For any reflected struct: Make, Break and Set Members nodes, plus a split-pin form of Break. For enums: ToString, FromString, and `flow.ForEachEnum`. Also `convert.bool.i32`. Tests: round trips through every struct in the graph samples' modules.
-- [ ] **37c — Maths.**
+
+  *As built (2026-10-08).* The arrays are `MathFn` operations on shared values (`vm/arrays.rs`), copied only when another register still holds one, rather than new instructions; `array.Make` takes an `items` setting (up to 16). Shuffle draws from SplitMix64 seeded by its `Seed` pin rather than the game's stream, so it is the same on every machine and in either SDK. `flow.ForLoopWithBreak` landed here rather than in 37e. Tests are against `Vec` in Rust; the C++ `std::vector` comparison is the 37c/37d fingerprints' job, since no SDK array helper exists to compare with.
+- [x] **37b — Structs and enums.** For any reflected struct: Make, Break and Set Members nodes, plus a split-pin form of Break. For enums: ToString, FromString, and `flow.ForEachEnum`. Also `convert.bool.i32`. Tests: round trips through every struct in the graph samples' modules.
+
+  *As built (2026-10-08).* `struct.Make`, `struct.Break` and `struct.SetMembers` (a `members` list setting) for every reflected struct, `enum.ToString`/`enum.FromString` (exact names; an unnamed value reads as its number) and `flow.ForEachEnum.<Enum>`. The split-pin form of Break is a link from `Pin.Field`, which the checker and the compiler resolve on any struct output, so the editor needs nothing new to draw one. `convert.bool.i32` is an explicit node: the existing rule that `bool` never converts implicitly stays. Round trips are tested in the VM and against the probe module's `Stats` and `Mood` in the script host.
+- [x] **37c — Maths.**
   - **Scalars:** Sign, Frac, Wrap, MapRange (clamped and unclamped), InRange, NearlyEqual, SmoothStep, Step, Log, Log2
   - **Integers:** And, Or, Xor, Not and shifts
   - **Interpolation that does not depend on the frame rate:** FInterpTo, VInterpTo, QInterpTo
@@ -1725,21 +1729,29 @@ What a designer reaches for in Blueprints in the first hour and does not find he
   - **Random:** int and float in a range, bool, unit vector, point in a box, and seeded streams that a graph owns, kept apart from the game's stream so adding a random call to one graph does not shift another
 
   Generated in `math.rs` alongside the existing 275, with the same operation order as glam and the C++ SDK. Tests: a fingerprint over every new node's outputs, pinned in the VM and both SDKs as 31f's easing fingerprint is.
-- [ ] **37d — Strings.** Substring, Split, Join, Replace, Find, Upper, Lower (ASCII only, so the result never depends on locale tables), Trim, StartsWith, EndsWith, Compare, ParseInt and ParseFloat (with a `Success` output), and `string.Format` with `{0}` placeholders. Tests: against the SDKs' string helpers, byte for byte.
-- [ ] **37e — Flow.**
+
+  *As built (2026-10-08).* `ackee_core::mathf`, copied as `ackee::mathf` in the Rust SDK and ported to the C++ SDK (`mathf.hpp`), holds every function and a SplitMix64 `Stream`; the graph nodes call it. Interpolation is `1 - e^(-speed·dt)`, with `exp` written from additions and multiplications so it is bit-identical across languages (within 2 ulps of the platform's); QInterpTo is a normalized blend rather than a slerp for the same reason. The fingerprint (`0x6ab8bbaf`) covers every function made of exact operations and is pinned in the engine, both SDKs and the VM's own nodes. **Deviation:** Log, Log2, Angle, RotateAround and the Euler conversions use the platform's maths library, so they agree across languages to a few ulps and are left out of the fingerprint. Random nodes are impure `random.*` nodes drawing from a graph `u64` variable named by their `stream` setting. Under GCC with FMA (`-march=native`) the easing fingerprint was wrong too; both headers now turn contraction off.
+- [x] **37d — Strings.** Substring, Split, Join, Replace, Find, Upper, Lower (ASCII only, so the result never depends on locale tables), Trim, StartsWith, EndsWith, Compare, ParseInt and ParseFloat (with a `Success` output), and `string.Format` with `{0}` placeholders. Tests: against the SDKs' string helpers, byte for byte.
+
+  *As built (2026-10-08).* `ackee_core::strings`, copied as `ackee::strings` in the Rust SDK and ported to `strings.hpp`, with a fingerprint (`0xe6f67949`) pinned in all three and in the VM's nodes. Positions and lengths count characters, as `string.Length` always did; trimming is ASCII white space only; numbers parse from one grammar and round correctly (C++ through `std::from_chars`). Format takes text arguments only (an `args` count setting), so no float formatting differs between languages; `string.From.*` makes the text.
+- [x] **37e — Flow.**
   - `flow.ForLoopWithBreak` and `flow.MultiGate`
   - A retriggerable delay, `latent.RetriggerableDelay`, which restarts instead of ending the new run
   - `latent.WaitUntil` (a condition checked once per fixed tick)
   - Named timers: Set Timer by Event with a handle, plus clear, pause and query nodes, kept in the instance and saved with it
 
   Tests: a timer that fires and is cleared on the same tick behaves the same in the VM and as a hand-written Rust timer.
-- [ ] **37f — Events and dispatchers.** A graph component declares events (name and parameters) in its asset. They appear in its reflection registry entry, so C++, Rust and other graphs can listen, which ends the `events: Vec::new()` in `graph.rs` and the registry. The new nodes are:
+
+  *As built (2026-10-08).* `flow.MultiGate` (its own random stream for `IsRandom`), `latent.RetriggerableDelay`, and `latent.WaitUntil`, which waits on a new `vm::fixed_tick` the host calls before `FixedTick`. Timers are `timer.Set` (the custom event to run, without parameters, is its `event` setting), `Clear`, `Pause`, `Unpause`, `IsActive`, `IsPaused` and `Remaining`; the table is a hidden save-game variable, `__timers`, that the compiler adds to graphs using timers, holding seconds left, so saves and hot reload carry it with no new save path. Timers run in `vm::tick`, after the latent resumptions and before the `Tick` event; a looping timer runs at most once a tick. Tested against a hand-written Rust timer over uneven frames, and through a save and load in the script host.
+- [x] **37f — Events and dispatchers.** A graph component declares events (name and parameters) in its asset. They appear in its reflection registry entry, so C++, Rust and other graphs can listen, which ends the `events: Vec::new()` in `graph.rs` and the registry. The new nodes are:
   - `event.Emit.<name>`
   - `Bind` and `Unbind` on *another* entity's event, so a listener no longer has to sit on the same entity
   - `event.Destroyed`, `event.ClientConnected` and `event.ClientDisconnected`
   - Has, Get, Add and Remove component by type, and Find All With Component
 
   Tests: a C++ component hears a graph's event and a graph hears a C++ event; binding order decides call order in both languages; a despawned listener is unbound without a dangling call.
+
+  *As built (2026-10-08).* **ABI 1.25** (not in the plan: 37f needed it, and minors go in merge order): `event_bind`/`event_unbind` and `component_has`/`component_add`/`component_remove`/`entities_with_component`, in both SDKs. A component graph declares `events` in its asset; they are in its type for C++, Rust and other graphs, and `event.Emit.<name>` raises them. `event.Bind.<Component>.<event>` and `event.Unbind` take a `handler` custom event whose parameters must be the event's. Bound calls run at the start of the next update, after the source entity's own `on.*` listeners, in bind order; a binding ends when either entity goes, and a queued call to a dead listener is dropped. Every entity raises `Destroyed` (component `entity`) as it is despawned: its own graphs hear it before `EndPlay`, and bindings to it run after. `event.ClientConnected`/`ClientDisconnected` reach graphs as events of a made-up `net` component on every scripted entity. Components by type are script components only, reached by the `native.has_component`, `get_component` (the entity, to feed a Target pin), `add_component`, `remove_component` and `find_all_with_component` nodes. `find_event` now searches types in load order, so it no longer depends on a hash map's order.
 - [ ] **37g — Types made in graphs.** A `Types` graph asset kind declares structs and enums that the reflection registry treats like a module's. Variables and pins can use them, and replication and saves see them through reflection v2 unchanged. Maps and sets (`map<K,V>` and `set<T>`, with keys limited to integers, strings, entities and enums) are allowed for locals and non-replicated, non-saved variables only. Allowing them more widely is a change to reflection v2 and the replication schema, and waits for a game.
 
 **Done when:** each item's tests pass; `demo_graph` is rewritten where the new nodes make it shorter and still plays identically to `demo_rust` and `demo_cpp`; the book's visual-scripting chapter lists every node, generated from the registry.

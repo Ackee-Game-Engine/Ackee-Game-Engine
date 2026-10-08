@@ -819,6 +819,32 @@ impl<'a> Codegen<'a> {
                 self.emit(Instr::Return { values });
                 Tail::Done
             }
+            NodeOp::Emit(name) => {
+                let event = self.pools.name(name);
+                let args = self.value_inputs(id).into_boxed_slice();
+                self.emit(Instr::Emit { event, args });
+                self.tail(id, "then")
+            }
+            NodeOp::Bind {
+                bind,
+                component,
+                event,
+                handler,
+            } => {
+                let bind = *bind;
+                let component = self.pools.name(component);
+                let event = self.pools.name(event);
+                let handler = self.pools.name(handler);
+                let source = self.input_named(id, "Target");
+                self.emit(Instr::Bind {
+                    bind,
+                    source,
+                    component,
+                    event,
+                    handler,
+                });
+                self.tail(id, "then")
+            }
             NodeOp::Timer { op, event } => {
                 let op = *op;
                 let slot = self.pools.variables[crate::registry::TIMERS_VARIABLE];

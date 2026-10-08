@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 24
+#define ACKEE_API_VERSION_MINOR 25
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -71,6 +71,10 @@
 
 // The first minor version with [`AckeeApi::foot_features_set`] and [`AckeeApi::foot_state`].
 #define ACKEE_FOOT_FEATURES_MINOR 24
+
+// The first minor version with [`AckeeApi::event_bind`] to
+// [`AckeeApi::entities_with_component`].
+#define ACKEE_EVENT_BIND_MINOR 25
 
 // [`AckeeApi::foot_features_set`]: foot locking, a planted foot pinned where it landed until
 // the animation lifts it.
@@ -633,6 +637,10 @@
 // The size of [`AckeeApi`] as ABI 1.23 laid it out, which is where the 1.24 entries begin: a
 // module built against 1.23 reads nothing past it.
 #define ACKEE_API_1_23_SIZE 1584
+
+// The size of [`AckeeApi`] as ABI 1.24 laid it out, which is where the 1.25 entries begin: a
+// module built against 1.24 reads nothing past it.
+#define ACKEE_API_1_24_SIZE 1600
 
 typedef int32_t AckeeStatus;
 
@@ -2043,6 +2051,48 @@ typedef struct {
                               const char *foot,
                               size_t length,
                               AckeeFootState *out);
+    // Binds the function `function` of the script component `component` (qualified,
+    // `module.Type`, or a short name only one module uses) on `listener` to the event `event`
+    // that a component of `source` emits (ABI 1.25). Each time `source` emits it, the function
+    // is called with the event's arguments at the start of the next update, after the
+    // listeners on `source` itself; the bindings of one event are called in the order they
+    // were made. Binding the same function to the same event again does nothing. A binding
+    // ends when either entity is despawned.
+    //
+    // Takes effect when the callback returns. Fails, binding nothing, when the listener has
+    // no such component, the component no such function, no component of `source` declares
+    // the event, or the function's parameters are not the event's.
+    AckeeStatus (*event_bind)(void *host,
+                              AckeeEntity source,
+                              AckeeStr event,
+                              AckeeEntity listener,
+                              AckeeStr component,
+                              AckeeStr function);
+    // Ends a binding [`AckeeApi::event_bind`] made, when the callback returns. Unbinding what
+    // isn't bound does nothing.
+    AckeeStatus (*event_unbind)(void *host,
+                                AckeeEntity source,
+                                AckeeStr event,
+                                AckeeEntity listener,
+                                AckeeStr component,
+                                AckeeStr function);
+    // Whether `entity` has the script component `component`.
+    bool (*component_has)(void *host, AckeeEntity entity, AckeeStr component);
+    // Adds the script component `component` to `entity` when the callback returns; it begins
+    // play on the next update. Fails for a type no module has, an entity already holding it,
+    // and in a parallel tick.
+    AckeeStatus (*component_add)(void *host, AckeeEntity entity, AckeeStr component);
+    // Removes the script component `component` from `entity` when the callback returns,
+    // after its `on_end_play`; its bindings end. Fails for an entity without it, and in a
+    // parallel tick.
+    AckeeStatus (*component_remove)(void *host, AckeeEntity entity, AckeeStr component);
+    // The entities holding the script component `component`, oldest first: up to `capacity`
+    // of them written to `out`, and how many there are returned, so a caller with too small a
+    // buffer can ask again. 0 for a type no module has.
+    uint32_t (*entities_with_component)(void *host,
+                                        AckeeStr component,
+                                        AckeeEntity *out,
+                                        uint32_t capacity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

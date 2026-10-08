@@ -4,5 +4,15 @@
     sprite: Some((texture: Some("textures/laser.png"), size: (0.3, 1.2), color: (2.2, 0.6, 2.4, 1.0), layer: 4)),
     rigid_body: Some((kind: Kinematic)),
     collider: Some((shape: Ball(radius: 0.35), sensor: true)),
+    // A short ribbon behind the bolt, the bolt's colour fading out (Phase 41).
+    trail: Some((
+        lifetime: 0.1,
+        min_distance: 0.1,
+        max_points: 8,
+        width: (0.22, 0.0),
+        color_start: (2.2, 0.6, 2.4, 0.8),
+        color_end: (2.2, 0.6, 2.4, 0.0),
+        additive: true,
+    )),
     components: [(type: "Laser")],
 )

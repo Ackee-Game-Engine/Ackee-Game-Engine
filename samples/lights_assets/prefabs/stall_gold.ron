@@ -21,5 +21,33 @@
          material: Some((base_color: (0.7, 0.7, 0.72, 1.0), metallic: 1.0, roughness: 0.3))),
         (name: Some("Goods"), mesh: Some(Sphere), transform: (translation: (1.5, 1.18, 1.05), scale: (0.36, 0.36, 0.36)),
          material: Some((base_color: (0.3, 0.6, 0.15, 1.0), roughness: 0.6))),
+        // A grill at the end of the counter (Phase 41): smoke from a flipbook, lit by the
+        // lanterns and softened where it meets the awning, and embers that rise on the heat
+        // and leave short trails.
+        (name: Some("Grill smoke"), transform: (translation: (1.95, 1.1, 1.0)),
+         particles: Some((
+            rate: 6.0, max_particles: 40, lifetime: (2.5, 3.5), speed: (0.25, 0.5), spread_degrees: 15.0,
+            area: (0.3, 0.0, 0.2), gravity: (0.0, 0.25, 0.0), drag: 0.6, wind: 0.6,
+            size: (0.4, 1.4),
+            size_curve: Some((keys: [(t: 0.0, value: 0.3), (t: 0.4, value: 0.9), (t: 1.0, value: 1.5)])),
+            color_start: (0.5, 0.48, 0.46, 0.5), color_end: (0.4, 0.38, 0.38, 0.0),
+            alpha_curve: Some((keys: [(t: 0.0, value: 0.0), (t: 0.15, value: 1.0), (t: 0.6, value: 0.6), (t: 1.0, value: 0.0)])),
+            rotation: (-180.0, 180.0),
+            rotation_curve: Some((keys: [(t: 0.0, value: 0.0), (t: 1.0, value: 40.0)])),
+            texture: Some("textures/smoke_sheet.tga"),
+            flipbook: Some((columns: 4, rows: 2, blend: true)),
+            soft: 0.4, lit: true, additive: false,
+         ))),
+        (name: Some("Grill embers"), transform: (translation: (1.95, 1.05, 1.0)),
+         particles: Some((
+            rate: 5.0, max_particles: 20, lifetime: (1.0, 1.8), speed: (0.6, 1.4), spread_degrees: 25.0,
+            area: (0.3, 0.0, 0.2), gravity: (0.0, 0.3, 0.0), drag: 0.8, wind: 1.0,
+            size: (0.03, 0.01),
+            color_start: (4.0, 1.6, 0.4, 1.0), color_end: (2.0, 0.4, 0.1, 0.0),
+            color_gradient: Some((keys: [(t: 0.0, color: (5.0, 2.6, 0.8, 1.0)), (t: 0.5, color: (3.0, 0.9, 0.2, 1.0)), (t: 1.0, color: (1.0, 0.2, 0.05, 0.0))])),
+            trail: Some((lifetime: 0.35, min_distance: 0.03, max_points: 16, width: (0.02, 0.0),
+                color_start: (1.0, 1.0, 1.0, 0.8), color_end: (1.0, 1.0, 1.0, 0.0), additive: true)),
+            additive: true,
+         ))),
     ],
 )

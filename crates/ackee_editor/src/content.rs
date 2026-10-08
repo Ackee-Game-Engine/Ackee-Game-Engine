@@ -204,6 +204,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     command = Some(AssetCommand::NewMaterial);
                     ui.close();
                 }
+                if ui.button("New Particles").clicked() {
+                    command = Some(AssetCommand::NewParticles);
+                    ui.close();
+                }
                 if ui.button("Show in File Manager").clicked() {
                     command = Some(AssetCommand::Reveal(dir.clone()));
                     ui.close();
@@ -238,6 +242,7 @@ enum AssetCommand {
     CopyPath(PathBuf),
     Assign(PathBuf),
     NewMaterial,
+    NewParticles,
     Rename(PathBuf),
     Duplicate(PathBuf),
     Delete(PathBuf),
@@ -295,6 +300,7 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
     ui.separator();
     item(ui, "New Folder", AssetCommand::NewFolder);
     item(ui, "New Material", AssetCommand::NewMaterial);
+    item(ui, "New Particles", AssetCommand::NewParticles);
     chosen
 }
 
@@ -419,6 +425,12 @@ fn run(
         AssetCommand::NewMaterial => {
             if let Some(path) = state.report(editor.new_material_file(dir)) {
                 state.pending = Some(PendingAction::OpenMaterial(path));
+            }
+            refresh(state);
+        }
+        AssetCommand::NewParticles => {
+            if let Some(path) = state.report(editor.new_particles_file(dir)) {
+                state.pending = Some(PendingAction::OpenParticles(path));
             }
             refresh(state);
         }
@@ -904,6 +916,7 @@ pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) 
             None => state.error("select an entity to assign the texture to"),
         },
         AssetKind::Material => state.pending = Some(PendingAction::OpenMaterial(entry.path)),
+        AssetKind::Particles => state.pending = Some(PendingAction::OpenParticles(entry.path)),
         _ => {}
     }
 }
@@ -923,6 +936,7 @@ pub(crate) fn look(kind: AssetKind) -> (Icon, Color32) {
         AssetKind::Ragdoll => (Icon::Person, Color32::from_rgb(210, 160, 120)),
         AssetKind::Terrain => (Icon::Mountain, Color32::from_rgb(140, 190, 110)),
         AssetKind::Foliage => (Icon::Particles, Color32::from_rgb(110, 170, 90)),
+        AssetKind::Particles => (Icon::Spark, Color32::from_rgb(250, 190, 90)),
         AssetKind::Texture => (Icon::Image, Color32::from_rgb(240, 150, 110)),
         AssetKind::Sound => (Icon::Sound, Color32::from_rgb(110, 210, 220)),
         AssetKind::InputMap | AssetKind::InputRecording => {

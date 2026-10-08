@@ -840,3 +840,82 @@ fn material_files_are_edited_as_undo_steps() {
     );
     preview.render(64).unwrap();
 }
+
+/// Phase 41f: particles files are made, edited and saved as undo steps; an entity's emitter
+/// is set as one; and the preview plays, scrubs and follows an edit, sub-emitters from their
+/// files included.
+#[test]
+fn particle_files_and_emitters_are_edited_and_previewed() {
+    use ackee_editor_core::curves;
+    use ackee_engine::scene::format::{SubEmitterDesc, SubEmitterEvent};
+    let dir = scratch("particles");
+    let mut editor = open(&dir);
+    let folder = dir.join("demo_assets");
+    let made = editor.new_particles_file(&folder).unwrap();
+    assert!(made.ends_with("New Particles.particles.ron"));
+    assert_eq!(editor.history().undo_label(), Some("New Particles"));
+    let mut desc = editor.load_particles_file(&made).unwrap();
+    assert_eq!(desc, Default::default());
+
+    // A spark file, fired by the new emitter's deaths.
+    let spark = folder.join("spark.particles.ron");
+    let mut spark_desc = editor.load_particles_file(&made).unwrap();
+    spark_desc.emitting = false;
+    spark_desc.burst = 0;
+    spark_desc.lifetime = [0.3, 0.3];
+    editor.save_particles_file(&spark, &spark_desc).unwrap();
+    desc.lifetime = [0.4, 0.4];
+    desc.rate = 20.0;
+    desc.size_curve = Some(curves::line(0.2, 0.0));
+    curves::split_at(desc.size_curve.as_mut().unwrap(), 0.5);
+    desc.sub_emitters = vec![SubEmitterDesc {
+        on: SubEmitterEvent::Death,
+        particles: "spark.particles.ron".into(),
+        count: 3,
+        inherit_velocity: 0.0,
+    }];
+    editor.save_particles_file(&made, &desc).unwrap();
+    assert_eq!(editor.load_particles_file(&made).unwrap(), desc);
+    assert_eq!(
+        editor.history().undo_label(),
+        Some("Save New Particles.particles.ron")
+    );
+
+    // The preview: sparks appear once the first particles die, and scrubbing back to the
+    // same time shows the same particles.
+    let mut preview = editor.particle_preview(&desc);
+    preview.looping = false;
+    for _ in 0..36 {
+        preview.advance(1.0 / 60.0);
+    }
+    let sparks: usize = preview
+        .emitter()
+        .children
+        .iter()
+        .map(|(_, c)| c.particles.len())
+        .sum();
+    assert!(sparks > 0, "deaths fired the spark file");
+    let at = preview.time();
+    let shown = preview.particles();
+    preview.seek(0.0);
+    preview.seek(at);
+    assert_eq!(preview.particles(), shown);
+    assert!(preview.bounds().is_some());
+
+    // Undo puts the file back the way it was made.
+    editor.undo().unwrap();
+    assert_eq!(
+        editor.load_particles_file(&made).unwrap(),
+        ackee_engine::scene::format::ParticlesDesc::default()
+    );
+
+    // An entity's emitter, set and undone.
+    let floor = find(&editor, "Floor");
+    editor.set_particles(floor, &desc).unwrap();
+    assert_eq!(
+        editor.description(floor).and_then(|d| d.particles),
+        Some(desc.clone())
+    );
+    editor.undo().unwrap();
+    assert_eq!(editor.description(floor).and_then(|d| d.particles), None);
+}

@@ -352,6 +352,16 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                 );
                 optional(
                     ui,
+                    "Trail",
+                    &mut desc.trail,
+                    !inherited(|t| t.trail.is_some()),
+                    |ui, trail| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.trail.as_ref()));
+                        reflected_ui(ui, "trail", trail, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
                     "Wind Zone",
                     &mut desc.wind_zone,
                     !inherited(|t| t.wind_zone.is_some()),
@@ -2829,7 +2839,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 33] = [
+        let engine: [(&str, bool, AddComponent); 34] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2902,6 +2912,9 @@ fn add_component_menu(
             }),
             ("Particles", desc.particles.is_some(), |d| {
                 d.particles = Some(ParticlesDesc::default())
+            }),
+            ("Trail", desc.trail.is_some(), |d| {
+                d.trail = Some(ackee_engine::scene::format::TrailDesc::default())
             }),
             ("Wind Zone", desc.wind_zone.is_some(), |d| {
                 d.wind_zone = Some(WindZoneDesc::default())

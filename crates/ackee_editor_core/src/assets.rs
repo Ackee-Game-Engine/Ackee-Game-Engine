@@ -14,6 +14,8 @@ pub enum AssetKind {
     /// The settings file that marks one (`<model>.model.ron`).
     ModelSettings,
     Material,
+    /// An emitter's settings (`*.particles.ron`): what a sub-emitter names (Phase 41).
+    Particles,
     PhysicsMaterial,
     /// Everything one character is made of, by name (`*.character.ron`).
     Character,
@@ -53,6 +55,7 @@ impl AssetKind {
             Self::VirtualMesh => "Virtual mesh",
             Self::ModelSettings => "Model settings",
             Self::Material => "Material",
+            Self::Particles => "Particles",
             Self::PhysicsMaterial => "Physics material",
             Self::Character => "Character",
             Self::Ragdoll => "Ragdoll",
@@ -129,6 +132,7 @@ pub fn classify(path: &Path) -> AssetKind {
             AssetKind::Character
         }
         "ron" if path.to_string_lossy().ends_with(".material.ron") => AssetKind::Material,
+        "ron" if path.to_string_lossy().ends_with(".particles.ron") => AssetKind::Particles,
         "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
         "ron" if path.to_string_lossy().ends_with(".ragdoll.ron") => AssetKind::Ragdoll,
         "ron" if path.to_string_lossy().ends_with(".terrain.ron") => AssetKind::Terrain,

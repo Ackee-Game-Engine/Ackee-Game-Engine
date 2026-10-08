@@ -70,6 +70,7 @@ pub const SECTIONS: &[&str] = &[
     "sprite",
     "camera_2d",
     "particles",
+    "trail",
     "animator",
     "character",
     "socket",

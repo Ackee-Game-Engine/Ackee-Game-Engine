@@ -116,6 +116,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         sprite: differs(&template.sprite, &edited.sprite),
         camera_2d: differs(&template.camera_2d, &edited.camera_2d),
         particles: differs(&template.particles, &edited.particles),
+        trail: differs(&template.trail, &edited.trail),
         animator: differs(&template.animator, &edited.animator),
         character: differs(&template.character, &edited.character),
         hair: differs(&template.hair, &edited.hair),

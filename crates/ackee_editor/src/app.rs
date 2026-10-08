@@ -34,6 +34,8 @@ pub enum Tab {
     Place,
     /// A material file with a preview.
     Material,
+    /// An emitter's settings with a live preview (Phase 41f).
+    Particles,
     /// The asset selected in the content browser on its own: a model orbited, a texture a
     /// channel at a time, a material on a sphere.
     Preview,
@@ -57,11 +59,12 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
         Self::Material,
+        Self::Particles,
         Self::Preview,
         Self::Inspector,
         Self::Content,
@@ -91,6 +94,7 @@ impl Tab {
             Self::Terrain => "Terrain",
             Self::Place => "Place Actors",
             Self::Material => "Material",
+            Self::Particles => "Particles",
             Self::Preview => "Preview",
             Self::Character => "Character",
             Self::History => "History",
@@ -187,6 +191,8 @@ pub enum PendingAction {
     OpenModel(PathBuf),
     /// Open a material file in the Material tab.
     OpenMaterial(PathBuf),
+    /// Open a particles file in the Particles tab.
+    OpenParticles(PathBuf),
     /// Show an asset: its folder in the content browser, and itself in the inspector.
     ShowAsset(PathBuf),
     /// Bring a panel forward, opening it if it was closed.
@@ -298,6 +304,8 @@ pub struct UiState {
     pub pivot_here: Option<(Vec<Entity>, ackee_engine::core::math::Vec3)>,
     /// The Material tab's file, its edits and its preview.
     pub material: crate::material::MaterialPanel,
+    /// The Particles tab's emitter, its edits and its preview.
+    pub particles: crate::particles::ParticlePanel,
     /// The Place Actors panel's search, and the presets placed lately.
     pub place_search: String,
     pub recent_presets: Vec<ackee_editor_core::Preset>,
@@ -597,6 +605,7 @@ impl EditorApp {
                 align_to_surface: false,
                 measure: Default::default(),
                 material: Default::default(),
+                particles: Default::default(),
                 place_search: String::new(),
                 recent_presets: Vec::new(),
                 show: Default::default(),
@@ -1658,6 +1667,18 @@ impl EditorApp {
                     }
                 }
             }
+            PendingAction::OpenParticles(path) => {
+                if self.ui.particles.is_dirty() {
+                    self.ui.notify(
+                        "The open particles have unsaved changes: save or revert them first",
+                    );
+                } else {
+                    let result = self.ui.particles.open_file(&self.editor, &path);
+                    if self.ui.report(result).is_some() {
+                        self.show_tab(Tab::Particles);
+                    }
+                }
+            }
             PendingAction::ShowAsset(path) => {
                 self.ui.content_dir = path.parent().map(std::path::Path::to_path_buf);
                 self.ui.content_listing = None;
@@ -2318,7 +2339,7 @@ impl EditorApp {
     pub fn show_tab(&mut self, tab: Tab) {
         if self.dock.find_tab(&tab).is_none() {
             // An editor of one thing opens beside the inspector, where there is height for it.
-            if matches!(tab, Tab::Material | Tab::Preview)
+            if matches!(tab, Tab::Material | Tab::Particles | Tab::Preview)
                 && let Some(inspector) = self.dock.find_tab(&Tab::Inspector)
             {
                 self.dock
@@ -3225,6 +3246,7 @@ impl TabViewer for Panels<'_> {
             Tab::Hierarchy => crate::hierarchy::show(ui, self.editor, self.ui),
             Tab::Place => crate::place::show(ui, self.editor, self.ui),
             Tab::Material => crate::material::show(ui, self.editor, self.ui),
+            Tab::Particles => crate::particles::show(ui, self.editor, self.ui),
             Tab::Preview => crate::asset::preview_tab(ui, self.editor, self.ui),
             Tab::Inspector => crate::inspector::show(ui, self.editor, self.ui),
             Tab::Content => crate::content::show(ui, self.editor, self.ui),

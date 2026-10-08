@@ -39,6 +39,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
         [
             "probe_cpp20.CppActor",
             "probe_cpp20.CppConcierge",
+            "probe_cpp20.CppDirector",
             "probe_cpp20.CppGamer",
             "probe_cpp20.CppHeard",
             "probe_cpp20.CppInventory",
@@ -60,6 +61,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppWeather",
             "probe_cpp23.CppActor",
             "probe_cpp23.CppConcierge",
+            "probe_cpp23.CppDirector",
             "probe_cpp23.CppGamer",
             "probe_cpp23.CppHeard",
             "probe_cpp23.CppInventory",
@@ -604,4 +606,19 @@ fn spinner_samples_share_behaviour() {
         "1 second at 90 deg/s, got {angle}"
     );
     host.unload_all(&mut world);
+}
+
+/// ABI 1.28: sequences, property clips and montages from C++ gameplay code, through the same
+/// check the Rust probe runs (`action_from_gameplay_code` in `rust_modules.rs`).
+#[test]
+fn cpp_action_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_action(&mut host, &mut world, &format!("{target}.CppDirector"));
+        host.unload_all(&mut world);
+    }
 }

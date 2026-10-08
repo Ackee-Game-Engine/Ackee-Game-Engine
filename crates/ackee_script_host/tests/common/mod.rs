@@ -1361,6 +1361,172 @@ pub fn check_display(
 /// ABI 1.19: the bus reverb calls from a module (`Mixer` in the Rust probe, `CppMixer` in the
 /// C++ one): each posts the request the engine applies, the SDKs' presets are the engine's
 /// number for number, and a bus the SDK cannot name is refused before it reaches the host.
+/// Builds the frozen ABI 1.27 probe module and returns its path.
+pub fn probe_abi_1_27() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_27");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_27", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_27 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_27"))
+    })
+    .clone()
+}
+
+/// What a module's ABI 1.28 calls reached: each call, in order, as a line.
+#[derive(Debug, Default)]
+pub struct FakeActions {
+    pub calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl FakeActions {
+    fn note(&self, line: String) {
+        self.calls.lock().unwrap().push(line);
+    }
+}
+
+/// The fake shares its log with the test through an `Arc`.
+#[derive(Debug)]
+pub struct SharedActions(pub std::sync::Arc<FakeActions>);
+
+impl ackee_script_host::ActionApi for SharedActions {
+    fn sequence_play(&self, _: &mut ackee_ecs::World, path: &str) -> u32 {
+        self.0.note(format!("sequence_play {path}"));
+        if path == "cutscenes/intro.sequence.ron" {
+            5
+        } else {
+            0
+        }
+    }
+    fn sequence_stop(&self, _: &mut ackee_ecs::World, handle: u32) -> bool {
+        let calls = self.0.calls.lock().unwrap();
+        let stopped_before = calls.iter().any(|c| c == "sequence_stop 5");
+        drop(calls);
+        self.0.note(format!("sequence_stop {handle}"));
+        handle == 5 && !stopped_before
+    }
+    fn sequence_time(&self, _: &ackee_ecs::World, handle: u32) -> Option<f32> {
+        self.0.note(format!("sequence_time {handle}"));
+        (handle == 5).then_some(1.25)
+    }
+    fn property_clip_play(
+        &self,
+        _: &mut ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        path: &str,
+    ) -> bool {
+        self.0.note(format!("property_clip_play {path}"));
+        path.ends_with(".propclip.ron")
+    }
+    fn property_clip_stop(&self, _: &mut ackee_ecs::World, _: ackee_ecs::Entity) -> bool {
+        self.0.note("property_clip_stop".into());
+        true
+    }
+    fn montage_play(
+        &self,
+        _: &mut ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        slot: &str,
+        montage: &str,
+        section: Option<&str>,
+    ) -> u32 {
+        self.0
+            .note(format!("montage_play {slot} {montage} {section:?}"));
+        9
+    }
+    fn montage_stop(
+        &self,
+        _: &mut ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        slot: &str,
+        seconds: f32,
+    ) -> bool {
+        self.0.note(format!("montage_stop {slot} {seconds}"));
+        true
+    }
+    fn montage_jump(
+        &self,
+        _: &mut ackee_ecs::World,
+        _: ackee_ecs::Entity,
+        slot: &str,
+        section: &str,
+    ) -> bool {
+        self.0.note(format!("montage_jump {slot} {section}"));
+        section == "Finish"
+    }
+    fn montage_state(&self, _: &ackee_ecs::World, _: ackee_ecs::Entity, id: u32) -> u32 {
+        self.0.note(format!("montage_state {id}"));
+        if id == 9 {
+            ackee_script_api::ACKEE_MONTAGE_INTERRUPTED
+        } else {
+            ackee_script_api::ACKEE_MONTAGE_UNKNOWN
+        }
+    }
+}
+
+/// Every ABI 1.28 call through a probe's `Director` (Phase 42e), answered by a recording fake:
+/// what the module saw, and the calls it made, in order -- the same for both languages.
+pub fn check_action(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_reflect::PropertyValue::{Bool, F32, I32};
+    let fake = std::sync::Arc::new(FakeActions::default());
+    host.set_action_api(Some(Box::new(SharedActions(fake.clone()))));
+    let entity = world.spawn_bundle((ackee_scene::Transform::default(),));
+    host.add_script(world, entity, type_name).unwrap();
+    host.call_function(world, entity, type_name, "direct", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.direct: {error}"));
+    let get = |name: &str| host.get_property(world, entity, type_name, name);
+    let want = [
+        ("sequence", I32(5)),
+        ("time", F32(1.25)),
+        ("missing", I32(0)),
+        ("stopped", Bool(true)),
+        ("stopped_again", Bool(false)),
+        ("montage", I32(9)),
+        ("state", I32(3)),
+        ("jumped", Bool(true)),
+        ("missed_jump", Bool(false)),
+        ("montage_stopped", Bool(true)),
+        ("clip_ok", Bool(true)),
+        ("clip_stopped", Bool(true)),
+    ];
+    for (name, value) in want {
+        assert_eq!(get(name), Some(value), "{type_name}: {name}");
+    }
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        [
+            "sequence_play cutscenes/intro.sequence.ron",
+            "sequence_time 5",
+            "sequence_play missing.sequence.ron",
+            "sequence_stop 5",
+            "sequence_stop 5",
+            "montage_play UpperBody montages/punch.montage.ron Some(\"Second\")",
+            "montage_state 9",
+            "montage_jump UpperBody Finish",
+            "montage_jump UpperBody Nowhere",
+            "montage_stop UpperBody 0.25",
+            "property_clip_play clips/door.propclip.ron",
+            "property_clip_stop",
+        ],
+        "{type_name}"
+    );
+    host.set_action_api(None);
+}
+
 /// Builds the frozen ABI 1.26 probe module and returns its path.
 pub fn probe_abi_1_26() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();

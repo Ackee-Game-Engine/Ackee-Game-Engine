@@ -13,6 +13,11 @@ public:
     ACKEE_PROPERTY(float, shown_score) = -1.0f;
     ACKEE_PROPERTY(bool, won) = false;
 
+    void on_begin_play() override {
+        // The opening: the sun dims and comes back (Phase 42).
+        play_sequence("cutscenes/opening.sequence.ron");
+    }
+
     void on_tick([[maybe_unused]] float dt) override {
         const float score = static_cast<float>(global("score"));
         if (score >= total && !won) {

@@ -37,6 +37,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Actor",
             "probe_rust.Concierge",
             "probe_rust.Despawner",
+            "probe_rust.Director",
             "probe_rust.Gamer",
             "probe_rust.Heard",
             "probe_rust.Inventory",
@@ -447,6 +448,47 @@ fn bus_reverb_from_gameplay_code() {
     host.unload_all(&mut world);
 }
 
+/// A module built against ABI 1.27 (Phase 40's calls) loads on a newer host and finds
+/// `audio_bus_find` where 1.27 put it (Phase 42e).
+#[test]
+fn frozen_abi_1_27_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_27())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_27");
+    let ty = "probe_abi_1_27.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_27"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("has_itself"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("music_bus"),
+        Some(PropertyValue::I32(3)),
+        "the music bus by name"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.28: sequences, property clips and montages from Rust gameplay code. The C++ half is
+/// `cpp_action_from_gameplay_code`; both go through `common::check_action`.
+#[test]
+fn action_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_action(&mut host, &mut world, "probe_rust.Director");
+    host.unload_all(&mut world);
+}
+
 /// A module built against ABI 1.26 (Phase 39's calls) loads on a newer host and finds
 /// `audio_bus_volume_get` where 1.26 put it (Phase 40g).
 #[test]
@@ -661,6 +703,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Actor",
             "probe_rust.Added",
             "probe_rust.Concierge",
+            "probe_rust.Director",
             "probe_rust.Gamer",
             "probe_rust.Heard",
             "probe_rust.Inventory",

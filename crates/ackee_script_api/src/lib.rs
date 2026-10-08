@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 27;
+pub const ACKEE_API_VERSION_MINOR: u32 = 28;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -129,6 +129,20 @@ pub const ACKEE_SHIPSHAPE_MINOR: u32 = 26;
 /// The first minor version with [`AckeeApi::audio_bus_find`] to [`AckeeApi::music_stop`]
 /// (Phase 40).
 pub const ACKEE_HEARD_MINOR: u32 = 27;
+/// The first minor version with [`AckeeApi::sequence_play`] to
+/// [`AckeeApi::property_clip_stop`] (Phase 42).
+pub const ACKEE_ACTION_MINOR: u32 = 28;
+
+/// [`AckeeApi::montage_state`]: no montage with that id was played on the entity.
+pub const ACKEE_MONTAGE_UNKNOWN: u32 = 0;
+/// It is playing.
+pub const ACKEE_MONTAGE_PLAYING: u32 = 1;
+/// It played to the end of its clip.
+pub const ACKEE_MONTAGE_COMPLETED: u32 = 2;
+/// Another montage played into its slot cut it short.
+pub const ACKEE_MONTAGE_INTERRUPTED: u32 = 3;
+/// It was stopped.
+pub const ACKEE_MONTAGE_STOPPED: u32 = 4;
 
 /// [`AckeeApi::music_play`], [`AckeeApi::music_stinger`] and [`AckeeApi::music_stop`]: at once.
 pub const ACKEE_QUANTIZE_NOW: u32 = 0;
@@ -2682,6 +2696,62 @@ pub struct AckeeApi {
     pub music_intensity_set: unsafe extern "C" fn(host: *mut c_void, value: f32, seconds: f32),
     /// Fades the music out over `fade` seconds from `quantize` of what is playing.
     pub music_stop: unsafe extern "C" fn(host: *mut c_void, quantize: u32, fade: f32),
+
+    // ----- ABI 1.28 -------------------------------------------------------------------------
+    /// Plays the `*.sequence.ron` at `path` (relative to the asset directory) from its start on
+    /// the next fixed tick (ABI 1.28), returning its handle; 0 for a sequence that does not
+    /// load (the log says why).
+    pub sequence_play:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u32,
+    /// Stops a sequence, leaving what its `stop` setting says. Whether it was playing.
+    pub sequence_stop: unsafe extern "C" fn(host: *mut c_void, handle: u32) -> bool,
+    /// Seconds into a playing sequence; negative once it has stopped, or for a handle that
+    /// never played.
+    pub sequence_time: unsafe extern "C" fn(host: *mut c_void, handle: u32) -> f32,
+    /// Plays a montage into the slot `slot` of the entity's animation graph, from `section`
+    /// (empty for its start), returning its id; 0 for an entity with no graph or a montage that
+    /// does not load. `montage` is a `*.montage.ron` path relative to the asset directory, or a
+    /// clip's name, played with the default blends. A montage already in the slot is
+    /// interrupted.
+    pub montage_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        slot: *const c_char,
+        slot_length: usize,
+        montage: *const c_char,
+        montage_length: usize,
+        section: *const c_char,
+        section_length: usize,
+    ) -> u32,
+    /// Eases the montage in a slot out over `seconds`. Whether one was playing.
+    pub montage_stop: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        slot: *const c_char,
+        slot_length: usize,
+        seconds: f32,
+    ) -> bool,
+    /// Jumps the montage in a slot to one of its sections. Whether it could.
+    pub montage_jump: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        slot: *const c_char,
+        slot_length: usize,
+        section: *const c_char,
+        section_length: usize,
+    ) -> bool,
+    /// Where a montage is: `ACKEE_MONTAGE_*`.
+    pub montage_state: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, id: u32) -> u32,
+    /// Plays the property clip at `path` (`*.propclip.ron`) on the entity from its start,
+    /// replacing any it plays.
+    pub property_clip_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// Stops the entity's property clip where it is. Whether it was playing.
+    pub property_clip_stop: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
 }
 
 /// [`AckeeApi::nav_find_path`]: no path.
@@ -2964,7 +3034,8 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, event_bind) == ACKEE_API_1_24_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, audio_bus_volume_set) == ACKEE_API_1_25_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, audio_bus_find) == ACKEE_API_1_26_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_26_SIZE + 10 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, sequence_play) == ACKEE_API_1_27_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_27_SIZE + 9 * 8);
 };
 
 /// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
@@ -2996,6 +3067,11 @@ pub const ACKEE_API_1_25_SIZE: usize = 1648;
 /// module built against 1.26 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_26_SIZE: usize = 1696;
+
+/// The size of [`AckeeApi`] as ABI 1.27 laid it out, which is where the 1.28 entries begin: a
+/// module built against 1.27 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_27_SIZE: usize = 1776;
 
 #[cfg(test)]
 mod tests {

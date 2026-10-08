@@ -318,6 +318,11 @@ impl AnimationGraph {
         self.last_position = Some(here);
     }
 
+    /// The game's asset directory, which montage files are read from.
+    pub fn asset_root(&self) -> &std::path::Path {
+        &self.asset_root
+    }
+
     /// The pose the last tick produced.
     pub fn pose(&self) -> &Pose {
         &self.pose

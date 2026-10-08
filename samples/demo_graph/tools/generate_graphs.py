@@ -434,6 +434,11 @@ def score_manager():
     g.var("won", "bool")
     g.var("score", "f32", flags=("transient", "hidden"), tooltip="The score global this frame")
 
+    # The opening: the sun dims and comes back (Phase 42).
+    begin = g.node("event.BeginPlay")
+    opening = g.node("native.play_sequence", {"path": "cutscenes/opening.sequence.ron"})
+    g.chain(begin, opening)
+
     tick = g.node("event.Tick")
     score = g.node("self.set.score", {"Value": g.pure("convert.f64.f32",
         Value=g.pure("native.global", name="score"))})

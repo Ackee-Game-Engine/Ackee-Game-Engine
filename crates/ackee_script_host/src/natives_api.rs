@@ -216,6 +216,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(rendering());
     natives.extend(networking());
     natives.extend(navigation());
+    natives.extend(actions());
     natives
 }
 
@@ -3545,5 +3546,248 @@ fn navigation() -> Vec<Native> {
             &["animation_event_count", "animation_event"],
         ),
         wait_event_poll,
+    ]
+}
+
+// ----- Sequences, property clips and montages (ABI 1.28) -----------------------------------
+
+use ackee_script_api::{
+    ACKEE_MONTAGE_COMPLETED, ACKEE_MONTAGE_INTERRUPTED, ACKEE_MONTAGE_PLAYING,
+    ACKEE_MONTAGE_STOPPED, ACKEE_MONTAGE_UNKNOWN,
+};
+
+fn handle_of(value: &PropertyValue) -> u32 {
+    match value {
+        PropertyValue::U64(v) => u32::try_from(*v).unwrap_or(0),
+        other => unsigned(other),
+    }
+}
+
+/// `play_sequence`'s start: the sequence's handle, 0 when it did not load.
+unsafe fn sequence_start(host: *mut c_void, _: Entity, args: &[PropertyValue]) -> Answer {
+    let path = text(&args[0]);
+    // SAFETY: the path is readable for the call.
+    let handle = unsafe { (HOST_API.sequence_play)(host, path.as_ptr().cast(), path.len()) };
+    Ok(Some(PropertyValue::U64(u64::from(handle))))
+}
+
+/// `play_sequence`'s poll: done once it has stopped; failed when it never started.
+unsafe fn sequence_poll(host: *mut c_void, _: Entity, args: &[PropertyValue]) -> Answer {
+    let handle = handle_of(&args[0]);
+    let (done, ok) = match handle {
+        0 => (true, false),
+        // SAFETY: context function contract.
+        _ => (
+            unsafe { (HOST_API.sequence_time)(host, handle) } < 0.0,
+            true,
+        ),
+    };
+    Ok(Some(results(vec![
+        ("done", PropertyValue::Bool(done)),
+        ("ok", PropertyValue::Bool(ok)),
+    ])))
+}
+
+/// `play_montage`'s start: the montage's id, 0 when it could not play.
+unsafe fn montage_start(host: *mut c_void, me: Entity, args: &[PropertyValue]) -> Answer {
+    let (slot, montage, section) = (text(&args[1]), text(&args[2]), text(&args[3]));
+    // SAFETY: the strings are readable for the call.
+    let id = unsafe {
+        (HOST_API.montage_play)(
+            host,
+            target(me, &args[0]),
+            slot.as_ptr().cast(),
+            slot.len(),
+            montage.as_ptr().cast(),
+            montage.len(),
+            section.as_ptr().cast(),
+            section.len(),
+        )
+    };
+    Ok(Some(PropertyValue::U64(u64::from(id))))
+}
+
+/// `play_montage`'s poll: done when the montage ends, with whether it was cut short.
+unsafe fn montage_poll(host: *mut c_void, me: Entity, args: &[PropertyValue]) -> Answer {
+    let id = handle_of(&args[0]);
+    let state = match id {
+        0 => ACKEE_MONTAGE_UNKNOWN,
+        // SAFETY: context function contract.
+        _ => unsafe { (HOST_API.montage_state)(host, target(me, &args[1]), id) },
+    };
+    let (done, ok, interrupted) = match state {
+        ACKEE_MONTAGE_PLAYING => (false, true, false),
+        ACKEE_MONTAGE_COMPLETED => (true, true, false),
+        ACKEE_MONTAGE_INTERRUPTED | ACKEE_MONTAGE_STOPPED => (true, true, true),
+        _ => (true, false, false),
+    };
+    Ok(Some(results(vec![
+        ("done", PropertyValue::Bool(done)),
+        ("ok", PropertyValue::Bool(ok)),
+        ("interrupted", PropertyValue::Bool(interrupted)),
+    ])))
+}
+
+fn actions() -> Vec<Native> {
+    let [play_sequence, play_sequence_poll] = latent(
+        "play_sequence",
+        &[("path", TypeDesc::Asset)],
+        &[],
+        sequence_start,
+        sequence_poll,
+    );
+    let [play_montage, play_montage_poll] = latent(
+        "play_montage",
+        &[
+            entity(),
+            ("slot", TypeDesc::String),
+            ("montage", TypeDesc::String),
+            ("section", TypeDesc::String),
+        ],
+        &[("interrupted", TypeDesc::Bool)],
+        montage_start,
+        montage_poll,
+    );
+    vec![
+        play_sequence.at("Sequences", &["sequence_play", "sequence_time"]),
+        play_sequence_poll,
+        // Starts one without waiting for it: its handle, 0 if it did not load.
+        context(
+            "start_sequence",
+            IMPURE,
+            &[("path", TypeDesc::Asset)],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let path = text(&args[0]);
+                // SAFETY: the path is readable for the call.
+                let handle =
+                    unsafe { (HOST_API.sequence_play)(host, path.as_ptr().cast(), path.len()) };
+                Ok(Some(PropertyValue::U32(handle)))
+            },
+        )
+        .at("Sequences", &["sequence_play"]),
+        context(
+            "stop_sequence",
+            IMPURE,
+            &[("handle", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let stopped = unsafe { (HOST_API.sequence_stop)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(stopped)))
+            },
+        )
+        .at("Sequences", &["sequence_stop"]),
+        context(
+            "sequence_time",
+            PURE,
+            &[("handle", TypeDesc::U32)],
+            Some(TypeDesc::F32),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let time = unsafe { (HOST_API.sequence_time)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::F32(time)))
+            },
+        )
+        .at("Sequences", &["sequence_time"]),
+        context(
+            "play_property_clip",
+            IMPURE,
+            &[entity(), ("path", TypeDesc::Asset)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let path = text(&args[1]);
+                // SAFETY: the path is readable for the call.
+                let status = unsafe {
+                    (HOST_API.property_clip_play)(
+                        host,
+                        target(me, &args[0]),
+                        path.as_ptr().cast(),
+                        path.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Sequences|Property clips", &["property_clip_play"]),
+        context(
+            "stop_property_clip",
+            IMPURE,
+            &[entity()],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let stopped = unsafe { (HOST_API.property_clip_stop)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::Bool(stopped)))
+            },
+        )
+        .at("Sequences|Property clips", &["property_clip_stop"]),
+        play_montage.at("Animation|Montages", &["montage_play", "montage_state"]),
+        play_montage_poll,
+        context(
+            "stop_montage",
+            IMPURE,
+            &[
+                entity(),
+                ("slot", TypeDesc::String),
+                ("seconds", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let slot = text(&args[1]);
+                // SAFETY: the slot is readable for the call.
+                let stopped = unsafe {
+                    (HOST_API.montage_stop)(
+                        host,
+                        target(me, &args[0]),
+                        slot.as_ptr().cast(),
+                        slot.len(),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(stopped)))
+            },
+        )
+        .at("Animation|Montages", &["montage_stop"]),
+        context(
+            "jump_montage",
+            IMPURE,
+            &[
+                entity(),
+                ("slot", TypeDesc::String),
+                ("section", TypeDesc::String),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (slot, section) = (text(&args[1]), text(&args[2]));
+                // SAFETY: the strings are readable for the call.
+                let jumped = unsafe {
+                    (HOST_API.montage_jump)(
+                        host,
+                        target(me, &args[0]),
+                        slot.as_ptr().cast(),
+                        slot.len(),
+                        section.as_ptr().cast(),
+                        section.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(jumped)))
+            },
+        )
+        .at("Animation|Montages", &["montage_jump"]),
+        context(
+            "montage_state",
+            PURE,
+            &[entity(), ("id", TypeDesc::U32)],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let state = unsafe {
+                    (HOST_API.montage_state)(host, target(me, &args[0]), unsigned(&args[1]))
+                };
+                Ok(Some(PropertyValue::I32(state as i32)))
+            },
+        )
+        .at("Animation|Montages", &["montage_state"]),
     ]
 }

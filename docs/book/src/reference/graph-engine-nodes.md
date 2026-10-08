@@ -35,6 +35,15 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.animation_state` (pure) | `entity`: entity, `machine`: string | `Result`: string | `animation_state` |
 | `native.play_animation_graph` | `entity`: entity, `path`: asset |  | `animation_play_graph` |
 
+## Animation / Montages
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.jump_montage` | `entity`: entity, `slot`: string, `section`: string | `Result`: bool | `montage_jump` |
+| `native.montage_state` (pure) | `entity`: entity, `id`: u32 | `Result`: i32 | `montage_state` |
+| `native.play_montage` (latent) | `entity`: entity, `slot`: string, `montage`: string, `section`: string | `interrupted`: bool | `montage_play`, `montage_state` |
+| `native.stop_montage` | `entity`: entity, `slot`: string, `seconds`: f32 | `Result`: bool | `montage_stop` |
+
 ## Animation / Parameters
 
 | Node | Inputs | Outputs | ABI calls |
@@ -58,13 +67,40 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.play_sound` | `path`: asset, `volume`: f32 |  | `play_sound` |
 
+## Audio / Buses
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.audio_bus_filter_set` | `bus`: i32, `low_pass`: f32, `high_pass`: f32, `seconds`: f32 | `Result`: bool | `audio_bus_filter_set` |
+| `native.audio_bus_find` (pure) | `name`: string | `Result`: i32 | `audio_bus_find` |
+| `native.audio_bus_volume_get` (pure) | `bus`: i32 | `Result`: f32 | `audio_bus_volume_get` |
+| `native.audio_bus_volume_set` | `bus`: i32, `volume`: f32 | `Result`: bool | `audio_bus_volume_set` |
+| `native.audio_snapshot_blend` | `name`: string, `weight`: f32, `seconds`: f32 | `Result`: bool | `audio_snapshot_blend` |
+
+## Audio / Containers
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.sound_container_play` | `path`: asset, `volume`: f32 | `Result`: u32 | `sound_container_play` |
+| `native.sound_container_play_at` | `path`: asset, `position`: vec3, `volume`: f32 | `Result`: u32 | `sound_container_play_at` |
+
 ## Audio / Loops
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.sound_filter_set` | `handle`: u32, `low_pass`: f32, `high_pass`: f32, `seconds`: f32 |  | `sound_filter_set` |
 | `native.sound_play_loop` | `sound`: asset, `volume`: f32 | `Result`: i32 | `sound_play_loop` |
 | `native.sound_set_volume` | `sound`: i32, `volume`: f32 |  | `sound_set_volume` |
 | `native.sound_stop` | `sound`: i32, `seconds`: f32 |  | `sound_stop` |
+
+## Audio / Music
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.music_intensity_set` | `value`: f32, `seconds`: f32 |  | `music_intensity_set` |
+| `native.music_play` | `path`: asset, `quantize`: i32, `fade`: f32 |  | `music_play` |
+| `native.music_stinger` | `path`: asset, `quantize`: i32, `volume`: f32 |  | `music_stinger` |
+| `native.music_stop` | `quantize`: i32, `fade`: f32 |  | `music_stop` |
 
 ## Audio / Positional
 
@@ -281,6 +317,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.character_resize` | `entity`: entity, `half_height`: f32 | `Result`: bool | `character_resize` |
 | `native.move_character` | `entity`: entity, `desired`: vec3, `delta_seconds`: f32 | `Result`: bool | `move_character` |
 
 ## Physics / Forces
@@ -306,6 +343,9 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.layer_mask` (pure) | `layer`: string | `Result`: u32 | `physics_layer_mask` |
+| `native.overlap_box` (pure) | `center`: vec3, `half_extents`: vec3, `rotation`: quat, `mask`: u32 | `Result`: array<entity> | `overlap_box` |
+| `native.overlap_capsule` (pure) | `center`: vec3, `half_height`: f32, `radius`: f32, `rotation`: quat, `mask`: u32 | `Result`: array<entity> | `overlap_capsule` |
+| `native.overlap_sphere` (pure) | `center`: vec3, `radius`: f32, `mask`: u32 | `Result`: array<entity> | `overlap_sphere` |
 | `native.overlaps` (pure) | `entity`: entity | `Result`: array<entity> | `overlaps` |
 | `native.overlaps_in` (pure) | `entity`: entity, `mask`: u32 | `Result`: array<entity> | `overlaps_layers` |
 | `native.raycast` (pure) | `origin`: vec3, `direction`: vec3, `max_distance`: f32 | `Result`: entity | `raycast` |
@@ -338,6 +378,22 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.material_parameter` (pure) | `name`: string | `Result`: vec4 | `material_parameter_get` |
 | `native.set_material_parameter` | `name`: string, `value`: vec4 |  | `material_parameter_set` |
+
+## Sequences
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.play_sequence` (latent) | `path`: asset |  | `sequence_play`, `sequence_time` |
+| `native.sequence_time` (pure) | `handle`: u32 | `Result`: f32 | `sequence_time` |
+| `native.start_sequence` | `path`: asset | `Result`: u32 | `sequence_play` |
+| `native.stop_sequence` | `handle`: u32 | `Result`: bool | `sequence_stop` |
+
+## Sequences / Property clips
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.play_property_clip` | `entity`: entity, `path`: asset | `Result`: bool | `property_clip_play` |
+| `native.stop_property_clip` | `entity`: entity | `Result`: bool | `property_clip_stop` |
 
 ## Settings / Display
 

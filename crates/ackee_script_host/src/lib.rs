@@ -21,6 +21,7 @@
 )]
 
 mod api;
+mod api_action;
 mod api_audio;
 mod api_characters;
 mod api_debug;
@@ -155,6 +156,7 @@ pub struct ScriptHost {
     character_api: Option<Box<dyn CharacterApi>>,
     /// Answers the ABI 1.15 weather, clock and looping-sound calls (see [`WeatherApi`]).
     weather_api: Option<Box<dyn WeatherApi>>,
+    action_api: Option<Box<dyn ActionApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -457,6 +459,39 @@ pub struct WeatherEventValues {
 /// What the engine frees for an entity a script despawns ([`ScriptHost::set_despawn_cleanup`]).
 pub type DespawnCleanup = fn(&mut World, Entity);
 
+/// What the engine answers the ABI 1.28 calls with: sequences, property clips and montages
+/// (Phase 42), whose players live in `ackee_engine`. Installed as [`WeatherApi`] is; without
+/// one, every call answers as for a game that has none of them.
+pub trait ActionApi: Send + Sync + std::fmt::Debug {
+    /// Starts a sequence file, returning its handle; 0 if it does not load.
+    fn sequence_play(&self, world: &mut World, path: &str) -> u32;
+    /// Stops a sequence. Whether it was playing.
+    fn sequence_stop(&self, world: &mut World, handle: u32) -> bool;
+    /// Seconds into a playing sequence; `None` once it has stopped or never played.
+    fn sequence_time(&self, world: &World, handle: u32) -> Option<f32>;
+    /// Plays a property clip file on an entity from its start. Whether it loaded.
+    fn property_clip_play(&self, world: &mut World, entity: Entity, path: &str) -> bool;
+    /// Stops an entity's property clip. Whether one was playing.
+    fn property_clip_stop(&self, world: &mut World, entity: Entity) -> bool;
+    /// Plays a montage (a `*.montage.ron` path or a clip name) into a slot of the entity's
+    /// animation graph, returning its id; 0 for an entity with no graph or a montage that does
+    /// not load.
+    fn montage_play(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        slot: &str,
+        montage: &str,
+        section: Option<&str>,
+    ) -> u32;
+    /// Eases a slot's montage out. Whether one was playing.
+    fn montage_stop(&self, world: &mut World, entity: Entity, slot: &str, seconds: f32) -> bool;
+    /// Jumps a slot's montage to a section. Whether it could.
+    fn montage_jump(&self, world: &mut World, entity: Entity, slot: &str, section: &str) -> bool;
+    /// Where a montage is, as `ACKEE_MONTAGE_*`.
+    fn montage_state(&self, world: &World, entity: Entity, id: u32) -> u32;
+}
+
 /// Answers the ABI 1.15 weather, clock and looping-sound calls.
 ///
 /// A second bridge beside [`CharacterApi`] rather than more methods on it, and deliberately:
@@ -592,6 +627,7 @@ impl ScriptHost {
             function_router: None,
             character_api: None,
             weather_api: None,
+            action_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -666,6 +702,16 @@ impl ScriptHost {
 
     pub fn weather_api(&self) -> Option<&dyn WeatherApi> {
         self.weather_api.as_deref()
+    }
+
+    /// Answers the ABI 1.28 sequence, property clip and montage calls through `api` (see
+    /// [`ActionApi`]). `None` makes them answer as for a game with none of those.
+    pub fn set_action_api(&mut self, api: Option<Box<dyn ActionApi>>) {
+        self.action_api = api;
+    }
+
+    pub fn action_api(&self) -> Option<&dyn ActionApi> {
+        self.action_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

@@ -16,6 +16,7 @@
 //! app.run().unwrap();
 //! ```
 
+pub mod action_api;
 pub mod animation_graph;
 mod app;
 pub mod audio;

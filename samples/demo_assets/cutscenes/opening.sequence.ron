@@ -1,0 +1,13 @@
+// The demo's opening (Phase 42): the sun dims and comes back over two seconds, as if a cloud
+// passed. ScoreManager starts it when play begins, in each of the three languages -- Rust
+// (samples/demo_rust), C++ (samples/demo_cpp) and a graph (samples/demo_graph) -- and the
+// parity run checks that they draw the same frames.
+(
+    properties: [
+        (target: "Sun", component: "DirectionalLight", field: "intensity", keys: [
+            (time: 0.0, value: 1.1, ease: Smooth),
+            (time: 1.0, value: 0.35, ease: Smooth),
+            (time: 2.0, value: 1.1),
+        ]),
+    ],
+)

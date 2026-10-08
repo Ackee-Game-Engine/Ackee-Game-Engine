@@ -256,6 +256,11 @@ impl Default for ScoreManager {
 }
 
 impl Behaviour for ScoreManager {
+    fn on_begin_play(&mut self, ctx: &mut Context<'_>) {
+        // The opening: the sun dims and comes back (Phase 42).
+        ctx.play_sequence("cutscenes/opening.sequence.ron");
+    }
+
     fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
         let score = ctx.global("score") as f32;
         if score >= self.total && !self.won {

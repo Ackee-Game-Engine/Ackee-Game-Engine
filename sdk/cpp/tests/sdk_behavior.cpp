@@ -1864,6 +1864,67 @@ void fake_music_stop(void*, std::uint32_t quantize, float fade) {
     g_heard.seconds = fade;
 }
 
+// ABI 1.28: sequences, property clips and montages.
+struct ActionProbe : ackee::Component {
+    using ackee::Component::has_action;
+    using ackee::Component::jump_montage;
+    using ackee::Component::montage_state;
+    using ackee::Component::play_montage;
+    using ackee::Component::play_property_clip;
+    using ackee::Component::play_sequence;
+    using ackee::Component::sequence_time;
+    using ackee::Component::stop_montage;
+    using ackee::Component::stop_property_clip;
+    using ackee::Component::stop_sequence;
+};
+
+struct FakeAction {
+    std::string path, slot, montage, section;
+    std::uint32_t playing = 0;
+    std::uint64_t entity = 0;
+    float seconds = -1.0f;
+} g_action;
+std::uint32_t fake_sequence_play(void*, const char* path, std::size_t length) {
+    g_action.path.assign(path, length);
+    if (g_action.path != "cutscenes/intro.sequence.ron") {
+        return 0;
+    }
+    g_action.playing = 5;
+    return 5;
+}
+bool fake_sequence_stop(void*, std::uint32_t handle) {
+    const bool was = handle == g_action.playing && handle != 0;
+    g_action.playing = 0;
+    return was;
+}
+float fake_sequence_time(void*, std::uint32_t handle) { return handle == g_action.playing ? 1.25f : -1.0f; }
+std::uint32_t fake_montage_play(void*, AckeeEntity entity, const char* slot, std::size_t slot_length,
+                                const char* montage, std::size_t montage_length, const char* section,
+                                std::size_t section_length) {
+    g_action.entity = (std::uint64_t{entity.generation} << 32) | entity.index;
+    g_action.slot.assign(slot, slot_length);
+    g_action.montage.assign(montage, montage_length);
+    g_action.section.assign(section, section_length);
+    return 9;
+}
+bool fake_montage_stop(void*, AckeeEntity, const char* slot, std::size_t length, float seconds) {
+    g_action.slot.assign(slot, length);
+    g_action.seconds = seconds;
+    return true;
+}
+bool fake_montage_jump(void*, AckeeEntity, const char*, std::size_t, const char* section, std::size_t length) {
+    g_action.section.assign(section, length);
+    return g_action.section == "Finish";
+}
+std::uint32_t fake_montage_state(void*, AckeeEntity, std::uint32_t id) {
+    return id == 9 ? ACKEE_MONTAGE_INTERRUPTED : ACKEE_MONTAGE_UNKNOWN;
+}
+AckeeStatus fake_property_clip_play(void*, AckeeEntity, const char* path, std::size_t length) {
+    g_action.path.assign(path, length);
+    return g_action.path.ends_with(".propclip.ron") ? ACKEE_OK : ACKEE_ERROR;
+}
+bool fake_property_clip_stop(void*, AckeeEntity) { return true; }
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -2092,6 +2153,15 @@ const AckeeApi g_api{
     fake_music_stinger,
     fake_music_intensity_set,
     fake_music_stop,
+    fake_sequence_play,
+    fake_sequence_stop,
+    fake_sequence_time,
+    fake_montage_play,
+    fake_montage_stop,
+    fake_montage_jump,
+    fake_montage_state,
+    fake_property_clip_play,
+    fake_property_clip_stop,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2858,6 +2928,56 @@ int main() {
         check(!probe.has_shipshape() && !probe.set_bus_volume(ackee::Bus::Music, 0.5f) &&
                   probe.bus_volume(ackee::Bus::Music) == 1.0f && probe.overlap_sphere(ackee::Vec3{}, 1.0f).empty() &&
                   !probe.resize_character(0.2f),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.28: sequences, property clips and montages, here and on 1.27.
+    {
+        ActionProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_action(), "the fake host is ABI 1.28 or newer");
+        const ackee::SequenceHandle intro = probe.play_sequence("cutscenes/intro.sequence.ron");
+        check(intro && intro.handle == 5 && probe.sequence_time(intro) == 1.25f, "a sequence plays");
+        check(!probe.play_sequence("missing.sequence.ron"), "one that does not load has no handle");
+        check(probe.stop_sequence(intro) && !probe.sequence_time(intro).has_value() && !probe.stop_sequence(intro),
+              "and stops once");
+        const ackee::Entity hero{AckeeEntity{12, 2}};
+        const ackee::MontageId punch = probe.play_montage(hero, "UpperBody", "montages/punch.montage.ron", "Second");
+        check(punch.id == 9 && g_action.slot == "UpperBody" && g_action.montage == "montages/punch.montage.ron" &&
+                  g_action.section == "Second" && g_action.entity == ((std::uint64_t{2} << 32) | 12),
+              "a montage into a slot, from a section");
+        probe.play_montage(hero, "UpperBody", "Wave");
+        check(g_action.section.empty(), "no section is its start");
+        check(probe.montage_state(hero, punch) == ackee::MontageState::Interrupted &&
+                  probe.montage_state(hero, ackee::MontageId{3}) == ackee::MontageState::Unknown,
+              "its state");
+        check(probe.stop_montage(hero, "UpperBody") && g_action.seconds == 0.2f, "stopped over the default blend");
+        check(probe.jump_montage(hero, "UpperBody", "Finish") && !probe.jump_montage(hero, "UpperBody", "Nowhere"),
+              "jumped to a section");
+        check(probe.play_property_clip(hero, "clips/door.propclip.ron") &&
+                  !probe.play_property_clip(hero, "clips/door.txt") && probe.stop_property_clip(hero),
+              "a property clip");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_ACTION_MINOR - 1;
+        old_api.sequence_play = nullptr;
+        old_api.sequence_stop = nullptr;
+        old_api.sequence_time = nullptr;
+        old_api.montage_play = nullptr;
+        old_api.montage_stop = nullptr;
+        old_api.montage_jump = nullptr;
+        old_api.montage_state = nullptr;
+        old_api.property_clip_play = nullptr;
+        old_api.property_clip_stop = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_action() && !probe.play_sequence("cutscenes/intro.sequence.ron") &&
+                  !probe.sequence_time(ackee::SequenceHandle{5}).has_value() &&
+                  !probe.play_montage(hero, "UpperBody", "Wave") &&
+                  probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
+                  !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

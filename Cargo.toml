@@ -64,6 +64,7 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_23",
     "crates/ackee_script_host/test_modules/probe_abi_1_25",
     "crates/ackee_script_host/test_modules/probe_abi_1_26",
+    "crates/ackee_script_host/test_modules/probe_abi_1_27",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 27
+#define ACKEE_API_VERSION_MINOR 28
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -83,6 +83,25 @@
 // The first minor version with [`AckeeApi::audio_bus_find`] to [`AckeeApi::music_stop`]
 // (Phase 40).
 #define ACKEE_HEARD_MINOR 27
+
+// The first minor version with [`AckeeApi::sequence_play`] to
+// [`AckeeApi::property_clip_stop`] (Phase 42).
+#define ACKEE_ACTION_MINOR 28
+
+// [`AckeeApi::montage_state`]: no montage with that id was played on the entity.
+#define ACKEE_MONTAGE_UNKNOWN 0
+
+// It is playing.
+#define ACKEE_MONTAGE_PLAYING 1
+
+// It played to the end of its clip.
+#define ACKEE_MONTAGE_COMPLETED 2
+
+// Another montage played into its slot cut it short.
+#define ACKEE_MONTAGE_INTERRUPTED 3
+
+// It was stopped.
+#define ACKEE_MONTAGE_STOPPED 4
 
 // [`AckeeApi::music_play`], [`AckeeApi::music_stinger`] and [`AckeeApi::music_stop`]: at once.
 #define ACKEE_QUANTIZE_NOW 0
@@ -666,6 +685,10 @@
 // The size of [`AckeeApi`] as ABI 1.26 laid it out, which is where the 1.27 entries begin: a
 // module built against 1.26 reads nothing past it.
 #define ACKEE_API_1_26_SIZE 1696
+
+// The size of [`AckeeApi`] as ABI 1.27 laid it out, which is where the 1.28 entries begin: a
+// module built against 1.27 reads nothing past it.
+#define ACKEE_API_1_27_SIZE 1776
 
 typedef int32_t AckeeStatus;
 
@@ -2213,6 +2236,51 @@ typedef struct {
     void (*music_intensity_set)(void *host, float value, float seconds);
     // Fades the music out over `fade` seconds from `quantize` of what is playing.
     void (*music_stop)(void *host, uint32_t quantize, float fade);
+    // Plays the `*.sequence.ron` at `path` (relative to the asset directory) from its start on
+    // the next fixed tick (ABI 1.28), returning its handle; 0 for a sequence that does not
+    // load (the log says why).
+    uint32_t (*sequence_play)(void *host, const char *path, size_t length);
+    // Stops a sequence, leaving what its `stop` setting says. Whether it was playing.
+    bool (*sequence_stop)(void *host, uint32_t handle);
+    // Seconds into a playing sequence; negative once it has stopped, or for a handle that
+    // never played.
+    float (*sequence_time)(void *host, uint32_t handle);
+    // Plays a montage into the slot `slot` of the entity's animation graph, from `section`
+    // (empty for its start), returning its id; 0 for an entity with no graph or a montage that
+    // does not load. `montage` is a `*.montage.ron` path relative to the asset directory, or a
+    // clip's name, played with the default blends. A montage already in the slot is
+    // interrupted.
+    uint32_t (*montage_play)(void *host,
+                             AckeeEntity entity,
+                             const char *slot,
+                             size_t slot_length,
+                             const char *montage,
+                             size_t montage_length,
+                             const char *section,
+                             size_t section_length);
+    // Eases the montage in a slot out over `seconds`. Whether one was playing.
+    bool (*montage_stop)(void *host,
+                         AckeeEntity entity,
+                         const char *slot,
+                         size_t slot_length,
+                         float seconds);
+    // Jumps the montage in a slot to one of its sections. Whether it could.
+    bool (*montage_jump)(void *host,
+                         AckeeEntity entity,
+                         const char *slot,
+                         size_t slot_length,
+                         const char *section,
+                         size_t section_length);
+    // Where a montage is: `ACKEE_MONTAGE_*`.
+    uint32_t (*montage_state)(void *host, AckeeEntity entity, uint32_t id);
+    // Plays the property clip at `path` (`*.propclip.ron`) on the entity from its start,
+    // replacing any it plays.
+    AckeeStatus (*property_clip_play)(void *host,
+                                      AckeeEntity entity,
+                                      const char *path,
+                                      size_t length);
+    // Stops the entity's property clip where it is. Whether it was playing.
+    bool (*property_clip_stop)(void *host, AckeeEntity entity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

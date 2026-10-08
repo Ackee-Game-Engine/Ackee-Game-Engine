@@ -581,6 +581,33 @@ enum class Quantize : std::uint32_t {
     Bar = ACKEE_QUANTIZE_BAR,
 };
 
+/// A sequence playing (ABI 1.28), from `Component::play_sequence`; 0 is none.
+struct SequenceHandle {
+    std::uint32_t handle = 0;
+    explicit operator bool() const { return handle != 0; }
+    bool operator==(const SequenceHandle&) const = default;
+};
+
+/// A montage played into a slot (ABI 1.28), from `Component::play_montage`; 0 is none.
+struct MontageId {
+    std::uint32_t id = 0;
+    explicit operator bool() const { return id != 0; }
+    bool operator==(const MontageId&) const = default;
+};
+
+/// Where a montage is (ABI 1.28).
+enum class MontageState : std::uint32_t {
+    /// No montage with that id was played on the entity.
+    Unknown = ACKEE_MONTAGE_UNKNOWN,
+    Playing = ACKEE_MONTAGE_PLAYING,
+    /// It played to its end.
+    Completed = ACKEE_MONTAGE_COMPLETED,
+    /// Another montage played into its slot cut it short.
+    Interrupted = ACKEE_MONTAGE_INTERRUPTED,
+    /// It was stopped.
+    Stopped = ACKEE_MONTAGE_STOPPED,
+};
+
 /// How a positional sound fades between its minimum and maximum distances (ABI 1.22).
 enum class Rolloff : std::uint32_t {
     /// The inverse-distance law of a real point source, eased to reach silence at the maximum.
@@ -1703,6 +1730,68 @@ protected:
         if (has_heard()) {
             api().music_stop(context().host, static_cast<std::uint32_t>(at), fade);
         }
+    }
+
+    // ----- ABI 1.28: sequences, property clips and montages -----------------------------------
+
+    /// Whether the host has the ABI 1.28 calls.
+    [[nodiscard]] bool has_action() const { return api().abi_minor >= ACKEE_ACTION_MINOR; }
+    /// Plays the `*.sequence.ron` at `path` from its start on the next fixed tick; an empty
+    /// handle if it does not load.
+    SequenceHandle play_sequence(std::string_view path) {
+        if (!has_action()) {
+            return SequenceHandle{};
+        }
+        return SequenceHandle{api().sequence_play(context().host, path.data(), path.size())};
+    }
+    /// Stops a sequence, leaving what its `stop` setting says. Whether it was playing.
+    bool stop_sequence(SequenceHandle sequence) {
+        return has_action() && api().sequence_stop(context().host, sequence.handle);
+    }
+    /// Seconds into a playing sequence; empty once it has stopped.
+    [[nodiscard]] std::optional<float> sequence_time(SequenceHandle sequence) const {
+        if (!has_action()) {
+            return std::nullopt;
+        }
+        const float time = api().sequence_time(context().host, sequence.handle);
+        if (time < 0.0f) {
+            return std::nullopt;
+        }
+        return time;
+    }
+    /// Plays the property clip at `path` (`*.propclip.ron`) on `e` from its start.
+    bool play_property_clip(Entity e, std::string_view path) {
+        return has_action() &&
+               api().property_clip_play(context().host, e.raw(), path.data(), path.size()) == ACKEE_OK;
+    }
+    /// Stops `e`'s property clip where it is. Whether one was playing.
+    bool stop_property_clip(Entity e) { return has_action() && api().property_clip_stop(context().host, e.raw()); }
+    /// Plays `montage` (a `*.montage.ron` path, or a clip's name with the default blends) into
+    /// the slot `slot` of `e`'s animation graph, from `section` if not empty. A montage already
+    /// in the slot is interrupted. Empty for an entity with no graph.
+    MontageId play_montage(Entity e, std::string_view slot, std::string_view montage,
+                           std::string_view section = {}) {
+        if (!has_action()) {
+            return MontageId{};
+        }
+        return MontageId{api().montage_play(context().host, e.raw(), slot.data(), slot.size(), montage.data(),
+                                            montage.size(), section.data(), section.size())};
+    }
+    /// Eases the montage in `slot` out over `seconds`. Whether one was playing.
+    bool stop_montage(Entity e, std::string_view slot, float seconds = 0.2f) {
+        return has_action() && api().montage_stop(context().host, e.raw(), slot.data(), slot.size(), seconds);
+    }
+    /// Jumps the montage in `slot` to one of its sections. Whether it could.
+    bool jump_montage(Entity e, std::string_view slot, std::string_view section) {
+        return has_action() &&
+               api().montage_jump(context().host, e.raw(), slot.data(), slot.size(), section.data(), section.size());
+    }
+    /// Where a montage is.
+    [[nodiscard]] MontageState montage_state(Entity e, MontageId montage) const {
+        if (!has_action()) {
+            return MontageState::Unknown;
+        }
+        return static_cast<MontageState>(api().montage_state(context().host, e.raw(), montage.id));
     }
 
     // ----- ABI 1.20: the window's mode and the monitors -----------------------------------------

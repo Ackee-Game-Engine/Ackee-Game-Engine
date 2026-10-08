@@ -1064,7 +1064,7 @@ ackee::module!(
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
         Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper,
-        Strider, Listener
+        Strider, Listener, Heard, Director
     ]
 );
 
@@ -1074,7 +1074,7 @@ ackee::module!(
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
         Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper, Strider,
-        Listener
+        Listener, Heard, Director
     ]
 );
 
@@ -2045,3 +2045,72 @@ impl Steward {
 }
 
 impl Behaviour for Steward {}
+
+/// Every ABI 1.28 call from gameplay code (Phase 42e): a sequence played, timed and stopped
+/// twice, one that does not load, a montage into a slot from a section, its state, a jump to a
+/// section it has and one it has not, its stop, and a property clip played and stopped.
+/// `CppDirector` in the C++ probe does exactly the same, so the two leave the same calls behind.
+#[derive(Component, Debug, Default)]
+pub struct Director {
+    #[property]
+    sequence: i32,
+    #[property]
+    time: f32,
+    #[property]
+    missing: i32,
+    #[property]
+    stopped: bool,
+    #[property]
+    stopped_again: bool,
+    #[property]
+    montage: i32,
+    #[property]
+    state: i32,
+    #[property]
+    jumped: bool,
+    #[property]
+    missed_jump: bool,
+    #[property]
+    montage_stopped: bool,
+    #[property]
+    clip_ok: bool,
+    #[property]
+    clip_stopped: bool,
+}
+
+#[ackee::functions]
+impl Director {
+    #[function]
+    fn direct(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        let intro = ctx.play_sequence("cutscenes/intro.sequence.ron");
+        self.sequence = intro.map_or(0, |h| h.0 as i32);
+        self.time = intro.and_then(|h| ctx.sequence_time(h)).unwrap_or(-1.0);
+        self.missing = ctx
+            .play_sequence("missing.sequence.ron")
+            .map_or(0, |h| h.0 as i32);
+        self.stopped = intro.is_some_and(|h| ctx.stop_sequence(h));
+        self.stopped_again = intro.is_some_and(|h| ctx.stop_sequence(h));
+        let punch = ctx.play_montage(
+            me,
+            "UpperBody",
+            "montages/punch.montage.ron",
+            Some("Second"),
+        );
+        self.montage = punch.map_or(0, |m| m.0 as i32);
+        self.state = punch.map_or(-1, |m| match ctx.montage_state(me, m) {
+            ackee::MontageState::Unknown => 0,
+            ackee::MontageState::Playing => 1,
+            ackee::MontageState::Completed => 2,
+            ackee::MontageState::Interrupted => 3,
+            ackee::MontageState::Stopped => 4,
+        });
+        self.jumped = ctx.jump_montage(me, "UpperBody", "Finish");
+        self.missed_jump = ctx.jump_montage(me, "UpperBody", "Nowhere");
+        self.montage_stopped = ctx.stop_montage(me, "UpperBody", 0.25);
+        self.clip_ok = ctx.play_property_clip(me, "clips/door.propclip.ron");
+        self.clip_stopped = ctx.stop_property_clip(me);
+    }
+}
+
+impl Behaviour for Director {}

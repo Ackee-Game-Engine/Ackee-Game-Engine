@@ -39,6 +39,7 @@
     reason = "the Rust side of the C ABI a module exports and calls"
 )]
 
+mod action;
 mod audio;
 mod characters;
 mod context;
@@ -69,6 +70,7 @@ mod weather;
 use std::ffi::CStr;
 
 pub use ackee_macros::{Component, Enum, Struct, functions};
+pub use action::{MontageId, MontageState, SequenceHandle};
 pub use audio::{Bus, Reverb};
 pub use characters::{
     AnimationEvent, AnimationParameter, FootFeatures, FootState, IntoAnimationParameter,

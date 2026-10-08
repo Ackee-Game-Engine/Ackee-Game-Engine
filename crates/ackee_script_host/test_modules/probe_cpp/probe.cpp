@@ -632,6 +632,45 @@ private:
 };
 ACKEE_REGISTER(CppShipper);
 
+// Every ABI 1.28 call from gameplay code, like `Director` in the Rust probe.
+class CppDirector : public ackee::Component {
+    ACKEE_COMPONENT(CppDirector)
+public:
+    ACKEE_PROPERTY(std::int32_t, sequence) = 0;
+    ACKEE_PROPERTY(float, time) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, missing) = 0;
+    ACKEE_PROPERTY(bool, stopped) = false;
+    ACKEE_PROPERTY(bool, stopped_again) = false;
+    ACKEE_PROPERTY(std::int32_t, montage) = 0;
+    ACKEE_PROPERTY(std::int32_t, state) = 0;
+    ACKEE_PROPERTY(bool, jumped) = false;
+    ACKEE_PROPERTY(bool, missed_jump) = false;
+    ACKEE_PROPERTY(bool, montage_stopped) = false;
+    ACKEE_PROPERTY(bool, clip_ok) = false;
+    ACKEE_PROPERTY(bool, clip_stopped) = false;
+
+    void direct() {
+        const ackee::Entity me = entity();
+        const ackee::SequenceHandle intro = play_sequence("cutscenes/intro.sequence.ron");
+        sequence = static_cast<std::int32_t>(intro.handle);
+        time = intro ? sequence_time(intro).value_or(-1.0f) : -1.0f;
+        missing = static_cast<std::int32_t>(play_sequence("missing.sequence.ron").handle);
+        stopped = intro && stop_sequence(intro);
+        stopped_again = intro && stop_sequence(intro);
+        const ackee::MontageId punch = play_montage(me, "UpperBody", "montages/punch.montage.ron", "Second");
+        montage = static_cast<std::int32_t>(punch.id);
+        state = punch ? static_cast<std::int32_t>(montage_state(me, punch)) : -1;
+        jumped = jump_montage(me, "UpperBody", "Finish");
+        missed_jump = jump_montage(me, "UpperBody", "Nowhere");
+        montage_stopped = stop_montage(me, "UpperBody", 0.25f);
+        clip_ok = play_property_clip(me, "clips/door.propclip.ron");
+        clip_stopped = stop_property_clip(me);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(direct))
+};
+ACKEE_REGISTER(CppDirector);
+
 // Every ABI 1.27 call from gameplay code, like `Heard` in the Rust probe.
 class CppHeard : public ackee::Component {
     ACKEE_COMPONENT(CppHeard)

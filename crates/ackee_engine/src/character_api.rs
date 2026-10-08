@@ -45,6 +45,8 @@ pub fn install(host: &mut ScriptHost) {
     // And the weather's own bridge (ABI 1.15), installed here so that the one function every
     // host in the engine goes through gives a host both of them or neither.
     crate::weather::install(host);
+    // And the sequences', property clips' and montages' (ABI 1.28).
+    crate::action_api::install(host);
 }
 
 /// Makes sure `world` has a [`ScriptHost`] and that the host can reach the character systems.

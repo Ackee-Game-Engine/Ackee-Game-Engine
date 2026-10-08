@@ -29,6 +29,7 @@
 - [Ragdolls](ragdolls.md)
 - [Characters](characters.md)
 - [Animation graphs](animation-graphs.md)
+- [Sequences and montages](sequences.md)
 - [Rigs and IK](rigs-and-ik.md)
 - [Faces and capture](faces-and-capture.md)
 - [Hair and cloth](hair-and-cloth.md)

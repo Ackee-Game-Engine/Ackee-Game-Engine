@@ -15,7 +15,7 @@
 //!               [--out file.facecap.ron]
 //! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
 //! ackee cook [project-dir] [--out game.ackpak]
-//! ackee package [project-dir] [--out dir] [--static | --server]
+//! ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
 //! ackee parity [name...] [--samples dir] [--out dir]
 //! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
 //! ackee mcp --attach [project-dir]
@@ -133,13 +133,16 @@ USAGE:
     ackee cook [project-dir] [--out game.ackpak]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
-    ackee package [project-dir] [--out dir] [--static | --server]
+    ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
         Build the module in release mode, cook the assets and assemble a runnable game:
         the player (renamed after the project), the module, the pack and game.toml.
         With --static the module is linked into a player built for the game instead of
         shipped as a library (no hot reload; needed for the web and signed macOS builds).
         With --server the package also gets the dedicated server (<name>_server) and its
         server.toml, which listens on the project's [net] port.
+        With --chunk the content is split into packs by ackee.toml's [[package.chunk]]
+        rules. With --patch old-dir the package also gets patch/: a pack of only what
+        changed since the package in old-dir, and the game.toml that mounts it over it.
         Default output: <project>/dist/<name>/
     ackee parity [sample...] [--samples samples] [--out target/parity]
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
@@ -1002,7 +1005,11 @@ fn cmd_cook(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_package(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--static", "--server"], &["--out"])?;
+    let parsed = parse(
+        args,
+        &["--static", "--server", "--chunk"],
+        &["--out", "--patch"],
+    )?;
     if parsed.has("--static") && parsed.has("--server") {
         return Err(
             "--server ships the module as a library for the server to load; it can't be combined with --static"
@@ -1024,9 +1031,26 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         }
         package::Player::Stock(player)
     };
-    let packaged = package::package(&project, &player, &out)?;
+    let layering = package::Layering {
+        chunk: parsed.has("--chunk"),
+        patch: parsed.value("--patch").map(PathBuf::from),
+    };
+    let packaged = package::package_layered(&project, &player, &out, &layering)?;
     println!("packaged {}", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
+    for chunk in &packaged.chunks {
+        println!("  chunk {}", chunk.display());
+    }
+    if let Some(patch) = &packaged.patch {
+        println!(
+            "  patch {}: {} files new or changed, {} removed; ship {} with this build's \
+             executable and module over the old install",
+            patch.pack.display(),
+            patch.changed,
+            patch.removed,
+            patch.dir.display()
+        );
+    }
     println!("run it:  {}", packaged.executable.display());
     if let Some(symbols) = &packaged.symbols {
         println!(

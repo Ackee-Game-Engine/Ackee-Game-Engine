@@ -109,6 +109,10 @@ pub struct LauncherGame {
     /// Content pack; without one, `scene` and `input` are files relative to `game.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack: Option<String>,
+    /// More packs mounted over `pack`, in order (Phase 44a): chunks `ackee package --chunk`
+    /// split off and patches `ackee package --patch` wrote. See [`crate::layers`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<String>,
     pub scene: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
@@ -319,6 +323,7 @@ mod tests {
                 linked: Vec::new(),
                 graphs: Vec::new(),
                 pack: Some("blaster.ackpak".into()),
+                packs: Vec::new(),
                 scene: "level.ron".into(),
                 input: None,
                 dlss_project_id: None,

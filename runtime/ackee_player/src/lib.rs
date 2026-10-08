@@ -145,6 +145,8 @@ struct Args {
     close_on_escape: bool,
     profile: Option<PathBuf>,
     pack: Option<PathBuf>,
+    /// Packs mounted over `pack`, in order (Phase 44a).
+    layers: Vec<PathBuf>,
     game: Option<PathBuf>,
     require_deterministic: bool,
     /// Start with physics debug drawing on (F3 toggles it either way).
@@ -408,7 +410,15 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
         args.graphs = graph_modules(&config, base);
     }
     if args.pack.is_none() {
-        args.pack = config.game.pack.as_ref().map(|pack| base.join(pack));
+        // In layers (Phase 44a): the game's packs, its DLC and the player's mods.
+        let mods = ackee_project::layers::user_mods_dir(&config.game.name);
+        let layers = ackee_project::layers::content_layers(base, &config.game, mods.as_deref())?;
+        for warning in &layers.warnings {
+            eprintln!("warning: {warning}");
+        }
+        let mut packs = layers.layers.into_iter().map(|layer| layer.path);
+        args.pack = packs.next();
+        args.layers = packs.collect();
     }
     // Inside a pack, scene and input are pack names; otherwise files beside `game.toml`.
     let resolve = |name: &str| match args.pack {
@@ -465,6 +475,17 @@ fn graph_modules(config: &LauncherConfig, base: &Path) -> Vec<(String, PathBuf)>
         .iter()
         .map(|graph| (graph.name.clone(), base.join(&graph.dir)))
         .collect()
+}
+
+/// Mounts a pack over the content already at `root` (Phase 44a): its files replace theirs and
+/// its removals hide them.
+fn mount_layer(root: &Path, path: &Path) -> Result<(), String> {
+    let path = normalize(path)?;
+    let pack = vfs::Pack::open(&path)
+        .map_err(|e| format!("cannot open pack `{}`: {e}", path.display()))?;
+    vfs::mount(root, pack);
+    println!("mounted {} over {}", path.display(), root.display());
+    Ok(())
 }
 
 /// Mounts a content pack at a directory named after it (which need not exist) and returns
@@ -964,6 +985,11 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
 
     let headless = args.screenshot.is_some() || args.simulate || args.capture.is_some();
     let content = args.pack.as_deref().map(mount_pack).transpose()?;
+    if let Some(root) = &content {
+        for layer in &args.layers {
+            mount_layer(root, layer)?;
+        }
+    }
     match &args.scene {
         Some(scene) => {
             use ackee_engine::game::{GameAssets, GamePlugin, GameReport, InputReplay};

@@ -1753,3 +1753,141 @@ fn nav_bake_writes_what_the_cook_would_and_info_says_when_it_is_stale() {
     let out = ackee(&["nav", "sideways", "."], &dir);
     assert!(!out.status.success());
 }
+
+/// Phase 44a: a game packaged in chunks, then a new version packaged as a patch against it.
+/// The old packs with the patch over them show exactly the files the new full package has, byte
+/// for byte, with the patch holding only what changed; a mod pack over that overrides only the
+/// one file it has.
+#[test]
+fn packages_layer_into_chunks_and_patches() {
+    use ackee_engine::vfs::{Pack, PackWriter, layers};
+
+    let dir = scratch("layers");
+    let out = ackee(&["new", "layered", "--lang", "graph"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("layered");
+    std::fs::create_dir_all(project.join("prefabs")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(project.join(name), text).unwrap();
+    let level = |prefabs: &[&str]| {
+        let entities: Vec<String> = prefabs
+            .iter()
+            .map(|p| format!("(name: Some(\"{p}\"), prefab: Some(\"prefabs/{p}.ron\"))"))
+            .collect();
+        format!("(entities: [{}])", entities.join(", "))
+    };
+    // Version 1: two prefabs, split into a chunk of their own.
+    write("level.ron", &level(&["a", "b"]));
+    write("prefabs/a.ron", "(name: Some(\"A\"), mesh: Some(Cube))");
+    write("prefabs/b.ron", "(name: Some(\"B\"), mesh: Some(Sphere))");
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    write(
+        "ackee.toml",
+        &format!(
+            "{manifest}
+[game]
+scene = \"level.ron\"
+
+[[package.chunk]]
+name = \"prefabs\"
+files = [\"prefabs/**\"]
+"
+        ),
+    );
+    let package = |out: &str, extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args(["package", "layered", "--chunk", "--out", out])
+            .args(extra)
+            .current_dir(&dir)
+            .env("ACKEE_PLAYER", env!("CARGO_BIN_EXE_ackee"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        text(&output)
+    };
+    package("v1", &[]);
+    let v1 = dir.join("v1");
+    let config = std::fs::read_to_string(v1.join("game.toml")).unwrap();
+    assert!(
+        config.contains("packs = [\"layered_prefabs.ackpak\"]"),
+        "{config}"
+    );
+    let open =
+        |path: PathBuf| Pack::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let chunk = open(v1.join("layered_prefabs.ackpak"));
+    assert!(chunk.contains("prefabs/a.ron") && chunk.contains("prefabs/b.ron"));
+    assert!(!open(v1.join("layered.ackpak")).contains("prefabs/a.ron"));
+
+    // Version 2: the level changed, a changed, b gone, c new.
+    write("level.ron", &level(&["a", "c"]));
+    write("prefabs/a.ron", "(name: Some(\"A2\"), mesh: Some(Cube))");
+    std::fs::remove_file(project.join("prefabs/b.ron")).unwrap();
+    write("prefabs/c.ron", "(name: Some(\"C\"), mesh: Some(Capsule))");
+    let said = package("v2", &["--patch", "v1"]);
+    assert!(said.contains("removed"), "{said}");
+    let v2 = dir.join("v2");
+    let patch_pack = v2.join("patch/layered_patch1.ackpak");
+    let patch = open(patch_pack.clone());
+    let names: Vec<(&str, bool)> = patch
+        .entries()
+        .map(|e| (e.name.as_str(), e.is_removed()))
+        .collect();
+    assert!(names.contains(&("level.ron", false)), "{names:?}");
+    assert!(names.contains(&("prefabs/a.ron", false)), "{names:?}");
+    assert!(names.contains(&("prefabs/c.ron", false)), "{names:?}");
+    assert!(names.contains(&("prefabs/b.ron", true)), "{names:?}");
+    let patched_config = std::fs::read_to_string(v2.join("patch/game.toml")).unwrap();
+    assert!(
+        patched_config.contains("packs = [\"layered_prefabs.ackpak\", \"layered_patch1.ackpak\"]"),
+        "{patched_config}"
+    );
+
+    let shown = |packs: &[Pack]| -> Vec<(String, Vec<u8>)> {
+        layers::layered(packs)
+            .into_iter()
+            .map(|(name, (index, _))| {
+                let data = packs[index].read(&name).unwrap().unwrap();
+                (name, data)
+            })
+            .collect()
+    };
+    let old_and_patch = [
+        open(v1.join("layered.ackpak")),
+        open(v1.join("layered_prefabs.ackpak")),
+        open(patch_pack),
+    ];
+    let full = [
+        open(v2.join("layered.ackpak")),
+        open(v2.join("layered_prefabs.ackpak")),
+    ];
+    assert_eq!(
+        shown(&old_and_patch),
+        shown(&full),
+        "the patched game is the new one"
+    );
+    // The patch holds only what changed: everything it has differs from version 1.
+    let v1_files = shown(&old_and_patch[..2]);
+    for entry in patch.entries().filter(|e| !e.is_removed()) {
+        let data = patch.read(&entry.name).unwrap().unwrap();
+        assert!(
+            !v1_files.iter().any(|(n, d)| *n == entry.name && *d == data),
+            "`{}` did not change",
+            entry.name
+        );
+    }
+
+    // A mod over all of it overrides only its one file.
+    let mut writer = PackWriter::new();
+    writer
+        .add("prefabs/c.ron", b"(name: Some(\"Modded\"))".to_vec(), false)
+        .unwrap();
+    let mut modded: Vec<Pack> = old_and_patch.into_iter().collect();
+    modded.push(Pack::from_bytes(writer.to_bytes()).unwrap());
+    let (with_mod, without) = (shown(&modded), shown(&full));
+    assert_eq!(with_mod.len(), without.len());
+    for ((name, data), (_, before)) in with_mod.iter().zip(&without) {
+        match name.as_str() {
+            "prefabs/c.ron" => assert_eq!(data, b"(name: Some(\"Modded\"))"),
+            _ => assert_eq!(data, before, "{name}"),
+        }
+    }
+}

@@ -8,6 +8,11 @@
 //! ```
 //!
 //! All integers are little-endian. Offsets count from the start of the file.
+//!
+//! **Version 2** (Phase 44a) adds one flag: a *removed* entry, which stores nothing and says the
+//! file is gone. A patch pack mounted over the pack it patches uses it for a file the new
+//! version no longer has, so that the base's copy is hidden. A writer with no removed entries
+//! still writes version 1, byte for byte as before; readers take both.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -16,9 +21,12 @@ use std::path::Path;
 use std::sync::Mutex;
 
 pub const MAGIC: &[u8; 8] = b"ACKPAK\r\n";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+/// The version a pack without removed entries is written as.
+const VERSION_WITHOUT_REMOVALS: u32 = 1;
 const HEADER_SIZE: u64 = 8 + 4 + 4 + 8;
 const FLAG_LZ4: u32 = 1;
+const FLAG_REMOVED: u32 = 2;
 
 /// Entries smaller than this are stored uncompressed.
 const MIN_COMPRESS_SIZE: usize = 64;
@@ -37,6 +45,11 @@ pub struct PackEntry {
 impl PackEntry {
     pub fn is_compressed(&self) -> bool {
         self.flags & FLAG_LZ4 != 0
+    }
+
+    /// Whether the entry says the file is gone (a patch's removal) rather than holding it.
+    pub fn is_removed(&self) -> bool {
+        self.flags & FLAG_REMOVED != 0
     }
 
     pub fn stored_size(&self) -> u64 {
@@ -59,6 +72,8 @@ impl PackEntry {
 #[derive(Debug, Default)]
 pub struct PackWriter {
     files: BTreeMap<String, (Vec<u8>, bool)>,
+    /// Files the pack says are gone (Phase 44a).
+    removed: std::collections::BTreeSet<String>,
 }
 
 impl PackWriter {
@@ -74,16 +89,30 @@ impl PackWriter {
                 format!("`{name}` is not a relative pack path"),
             )
         })?;
+        self.removed.remove(&name);
         self.files.insert(name, (data, compress));
         Ok(())
     }
 
+    /// Records that a file is gone: mounted over a pack that has it, this pack hides it.
+    pub fn remove(&mut self, name: &str) -> io::Result<()> {
+        let name = normalize_name(name).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("`{name}` is not a relative pack path"),
+            )
+        })?;
+        self.files.remove(&name);
+        self.removed.insert(name);
+        Ok(())
+    }
+
     pub fn len(&self) -> usize {
-        self.files.len()
+        self.files.len() + self.removed.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
+        self.files.is_empty() && self.removed.is_empty()
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -148,6 +177,18 @@ impl PackWriter {
             blobs.push(stored);
         }
 
+        for name in &self.removed {
+            entries.push(PackEntry {
+                name: name.clone(),
+                offset: 0,
+                stored_size: 0,
+                size: 0,
+                flags: FLAG_REMOVED,
+                hash: content_hash(&[]),
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+
         let mut index = Vec::new();
         for entry in &entries {
             index.extend_from_slice(&(entry.name.len() as u32).to_le_bytes());
@@ -168,7 +209,11 @@ impl PackWriter {
 
         let mut bytes = Vec::with_capacity(data_start as usize + offset as usize);
         bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&VERSION.to_le_bytes());
+        let version = match self.removed.is_empty() {
+            true => VERSION_WITHOUT_REMOVALS,
+            false => VERSION,
+        };
+        bytes.extend_from_slice(&version.to_le_bytes());
         bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&(index.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&index);
@@ -252,13 +297,19 @@ impl Pack {
         self.entries.get(&normalize_name(name)?)
     }
 
+    /// Whether the pack holds the file (a removed entry does not hold it).
     pub fn contains(&self, name: &str) -> bool {
-        self.entry(name).is_some()
+        self.entry(name).is_some_and(|entry| !entry.is_removed())
+    }
+
+    /// Whether the pack says the file is gone.
+    pub fn removes(&self, name: &str) -> bool {
+        self.entry(name).is_some_and(PackEntry::is_removed)
     }
 
     /// Reads and verifies a file; `Ok(None)` when the pack has no such file.
     pub fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
-        let Some(entry) = self.entry(name) else {
+        let Some(entry) = self.entry(name).filter(|entry| !entry.is_removed()) else {
             return Ok(None);
         };
         let stored = match &self.source {
@@ -292,7 +343,7 @@ fn parse_header(header: &[u8]) -> io::Result<(u32, u64)> {
         return Err(invalid("not an Ackee pack (bad magic)"));
     }
     let version = u32::from_le_bytes(header[8..12].try_into().expect("4 bytes"));
-    if version != VERSION {
+    if !(VERSION_WITHOUT_REMOVALS..=VERSION).contains(&version) {
         return Err(invalid(format!(
             "pack version {version} is not supported (expected {VERSION}); cook the assets again"
         )));
@@ -383,6 +434,29 @@ fn invalid(message: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_entry_stores_nothing_and_says_the_file_is_gone() {
+        let plain = sample().to_bytes();
+        assert_eq!(
+            &plain[8..12],
+            &1u32.to_le_bytes(),
+            "no removals: version 1, as before"
+        );
+        let mut writer = sample();
+        writer.remove("level.ron").unwrap();
+        writer.remove("old/gone.ron").unwrap();
+        let bytes = writer.to_bytes();
+        assert_eq!(&bytes[8..12], &2u32.to_le_bytes());
+        let pack = Pack::from_bytes(bytes).unwrap();
+        assert!(!pack.contains("level.ron") && pack.removes("level.ron"));
+        assert!(pack.removes("old/gone.ron") && pack.read("old/gone.ron").unwrap().is_none());
+        assert!(pack.contains("textures/grid.png") && !pack.removes("textures/grid.png"));
+        // Adding a removed file again takes the removal back.
+        writer.add("level.ron", b"back".to_vec(), false).unwrap();
+        let pack = Pack::from_bytes(writer.to_bytes()).unwrap();
+        assert_eq!(pack.read("level.ron").unwrap().unwrap(), b"back");
+    }
 
     fn sample() -> PackWriter {
         let mut writer = PackWriter::new();

@@ -33,6 +33,7 @@
 //! ```
 
 pub mod launcher;
+pub mod layers;
 pub mod parity;
 
 use std::path::{Path, PathBuf};
@@ -96,6 +97,30 @@ pub struct Manifest {
     /// module, in order.
     #[serde(default)]
     pub graphs: Vec<GraphModuleSection>,
+    /// `[package]`: how `ackee package --chunk` splits the content (Phase 44a).
+    #[serde(default)]
+    pub package: PackageSection,
+}
+
+/// `[package]` in `ackee.toml` (Phase 44a).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PackageSection {
+    /// `[[package.chunk]]`: packs `ackee package --chunk` splits off the base, in order. A
+    /// file goes to the first chunk with a pattern that matches it, and stays in the base
+    /// when none does.
+    pub chunk: Vec<ChunkRule>,
+}
+
+/// One chunk of a packaged game's content.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChunkRule {
+    /// The chunk's pack is `<project>_<name>.ackpak`.
+    pub name: String,
+    /// Pack paths it takes: `*` matches within one directory name, `**` across directories
+    /// (`music/**`, `textures/*.ktx2`).
+    pub files: Vec<String>,
 }
 
 /// A directory of `*.graph.ron` files loaded as a module (`[[graphs]]` in `ackee.toml`,

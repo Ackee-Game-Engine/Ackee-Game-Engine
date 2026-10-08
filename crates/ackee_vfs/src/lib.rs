@@ -17,11 +17,19 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub use pack::{Pack, PackEntry, PackWriter, content_hash};
+
+pub mod layers;
 pub use task::{Pending, set_worker_delay, spawn_blocking};
 
 /// Where mounted files come from. Names are relative, with `/` separators.
 pub trait Source: Send + Sync + std::fmt::Debug {
     fn contains(&self, name: &str) -> bool;
+
+    /// Whether the source says the file is gone, hiding it in the sources mounted before it
+    /// (a patch pack's removal, Phase 44a). None by default.
+    fn removes(&self, _name: &str) -> bool {
+        false
+    }
 
     /// Reads a file, blocking.
     fn read(&self, name: &str) -> io::Result<Vec<u8>>;
@@ -40,6 +48,10 @@ pub trait Source: Send + Sync + std::fmt::Debug {
 impl Source for Pack {
     fn contains(&self, name: &str) -> bool {
         Pack::contains(self, name)
+    }
+
+    fn removes(&self, name: &str) -> bool {
+        Pack::removes(self, name)
     }
 
     fn read(&self, name: &str) -> io::Result<Vec<u8>> {
@@ -135,18 +147,48 @@ fn find(path: &Path) -> Option<(Arc<dyn SourceObject>, String)> {
         return None;
     }
     let path = lexical_normalize(path);
-    mounts.iter().rev().find_map(|mount| {
-        let relative = path.strip_prefix(&mount.root).ok()?;
+    // The most recent mount that has the file or says it is gone decides.
+    for mount in mounts.iter().rev() {
+        let Ok(relative) = path.strip_prefix(&mount.root) else {
+            continue;
+        };
         let name = relative
             .components()
             .map(|c| c.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        mount
-            .source
-            .contains(&name)
-            .then(|| (Arc::clone(&mount.source), name))
-    })
+        if mount.source.contains(&name) {
+            return Some((Arc::clone(&mount.source), name));
+        }
+        if mount.source.removes(&name) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether a mounted source says `path` is gone (Phase 44a): not in the mounts, and not to be
+/// looked for on the disk beneath them either.
+fn removed(path: &Path) -> bool {
+    let mounts = MOUNTS.read().unwrap_or_else(|e| e.into_inner());
+    let path = lexical_normalize(path);
+    for mount in mounts.iter().rev() {
+        let Ok(relative) = path.strip_prefix(&mount.root) else {
+            continue;
+        };
+        let name = relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        if mount.source.contains(&name) {
+            return false;
+        }
+        if mount.source.removes(&name) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Reads a file from the mounted sources, `None` when no source has it.
@@ -160,8 +202,16 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     let path = path.as_ref();
     match read_packed(path) {
         Some(result) => result,
+        None if removed(path) => Err(gone(path)),
         None => read_disk(path),
     }
+}
+
+fn gone(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("`{}` is removed by a mounted patch", path.display()),
+    )
 }
 
 /// Reads a file from the mounted sources or the disk without blocking the caller.
@@ -169,6 +219,7 @@ pub fn read_async(path: impl AsRef<Path>) -> Pending<io::Result<Vec<u8>>> {
     let path = path.as_ref();
     match find(path) {
         Some((source, name)) => source.read_async_shared(&name),
+        None if removed(path) => Pending::ready(Err(gone(path))),
         None if cfg!(feature = "disk") => {
             let path = path.to_owned();
             spawn_blocking(move || read_disk(&path))
@@ -199,7 +250,7 @@ pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
 /// Whether [`read`] would find a file.
 pub fn is_file(path: impl AsRef<Path>) -> bool {
     let path = path.as_ref();
-    find(path).is_some() || (cfg!(feature = "disk") && path.is_file())
+    find(path).is_some() || (cfg!(feature = "disk") && !removed(path) && path.is_file())
 }
 
 /// Whether the file comes from a mounted source (those aren't watched for changes).
@@ -227,6 +278,37 @@ pub fn lexical_normalize(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_pack_overrides_and_removes_what_an_earlier_one_has() {
+        let dir = std::env::temp_dir().join(format!("ackee_vfs_layers_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("content")).unwrap();
+        // A file on the disk under the root: a removal hides it too.
+        std::fs::write(dir.join("content/loose.ron"), "loose").unwrap();
+        let root = dir.join("content");
+        let mut base = PackWriter::new();
+        base.add("a.ron", b"base a".to_vec(), false).unwrap();
+        base.add("b.ron", b"base b".to_vec(), false).unwrap();
+        base.add("c.ron", b"base c".to_vec(), false).unwrap();
+        let mut patch = PackWriter::new();
+        patch.add("b.ron", b"patched b".to_vec(), false).unwrap();
+        patch.remove("c.ron").unwrap();
+        patch.remove("loose.ron").unwrap();
+        mount(&root, Pack::from_bytes(base.to_bytes()).unwrap());
+        mount(&root, Pack::from_bytes(patch.to_bytes()).unwrap());
+        assert_eq!(read_to_string(root.join("a.ron")).unwrap(), "base a");
+        assert_eq!(read_to_string(root.join("b.ron")).unwrap(), "patched b");
+        assert!(read(root.join("c.ron")).is_err() && !is_file(root.join("c.ron")));
+        assert!(read(root.join("loose.ron")).is_err() && !is_file(root.join("loose.ron")));
+        assert!(read_async(root.join("c.ron")).wait().is_err());
+        // A pack mounted after the patch that has the file again brings it back.
+        let mut again = PackWriter::new();
+        again.add("c.ron", b"mod c".to_vec(), false).unwrap();
+        mount(&root, Pack::from_bytes(again.to_bytes()).unwrap());
+        assert_eq!(read_to_string(root.join("c.ron")).unwrap(), "mod c");
+        unmount(&root);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn packs_shadow_the_disk_under_their_root() {

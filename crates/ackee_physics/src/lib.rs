@@ -371,6 +371,9 @@ pub struct Physics {
     /// The world's change tick at the last [`Physics::sync`]: only bodies under a transform
     /// changed since then can have been teleported. `None` checks every body.
     synced_tick: Option<u64>,
+    /// Characters standing on a kinematic body after their last move, with where that body
+    /// was then (Phase 39d): the next move carries them as far as it has moved since.
+    platforms: HashMap<Entity, (Entity, Transform)>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -455,6 +458,7 @@ impl Physics {
             rewound: Vec::new(),
             terrain_tiles: HashMap::new(),
             synced_tick: None,
+            platforms: HashMap::new(),
         }
     }
 
@@ -1479,6 +1483,19 @@ impl Physics {
                 .then_some(CharacterLength::Absolute(controller_desc.snap_to_ground)),
             ..Default::default()
         };
+        // Riding: a character that stood on a kinematic body (a lift, a train) goes where the
+        // body took the point it stood on, before its own move, turning with it too.
+        let mut transform = transform;
+        if let Some((ground, then)) = self.platforms.get(&entity).copied()
+            && let Some(now) = world_transform(world, ground)
+            && (now.translation != then.translation || now.rotation != then.rotation)
+        {
+            let local = then.rotation.inverse() * (transform.translation - then.translation);
+            let carried = now.translation + now.rotation * local;
+            let turn = now.rotation * then.rotation.inverse();
+            transform.translation = carried;
+            transform.rotation = (turn * transform.rotation).normalize();
+        }
         let pose = Pose::from_parts(transform.translation, transform.rotation);
         // The character hits what its layer collides with.
         let groups = self
@@ -1499,6 +1516,40 @@ impl Physics {
             .exclude_sensors()
             .groups(groups)
             .predicate(&not_its_own);
+        // rapier's controller drags a character along a kinematic body it touches (its
+        // "kinematic friction", sideways only and only while there are contacts); the riding
+        // above already carried it, so the platform's velocity is set aside for this move.
+        let ridden = self
+            .platforms
+            .get(&entity)
+            .and_then(|(ground, _)| self.records.get(ground))
+            .map(|record| record.body)
+            .and_then(|handle| {
+                // Its colliders go where its transform is now (the step would put them there),
+                // so the character meets the platform where it stands rather than a frame back.
+                if let Some((ground, _)) = self.platforms.get(&entity)
+                    && let Some(now) = world_transform(world, *ground)
+                {
+                    let pose = Pose::from_parts(now.translation, now.rotation);
+                    let colliders: Vec<ColliderHandle> =
+                        self.world.bodies.get(handle)?.colliders().to_vec();
+                    for collider in colliders {
+                        if let Some(collider) = self.world.colliders.get_mut(collider) {
+                            let local = collider.position_wrt_parent().copied().unwrap_or_default();
+                            collider.set_position(pose * local);
+                        }
+                    }
+                }
+                let body = self.world.bodies.get_mut(handle)?;
+                // A position-based kinematic body ignores velocities set on it: it is made
+                // velocity-based for the move, and put back as it was after.
+                let kind = body.body_type();
+                let saved = (body.linvel(), body.angvel());
+                body.set_body_type(RigidBodyType::KinematicVelocityBased, false);
+                body.set_linvel(Vec3::ZERO, false);
+                body.set_angvel(Vec3::ZERO, false);
+                Some((handle, kind, saved))
+            });
         let mut collisions = Vec::new();
         let movement = {
             let queries = self.world.query_pipeline_with_filter(filter);
@@ -1523,9 +1574,17 @@ impl Physics {
             );
         }
 
+        if let Some((handle, kind, (linvel, angvel))) = ridden
+            && let Some(body) = self.world.bodies.get_mut(handle)
+        {
+            body.set_linvel(linvel, false);
+            body.set_angvel(angvel, false);
+            body.set_body_type(kind, false);
+        }
         let new_translation = transform.translation + movement.translation;
         if let Some(body) = self.world.bodies.get_mut(body_handle) {
             body.set_next_kinematic_translation(new_translation);
+            body.set_next_kinematic_rotation(transform.rotation);
         }
         let mut moved = transform;
         moved.translation = new_translation;
@@ -1536,9 +1595,44 @@ impl Physics {
             }
         } else if let Some(t) = world.get_mut::<Transform>(entity) {
             t.translation = new_translation;
+            t.rotation = moved.rotation;
             let synced = *t;
             if let Some(record) = self.records.get_mut(&entity) {
                 record.synced = synced;
+            }
+        }
+        // What it stands on now, when that is a kinematic body: the next move rides it.
+        let platform = movement
+            .grounded
+            .then(|| {
+                let options = rapier3d::parry::query::ShapeCastOptions {
+                    max_time_of_impact: controller_desc.snap_to_ground.max(0.05) + 0.02,
+                    target_distance: 0.0,
+                    stop_at_penetration: true,
+                    compute_impact_geometry_on_penetration: false,
+                };
+                let below = Pose::from_parts(new_translation, transform.rotation);
+                self.world
+                    .cast_shape(&below, Vec3::NEG_Y, &*shape, options, filter)
+                    .map(|(handle, _)| handle)
+            })
+            .flatten()
+            .and_then(|handle| {
+                let body = self.world.colliders.get(handle)?.parent()?;
+                self.world
+                    .bodies
+                    .get(body)?
+                    .is_kinematic()
+                    .then(|| self.entity_by_collider.get(&handle).copied())
+                    .flatten()
+            })
+            .and_then(|ground| Some((ground, world_transform(world, ground)?)));
+        match platform {
+            Some(platform) => {
+                self.platforms.insert(entity, platform);
+            }
+            None => {
+                self.platforms.remove(&entity);
             }
         }
         if let Some(cc) = world.get_mut::<CharacterController>(entity) {
@@ -1548,6 +1642,97 @@ impl Physics {
             translation: movement.translation,
             grounded: movement.grounded,
         })
+    }
+
+    /// Makes a character's capsule `half_height` tall (from its centre to each end's centre;
+    /// Phase 39d), keeping its feet where they are: a crouch, and standing up again. Growing
+    /// is refused, answering `false` and changing nothing, when the taller capsule would
+    /// overlap something solid its layer collides with (a low ceiling). Only a capsule
+    /// collider on the character's own body resizes.
+    pub fn resize_character(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        half_height: f32,
+    ) -> bool {
+        self.sync(world);
+        let Some(record) = self.records.get(&entity) else {
+            return false;
+        };
+        let (Some(collider_handle), body_handle) = (record.collider, record.body) else {
+            return false;
+        };
+        let Some(Collider(desc)) = world.get::<Collider>(entity).cloned() else {
+            return false;
+        };
+        let ShapeDesc::Capsule {
+            half_height: old,
+            radius,
+        } = desc.shape
+        else {
+            return false;
+        };
+        if !(half_height.is_finite() && half_height >= 0.0) {
+            return false;
+        }
+        let Some(transform) = world_transform(world, entity) else {
+            return false;
+        };
+        let up = transform.rotation * Vec3::Y;
+        let center = transform.translation + up * (half_height - old);
+        if half_height > old {
+            let groups = match self.world.colliders.get(collider_handle) {
+                Some(collider) => collider.collision_groups(),
+                None => return false,
+            };
+            let excluded = self.excluded_bodies(Some(entity));
+            let not_its_own = |_: ColliderHandle, collider: &rapier3d::geometry::Collider| {
+                collider
+                    .parent()
+                    .is_none_or(|body| !excluded.contains(&body))
+            };
+            let filter = QueryFilter::default()
+                .exclude_rigid_body(body_handle)
+                .exclude_sensors()
+                .groups(groups)
+                .predicate(&not_its_own);
+            let taller = SharedShape::capsule_y(half_height, radius);
+            let blocked = self
+                .world
+                .intersect_shape(
+                    Pose::from_parts(center, transform.rotation),
+                    &*taller,
+                    filter,
+                )
+                .next()
+                .is_some();
+            if blocked {
+                return false;
+            }
+        }
+        if let Some(collider) = self.world.colliders.get_mut(collider_handle) {
+            collider.set_shape(SharedShape::capsule_y(half_height, radius));
+        }
+        if let Some(Collider(desc)) = world.get_mut::<Collider>(entity) {
+            desc.shape = ShapeDesc::Capsule {
+                half_height,
+                radius,
+            };
+        }
+        if let Some(body) = self.world.bodies.get_mut(body_handle) {
+            body.set_next_kinematic_translation(center);
+        }
+        let mut moved = transform;
+        moved.translation = center;
+        if world.has::<Parent>(entity) {
+            set_world_transform(world, entity, moved);
+        } else if let Some(t) = world.get_mut::<Transform>(entity) {
+            t.translation = center;
+        }
+        if let Some(record) = self.records.get_mut(&entity) {
+            record.synced = world_transform(world, entity).unwrap_or(moved);
+        }
+        true
     }
 
     /// Casts a ray and returns the closest hit on any layer (sensors are ignored).

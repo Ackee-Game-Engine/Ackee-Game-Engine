@@ -498,3 +498,129 @@ fn fixed_colliders_follow_their_group_whatever_the_change_tick() {
         assert!((x - 19.5).abs() < 1e-3, "{x}");
     }
 }
+
+/// A kinematic platform: a flat box moved by its `Transform`, as gameplay moves a lift.
+fn platform(world: &mut World, at: Vec3) -> Entity {
+    world.spawn_bundle((
+        Transform::from_translation(at),
+        RigidBody(RigidBodyDesc {
+            kind: BodyKind::Kinematic,
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [2.0, 0.25, 2.0],
+            },
+            ..Default::default()
+        }),
+    ))
+}
+
+fn at(world: &World, e: Entity) -> Vec3 {
+    world.get::<Transform>(e).unwrap().translation
+}
+
+/// Phase 39d: a character standing on a lift arrives with it, and doesn't slide off a moving
+/// platform; on fixed ground nothing changes.
+#[test]
+fn a_character_rides_a_lift_and_a_moving_platform() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    let lift = platform(&mut world, Vec3::new(0.0, 0.25, 0.0));
+    let player = character(&mut world, Vec3::new(0.0, 1.45, 0.0));
+    let dt = FRAME.as_secs_f32();
+    let fall = Vec3::new(0.0, -2.0 * dt, 0.0);
+    // Settle onto the lift.
+    for _ in 0..10 {
+        physics.move_character(&mut world, player, fall, dt);
+        physics.step(&mut world, FRAME);
+    }
+    let rest = at(&world, player).y - at(&world, lift).y;
+    assert!(world.get::<CharacterController>(player).unwrap().grounded);
+
+    // The lift rises 3 m over two seconds; the character only presses down.
+    for _ in 0..120 {
+        world.get_mut::<Transform>(lift).unwrap().translation.y += 3.0 / 120.0;
+        physics.move_character(&mut world, player, fall, dt);
+        physics.step(&mut world, FRAME);
+    }
+    let gap = at(&world, player).y - at(&world, lift).y;
+    assert!(
+        (gap - rest).abs() < 0.02,
+        "it stays on the lift: {rest} then {gap}"
+    );
+    assert!(at(&world, player).x.abs() < 1e-3, "and doesn't slide");
+
+    // The lift becomes a train: 2 m sideways, carrying the character along.
+    let start = at(&world, player).x;
+    for _ in 0..60 {
+        world.get_mut::<Transform>(lift).unwrap().translation.x += 2.0 / 60.0;
+        physics.move_character(&mut world, player, fall, dt);
+        physics.step(&mut world, FRAME);
+    }
+    let moved = at(&world, player).x - start;
+    assert!((moved - 2.0).abs() < 0.02, "carried {moved} m");
+    let gap = at(&world, player).y - at(&world, lift).y;
+    assert!((gap - rest).abs() < 0.02, "{gap}");
+}
+
+/// Phase 39d: a crouch keeps the feet where they are, and standing up under a low ceiling is
+/// refused until the character is clear of it.
+#[test]
+fn standing_up_under_a_low_ceiling_is_refused() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    // A ceiling 1.6 m up over x < 2.
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 1.85, 0.0),
+        RigidBody(RigidBodyDesc {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [2.0, 0.25, 2.0],
+            },
+            ..Default::default()
+        }),
+    ));
+    // Crouched (half height 0.2: 1.2 m tall) under it.
+    let player = character(&mut world, Vec3::new(0.0, 0.9, 0.0));
+    physics.step(&mut world, FRAME);
+    let feet = |world: &World| {
+        let half = match world.get::<Collider>(player).unwrap().0.shape {
+            ShapeDesc::Capsule {
+                half_height,
+                radius,
+            } => half_height + radius,
+            _ => unreachable!(),
+        };
+        at(world, player).y - half
+    };
+    let before = feet(&world);
+    assert!(
+        physics.resize_character(&mut world, player, 0.2),
+        "crouching is always allowed"
+    );
+    assert!((feet(&world) - before).abs() < 1e-5, "the feet stay put");
+    physics.step(&mut world, FRAME);
+    assert!(
+        !physics.resize_character(&mut world, player, 0.5),
+        "standing would put the head in the ceiling"
+    );
+    assert!(matches!(
+        world.get::<Collider>(player).unwrap().0.shape,
+        ShapeDesc::Capsule { half_height, .. } if half_height == 0.2
+    ));
+    // Out from under it, standing up works.
+    let dt = FRAME.as_secs_f32();
+    for _ in 0..60 {
+        physics.move_character(&mut world, player, Vec3::new(4.0 * dt, -dt, 0.0), dt);
+        physics.step(&mut world, FRAME);
+    }
+    assert!(at(&world, player).x > 2.5);
+    let before = feet(&world);
+    assert!(physics.resize_character(&mut world, player, 0.5));
+    assert!((feet(&world) - before).abs() < 1e-5);
+}

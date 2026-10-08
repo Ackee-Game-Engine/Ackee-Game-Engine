@@ -321,6 +321,18 @@ if (const auto result = move_character(desired_offset, dt)) {
 
 `desired_offset` is how far you want to move this frame, including gravity you apply yourself.
 
+**Riding.** A character that ends a move standing on a kinematic body -- a lift, a train, a
+turning platform moved by its transform -- is carried by it: the next move first takes it
+wherever the body took the point it stood on (turning it with the body too), then applies
+`desired_offset`. It arrives with a lift and doesn't slide on a train. Walking off the edge
+ends the ride. Fixed ground and dynamic bodies don't carry anyone.
+
+**Crouching.** `Physics::resize_character(world, entity, half_height)` changes the capsule's
+height and keeps its feet where they are. Shrinking always works; growing is refused (it
+answers `false` and nothing changes) when the taller capsule would overlap something solid the
+character's layer collides with, so standing up under a low ceiling waits until the character
+is out from under it.
+
 ## Queries
 
 - `raycast(origin, direction, max_distance, exclude)` returns the closest solid hit (entity,

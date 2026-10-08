@@ -1411,9 +1411,9 @@ pub fn check_shipshape(
             grounded: false,
         },
     ));
-    world.resource_scope::<Physics, _>(|world, physics| {
-        physics.step(world, std::time::Duration::from_millis(16));
-    });
+    // One whole step, so the colliders are in the broad phase the queries read (16 ms of
+    // `step` is less than the fixed step, and steps nothing).
+    world.resource_scope::<Physics, _>(|world, physics| physics.step_fixed(world));
     host.add_script(world, character, type_name).unwrap();
     let call = |host: &mut ackee_script_host::ScriptHost,
                 world: &mut ackee_ecs::World,

@@ -145,14 +145,17 @@ execution model that:
 
 ## Addendum: Phase 38e
 
-- **Superinstructions** (`LoadVarMath`, `MathStoreVar`, `MathJump`) are made by `Program::new`
-  from the compiled code, so compiled graphs and their disassembly don't change. A fused
-  instruction replaces the first of a pair whose second can only be reached from it
-  (`compile::landings`) and leaves the second in place; it does both and skips the second, or
-  only the first when the debugger is on, the budget is down to its last instruction, or the
-  operands aren't the two numbers or bools the fast path takes. So a debugged run, a run that
-  runs out of budget and an error all happen exactly where they did. The pairs are the commonest
-  fusable ones in the samples (`cargo run -p ackee_script_host --example instruction_pairs`).
+- **Superinstructions were built, measured and taken out.** `LoadVarMath`, `MathStoreVar` and
+  `MathJump`, the three commonest fusable pairs in the samples (`cargo run -p ackee_script_host
+  --example instruction_pairs`: LoadVar→Math 17 and 15, Math→Math 16, Math→JumpIfNot 12,
+  Math→StoreVar 8 over six graphs), were made by `Program::new` from the compiled code wherever
+  the second of the pair could only be reached from the first (`compile::landings`, which stays).
+  On the VM bench they made the Tick event slower, 103–125 ns against 89–90 ns without them:
+  every arm added to the dispatch `match` moves the loop's hot code apart, and the bench's event
+  runs too few pairs for the saved dispatches to pay for that. Wrapping `run_frame` to time a
+  debugged event cost about 9 ns the same way, so the debugger's timing and data-breakpoint work
+  moved to cold `#[inline(never)]` functions called beside it. With both, the event costs
+  88.4–89.0 ns, what Phase 37 measured on the same machine; Phase 38 adds no speed-up.
 - **Pure nodes of constants are computed when compiled**, with the VM's own maths, and their
   registers start at the result. Caching other pure nodes per event run was not done: a pure
   node reading a variable, a component or the world can see a different value after any impure

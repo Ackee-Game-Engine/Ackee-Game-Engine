@@ -1381,6 +1381,103 @@ Permission: `edit`
 
 Returns: the call node's id and the new function's section name.
 
+### `graph.collapse_to_macro`
+
+Moves nodes into a new macro and uses it in their place.
+
+As `graph.collapse_to_function`, except that the nodes may wait and the execution wires become the macro's `exec` and `then` pins.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `section` | string | optional | `event:<name>`, `function:<name>` or `macro:<name>`; the first event graph when left out |
+| `nodes` | array<int> | required | The ids to move into the macro |
+| `name` | string | required | The new macro's name |
+
+Returns: the macro node's id and the new macro's section name.
+
+### `graph.arrange`
+
+Lays a section out along its wires, or aligns or straightens some nodes.
+
+`auto` arranges the whole section in columns (the same graph always lands in the same place); `left`, `right`, `top`, `bottom`, `centre` and `middle` line `nodes` up; `straighten` moves each of `nodes` level with the pin wired into it. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `section` | string | optional | `event:<name>`, `function:<name>` or `macro:<name>`; the first event graph when left out |
+| `how` | string | required | `auto`, `left`, `right`, `top`, `bottom`, `centre`, `middle` or `straighten` |
+| `nodes` | array<int> | optional | The nodes to align or straighten |
+
+Returns: every node's position afterwards.
+
+### `graph.find`
+
+Searches every graph of the project, open or not.
+
+Matches node titles and keys, notes, comment boxes, variables, functions, macros, event graphs and declared types, ignoring case; whole and leading matches first.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `query` | string | required | What to look for |
+| `limit` | int | optional | At most this many hits (50) |
+
+Returns: hits with the graph's path, the section, the node and what matched.
+
+### `graph.add_macro`
+
+Adds a macro that passes execution through, `exec` in and `then` out.
+
+Its pins can then be changed with `graph.set_macro_signature`.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The macro's name |
+
+Returns: the new macro's section name.
+
+### `graph.set_macro_signature`
+
+Replaces a macro's inputs and outputs; its body stays.
+
+A pin's `type` is `exec`, `wildcard` or a value type. Wires inside the macro to a pin that is gone go too.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The macro |
+| `inputs` | array<object> | optional | Its input pins |
+| `outputs` | array<object> | optional | Its output pins |
+
+Returns: the macro's pins as they now stand.
+
+### `graph.set_locals`
+
+Replaces a function's local variables.
+
+Each local has a `name`, a `type` and an optional `default` written as a scene property is.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The function |
+| `locals` | array<object> | required | The whole list of locals |
+
+Returns: the function's locals as they now stand.
+
 ### `graph.compile`
 
 Checks the graph and returns its diagnostics.
@@ -2131,8 +2228,40 @@ Permission: `live`
 | `section` | string | required | `event:<name>`, `function:<name>` or `macro:<name>` |
 | `node` | int | required | The node's id |
 | `on` | bool | optional | Set it, or clear it; set by default |
+| `condition` | string | optional | Stop only while this holds: an expression over pins and variables (`Index == 3`) |
+| `hit_count` | string | optional | Which hits stop: `=3` only the third, `>=3` the third on, `%3` every third |
 
 Returns: every breakpoint the project now holds.
+
+### `graph.data_breakpoint`
+
+Stops the game right after a graph writes a variable, or no longer.
+
+Reading the variable doesn't stop. The stop says the old and new values.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | string | required | The graph component type, qualified (`demo_graph.Door`) |
+| `variable` | string | required | The variable's name |
+| `on` | bool | optional | Set it, or clear it; set by default |
+
+Returns: every data breakpoint the project now holds.
+
+### `graph.watch`
+
+Computes expressions in the graph run stopped at a breakpoint.
+
+Each is written like a breakpoint's condition: variables, pins by name or as `#7.Value`, and the graph's maths.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `expressions` | array<string> | required | The expressions |
+
+Returns: each expression with its value, or why it has none.
 
 ### `graph.step`
 

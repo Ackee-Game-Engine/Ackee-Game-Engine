@@ -234,8 +234,7 @@ pub struct Program {
 }
 
 impl Program {
-    pub fn new(mut graph: CompiledGraph) -> Self {
-        crate::compile::fuse(&mut graph);
+    pub fn new(graph: CompiledGraph) -> Self {
         let constants: Vec<Value> = graph.constants.iter().map(Value::from).collect();
         let registers = graph
             .bodies
@@ -956,7 +955,11 @@ impl Exec<'_> {
         for (reg, arg) in entry.params.iter().zip(args) {
             frame.locals[reg.0 as usize].clone_from(arg);
         }
-        match self.run_frame(instance, &mut frame, 1) {
+        let result = self.run_frame(instance, &mut frame, 1);
+        if instance.debug.is_some() {
+            Self::stop_timing(instance);
+        }
+        match result {
             Ok(Transfer::Return(_)) => {
                 Self::release(instance, &mut frame);
                 self.event_done(instance, entry.body, &[]);
@@ -1058,10 +1061,17 @@ impl Exec<'_> {
     /// waiting or paused) and might read one again before re-running its node.
     #[inline]
     fn event_done(&self, instance: &mut Instance, body: u16, stack: &[Frame]) {
+        if !self.program.graph.bodies[body as usize].scratch.is_empty() {
+            self.clear_scratch(instance, body, stack);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn clear_scratch(&self, instance: &mut Instance, body: u16, stack: &[Frame]) {
         let program = self.program;
         let scratch = &program.graph.bodies[body as usize].scratch;
-        if scratch.is_empty()
-            || !self.is_graph(body)
+        if !self.is_graph(body)
             || stack.iter().any(|f| f.body == body)
             || instance.suspended.iter().any(|s| s.frame.body == body)
             || instance
@@ -1119,7 +1129,11 @@ impl Exec<'_> {
     #[inline]
     fn run_one(&mut self, instance: &mut Instance, frame: &mut Frame) -> Result<Outcome, Fault> {
         self.acquire(instance, frame);
-        let transfer = match self.run_frame(instance, frame, 1) {
+        let result = self.run_frame(instance, frame, 1);
+        if instance.debug.is_some() {
+            Self::stop_timing(instance);
+        }
+        let transfer = match result {
             Ok(transfer) => transfer,
             Err(error) => {
                 Self::release(instance, frame);
@@ -1149,7 +1163,11 @@ impl Exec<'_> {
                 None => {
                     let frame = frames.last_mut().expect("a run has a frame");
                     self.acquire(instance, frame);
-                    self.run_frame(instance, frame, depth)?
+                    let result = self.run_frame(instance, frame, depth);
+                    if instance.debug.is_some() {
+                        Self::stop_timing(instance);
+                    }
+                    result?
                 }
             };
             match transfer {
@@ -1409,22 +1427,36 @@ impl Exec<'_> {
     ///
     /// The loop handles the instructions most graphs spend their time in, reading operands in
     /// place; everything else goes through [`Exec::step`], which keeps this function small.
-    fn run_frame(
-        &mut self,
-        instance: &mut Instance,
-        frame: &mut Frame,
-        depth: usize,
-    ) -> Result<Transfer, Fault> {
-        let result = self.run_instructions(instance, frame, depth);
-        // The node timed last stops with the frame (profiling only).
+    /// The node timed last stops with its frame (profiling only).
+    #[cold]
+    #[inline(never)]
+    fn stop_timing(instance: &mut Instance) {
         if let Some(debug) = instance.debug.as_deref_mut() {
             debug.time(None);
         }
-        result
     }
 
-    #[inline(always)]
-    fn run_instructions(
+    /// A variable write while debugging: whether a data breakpoint stops the run after it.
+    #[cold]
+    #[inline(never)]
+    fn store_debugged(
+        &mut self,
+        instance: &mut Instance,
+        frame: &Frame,
+        depth: usize,
+        slot: u16,
+        src: Operand,
+    ) -> bool {
+        let value = self.peek(frame, src).clone();
+        let old = std::mem::replace(&mut instance.variables[slot as usize], value);
+        instance
+            .debug
+            .as_deref()
+            .is_some_and(Debugger::watches_writes)
+            && self.wrote(instance, frame, depth, slot as usize, old)
+    }
+
+    fn run_frame(
         &mut self,
         instance: &mut Instance,
         frame: &mut Frame,
@@ -1468,78 +1500,15 @@ impl Exec<'_> {
                     Self::set(frame, *dst, value);
                 }
                 Instr::StoreVar { slot, src } => {
-                    let value = self.peek(frame, *src).clone();
-                    let old = std::mem::replace(&mut instance.variables[*slot as usize], value);
-                    if debugging
-                        && instance
-                            .debug
-                            .as_deref()
-                            .is_some_and(Debugger::watches_writes)
-                        && self.wrote(instance, frame, depth, *slot as usize, old)
-                    {
-                        frame.pc = next;
-                        return Ok(Transfer::Pause);
+                    if debugging {
+                        if self.store_debugged(instance, frame, depth, *slot, *src) {
+                            frame.pc = next;
+                            return Ok(Transfer::Pause);
+                        }
+                    } else {
+                        instance.variables[*slot as usize] = self.peek(frame, *src).clone();
                     }
                 }
-                Instr::LoadVarMath {
-                    slot,
-                    dst,
-                    func,
-                    a,
-                    b,
-                    out,
-                } => {
-                    let value = instance.variables[*slot as usize].clone();
-                    Self::set(frame, *dst, value);
-                    if !debugging
-                        && self.budget > 0
-                        && let Some(Ok(value)) =
-                            math::binary(*func, self.peek(frame, *a), self.peek(frame, *b))
-                    {
-                        self.budget -= 1;
-                        Self::set(frame, *out, value);
-                        next += 1;
-                    }
-                }
-                Instr::MathStoreVar {
-                    math,
-                    func,
-                    a,
-                    b,
-                    out,
-                    slot,
-                } => match math::binary(*func, self.peek(frame, *a), self.peek(frame, *b)) {
-                    Some(Ok(value)) => {
-                        if !debugging && self.budget > 0 {
-                            self.budget -= 1;
-                            instance.variables[*slot as usize] = value.clone();
-                            next += 1;
-                        }
-                        Self::set(frame, *out, value);
-                    }
-                    _ => next = self.step(instance, frame, math, next)?.next(),
-                },
-                Instr::MathJump {
-                    math,
-                    func,
-                    a,
-                    b,
-                    out,
-                    when,
-                    target,
-                } => match math::binary(*func, self.peek(frame, *a), self.peek(frame, *b)) {
-                    Some(Ok(value)) => {
-                        if !debugging
-                            && self.budget > 0
-                            && let Value::Bool(cond) = value
-                        {
-                            self.budget -= 1;
-                            next = if cond == *when { target.0 } else { next + 1 };
-                        }
-                        Self::set(frame, *out, value);
-                    }
-                    _ => next = self.step(instance, frame, math, next)?.next(),
-                },
                 Instr::Jump { target } => next = target.0,
                 Instr::JumpIf { cond, target } => {
                     if self.bool(frame, *cond)? {
@@ -2053,9 +2022,6 @@ impl Exec<'_> {
             | Instr::JumpIf { .. }
             | Instr::JumpIfNot { .. }
             | Instr::CallLocal { .. }
-            | Instr::LoadVarMath { .. }
-            | Instr::MathStoreVar { .. }
-            | Instr::MathJump { .. }
             | Instr::Ret => unreachable!("run_frame runs these itself"),
         }
         Ok(Flow::Next(next))

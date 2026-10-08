@@ -67,8 +67,26 @@ The target is met at the bench's default size, with little margin: with 10,000 c
 graph's scattered per-object state (the object, its VM instance and their vectors) costs cache
 misses the native components don't pay, and the ratio reaches 10×. The VM is about 60% of a graph
 component's cost; the rest is the host's work around it (synchronizing variables with the
-component's memory and the callback context). Superinstructions for common instruction pairs and
-keeping an instance's registers next to its variables are the next steps if the margin matters.
+component's memory and the callback context). Keeping an instance's registers next to its
+variables is the next step if the margin matters.
+
+**Phase 38e: superinstructions measured and taken out.** Fusing the commonest pairs
+(`LoadVar`→`Math`, `Math`→`StoreVar`, `Math`→`JumpIfNot`, counted over the samples with
+`cargo run -p ackee_script_host --example instruction_pairs`) made the VM bench slower, not
+faster, measured in the Linux CI container (release build, fastest of the rounds):
+
+| VM bench, Tick event | Graph | Native | Ratio |
+|---|---|---|---|
+| Phase 37 | 89–90 ns | 2.65 ns | 34× |
+| Phase 38 with superinstructions | 103–125 ns | 2.65 ns | 39–47× |
+| Phase 38 as kept | 88.4–89.0 ns | 2.65 ns | 33× |
+
+The container is slower than the reference machine above, so its ratio isn't comparable with
+the 25× there; between builds on the same machine it is. Each arm added to the dispatch `match`
+spreads the loop's hot code, and the bench's event runs too few pairs to win that back, so
+Phase 38 keeps only constant folding and the clearing of stale registers, and moves the
+debugger's new work (node timing, data breakpoints) into functions called only while debugging
+(ADR 0024's Phase 38e addendum).
 
 ## The island at 1080p with foliage (Phase 12)
 

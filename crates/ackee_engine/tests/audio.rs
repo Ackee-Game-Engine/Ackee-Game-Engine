@@ -223,3 +223,68 @@ fn bus_volumes_survive_a_restart() {
     assert_eq!(audio.bus_volume(Bus::Ambience), 1.0);
     assert_eq!(ackee_engine::audio::bus_volume(sim.world(), Bus::Sfx), 0.75);
 }
+
+/// A project's mix (Phase 40a): its own bus is there to play on, and a snapshot asked for
+/// before a frame and blended in over a second is all the way in at the end of the sixtieth
+/// frame, the one that frame's sixtieth of a second completes.
+#[test]
+fn a_snapshot_from_gameplay_arrives_on_the_sixtieth_frame() {
+    let mut sim = run("snapshot_frames");
+    let section: ackee_project::AudioSection = toml::from_str(
+        r#"
+[[bus]]
+name = "dialogue"
+
+[[duck]]
+bus = "music"
+by = "dialogue"
+
+[snapshots.underwater]
+sfx = { volume = 0.5, low_pass = 600 }
+"#,
+    )
+    .unwrap();
+    ackee_engine::audio::configure_mix(sim.world_mut(), &section).unwrap();
+    let dialogue = Bus::parse("dialogue").unwrap();
+    ackee_engine::audio::play_on(sim.world_mut(), dialogue, "sounds/thunder.wav", 1.0);
+    assert!(!ackee_engine::audio::blend_snapshot(
+        sim.world_mut(),
+        "pause",
+        1.0,
+        0.0
+    ));
+    assert!(ackee_engine::audio::blend_snapshot(
+        sim.world_mut(),
+        "underwater",
+        1.0,
+        1.0
+    ));
+    for frame in 1..=60 {
+        sim.step().unwrap();
+        let audio = sim.world().resource::<Audio>().unwrap();
+        let mix = audio.bus_mix(Bus::Sfx);
+        if frame < 60 {
+            assert!(mix.filter.low_pass > 600.0, "frame {frame}");
+        } else {
+            assert_eq!(mix.filter.low_pass, 600.0);
+            assert_eq!(mix.volume, 0.5);
+        }
+    }
+    assert_eq!(
+        GameReport::capture(sim.world()).sounds,
+        [
+            "sound dialogue sounds/thunder.wav 1",
+            "snapshot underwater 1 1"
+        ]
+    );
+}
+
+/// A section that names a parent bus nobody defined is refused, and says which.
+#[test]
+fn a_mix_with_a_missing_parent_is_refused() {
+    let mut sim = run("mix_missing_parent");
+    let section: ackee_project::AudioSection =
+        toml::from_str("[[bus]]\nname = \"radio\"\nparent = \"voices\"\n").unwrap();
+    let error = ackee_engine::audio::configure_mix(sim.world_mut(), &section).unwrap_err();
+    assert!(error.contains("voices"), "{error}");
+}

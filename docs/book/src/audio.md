@@ -71,8 +71,8 @@ inverse` and `spatial 3 attach Truck` — but not its movements, which happen ev
 
 ## Buses
 
-Everything plays on one of four mixer buses — `master`, `ambience`, `sfx` and `music` — and
-each has a volume that multiplies what is playing on it, so a game can duck the music without
+Everything plays on a mixer bus — `master`, `ambience`, `sfx`, `music`, or one the project
+adds ([below](#the-projects-mix)) — and each has a volume that multiplies what is playing on it, so a game can duck the music without
 touching what is playing on it:
 
 ```rust
@@ -84,6 +84,68 @@ One-shots go to `sfx` unless another bus is named; `master` carries the other th
 A bus's volume is the player's to choose, so it is kept in their settings
 (`audio.music_volume` and so on, beside the saves in `player_settings.ron`) and set again when
 the game next starts: an options menu's music and effects sliders are a call each, and last.
+
+## The project's mix
+
+A project adds buses of its own, says which buses duck under which, puts a compressor and a
+limiter on `master`, and names snapshots, all under `[audio]` in `ackee.toml`:
+
+```toml
+[[audio.bus]]
+name = "dialogue"            # plays into master unless `parent` says otherwise
+
+[[audio.bus]]
+name = "radio"
+parent = "dialogue"
+
+[[audio.duck]]
+bus = "music"                # music goes down...
+by = "dialogue"              # ...while dialogue is louder than the threshold
+amount_db = -12              # the defaults: -12 dB, from -40 dBFS, 0.05 s down, 0.6 s back
+threshold_db = -40
+
+[audio.master]
+limiter_db = -1              # no sample leaves louder than -1 dBFS
+compressor = { threshold_db = -18, ratio = 3 }
+
+[audio.snapshots.underwater]
+sfx = { volume = 0.6, low_pass = 600 }
+ambience = { low_pass = 400 }
+
+[audio.snapshots.pause]
+music = { volume = 0.4 }
+sfx = { volume = 0 }
+```
+
+A bus a project adds is a `Bus` like the fixed four (`Bus::parse("dialogue")`), plays into its
+parent, has a volume the player's settings keep, and reverb and filters of its own.
+
+**Filters.** Every bus and every loop or positional sound has a low-pass, a high-pass and three
+EQ bands (a low shelf, a peak and a high shelf), off until something sets them:
+
+```rust
+audio::set_bus_filter(world, Bus::Music, FilterSettings::low_pass(800.0), 0.5);
+audio::set_voice_filter(world, radio_loop, FilterSettings::high_pass(400.0), 0.0);
+```
+
+The low-pass and high-pass fall 12 dB an octave past their cutoff. Like the reverb, the filters
+are Ackee's own rather than kira's, so they are measured without a device and give the same
+output whatever the buffer size.
+
+**Snapshots** blend bus settings by name: a weight of 1 is all the way in, 0 out. A snapshot's
+volume multiplies the bus's, so the player's own slider still counts; its cutoffs blend on a
+logarithmic scale. Blends move with the game's clock, so one asked for over a second is all
+the way in sixty frames later at 60 frames a second, on every machine:
+
+```rust
+audio::blend_snapshot(world, "underwater", 1.0, 0.5); // false: no such snapshot
+```
+
+Bus filters, voice filters and snapshots are report lines:
+
+```text
+"bus music filter lp 800 hp 0 0.5", "loop 3 filter lp 20000 hp 400 0", "snapshot underwater 1 0.5"
+```
 
 ## Sounds that arrive late
 

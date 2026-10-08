@@ -1276,6 +1276,11 @@ impl Editor {
             .as_ref()
             .and_then(|p| p.manifest.audio.stream_over_kb);
         ackee_engine::audio::set_stream_over_kb(&mut self.world, stream_over);
+        if let Some(audio) = self.project.as_ref().map(|p| p.manifest.audio.clone())
+            && let Err(error) = ackee_engine::audio::configure_mix(&mut self.world, &audio)
+        {
+            ackee_engine::core::log::warn!(%error, "the project's [audio] mix is not used");
+        }
         self.apply_collision_layers();
     }
 

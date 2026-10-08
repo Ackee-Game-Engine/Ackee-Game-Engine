@@ -192,9 +192,10 @@ pub fn bus_volume(world: &World, bus: Bus) -> f32 {
         .map_or(1.0, |volume| volume as f32)
 }
 
-/// Sets every bus to the volume the player's settings keep for it (at start).
+/// Sets every bus to the volume the player's settings keep for it (at start), the project's
+/// own buses included once [`configure_mix`] has named them.
 pub fn apply_saved_bus_volumes(world: &mut World) {
-    for bus in [Bus::Master, Bus::Ambience, Bus::Sfx, Bus::Music] {
+    for bus in Bus::all() {
         let saved = world
             .resource::<ackee_scene::PlayerSettings>()
             .and_then(|settings| settings.values.get(&bus_volume_setting(bus)).copied());
@@ -211,6 +212,163 @@ pub fn set_stream_over_kb(world: &mut World, kilobytes: Option<u32>) {
     if let Some(audio) = world.resource_mut::<Audio>() {
         audio.set_stream_over(kilobytes.map(|kb| u64::from(kb) * 1024));
     }
+}
+
+/// Sets up the project's mix from its `[audio]` section (Phase 40a): its own buses, which
+/// buses duck under which, the master bus's compressor and limiter, and its snapshots. A world
+/// with no audio does nothing. An error names what the section gets wrong; nothing of it is
+/// used then.
+pub fn configure_mix(
+    world: &mut World,
+    section: &ackee_project::AudioSection,
+) -> Result<(), String> {
+    let config = mix_config(section);
+    let Some(audio) = world.resource_mut::<Audio>() else {
+        let fixed: Vec<&str> = Bus::ALL.iter().map(|bus| bus.name()).collect();
+        return ackee_audio::mix::validate(&config, &fixed);
+    };
+    audio.configure(&config)?;
+    // The player's volumes for the project's own buses: the fixed ones had theirs at start.
+    for def in &config.buses {
+        let Some(bus) = Bus::parse(&def.name) else {
+            continue;
+        };
+        let saved = world
+            .resource::<ackee_scene::PlayerSettings>()
+            .and_then(|settings| settings.values.get(&bus_volume_setting(bus)).copied());
+        if let (Some(volume), Some(audio)) = (saved, world.resource_mut::<Audio>()) {
+            audio.set_bus_volume(bus, volume as f32);
+        }
+    }
+    Ok(())
+}
+
+/// The mix an `[audio]` section describes.
+pub fn mix_config(section: &ackee_project::AudioSection) -> MixConfig {
+    MixConfig {
+        buses: section
+            .buses
+            .iter()
+            .map(|bus| BusDef {
+                name: bus.name.clone(),
+                parent: bus.parent.clone(),
+            })
+            .collect(),
+        ducks: section
+            .ducks
+            .iter()
+            .map(|duck| DuckDef {
+                bus: duck.bus.clone(),
+                by: duck.by.clone(),
+                settings: DuckSettings {
+                    amount_db: duck.amount_db,
+                    threshold_db: duck.threshold_db,
+                    attack: duck.attack,
+                    release: duck.release,
+                },
+            })
+            .collect(),
+        snapshots: section
+            .snapshots
+            .iter()
+            .map(|(name, buses)| {
+                let buses = buses
+                    .iter()
+                    .map(|(bus, settings)| {
+                        (
+                            bus.clone(),
+                            SnapshotBus {
+                                volume: settings.volume,
+                                low_pass: settings.low_pass,
+                                high_pass: settings.high_pass,
+                            },
+                        )
+                    })
+                    .collect();
+                (name.clone(), Snapshot { buses })
+            })
+            .collect(),
+        master: MasterDynamics {
+            compressor: section.master.compressor.map(|c| CompressorSettings {
+                threshold_db: c.threshold_db,
+                ratio: c.ratio,
+                knee_db: c.knee_db,
+                attack: c.attack,
+                release: c.release,
+                makeup_db: c.makeup_db,
+            }),
+            limiter_db: section.master.limiter_db,
+        },
+    }
+}
+
+/// A filter as a request carries it.
+pub fn filter_request(filter: FilterSettings) -> ackee_scene::FilterRequest {
+    ackee_scene::FilterRequest {
+        low_pass: filter.low_pass,
+        high_pass: filter.high_pass,
+        eq: filter.eq.map(|band| [band.freq, band.gain_db, band.q]),
+    }
+}
+
+/// A filter from a request.
+pub fn filter_from_request(filter: ackee_scene::FilterRequest) -> FilterSettings {
+    FilterSettings {
+        low_pass: filter.low_pass,
+        high_pass: filter.high_pass,
+        eq: filter
+            .eq
+            .map(|[freq, gain_db, q]| EqBand { freq, gain_db, q }),
+    }
+    .clamped()
+}
+
+/// Sends a bus's filters towards `filter` over `seconds` (Phase 40a).
+pub fn set_bus_filter(world: &mut World, bus: Bus, filter: FilterSettings, seconds: f32) {
+    request(
+        world,
+        AudioRequest::BusFilter {
+            bus: bus.index(),
+            filter: filter_request(filter),
+            seconds,
+        },
+    );
+}
+
+/// Sends a loop's or a positional sound's own filters towards `filter` over `seconds`.
+pub fn set_voice_filter(
+    world: &mut World,
+    handle: SoundHandle,
+    filter: FilterSettings,
+    seconds: f32,
+) {
+    request(
+        world,
+        AudioRequest::VoiceFilter {
+            handle: handle.0,
+            filter: filter_request(filter),
+            seconds,
+        },
+    );
+}
+
+/// Sends one of the project's snapshots towards `weight` (0 out, 1 in) over `seconds`. Whether
+/// the project has it is known at once, so a name it lacks is refused here rather than later.
+pub fn blend_snapshot(world: &mut World, name: &str, weight: f32, seconds: f32) -> bool {
+    let known = world
+        .resource::<Audio>()
+        .is_some_and(|audio| audio.snapshot_names().any(|n| n == name));
+    if known {
+        request(
+            world,
+            AudioRequest::Snapshot {
+                name: name.to_owned(),
+                weight,
+                seconds,
+            },
+        );
+    }
+    known
 }
 
 /// Takes a bus's reverb from the scene's reverb zones and sends it towards `reverb` over
@@ -321,8 +479,13 @@ pub fn update_spatial_audio(world: &mut World) {
         .iter()
         .map(|(&handle, &entity)| (handle, world_position(world, entity)))
         .collect();
+    let dt = world
+        .resource::<ackee_core::Time>()
+        .map_or(0.0, ackee_core::Time::delta_secs);
     let audio = world.resource_mut::<Audio>().expect("checked above");
     audio.poll();
+    // Snapshot blends and bus filter eases move with the frame's time (Phase 40a).
+    audio.advance(dt);
     if let Some(camera) = camera {
         audio.set_listener(Listener {
             position: camera.translation,
@@ -460,6 +623,25 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
                 },
                 looping,
             ),
+            AudioRequest::BusFilter {
+                bus,
+                filter,
+                seconds,
+            } => audio.set_bus_filter(Bus::from_index(bus), filter_from_request(filter), seconds),
+            AudioRequest::VoiceFilter {
+                handle,
+                filter,
+                seconds,
+            } => audio.set_voice_filter(SoundHandle(handle), filter_from_request(filter), seconds),
+            AudioRequest::Snapshot {
+                name,
+                weight,
+                seconds,
+            } => {
+                if let Err(error) = audio.blend_snapshot(&name, weight, seconds) {
+                    ackee_core::log::warn!(%error, "snapshot not blended");
+                }
+            }
             AudioRequest::BusReverb { .. }
             | AudioRequest::ClearBusReverb { .. }
             | AudioRequest::Attach { .. } => {}

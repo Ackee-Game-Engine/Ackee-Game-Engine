@@ -132,6 +132,10 @@ pub struct LauncherGame {
     /// The project's `[audio] stream_over_kb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_over_kb: Option<u32>,
+    /// The project's mix: `[[audio.bus]]`, `[[audio.duck]]`, `[audio.snapshots]` and
+    /// `[audio.master]` (Phase 40a). `stream_over_kb` stays above, where older players read it.
+    #[serde(default, skip_serializing_if = "crate::AudioSection::mix_is_default")]
+    pub audio: crate::AudioSection,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -323,6 +327,7 @@ mod tests {
                 game_asks_consent: false,
                 save_version: 3,
                 stream_over_kb: Some(512),
+                audio: Default::default(),
             },
             window: LauncherWindow {
                 title: "Ackee \"Blaster\"".into(),

@@ -230,6 +230,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
                 .as_ref()
                 .map_or(0, |game| game.save_version),
             stream_over_kb: project.manifest.audio.stream_over_kb,
+            audio: project.manifest.audio.clone(),
         },
         window: LauncherWindow {
             title: project.window_title(),

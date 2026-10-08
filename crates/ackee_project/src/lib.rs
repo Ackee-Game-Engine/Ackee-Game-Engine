@@ -490,12 +490,133 @@ pub struct GameSection {
 }
 
 /// `[audio]`.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSection {
     /// Sounds whose files are larger than this many kilobytes stream (decode as they play)
     /// instead of being decoded whole; a sound beside a `<sound>.stream` file always streams.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_over_kb: Option<u32>,
+    /// `[[audio.bus]]`: buses beyond `master`, `ambience`, `sfx` and `music`, each playing into
+    /// a parent defined before it (Phase 40a).
+    #[serde(rename = "bus", skip_serializing_if = "Vec::is_empty")]
+    pub buses: Vec<AudioBusSection>,
+    /// `[[audio.duck]]`: a bus that ducks while another is loud.
+    #[serde(rename = "duck", skip_serializing_if = "Vec::is_empty")]
+    pub ducks: Vec<AudioDuckSection>,
+    /// `[audio.snapshots.<name>]`: per bus, what the snapshot does to it.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub snapshots:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, AudioSnapshotBus>>,
+    /// `[audio.master]`: the master bus's compressor and limiter.
+    #[serde(skip_serializing_if = "AudioMasterSection::is_empty")]
+    pub master: AudioMasterSection,
+}
+
+/// One `[[audio.bus]]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioBusSection {
+    pub name: String,
+    /// The bus it plays into; `master` when left out.
+    #[serde(default = "master_bus")]
+    pub parent: String,
+}
+
+fn master_bus() -> String {
+    "master".into()
+}
+
+/// One `[[audio.duck]]`: `bus` goes down by `amount_db` while `by` is louder than
+/// `threshold_db`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioDuckSection {
+    pub bus: String,
+    pub by: String,
+    #[serde(default = "duck_amount")]
+    pub amount_db: f32,
+    #[serde(default = "duck_threshold")]
+    pub threshold_db: f32,
+    #[serde(default = "duck_attack")]
+    pub attack: f32,
+    #[serde(default = "duck_release")]
+    pub release: f32,
+}
+
+fn duck_amount() -> f32 {
+    -12.0
+}
+fn duck_threshold() -> f32 {
+    -40.0
+}
+fn duck_attack() -> f32 {
+    0.05
+}
+fn duck_release() -> f32 {
+    0.6
+}
+
+/// What a snapshot does to one bus; what it leaves out it leaves alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSnapshotBus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_pass: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_pass: Option<f32>,
+}
+
+/// `[audio.master]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioMasterSection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compressor: Option<AudioCompressorSection>,
+    /// The limiter's ceiling in dBFS.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limiter_db: Option<f32>,
+}
+
+impl AudioMasterSection {
+    pub fn is_empty(&self) -> bool {
+        self.compressor.is_none() && self.limiter_db.is_none()
+    }
+}
+
+/// `[audio.master.compressor]`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioCompressorSection {
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub knee_db: f32,
+    pub attack: f32,
+    pub release: f32,
+    pub makeup_db: f32,
+}
+
+impl Default for AudioCompressorSection {
+    fn default() -> Self {
+        Self {
+            threshold_db: -18.0,
+            ratio: 4.0,
+            knee_db: 6.0,
+            attack: 0.01,
+            release: 0.2,
+            makeup_db: 0.0,
+        }
+    }
+}
+
+impl AudioSection {
+    /// Whether it says nothing about the mix (only, perhaps, about streaming).
+    pub fn mix_is_default(&self) -> bool {
+        self.buses.is_empty()
+            && self.ducks.is_empty()
+            && self.snapshots.is_empty()
+            && self.master.is_empty()
+    }
 }
 
 /// The game window.
@@ -1031,6 +1152,56 @@ pub fn relative_to(path: &Path, base: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_audio_mix_parses_and_survives_a_launcher_round_trip() {
+        let manifest = Manifest::parse(
+            r#"
+[project]
+name = "x"
+language = "rust"
+
+[audio]
+stream_over_kb = 256
+
+[[audio.bus]]
+name = "dialogue"
+
+[[audio.bus]]
+name = "radio"
+parent = "dialogue"
+
+[[audio.duck]]
+bus = "music"
+by = "dialogue"
+amount_db = -9
+
+[audio.snapshots.underwater]
+sfx = { volume = 0.6, low_pass = 600 }
+ambience = { low_pass = 400 }
+
+[audio.master]
+limiter_db = -1
+compressor = { ratio = 3 }
+"#,
+        )
+        .unwrap();
+        let audio = &manifest.audio;
+        assert_eq!(audio.stream_over_kb, Some(256));
+        assert_eq!(audio.buses[0].parent, "master", "the default parent");
+        assert_eq!(audio.buses[1].parent, "dialogue");
+        assert_eq!(audio.ducks[0].amount_db, -9.0);
+        assert_eq!(audio.ducks[0].release, 0.6, "a default");
+        assert_eq!(audio.snapshots["underwater"]["sfx"].low_pass, Some(600.0));
+        assert_eq!(audio.master.limiter_db, Some(-1.0));
+        assert_eq!(audio.master.compressor.unwrap().ratio, 3.0);
+        assert_eq!(audio.master.compressor.unwrap().threshold_db, -18.0);
+        assert!(!audio.mix_is_default());
+        // A packaged game carries it in game.toml.
+        let text = toml::to_string(audio).unwrap();
+        let back: AudioSection = toml::from_str(&text).unwrap();
+        assert_eq!(&back, audio);
+    }
 
     #[test]
     fn parses_manifest() {

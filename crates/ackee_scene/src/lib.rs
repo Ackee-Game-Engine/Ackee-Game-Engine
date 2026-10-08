@@ -155,6 +155,35 @@ pub enum AudioRequest {
         handle: u32,
         entity: ackee_ecs::Entity,
     },
+    /// Send a bus's filters towards new settings over a time (Phase 40a).
+    BusFilter {
+        bus: u8,
+        filter: FilterRequest,
+        seconds: f32,
+    },
+    /// Send a loop's or a positional sound's own filters towards new settings.
+    VoiceFilter {
+        handle: u32,
+        filter: FilterRequest,
+        seconds: f32,
+    },
+    /// Send a snapshot of the project's towards a weight over a time.
+    Snapshot {
+        name: String,
+        weight: f32,
+        seconds: f32,
+    },
+}
+
+/// Filter settings in a request: `ackee_audio::FilterSettings` without the dependency.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FilterRequest {
+    /// Hz; 20000 and above is off.
+    pub low_pass: f32,
+    /// Hz; 10 and below is off.
+    pub high_pass: f32,
+    /// A low shelf, a peak and a high shelf: frequency, gain in decibels and Q each.
+    pub eq: [[f32; 3]; 3],
 }
 
 /// A line segment gameplay drew for this frame only (ABI 1.22's `debug_line`), in world space

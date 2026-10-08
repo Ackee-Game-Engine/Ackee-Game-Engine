@@ -39,6 +39,9 @@
 //! sounds like is known without a device ([`Audio::spatial_mix`]).
 
 mod cache;
+pub mod dsp;
+mod fx;
+pub mod mix;
 pub mod reverb;
 pub mod spatial;
 
@@ -62,6 +65,11 @@ use kira::{
 
 pub use cache::DEFAULT_CACHE_BUDGET;
 use cache::SoundCache;
+pub use dsp::{CompressorSettings, DuckSettings, EqBand, FilterSettings};
+pub use fx::MAX_BUSES;
+use fx::{FxBuilder, FxControl, Levels};
+use mix::Blend;
+pub use mix::{BusDef, BusMix, DuckDef, MasterDynamics, MixConfig, Snapshot, SnapshotBus};
 use reverb::{ReverbControl, ReverbEffectBuilder};
 pub use reverb::{ReverbPreset, ReverbSettings};
 pub use spatial::{Listener, Rolloff, Spatial, SpatialMix};
@@ -105,18 +113,27 @@ impl std::fmt::Display for SoundHandle {
 
 /// A mixer bus: a group of sounds with a volume of its own.
 ///
-/// [`Bus::Master`] is kira's main track and carries the other three, so lowering it lowers
-/// everything.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// [`Bus::Master`] is kira's main track and carries the others, so lowering it lowers
+/// everything. A project adds buses of its own in `ackee.toml` (Phase 40a), each playing into a
+/// parent; they are [`Bus::Custom`], numbered from 4 in the order their names were first
+/// registered ([`Bus::register`]), and named as the project names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Bus {
     Master,
     Ambience,
     Sfx,
     Music,
+    /// A bus a project defines, by index (4 and up).
+    Custom(u8),
 }
 
+/// The names of the buses projects define, by index less 4. A name once registered keeps its
+/// number for the life of the process, so a report naming it and a handle carrying its index
+/// agree.
+static CUSTOM_BUSES: std::sync::RwLock<Vec<&'static str>> = std::sync::RwLock::new(Vec::new());
+
 impl Bus {
-    /// Every bus, in the order their indices run.
+    /// The four fixed buses, in the order their indices run.
     pub const ALL: [Bus; 4] = [Bus::Master, Bus::Ambience, Bus::Sfx, Bus::Music];
 
     /// The name that reaches a report and a settings file.
@@ -126,29 +143,80 @@ impl Bus {
             Bus::Ambience => "ambience",
             Bus::Sfx => "sfx",
             Bus::Music => "music",
+            Bus::Custom(index) => CUSTOM_BUSES
+                .read()
+                .ok()
+                .and_then(|names| names.get(usize::from(index).wrapping_sub(4)).copied())
+                .unwrap_or("sfx"),
         }
     }
 
-    /// The bus's place in [`Bus::ALL`]. Requests that cross a crate boundary carry this rather
-    /// than the enum, so that a crate does not have to depend on the audio one to ask for a
-    /// sound.
+    /// The bus's index: [`Bus::ALL`]'s order for the fixed four, then the project's. Requests
+    /// that cross a crate boundary carry this rather than the enum, so that a crate does not
+    /// have to depend on the audio one to ask for a sound.
     pub fn index(self) -> u8 {
         match self {
             Bus::Master => 0,
             Bus::Ambience => 1,
             Bus::Sfx => 2,
             Bus::Music => 3,
+            Bus::Custom(index) => index,
         }
     }
 
     /// The bus an [`index`](Bus::index) names, or [`Bus::Sfx`] for a number that names none.
     pub fn from_index(index: u8) -> Bus {
-        Bus::ALL.get(index as usize).copied().unwrap_or(Bus::Sfx)
+        if let Some(bus) = Bus::ALL.get(index as usize) {
+            return *bus;
+        }
+        let registered = CUSTOM_BUSES
+            .read()
+            .is_ok_and(|names| usize::from(index) - 4 < names.len());
+        if registered {
+            Bus::Custom(index)
+        } else {
+            Bus::Sfx
+        }
     }
 
     /// The bus a name means, or `None`.
     pub fn parse(name: &str) -> Option<Bus> {
-        Bus::ALL.into_iter().find(|bus| bus.name() == name)
+        if let Some(bus) = Bus::ALL.into_iter().find(|bus| bus.name() == name) {
+            return Some(bus);
+        }
+        let names = CUSTOM_BUSES.read().ok()?;
+        let at = names.iter().position(|n| *n == name)?;
+        Some(Bus::Custom((at + 4) as u8))
+    }
+
+    /// The bus called `name`, registering it as a project's bus if it is new.
+    pub fn register(name: &str) -> Result<Bus, String> {
+        if let Some(bus) = Bus::parse(name) {
+            return Ok(bus);
+        }
+        let mut names = CUSTOM_BUSES
+            .write()
+            .map_err(|_| "the bus names are poisoned".to_owned())?;
+        if let Some(at) = names.iter().position(|n| *n == name) {
+            return Ok(Bus::Custom((at + 4) as u8));
+        }
+        if names.len() + 4 >= MAX_BUSES {
+            return Err(format!(
+                "no room for bus `{name}`: at most {MAX_BUSES} buses"
+            ));
+        }
+        // A handful of short names for the life of the process.
+        names.push(Box::leak(name.to_owned().into_boxed_str()));
+        Ok(Bus::Custom((names.len() + 3) as u8))
+    }
+
+    /// Every bus: the fixed four and those registered.
+    pub fn all() -> Vec<Bus> {
+        let custom = CUSTOM_BUSES.read().map_or(0, |names| names.len());
+        Bus::ALL
+            .into_iter()
+            .chain((0..custom).map(|i| Bus::Custom((i + 4) as u8)))
+            .collect()
     }
 }
 
@@ -209,6 +277,45 @@ pub enum AudioEvent {
     },
     /// A positional sound was made to follow an entity, named as the engine names it.
     Attach { handle: SoundHandle, entity: String },
+    /// A bus's filters were sent towards new settings over a time (Phase 40a).
+    BusFilter {
+        bus: Bus,
+        filter: FilterSettings,
+        seconds: f32,
+    },
+    /// A loop's or a positional sound's own filters were sent towards new settings.
+    VoiceFilter {
+        handle: SoundHandle,
+        filter: FilterSettings,
+        seconds: f32,
+    },
+    /// A snapshot was sent towards a weight over a time.
+    Snapshot {
+        name: String,
+        weight: f32,
+        seconds: f32,
+    },
+}
+
+/// The words a report line gives filter settings: the low-pass and the high-pass, then the EQ
+/// bands when any is not flat.
+fn filter_words(filter: &FilterSettings) -> String {
+    let mut words = format!(
+        "lp {} hp {}",
+        number(filter.low_pass),
+        number(filter.high_pass)
+    );
+    if filter.eq.iter().any(|band| band.gain_db != 0.0) {
+        for band in filter.eq {
+            words += &format!(
+                " eq {} {} {}",
+                number(band.freq),
+                number(band.gain_db),
+                number(band.q)
+            );
+        }
+    }
+    words
 }
 
 impl AudioEvent {
@@ -299,6 +406,29 @@ impl AudioEvent {
                 spatial.rolloff.name()
             ),
             AudioEvent::Attach { handle, entity } => format!("spatial {handle} attach {entity}"),
+            AudioEvent::BusFilter {
+                bus,
+                filter,
+                seconds,
+            } => format!(
+                "bus {bus} filter {} {}",
+                filter_words(filter),
+                number(*seconds)
+            ),
+            AudioEvent::VoiceFilter {
+                handle,
+                filter,
+                seconds,
+            } => format!(
+                "loop {handle} filter {} {}",
+                filter_words(filter),
+                number(*seconds)
+            ),
+            AudioEvent::Snapshot {
+                name,
+                weight,
+                seconds,
+            } => format!("snapshot {name} {} {}", number(*weight), number(*seconds)),
         })
     }
 }
@@ -336,9 +466,34 @@ enum Command {
         handle: SoundHandle,
         seconds: f32,
     },
+    /// A bus's volume, snapshots applied, eased over a time.
     BusVolume {
         bus: Bus,
         volume: f32,
+        seconds: f32,
+    },
+    /// A bus's filters, snapshots applied, eased over a time.
+    BusFilter {
+        bus: Bus,
+        filter: FilterSettings,
+        seconds: f32,
+    },
+    /// A project's bus, made a sub-track of its parent's.
+    AddBus {
+        bus: Bus,
+        parent: Bus,
+    },
+    /// A bus ducks under another (none to stop).
+    Duck {
+        bus: Bus,
+        key: Option<Bus>,
+        settings: DuckSettings,
+    },
+    Dynamics(MasterDynamics),
+    VoiceFilter {
+        handle: SoundHandle,
+        filter: FilterSettings,
+        seconds: f32,
     },
     BusReverb {
         bus: Bus,
@@ -364,6 +519,58 @@ enum Command {
     Shutdown,
 }
 
+/// What the record keeps for each bus.
+#[derive(Debug, Clone, PartialEq)]
+struct BusState {
+    /// The volume gameplay (or the player) set.
+    volume: f32,
+    /// Where the reverb was last sent.
+    reverb: ReverbSettings,
+    /// Gameplay's filters, easing from `filter_from` to `filter_to`.
+    filter_from: FilterSettings,
+    filter_to: FilterSettings,
+    filter_blend: Blend,
+    /// What the device was last sent, snapshots applied.
+    sent: BusMix,
+}
+
+impl Default for BusState {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            reverb: ReverbSettings::OFF,
+            filter_from: FilterSettings::OFF,
+            filter_to: FilterSettings::OFF,
+            filter_blend: Blend::new(1.0, 1.0, 0.0),
+            sent: BusMix {
+                volume: 1.0,
+                filter: FilterSettings::OFF,
+            },
+        }
+    }
+}
+
+impl BusState {
+    /// Gameplay's filters now, part way through any ease.
+    fn filter(&self) -> FilterSettings {
+        if self.filter_blend.done() {
+            self.filter_to
+        } else {
+            self.filter_from
+                .lerp(self.filter_to, self.filter_blend.value())
+        }
+    }
+
+    /// The ease's length as recorded: 0 when it arrives at once.
+    fn filter_blend_seconds(&self) -> f32 {
+        if self.filter_blend.done() {
+            0.0
+        } else {
+            self.filter_blend.seconds() as f32
+        }
+    }
+}
+
 pub struct Audio {
     sender: Option<Sender<Command>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -374,10 +581,12 @@ pub struct Audio {
     next_handle: u32,
     /// The loops that have been started and not stopped, for [`Audio::is_playing`].
     live: HashSet<SoundHandle>,
-    /// Where each bus's reverb was last sent, by [`Bus::index`].
-    reverbs: [ReverbSettings; 4],
-    /// Each bus's volume as last set, by [`Bus::index`].
-    bus_volumes: [f32; 4],
+    /// Each bus's state, by [`Bus::index`].
+    buses: Vec<BusState>,
+    /// The project's snapshots, by name.
+    snapshots: BTreeMap<String, Snapshot>,
+    /// Each snapshot's weight, by name, for the snapshots that have been asked for.
+    snapshot_weights: BTreeMap<String, Blend>,
     /// Where positional sounds are heard from.
     listener: Listener,
     /// The positional sounds the record still has: loops until they are stopped, one-shots
@@ -440,8 +649,9 @@ impl Audio {
             events: Vec::new(),
             next_handle: 1,
             live: HashSet::new(),
-            reverbs: [ReverbSettings::OFF; 4],
-            bus_volumes: [1.0; 4],
+            buses: vec![BusState::default(); MAX_BUSES],
+            snapshots: BTreeMap::new(),
+            snapshot_weights: BTreeMap::new(),
             listener: Listener::default(),
             spatial: BTreeMap::new(),
             finished: None,
@@ -720,16 +930,211 @@ impl Audio {
         self.live.contains(&handle)
     }
 
-    /// Sets a bus's volume. It multiplies what is playing on it.
-    pub fn set_bus_volume(&mut self, bus: Bus, volume: f32) {
-        self.bus_volumes[bus.index() as usize] = volume;
-        self.events.push(AudioEvent::BusVolume { bus, volume });
-        self.send(Command::BusVolume { bus, volume });
+    fn bus(&self, bus: Bus) -> &BusState {
+        &self.buses[(bus.index() as usize).min(MAX_BUSES - 1)]
     }
 
-    /// A bus's volume as last set (1 until it is).
+    fn bus_mut(&mut self, bus: Bus) -> &mut BusState {
+        &mut self.buses[(bus.index() as usize).min(MAX_BUSES - 1)]
+    }
+
+    /// Sets a bus's volume. It multiplies what is playing on it; a snapshot playing multiplies
+    /// it again.
+    pub fn set_bus_volume(&mut self, bus: Bus, volume: f32) {
+        self.bus_mut(bus).volume = volume;
+        self.events.push(AudioEvent::BusVolume { bus, volume });
+        self.send_mix(bus, 0.0);
+    }
+
+    /// A bus's volume as last set (1 until it is), without snapshots.
     pub fn bus_volume(&self, bus: Bus) -> f32 {
-        self.bus_volumes[bus.index() as usize]
+        self.bus(bus).volume
+    }
+
+    /// Sends a bus's filters towards `filter` over `seconds` (at once for 0), as time passes in
+    /// [`Audio::advance`]. A snapshot playing applies on top.
+    pub fn set_bus_filter(&mut self, bus: Bus, filter: FilterSettings, seconds: f32) {
+        let filter = filter.clamped();
+        let state = self.bus_mut(bus);
+        state.filter_from = state.filter();
+        state.filter_to = filter;
+        state.filter_blend = Blend::new(0.0, 1.0, seconds);
+        let seconds = state.filter_blend_seconds();
+        self.events.push(AudioEvent::BusFilter {
+            bus,
+            filter,
+            seconds,
+        });
+        if seconds <= 0.0 {
+            self.send_mix(bus, 0.0);
+        }
+    }
+
+    /// The filters gameplay last sent a bus towards, without snapshots.
+    pub fn bus_filter(&self, bus: Bus) -> FilterSettings {
+        self.bus(bus).filter_to
+    }
+
+    /// What a bus sounds like now: its volume and filters with every snapshot applied, as the
+    /// device was last sent them.
+    pub fn bus_mix(&self, bus: Bus) -> BusMix {
+        self.mix_now(bus)
+    }
+
+    /// Sends a loop's or a positional sound's own filters towards `filter` over `seconds`.
+    /// Occlusion uses this; so can gameplay (a radio's band-pass).
+    pub fn set_voice_filter(&mut self, handle: SoundHandle, filter: FilterSettings, seconds: f32) {
+        let filter = filter.clamped();
+        let seconds = if seconds.is_finite() {
+            seconds.max(0.0)
+        } else {
+            0.0
+        };
+        self.events.push(AudioEvent::VoiceFilter {
+            handle,
+            filter,
+            seconds,
+        });
+        self.send(Command::VoiceFilter {
+            handle,
+            filter,
+            seconds,
+        });
+    }
+
+    /// Sets up the project's mix: its buses, ducking, master dynamics and snapshots. Buses are
+    /// added to what is there, so calling it again with more buses adds them; ducking, dynamics
+    /// and snapshots are replaced.
+    pub fn configure(&mut self, config: &MixConfig) -> Result<(), String> {
+        let fixed: Vec<&str> = Bus::ALL.iter().map(|bus| bus.name()).collect();
+        mix::validate(config, &fixed)?;
+        for def in &config.buses {
+            let bus = Bus::register(&def.name)?;
+            let parent = Bus::parse(&def.parent).unwrap_or(Bus::Master);
+            self.send(Command::AddBus { bus, parent });
+        }
+        for bus in Bus::all() {
+            self.send(Command::Duck {
+                bus,
+                key: None,
+                settings: DuckSettings::default(),
+            });
+        }
+        for duck in &config.ducks {
+            let (Some(bus), Some(key)) = (Bus::parse(&duck.bus), Bus::parse(&duck.by)) else {
+                continue;
+            };
+            self.send(Command::Duck {
+                bus,
+                key: Some(key),
+                settings: duck.settings,
+            });
+        }
+        self.send(Command::Dynamics(config.master));
+        self.snapshots = config.snapshots.clone();
+        self.snapshot_weights
+            .retain(|name, _| config.snapshots.contains_key(name));
+        for bus in Bus::all() {
+            self.send_mix(bus, 0.0);
+        }
+        Ok(())
+    }
+
+    /// Sends a snapshot towards `weight` (0 out, 1 all the way in) over `seconds`, as time
+    /// passes in [`Audio::advance`]. A name the project has no snapshot for is refused.
+    pub fn blend_snapshot(&mut self, name: &str, weight: f32, seconds: f32) -> Result<(), String> {
+        if !self.snapshots.contains_key(name) {
+            return Err(format!("no snapshot `{name}`"));
+        }
+        let weight = if weight.is_finite() {
+            weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let now = self.snapshot_weight(name);
+        let blend = Blend::new(now, weight, seconds);
+        let seconds = if blend.done() { 0.0 } else { seconds };
+        self.snapshot_weights.insert(name.to_owned(), blend);
+        self.events.push(AudioEvent::Snapshot {
+            name: name.to_owned(),
+            weight,
+            seconds,
+        });
+        if seconds <= 0.0 {
+            for bus in Bus::all() {
+                self.send_mix(bus, 0.0);
+            }
+        }
+        Ok(())
+    }
+
+    /// How far in a snapshot is now, 0 to 1.
+    pub fn snapshot_weight(&self, name: &str) -> f32 {
+        self.snapshot_weights.get(name).map_or(0.0, Blend::value)
+    }
+
+    /// The snapshots the project has, by name.
+    pub fn snapshot_names(&self) -> impl Iterator<Item = &str> {
+        self.snapshots.keys().map(String::as_str)
+    }
+
+    /// Moves every snapshot blend and bus filter ease on by `dt` seconds and sends the device
+    /// what changed, to ease to over the same time. The engine calls it once a frame.
+    pub fn advance(&mut self, dt: f32) {
+        let dt = if dt.is_finite() {
+            f64::from(dt.max(0.0))
+        } else {
+            0.0
+        };
+        for blend in self.snapshot_weights.values_mut() {
+            blend.advance(dt);
+        }
+        for state in &mut self.buses {
+            state.filter_blend.advance(dt);
+        }
+        for bus in Bus::all() {
+            self.send_mix(bus, dt as f32);
+        }
+    }
+
+    /// A bus's volume and filters with every snapshot applied, in name order.
+    fn mix_now(&self, bus: Bus) -> BusMix {
+        let state = self.bus(bus);
+        let mut mix = BusMix {
+            volume: state.volume,
+            filter: state.filter(),
+        };
+        for (name, blend) in &self.snapshot_weights {
+            if let Some(settings) = self
+                .snapshots
+                .get(name)
+                .and_then(|snapshot| snapshot.buses.get(bus.name()))
+            {
+                mix::apply_snapshot(&mut mix, settings, blend.value());
+            }
+        }
+        mix
+    }
+
+    /// Sends the device a bus's mix if it changed, to ease to over `seconds`.
+    fn send_mix(&mut self, bus: Bus, seconds: f32) {
+        let mix = self.mix_now(bus);
+        let sent = self.bus(bus).sent;
+        if mix.volume != sent.volume {
+            self.send(Command::BusVolume {
+                bus,
+                volume: mix.volume,
+                seconds,
+            });
+        }
+        if mix.filter != sent.filter {
+            self.send(Command::BusFilter {
+                bus,
+                filter: mix.filter,
+                seconds,
+            });
+        }
+        self.bus_mut(bus).sent = mix;
     }
 
     /// Sounds whose files are larger than `bytes` stream (are decoded as they play) rather
@@ -750,7 +1155,7 @@ impl Audio {
         } else {
             0.0
         };
-        self.reverbs[bus.index() as usize] = reverb;
+        self.bus_mut(bus).reverb = reverb;
         self.events.push(AudioEvent::BusReverb {
             bus,
             reverb,
@@ -765,7 +1170,7 @@ impl Audio {
 
     /// The settings a bus's reverb was last sent towards (it may still be on its way).
     pub fn bus_reverb(&self, bus: Bus) -> ReverbSettings {
-        self.reverbs[bus.index() as usize]
+        self.bus(bus).reverb
     }
 
     /// The one-shots requested this run, in order.
@@ -827,41 +1232,94 @@ fn tween(seconds: f32) -> Tween {
     }
 }
 
-/// The mixer: kira's main track plus one sub-track per [`Bus`], each with its reverb.
+/// The mixer: kira's main track plus one sub-track per [`Bus`], each with its reverb and its
+/// [`fx`] effect (filters, ducking, dynamics and a meter), the project's buses under their
+/// parents.
 struct Mixer {
     manager: AudioManager,
-    ambience: TrackHandle,
-    sfx: TrackHandle,
-    music: TrackHandle,
-    /// Each bus's reverb, by [`Bus::index`].
-    reverbs: [ReverbControl; 4],
+    /// Each bus's track by [`Bus::index`]; the master bus is the main track, so index 0 is
+    /// empty, as is any bus not made.
+    tracks: Vec<Option<TrackHandle>>,
+    /// Each bus's reverb and effect, by [`Bus::index`].
+    reverbs: Vec<Option<ReverbControl>>,
+    fx: Vec<Option<FxControl>>,
+    levels: std::sync::Arc<Levels>,
 }
 
+/// How many voices with tracks of their own a bus can hold.
+const VOICE_TRACKS: usize = 512;
+
 impl Mixer {
-    /// The mixer, on a manager whose main track was built with `master`'s reverb.
-    fn new(mut manager: AudioManager, master: ReverbControl) -> Result<Self, String> {
-        let track = |manager: &mut AudioManager| {
-            let mut builder = TrackBuilder::new();
-            let reverb = builder.add_effect(ReverbEffectBuilder);
-            manager
-                .add_sub_track(builder)
-                .map(|track| (track, reverb))
-                .map_err(|e| e.to_string())
-        };
-        let (ambience, ambience_reverb) = track(&mut manager)?;
-        let (sfx, sfx_reverb) = track(&mut manager)?;
-        let (music, music_reverb) = track(&mut manager)?;
-        Ok(Self {
+    /// The mixer, on a manager whose main track was built with `master`'s reverb and effect.
+    fn new(
+        manager: AudioManager,
+        master: (ReverbControl, FxControl),
+        levels: std::sync::Arc<Levels>,
+    ) -> Result<Self, String> {
+        let mut mixer = Self {
             manager,
-            ambience,
-            sfx,
-            music,
-            reverbs: [master, ambience_reverb, sfx_reverb, music_reverb],
-        })
+            tracks: (0..MAX_BUSES).map(|_| None).collect(),
+            reverbs: (0..MAX_BUSES).map(|_| None).collect(),
+            fx: (0..MAX_BUSES).map(|_| None).collect(),
+            levels,
+        };
+        mixer.reverbs[0] = Some(master.0);
+        mixer.fx[0] = Some(master.1);
+        for bus in [Bus::Ambience, Bus::Sfx, Bus::Music] {
+            mixer.add_bus(bus, Bus::Master)?;
+        }
+        Ok(mixer)
+    }
+
+    /// Makes `bus`'s track under `parent`'s. A bus that has one keeps it.
+    fn add_bus(&mut self, bus: Bus, parent: Bus) -> Result<(), String> {
+        let index = bus.index() as usize;
+        if index == 0 || index >= MAX_BUSES || self.tracks[index].is_some() {
+            return Ok(());
+        }
+        let mut builder = TrackBuilder::new().sub_track_capacity(VOICE_TRACKS);
+        let reverb = builder.add_effect(ReverbEffectBuilder);
+        let fx = builder.add_effect(FxBuilder {
+            bus: Some(bus.index()),
+            levels: self.levels.clone(),
+        });
+        let track = match parent.index() as usize {
+            0 => self.manager.add_sub_track(builder),
+            at => match self.tracks.get_mut(at).and_then(Option::as_mut) {
+                Some(parent) => parent.add_sub_track(builder),
+                None => self.manager.add_sub_track(builder),
+            },
+        }
+        .map_err(|e| e.to_string())?;
+        self.tracks[index] = Some(track);
+        self.reverbs[index] = Some(reverb);
+        self.fx[index] = Some(fx);
+        Ok(())
     }
 
     fn set_reverb(&mut self, bus: Bus, reverb: ReverbSettings, seconds: f32) {
-        self.reverbs[bus.index() as usize].set(reverb, seconds);
+        if let Some(Some(control)) = self.reverbs.get_mut(bus.index() as usize) {
+            control.set(reverb, seconds);
+        }
+    }
+
+    fn fx(&mut self, bus: Bus) -> Option<&mut FxControl> {
+        self.fx.get_mut(bus.index() as usize)?.as_mut()
+    }
+
+    /// The track a bus plays on, or the main track's index (none) for the master bus. A bus
+    /// with no track plays on [`Bus::Sfx`]'s.
+    fn track(&mut self, bus: Bus) -> Option<&mut TrackHandle> {
+        let index = bus.index() as usize;
+        if index == 0 {
+            return None;
+        }
+        let index = if self.tracks.get(index).is_some_and(Option::is_some) {
+            index
+        } else {
+            Bus::Sfx.index() as usize
+        };
+        self.tracks[index].as_mut()
     }
 
     fn play_data<D: kira::sound::SoundData>(
@@ -872,11 +1330,9 @@ impl Mixer {
     where
         D::Error: std::fmt::Debug,
     {
-        match bus {
-            Bus::Master => self.manager.main_track().play(data),
-            Bus::Ambience => self.ambience.play(data),
-            Bus::Sfx => self.sfx.play(data),
-            Bus::Music => self.music.play(data),
+        match self.track(bus) {
+            Some(track) => track.play(data),
+            None => self.manager.main_track().play(data),
         }
         .map_err(|e| format!("{e:?}"))
     }
@@ -889,13 +1345,52 @@ impl Mixer {
         }
     }
 
-    fn set_volume(&mut self, bus: Bus, volume: Decibels) {
-        let tween = tween(0.0);
-        match bus {
-            Bus::Master => self.manager.main_track().set_volume(volume, tween),
-            Bus::Ambience => self.ambience.set_volume(volume, tween),
-            Bus::Sfx => self.sfx.set_volume(volume, tween),
-            Bus::Music => self.music.set_volume(volume, tween),
+    /// Plays on a track of the sound's own under `bus`'s, carrying an [`fx`] effect for its
+    /// filters. The track goes when the sound has finished after its handle is dropped.
+    fn play_on_own_track(
+        &mut self,
+        bus: Bus,
+        source: Source,
+    ) -> Result<(Playing, Option<(TrackHandle, FxControl)>), String> {
+        let mut builder = TrackBuilder::new()
+            .sub_track_capacity(0)
+            .sound_capacity(4)
+            .persist_until_sounds_finish(true);
+        let fx = builder.add_effect(FxBuilder {
+            bus: None,
+            levels: self.levels.clone(),
+        });
+        let track = match self.track(bus) {
+            Some(parent) => parent.add_sub_track(builder),
+            None => self.manager.add_sub_track(builder),
+        };
+        let Ok(mut track) = track else {
+            // No room for another track: play straight on the bus, unfiltered.
+            return self.play(bus, source).map(|sound| (sound, None));
+        };
+        let sound = match source {
+            Source::Static(data) => track
+                .play(data)
+                .map(Playing::Static)
+                .map_err(|e| format!("{e:?}")),
+            #[cfg(not(target_arch = "wasm32"))]
+            Source::Streaming(data) => track
+                .play(data)
+                .map(Playing::Streaming)
+                .map_err(|e| format!("{e:?}")),
+        }?;
+        Ok((sound, Some((track, fx))))
+    }
+
+    fn set_volume(&mut self, bus: Bus, volume: Decibels, seconds: f32) {
+        let tween = tween(seconds);
+        match bus.index() as usize {
+            0 => self.manager.main_track().set_volume(volume, tween),
+            index => {
+                if let Some(Some(track)) = self.tracks.get_mut(index) {
+                    track.set_volume(volume, tween);
+                }
+            }
         }
     }
 }
@@ -980,6 +1475,8 @@ struct Voice {
     path: PathBuf,
     /// Where a positional sound is, and its own volume and fade.
     spatial: Option<VoiceSpatial>,
+    /// The voice's own track and its filters (Phase 40a), kept while it plays.
+    track: Option<(TrackHandle, FxControl)>,
 }
 
 /// A fade of a positional sound's own volume, worked out here: its volume is the fade times the
@@ -1040,7 +1537,13 @@ fn audio_thread(
     budget: usize,
 ) {
     let mut settings = AudioManagerSettings::<DefaultBackend>::default();
+    settings.capacities.sub_track_capacity = VOICE_TRACKS;
+    let levels = Levels::new();
     let master_reverb = settings.main_track_builder.add_effect(ReverbEffectBuilder);
+    let master_fx = settings.main_track_builder.add_effect(FxBuilder {
+        bus: Some(Bus::Master.index()),
+        levels: levels.clone(),
+    });
     let manager = match AudioManager::<DefaultBackend>::new(settings) {
         Ok(manager) => manager,
         Err(error) => {
@@ -1049,7 +1552,7 @@ fn audio_thread(
             return;
         }
     };
-    let mut mixer = match Mixer::new(manager, master_reverb) {
+    let mut mixer = match Mixer::new(manager, (master_reverb, master_fx), levels) {
         Ok(mixer) => mixer,
         Err(error) => {
             ackee_core::log::warn!(%error, "cannot build the mixer buses; sounds will be silent");
@@ -1111,14 +1614,15 @@ fn audio_thread(
                     continue;
                 };
                 let data = data.volume(linear_to_decibels(volume)).looped();
-                match mixer.play(bus, data) {
-                    Ok(sound) => {
+                match mixer.play_on_own_track(bus, data) {
+                    Ok((sound, track)) => {
                         voices.insert(
                             handle,
                             Voice {
                                 sound,
                                 path,
                                 spatial: None,
+                                track,
                             },
                         );
                     }
@@ -1152,14 +1656,15 @@ fn audio_thread(
                 if looping {
                     data = data.looped();
                 }
-                match mixer.play(bus, data) {
-                    Ok(sound) => {
+                match mixer.play_on_own_track(bus, data) {
+                    Ok((sound, track)) => {
                         voices.insert(
                             handle,
                             Voice {
                                 sound,
                                 path,
                                 spatial: Some(state),
+                                track,
                             },
                         );
                     }
@@ -1218,8 +1723,47 @@ fn audio_thread(
                     voice.sound.stop(tween(seconds));
                 }
             }
-            Command::BusVolume { bus, volume } => {
-                mixer.set_volume(bus, linear_to_decibels(volume));
+            Command::BusVolume {
+                bus,
+                volume,
+                seconds,
+            } => mixer.set_volume(bus, linear_to_decibels(volume), seconds),
+            Command::BusFilter {
+                bus,
+                filter,
+                seconds,
+            } => {
+                if let Some(fx) = mixer.fx(bus) {
+                    fx.set_filter(filter, seconds);
+                }
+            }
+            Command::AddBus { bus, parent } => {
+                if let Err(error) = mixer.add_bus(bus, parent) {
+                    ackee_core::log::warn!(%error, bus = bus.name(), "cannot make the bus");
+                }
+            }
+            Command::Duck { bus, key, settings } => {
+                if let Some(fx) = mixer.fx(bus) {
+                    fx.set_duck(key.map(Bus::index), settings);
+                }
+            }
+            Command::Dynamics(master) => {
+                if let Some(fx) = mixer.fx(Bus::Master) {
+                    fx.set_dynamics(master.compressor, master.limiter_db);
+                }
+            }
+            Command::VoiceFilter {
+                handle,
+                filter,
+                seconds,
+            } => {
+                if let Some(Voice {
+                    track: Some((_, fx)),
+                    ..
+                }) = voices.get_mut(&handle)
+                {
+                    fx.set_filter(filter, seconds);
+                }
             }
             Command::StreamOver(bytes) => stream_over = bytes,
             Command::BusReverb {
@@ -1648,5 +2192,136 @@ mod tests {
             assert_eq!(Bus::parse(bus.name()), Some(bus));
         }
         assert_eq!(Bus::from_index(200), Bus::Sfx, "the default bus");
+    }
+
+    fn mix_config() -> MixConfig {
+        let mut snapshots = BTreeMap::new();
+        snapshots.insert(
+            "underwater".to_owned(),
+            Snapshot {
+                buses: [(
+                    "sfx".to_owned(),
+                    SnapshotBus {
+                        volume: Some(0.5),
+                        low_pass: Some(500.0),
+                        high_pass: None,
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            },
+        );
+        MixConfig {
+            buses: vec![
+                BusDef {
+                    name: "dialogue".into(),
+                    parent: "master".into(),
+                },
+                BusDef {
+                    name: "radio".into(),
+                    parent: "dialogue".into(),
+                },
+            ],
+            ducks: vec![DuckDef {
+                bus: "music".into(),
+                by: "dialogue".into(),
+                settings: DuckSettings::default(),
+            }],
+            snapshots,
+            master: MasterDynamics {
+                compressor: None,
+                limiter_db: Some(-1.0),
+            },
+        }
+    }
+
+    #[test]
+    fn a_snapshot_blended_in_over_a_second_arrives_on_the_frame_it_says() {
+        let mut audio = Audio::silent();
+        audio.configure(&mix_config()).unwrap();
+        audio.set_bus_volume(Bus::Sfx, 0.8);
+        audio.blend_snapshot("underwater", 1.0, 1.0).unwrap();
+        for frame in 1..=60 {
+            audio.advance(1.0 / 60.0);
+            let mix = audio.bus_mix(Bus::Sfx);
+            if frame < 60 {
+                assert!(mix.filter.low_pass > 500.0, "frame {frame}");
+                assert!(mix.volume > 0.4, "frame {frame}");
+            } else {
+                assert_eq!(mix.filter.low_pass, 500.0, "frame 60");
+                assert!(
+                    (mix.volume - 0.4).abs() < 1e-6,
+                    "0.8 times the snapshot's 0.5"
+                );
+            }
+        }
+        // Half way out after half a second.
+        audio.blend_snapshot("underwater", 0.0, 1.0).unwrap();
+        for _ in 0..30 {
+            audio.advance(1.0 / 60.0);
+        }
+        assert!((audio.snapshot_weight("underwater") - 0.5).abs() < 1e-4);
+        assert_eq!(
+            audio.bus_mix(Bus::Music).volume,
+            1.0,
+            "music is not in the snapshot"
+        );
+        assert_eq!(
+            audio.bus_volume(Bus::Sfx),
+            0.8,
+            "the player's volume is kept"
+        );
+        assert!(audio.blend_snapshot("pause", 1.0, 0.0).is_err());
+        assert_eq!(
+            audio.event_lines(Path::new("")),
+            [
+                "bus sfx 0.8",
+                "snapshot underwater 1 1",
+                "snapshot underwater 0 1",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bus_filter_eases_with_the_clock_and_is_a_line() {
+        let mut audio = Audio::silent();
+        audio.set_bus_filter(Bus::Music, FilterSettings::low_pass(800.0), 0.5);
+        assert!(audio.bus_mix(Bus::Music).filter.is_off(), "not yet");
+        for _ in 0..30 {
+            audio.advance(1.0 / 60.0);
+        }
+        assert_eq!(audio.bus_mix(Bus::Music).filter.low_pass, 800.0);
+        audio.set_voice_filter(SoundHandle(3), FilterSettings::high_pass(300.0), 0.0);
+        assert_eq!(
+            audio.event_lines(Path::new("")),
+            [
+                "bus music filter lp 800 hp 0 0.5",
+                "loop 3 filter lp 20000 hp 300 0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_project_bus_has_a_name_an_index_and_a_parent() {
+        let mut audio = Audio::silent();
+        audio.configure(&mix_config()).unwrap();
+        let dialogue = Bus::parse("dialogue").unwrap();
+        assert!(matches!(dialogue, Bus::Custom(index) if index >= 4));
+        assert_eq!(Bus::from_index(dialogue.index()), dialogue);
+        assert_eq!(dialogue.name(), "dialogue");
+        assert_eq!(
+            Bus::register("dialogue").unwrap(),
+            dialogue,
+            "registered once"
+        );
+        audio.play_on(dialogue, "line.wav", 1.0);
+        audio.set_bus_volume(dialogue, 0.5);
+        assert_eq!(
+            audio.event_lines(Path::new("")),
+            ["sound dialogue line.wav 1", "bus dialogue 0.5"]
+        );
+        let mut broken = mix_config();
+        broken.buses[1].parent = "voices".into();
+        assert!(audio.configure(&broken).is_err());
     }
 }

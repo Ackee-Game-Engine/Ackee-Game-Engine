@@ -1,0 +1,17 @@
+// The player walks out east of the mill, sprints north (the hound hears it and comes to look),
+// is seen and chased round the mill's east side, and is caught. Frames are 60 Hz; `ackee
+// parity` takes its screenshot at frame 600 and the engine's test simulates 1500.
+(
+    events: [
+        (frame: 60, key: KeyD, down: true),
+        (frame: 190, key: KeyD, down: false),
+        (frame: 200, key: ShiftLeft, down: true),
+        (frame: 200, key: KeyW, down: true),
+        (frame: 290, key: KeyW, down: false),
+        (frame: 290, key: ShiftLeft, down: false),
+        (frame: 700, key: KeyS, down: true),
+        (frame: 820, key: KeyS, down: false),
+        (frame: 820, key: KeyA, down: true),
+        (frame: 900, key: KeyA, down: false),
+    ],
+)

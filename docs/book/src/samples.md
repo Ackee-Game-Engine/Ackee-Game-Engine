@@ -24,6 +24,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Seasons (weather and time of day) | `samples/seasons_rust` | `samples/seasons_cpp` | A day on an island at sixty times: a scripted forecast of clear, rain, storm, clearing and snow through the `*.weather.ron` presets, a sun and a moon turned by the clock, keyframed light probes blended across the day, volumetric rain and snow, wet ground and settling snow, a wind field with a lee behind the hut that the hair and the skirt drop in, seeded bolts with thunder delayed by distance, looping ambience beds driven by the state, and footsteps chosen by what is underfoot |
 | Import gallery (asset import) | `samples/import_gallery_rust` | `samples/import_gallery_cpp` | A small gallery built from files other tools wrote and the import pipeline brought in: an FBX plinth in centimetres with Z up carrying a `UCX_` hull and a `_LOD1`, an OBJ with a PBR MTL, a meshopt-compressed glTF, and a Poly Haven texture set with a DirectX normal map made into a material; the sources and what the import wrote committed side by side |
 | Tower (navigation) | `samples/nav_tower_rust` | `samples/nav_tower_cpp` | Three kinds of agent chasing a target through a two-storey building: a walker that takes the stair and drops off the balcony, a brute too wide for the stair that rides a lift switched on while its car stands at a floor, a wisp that flies, a pond that costs more to wade, and a door that rebuilds the navigation when it opens |
+| Hound (behaviour) | `samples/hound_rust` | `samples/hound_cpp` | A hound that is a behaviour graph: it walks between two posts, goes to look where it heard the player sprint, chases what it sees round a mill that blocks its sight and bites what it catches, with three seconds of memory |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 | Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
@@ -191,6 +192,28 @@ before the next frame; every seeker re-paths when `nav_path_stale` says its path
 Components: `Seeker`, `Target`, `Lift`, `Door`. Assets: `samples/nav_tower_assets` (boxes and
 primitives only). `replays/tour.ron` is what `ackee parity` and the tests replay; the report
 counts each agent's paths, partial paths and links taken.
+
+## Hound
+
+```bash
+target/debug/ackee run samples/hound_rust
+```
+
+WASD (or the left stick) walks, Shift sprints. The hound in the mill yard is a behaviour graph,
+`hound_assets/ai/hound.behaviour.ron` ([Behaviour trees and perception](behaviour.md)), the same
+for both languages: a selector over **Chase** (while its blackboard has a `target`: bite when in
+reach, otherwise run at where it last saw it, re-pathing every half second), **Investigate**
+(while it has a `last_sensed` place: go and look, sniff, settle) and **Patrol** (between its two
+posts). Its perception sees in a 140-degree cone that the mill and the shed block, hears the
+player's sprinting footfalls fourteen metres off, and remembers for three seconds; it writes the
+target and where it last sensed something to the blackboard.
+
+The gameplay modules play the parts the graph hands over: `Player` walks and makes noise, and
+`Hound` plays the tree's external `bite` task, which takes a quarter of the player's health; at
+none, the player starts again at the gate. Components: `Player`, `Hound`. Assets:
+`samples/hound_assets` (boxes and primitives only). `replays/chase.ron` is what `ackee parity`
+and the tests replay; the report has the hound's place, whether it hunts or is curious, the
+bites and the player's health.
 
 ## Cornell box
 

@@ -52,6 +52,7 @@
 - [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
 - [Testing a game](testing.md)
+- [Behaviour trees and perception](behaviour.md)
 - [Logs, crash reports and telemetry](crash-reports.md)
 - [AI assistants](assistants.md)
 

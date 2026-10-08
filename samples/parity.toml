@@ -252,3 +252,11 @@ frames = 600
 replay = "nav_tower_assets/replays/tour.ron"
 simulate_frames = 1200
 package = true
+
+[[sample]]
+name = "hound"
+# Phase 45: the hound is a behaviour graph, the same in both; the modules play the player and
+# the hound's bite.
+frames = 600
+replay = "hound_assets/replays/chase.ron"
+simulate_frames = 1500

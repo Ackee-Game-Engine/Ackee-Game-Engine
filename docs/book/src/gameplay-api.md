@@ -432,6 +432,9 @@ either way each is offered exactly once. See [Clip events](animation-graphs.md#c
 | `ctx.unlock_achievement("first_kill")` / `ctx.set_stat("kills", 7.0)` / `ctx.submit_score("score", 4210)` / `ctx.set_presence("status", "Cargo Bay")` (ABI 1.30) | same names |
 | `ctx.create_lobby(4, true)` / `ctx.join_lobby(id)` / `ctx.host_over_relay()` / `ctx.join_over_relay()` (ABI 1.30) | same names |
 | `ctx.test_fail("...")` / `ctx.check(ok, "...")` / `ctx.test_pass()` in a `#[ackee::test]` component (ABI 1.30) | the same in an `ACKEE_TEST` component |
+| `ctx.blackboard_float(me, "alarm")` / `ctx.set_blackboard_entity(me, "target", Some(e))` / `ctx.blackboard_is_set(me, "target")` (ABI 1.31) | `blackboard_float(me, "alarm")` (an `std::optional`), the same names |
+| `ctx.start_behaviour(me, "ai/hound.behaviour.ron")` / `ctx.behaviour_task(me)` / `ctx.finish_behaviour_task(me, "bite", true)` (ABI 1.31) | same names |
+| `ctx.report_noise(at, 14.0, Some(me))` / `ctx.report_damage(victim, Some(me), 25.0)` / `ctx.perception_target(me)` / `ctx.env_query(me, "ai/cover.query.ron")` (ABI 1.31) | same names |
 | `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
 | `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
 | `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |

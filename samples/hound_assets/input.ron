@@ -1,0 +1,11 @@
+// Input map shared by hound_rust and hound_cpp.
+(
+    actions: {
+        // Run: twice as fast, and loud enough for the hound to hear across the yard.
+        "Sprint": [Key(ShiftLeft), PadButton(LeftBumper)],
+    },
+    axes: {
+        "MoveForward": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)], analog: [(axis: LeftStickY)]),
+        "MoveRight": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)], analog: [(axis: LeftStickX)]),
+    },
+)

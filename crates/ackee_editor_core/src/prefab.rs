@@ -135,6 +135,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         behaviour: differs(&template.behaviour, &edited.behaviour),
         perception: differs(&template.perception, &edited.perception),
         perceivable: differs(&template.perceivable, &edited.perceivable),
+        vehicle: differs(&template.vehicle, &edited.vehicle),
         room: differs(&template.room, &edited.room),
         portal: differs(&template.portal, &edited.portal),
         components,

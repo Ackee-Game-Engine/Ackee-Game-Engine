@@ -1133,6 +1133,9 @@ pub struct EntityDesc {
     /// What agents' sight can find (see [`crate::ai::PerceivableDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub perceivable: Option<crate::ai::PerceivableDesc>,
+    /// Wheels, an engine and brakes on a dynamic chassis (see [`crate::vehicle::VehicleDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vehicle: Option<crate::vehicle::VehicleDesc>,
     /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomDesc>,
@@ -5671,6 +5674,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         behaviour,
         perception,
         perceivable,
+        vehicle,
         room,
         portal
     );
@@ -7117,6 +7121,7 @@ mod tests {
             behaviour: Some(crate::ai::BehaviourDesc::default()),
             perception: Some(crate::ai::PerceptionDesc::default()),
             perceivable: Some(crate::ai::PerceivableDesc::default()),
+            vehicle: Some(crate::vehicle::VehicleDesc::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
             ..Default::default()

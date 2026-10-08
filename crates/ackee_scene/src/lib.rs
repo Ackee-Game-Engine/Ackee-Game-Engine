@@ -16,6 +16,7 @@ pub mod reflected;
 pub mod save_slot;
 pub mod texture_settings;
 pub mod ui;
+pub mod vehicle;
 pub mod volume;
 pub mod weather;
 

@@ -1007,3 +1007,110 @@ fn latent_engine_functions_belong_in_event_graphs_only() {
         support::messages(&output)
     );
 }
+
+/// Phase 37a: arrays built and grown as values, and loops that break or run backwards.
+#[test]
+fn arrays_grow_as_values_and_loops_break_or_run_backwards() {
+    let text = asset(
+        r#"(name: "items", type: "array<i32>"), (name: "sum", type: "i32"),
+           (name: "count", type: "i32"), (name: "backwards", type: "string"),
+           (name: "loops", type: "i32"), (name: "sorted", type: "array<i32>")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "self.set.items"),
+        (id: 3, key: "array.Make", pins: {"Item0": 5.0, "Item1": 3.0}),
+        (id: 4, key: "self.set.items"),
+        (id: 5, key: "array.Add", pins: {"Item": 8.0}),
+        (id: 6, key: "self.get.items"),
+        (id: 7, key: "flow.ForEachWithBreak"),
+        (id: 8, key: "self.set.sum"),
+        (id: 9, key: "math.Add.i32"),
+        (id: 10, key: "self.get.sum"),
+        (id: 11, key: "flow.Branch"),
+        (id: 12, key: "math.Equal.i32", pins: {"B": 3.0}),
+        (id: 13, key: "self.set.count"),
+        (id: 14, key: "array.Length"),
+        (id: 15, key: "flow.ReverseForEach"),
+        (id: 16, key: "self.set.backwards"),
+        (id: 17, key: "string.Append"),
+        (id: 18, key: "self.get.backwards"),
+        (id: 19, key: "string.From.i32"),
+        (id: 20, key: "flow.ForLoopWithBreak", pins: {"Last": 10.0}),
+        (id: 21, key: "self.set.loops"),
+        (id: 22, key: "flow.Branch"),
+        (id: 23, key: "math.GreaterEqual.i32", pins: {"B": 4.0}),
+        (id: 24, key: "self.set.sorted"),
+        (id: 25, key: "array.Sort"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (3, "Result"), to: (2, "Value")),
+        (from: (2, "then"), to: (4, "exec")),
+        (from: (6, "Value"), to: (5, "Array")),
+        (from: (5, "Result"), to: (4, "Value")),
+        (from: (4, "then"), to: (7, "exec")),
+        (from: (6, "Value"), to: (7, "Array")),
+        (from: (7, "LoopBody"), to: (8, "exec")),
+        (from: (10, "Value"), to: (9, "A")),
+        (from: (7, "Element"), to: (9, "B")),
+        (from: (9, "Result"), to: (8, "Value")),
+        (from: (8, "then"), to: (11, "exec")),
+        (from: (7, "Element"), to: (12, "A")),
+        (from: (12, "Result"), to: (11, "Condition")),
+        (from: (11, "True"), to: (7, "Break")),
+        (from: (7, "Completed"), to: (13, "exec")),
+        (from: (6, "Value"), to: (14, "Array")),
+        (from: (14, "Result"), to: (13, "Value")),
+        (from: (13, "then"), to: (15, "exec")),
+        (from: (6, "Value"), to: (15, "Array")),
+        (from: (15, "LoopBody"), to: (16, "exec")),
+        (from: (18, "Value"), to: (17, "A")),
+        (from: (15, "Element"), to: (19, "Value")),
+        (from: (19, "Result"), to: (17, "B")),
+        (from: (17, "Result"), to: (16, "Value")),
+        (from: (15, "Completed"), to: (20, "exec")),
+        (from: (20, "LoopBody"), to: (21, "exec")),
+        (from: (20, "Index"), to: (21, "Value")),
+        (from: (21, "then"), to: (22, "exec")),
+        (from: (20, "Index"), to: (23, "A")),
+        (from: (23, "Result"), to: (22, "Condition")),
+        (from: (22, "True"), to: (20, "Break")),
+        (from: (20, "Completed"), to: (24, "exec")),
+        (from: (6, "Value"), to: (25, "Array")),
+        (from: (25, "Result"), to: (24, "Value")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    let ints = |values: &[i32]| {
+        Value::Array(std::sync::Arc::new(
+            values.iter().map(|&v| Value::I32(v)).collect(),
+        ))
+    };
+    assert_eq!(
+        instance.variable(&program, "items"),
+        Some(&ints(&[5, 3, 8]))
+    );
+    assert_eq!(
+        instance.variable(&program, "sum"),
+        Some(&Value::I32(8)),
+        "the loop broke after the 3"
+    );
+    assert_eq!(instance.variable(&program, "count"), Some(&Value::I32(3)));
+    assert_eq!(
+        instance.variable(&program, "backwards"),
+        Some(&Value::String("835".into()))
+    );
+    assert_eq!(
+        instance.variable(&program, "loops"),
+        Some(&Value::I32(4)),
+        "the for loop broke at 4"
+    );
+    assert_eq!(
+        instance.variable(&program, "sorted"),
+        Some(&ints(&[3, 5, 8]))
+    );
+}

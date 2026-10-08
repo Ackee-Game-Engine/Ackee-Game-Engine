@@ -26,6 +26,7 @@
 //! [`EventDesc`], [`GraphAsset`]s), so it doesn't depend on the script host.
 
 mod animation;
+mod arrays;
 mod builtins;
 mod check;
 mod math;
@@ -233,6 +234,12 @@ pub enum FlowOp {
     SwitchInt(Vec<i32>),
     SwitchString(Vec<String>),
     SwitchEnum(Arc<EnumDesc>),
+    /// [`FlowOp::ForLoop`] with a `Break` input that ends the loop after the body returns.
+    ForLoopWithBreak,
+    /// [`FlowOp::ForEach`] with a `Break` input.
+    ForEachWithBreak,
+    /// [`FlowOp::ForEach`] from the last element to the first.
+    ReverseForEach,
     /// Passes a value or execution through, to tidy wires.
     Reroute {
         exec: bool,
@@ -363,6 +370,8 @@ pub enum NodeOp {
     /// A function or custom event of this graph.
     CallSelf(String),
     ExpandSelfMacro(String),
+    /// An array of this many items (`array.Make`).
+    MakeArray(usize),
     CallNative(String),
     /// A component function, on the entity given by the `Target` pin (0 for this entity).
     CallComponent {
@@ -584,7 +593,11 @@ impl NodeRegistry {
     /// lifecycle, physics and input events.
     pub fn with_builtins() -> Self {
         let mut registry = Self::default();
-        for def in builtins::fixed().into_iter().chain(math::generated()) {
+        for def in builtins::fixed()
+            .into_iter()
+            .chain(math::generated())
+            .chain(arrays::nodes())
+        {
             registry.add_fixed(def);
         }
         registry
@@ -868,6 +881,7 @@ impl NodeRegistry {
             "anim" => Err(ResolveError::Unknown),
             "event" if rest == "RepNotify" => builtins::rep_notify(&node.settings, ctx),
             "flow" => builtins::flow(self, rest, &node.settings),
+            "array" => arrays::make(rest, &node.settings),
             "event" => builtins::event(self, rest, &node.settings, ctx),
             "function" => builtins::function_end(self, rest, ctx),
             "macro" => match rest {

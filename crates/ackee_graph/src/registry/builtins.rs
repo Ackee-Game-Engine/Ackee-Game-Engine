@@ -220,6 +220,10 @@ pub(super) fn parametric_defaults() -> Vec<(&'static str, BTreeMap<String, Prope
         ("flow.Sequence", BTreeMap::new()),
         ("flow.ForLoop", BTreeMap::new()),
         ("flow.ForEach", BTreeMap::new()),
+        ("flow.ForEachWithBreak", BTreeMap::new()),
+        ("flow.ReverseForEach", BTreeMap::new()),
+        ("flow.ForLoopWithBreak", BTreeMap::new()),
+        ("array.Make", BTreeMap::new()),
         ("flow.While", BTreeMap::new()),
         ("flow.Gate", BTreeMap::new()),
         ("flow.DoOnce", BTreeMap::new()),
@@ -255,7 +259,7 @@ pub(super) fn parametric_defaults() -> Vec<(&'static str, BTreeMap<String, Prope
     ]
 }
 
-fn count_setting(
+pub(super) fn count_setting(
     settings: &BTreeMap<String, PropertyLiteral>,
     name: &str,
     default: usize,
@@ -325,6 +329,58 @@ pub(super) fn flow(
             ],
             FlowOp::ForLoop,
         ),
+        "ForLoopWithBreak" => node(
+            "For Loop with Break",
+            NodeKind::Impure,
+            vec![
+                exec,
+                int("First", 0),
+                int("Last", 0),
+                PinDef::exec_in("Break"),
+                PinDef::exec_out("LoopBody"),
+                PinDef::output("Index", TypeDesc::I32),
+                PinDef::exec_out("Completed"),
+            ],
+            FlowOp::ForLoopWithBreak,
+        ),
+        "ForEachWithBreak" | "ReverseForEach" => {
+            let breaks = rest == "ForEachWithBreak";
+            let mut pins = vec![
+                exec,
+                PinDef::new(
+                    "Array",
+                    PinDir::In,
+                    PinKind::Wildcard(Wildcard {
+                        array: true,
+                        ..Wildcard::any(0)
+                    }),
+                ),
+            ];
+            if breaks {
+                pins.push(PinDef::exec_in("Break"));
+            }
+            pins.extend([
+                PinDef::exec_out("LoopBody"),
+                PinDef::new("Element", PinDir::Out, PinKind::Wildcard(Wildcard::any(0))),
+                PinDef::output("Index", TypeDesc::I32),
+                PinDef::exec_out("Completed"),
+            ]);
+            if breaks {
+                node(
+                    "For Each with Break",
+                    NodeKind::Impure,
+                    pins,
+                    FlowOp::ForEachWithBreak,
+                )
+            } else {
+                node(
+                    "Reverse For Each",
+                    NodeKind::Impure,
+                    pins,
+                    FlowOp::ReverseForEach,
+                )
+            }
+        }
         "ForEach" => node(
             "For Each",
             NodeKind::Impure,

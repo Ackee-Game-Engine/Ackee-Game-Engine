@@ -89,6 +89,26 @@ pub enum MathFn {
     /// An easing curve at a progress: `(Alpha: f32, Ease: Ease) -> f32`, the curves the SDKs
     /// have (`ackee_core::ease`), byte for byte.
     Ease,
+    /// Array operations (Phase 37a, the `arrays` module): each answers a new array, or an
+    /// element, length or index; an index out of range is an error, as Rust's is.
+    ArrayGet,
+    ArraySet,
+    ArrayLength,
+    ArrayIsEmpty,
+    ArrayLast,
+    ArrayAdd,
+    ArrayInsert,
+    ArrayRemoveAt,
+    /// Every element equal to the item, removed.
+    ArrayRemoveItem,
+    ArrayClear,
+    /// The first index of an equal element, or -1.
+    ArrayFind,
+    ArrayContains,
+    /// Fisher-Yates driven by SplitMix64 from the seed, the same order on every machine.
+    ArrayShuffle,
+    /// A stable sort of numbers (of one kind) or strings.
+    ArraySort,
 }
 
 /// A math operation on values of type `ty` (the first operand's type).

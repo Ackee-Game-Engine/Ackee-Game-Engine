@@ -218,6 +218,9 @@ pub(super) fn binary(func: MathFn, a: &Value, b: &Value) -> Option<Result<Value,
 
 /// A single-output operation.
 pub(super) fn math(func: MathFn, kind: PropertyType, args: &[Value]) -> Result<Value, String> {
+    if let Some(result) = super::arrays::array_op(func, args) {
+        return result;
+    }
     if let [a, b] = args
         && let Some(result) = binary(func, a, b)
     {

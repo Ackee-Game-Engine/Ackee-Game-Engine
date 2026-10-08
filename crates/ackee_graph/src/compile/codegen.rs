@@ -393,6 +393,11 @@ impl<'a> Codegen<'a> {
                     outs,
                 });
             }
+            NodeOp::MakeArray(_) => {
+                let items = self.value_inputs(id).into_boxed_slice();
+                let dst = self.output_named(id, "Result");
+                self.emit(Instr::MakeArray { dst, items });
+            }
             NodeOp::Convert { from, to } => {
                 let src = self.input_named(id, "Value");
                 let dst = self.output_named(id, "Result");
@@ -894,6 +899,141 @@ impl<'a> Codegen<'a> {
                 });
                 self.emit(Instr::Jump { target: head });
                 self.land(exit);
+                self.tail(id, "Completed")
+            }
+            FlowOp::ForLoopWithBreak | FlowOp::ForEachWithBreak if pin == "Break" => {
+                let broken = self.state(id, "broken", TypeDesc::Bool);
+                let yes = bool_const(self, true);
+                self.emit(Instr::Copy {
+                    dst: broken,
+                    src: yes,
+                });
+                Tail::Ret
+            }
+            FlowOp::ForLoopWithBreak => {
+                let broken = self.state(id, "broken", TypeDesc::Bool);
+                let no = bool_const(self, false);
+                self.emit(Instr::Copy {
+                    dst: broken,
+                    src: no,
+                });
+                let first = self.input_named(id, "First");
+                let last = self.input_named(id, "Last");
+                let index = self.output_named(id, "Index");
+                let done = self.register(TypeDesc::Bool);
+                self.emit(Instr::Copy {
+                    dst: index,
+                    src: first,
+                });
+                let head = self.here();
+                self.emit(Instr::Math {
+                    func: MathFn::Greater,
+                    kind: PropertyType::I32,
+                    args: Box::new([Operand::Reg(index), last]),
+                    outs: Box::new([done]),
+                });
+                let exit = self.emit(Instr::JumpIf {
+                    cond: Operand::Reg(done),
+                    target: PLACEHOLDER,
+                });
+                self.call_chain(id, "LoopBody");
+                let stop = self.emit(Instr::JumpIf {
+                    cond: Operand::Reg(broken),
+                    target: PLACEHOLDER,
+                });
+                let one = self.constant(PropertyValue::I32(1));
+                self.emit(Instr::Math {
+                    func: MathFn::Add,
+                    kind: PropertyType::I32,
+                    args: Box::new([Operand::Reg(index), one]),
+                    outs: Box::new([index]),
+                });
+                self.emit(Instr::Jump { target: head });
+                self.land(exit);
+                self.land(stop);
+                self.tail(id, "Completed")
+            }
+            FlowOp::ForEachWithBreak | FlowOp::ReverseForEach => {
+                let reverse = matches!(flow, FlowOp::ReverseForEach);
+                // Only the loop with a `Break` input has a flag to clear and test.
+                let broken = if reverse {
+                    None
+                } else {
+                    let broken = self.state(id, "broken", TypeDesc::Bool);
+                    let no = bool_const(self, false);
+                    self.emit(Instr::Copy {
+                        dst: broken,
+                        src: no,
+                    });
+                    Some(broken)
+                };
+                let array = self.input_named(id, "Array");
+                let index = self.output_named(id, "Index");
+                let element = self.output_named(id, "Element");
+                let len = self.register(TypeDesc::I32);
+                let more = self.register(TypeDesc::Bool);
+                self.emit(Instr::ArrayLen { dst: len, array });
+                let one = self.constant(PropertyValue::I32(1));
+                let zero = self.constant(PropertyValue::I32(0));
+                if reverse {
+                    self.emit(Instr::Math {
+                        func: MathFn::Subtract,
+                        kind: PropertyType::I32,
+                        args: Box::new([Operand::Reg(len), one]),
+                        outs: Box::new([index]),
+                    });
+                } else {
+                    self.emit(Instr::Copy {
+                        dst: index,
+                        src: zero,
+                    });
+                }
+                let head = self.here();
+                self.emit(Instr::Math {
+                    func: if reverse {
+                        MathFn::GreaterEqual
+                    } else {
+                        MathFn::Less
+                    },
+                    kind: PropertyType::I32,
+                    args: Box::new(if reverse {
+                        [Operand::Reg(index), zero]
+                    } else {
+                        [Operand::Reg(index), Operand::Reg(len)]
+                    }),
+                    outs: Box::new([more]),
+                });
+                let exit = self.emit(Instr::JumpIfNot {
+                    cond: Operand::Reg(more),
+                    target: PLACEHOLDER,
+                });
+                self.emit(Instr::ArrayGet {
+                    dst: element,
+                    array,
+                    index: Operand::Reg(index),
+                });
+                self.call_chain(id, "LoopBody");
+                let stop = broken.map(|broken| {
+                    self.emit(Instr::JumpIf {
+                        cond: Operand::Reg(broken),
+                        target: PLACEHOLDER,
+                    })
+                });
+                self.emit(Instr::Math {
+                    func: if reverse {
+                        MathFn::Subtract
+                    } else {
+                        MathFn::Add
+                    },
+                    kind: PropertyType::I32,
+                    args: Box::new([Operand::Reg(index), one]),
+                    outs: Box::new([index]),
+                });
+                self.emit(Instr::Jump { target: head });
+                self.land(exit);
+                if let Some(stop) = stop {
+                    self.land(stop);
+                }
                 self.tail(id, "Completed")
             }
             FlowOp::ForEach => {

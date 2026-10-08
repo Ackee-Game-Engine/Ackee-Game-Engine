@@ -16,6 +16,7 @@
 //! range and host failures stop the event with a [`RuntimeError`] naming the node. The
 //! instance stays usable: the event's work so far is kept, and later events run normally.
 
+mod arrays;
 pub mod debug;
 mod math;
 mod value;

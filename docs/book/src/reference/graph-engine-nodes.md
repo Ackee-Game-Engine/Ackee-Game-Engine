@@ -58,6 +58,13 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.play_sound` | `path`: asset, `volume`: f32 |  | `play_sound` |
 
+## Audio / Buses
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.audio_bus_volume_get` (pure) | `bus`: i32 | `Result`: f32 | `audio_bus_volume_get` |
+| `native.audio_bus_volume_set` | `bus`: i32, `volume`: f32 | `Result`: bool | `audio_bus_volume_set` |
+
 ## Audio / Loops
 
 | Node | Inputs | Outputs | ABI calls |
@@ -281,6 +288,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.character_resize` | `entity`: entity, `half_height`: f32 | `Result`: bool | `character_resize` |
 | `native.move_character` | `entity`: entity, `desired`: vec3, `delta_seconds`: f32 | `Result`: bool | `move_character` |
 
 ## Physics / Forces
@@ -306,6 +314,9 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.layer_mask` (pure) | `layer`: string | `Result`: u32 | `physics_layer_mask` |
+| `native.overlap_box` (pure) | `center`: vec3, `half_extents`: vec3, `rotation`: quat, `mask`: u32 | `Result`: array<entity> | `overlap_box` |
+| `native.overlap_capsule` (pure) | `center`: vec3, `half_height`: f32, `radius`: f32, `rotation`: quat, `mask`: u32 | `Result`: array<entity> | `overlap_capsule` |
+| `native.overlap_sphere` (pure) | `center`: vec3, `radius`: f32, `mask`: u32 | `Result`: array<entity> | `overlap_sphere` |
 | `native.overlaps` (pure) | `entity`: entity | `Result`: array<entity> | `overlaps` |
 | `native.overlaps_in` (pure) | `entity`: entity, `mask`: u32 | `Result`: array<entity> | `overlaps_layers` |
 | `native.raycast` (pure) | `origin`: vec3, `direction`: vec3, `max_distance`: f32 | `Result`: entity | `raycast` |

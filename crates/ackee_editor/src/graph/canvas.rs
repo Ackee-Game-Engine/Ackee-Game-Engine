@@ -720,7 +720,9 @@ pub fn show(
 
     // ----- Context menu and keys -------------------------------------------------------
     response.context_menu(|ui| context_menu(ui, editor, tab, registry, clipboard, frame));
-    let keys_here = (response.hovered() || response.has_focus())
+    // Anywhere over the canvas's own layer, nodes and the minimap included: a popup or a
+    // window above it takes the keys instead.
+    let keys_here = (ui.rect_contains_pointer(frame.rect) || response.has_focus())
         && !ui.ctx().egui_wants_keyboard_input()
         && tab.search.is_none();
     if keys_here {

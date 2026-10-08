@@ -37,6 +37,7 @@ pub mod import_report;
 mod key_labels_windows;
 pub mod lightning;
 pub mod limits;
+pub mod music;
 pub mod navigation;
 pub mod netplay;
 pub mod perf_overlay;

@@ -202,6 +202,42 @@ The report says what each voice chose and when one went virtual or came back:
 "voice 2 virtual", "voice 2 real 0.25"
 ```
 
+## Music on the beat
+
+A music track is a `*.music.ron` asset: stems that play together at a tempo, each faded by the
+music's **intensity** across a range of its own, or always at full.
+
+```ron
+(
+    bpm: 120.0,
+    beats_per_bar: 4,
+    stems: [
+        (path: "music/explore_pads.ogg"),
+        (path: "music/explore_drums.ogg", fade: Some((0.2, 0.5))),  // in as intensity rises
+        (path: "music/combat_brass.ogg", fade: Some((0.6, 0.9))),
+        (path: "music/calm_flute.ogg", fade: Some((0.4, 0.1))),     // out as it rises
+    ],
+)
+```
+
+```rust
+audio::music_play(world, "music/explore.music.ron", Quantize::Now, 0.0);
+audio::music_intensity(world, 0.8, 2.0);                 // combat: brass in over two seconds
+audio::music_play(world, "music/boss.music.ron", Quantize::Bar, 1.5);
+audio::music_stinger(world, "music/hit.ogg", Quantize::Beat, 1.0);
+audio::music_stop(world, Quantize::Bar, 3.0);
+```
+
+A transition asked for with `Quantize::Bar` starts the new track on the next bar line of the
+one playing (`Beat` on the next beat, `Now` at once) and fades the old one out over the given
+seconds from there; a stinger lands on the next beat or bar of what can be heard. The music
+counts samples itself and starts each stem at exactly the sample its bar line falls on, inside
+whatever buffer that is, rather than at the next buffer as a clock-timed sound would, so the
+music stays on the beat on any device. Long stems still stream.
+
+Each call is a report line: `music play music/boss.music.ron bar 1.5`, `music stinger
+music/hit.ogg beat 1`, `music intensity 0.8 2`, `music stop bar 3`.
+
 ## Walls and rooms
 
 With an `[audio.occlusion]` section, every positional sound is tested each fixed tick against

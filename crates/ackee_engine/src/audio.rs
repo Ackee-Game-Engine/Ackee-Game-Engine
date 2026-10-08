@@ -373,6 +373,56 @@ pub fn blend_snapshot(world: &mut World, name: &str, weight: f32, seconds: f32) 
     known
 }
 
+/// Plays the `*.music.ron` track at `path` (relative to the asset directory) on `quantize` of
+/// the track playing, fading that one out over `fade` seconds (Phase 40e).
+pub fn music_play(world: &mut World, path: &str, quantize: Quantize, fade: f32) {
+    request(
+        world,
+        AudioRequest::MusicPlay {
+            path: path.to_owned(),
+            quantize: quantize_index(quantize),
+            fade,
+        },
+    );
+}
+
+/// Plays a one-shot on `quantize` of the music, on the music's bus.
+pub fn music_stinger(world: &mut World, path: &str, quantize: Quantize, volume: f32) {
+    request(
+        world,
+        AudioRequest::MusicStinger {
+            path: path.to_owned(),
+            quantize: quantize_index(quantize),
+            volume,
+        },
+    );
+}
+
+/// Sends the music's intensity towards `value` (0 to 1) over `seconds`.
+pub fn music_intensity(world: &mut World, value: f32, seconds: f32) {
+    request(world, AudioRequest::MusicIntensity { value, seconds });
+}
+
+/// Fades the music out over `fade` seconds from `quantize` of what is playing.
+pub fn music_stop(world: &mut World, quantize: Quantize, fade: f32) {
+    request(
+        world,
+        AudioRequest::MusicStop {
+            quantize: quantize_index(quantize),
+            fade,
+        },
+    );
+}
+
+/// A quantize's number in a request (and the ABI): 0 now, 1 beat, 2 bar.
+pub fn quantize_index(quantize: Quantize) -> u8 {
+    match quantize {
+        Quantize::Now => 0,
+        Quantize::Beat => 1,
+        Quantize::Bar => 2,
+    }
+}
+
 /// Plays a voice of the sound container at `path` (a `*.sound.ron` asset, relative to the
 /// asset directory) at `volume` times what the container chooses, and returns its handle,
 /// stopped like a loop's (Phase 40d).
@@ -599,6 +649,14 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
         };
         // A container's voice draws from the sound random numbers before it reaches the audio.
         let request = match request {
+            AudioRequest::MusicPlay {
+                path,
+                quantize,
+                fade,
+            } => {
+                crate::music::play(world, root, &path, Quantize::from_index(quantize), fade);
+                continue;
+            }
             AudioRequest::Container {
                 handle,
                 path,
@@ -718,7 +776,19 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
             AudioRequest::BusReverb { .. }
             | AudioRequest::ClearBusReverb { .. }
             | AudioRequest::Attach { .. }
-            | AudioRequest::Container { .. } => {}
+            | AudioRequest::Container { .. }
+            | AudioRequest::MusicPlay { .. } => {}
+            AudioRequest::MusicStinger {
+                path,
+                quantize,
+                volume,
+            } => audio.music_stinger(root.join(path), Quantize::from_index(quantize), volume),
+            AudioRequest::MusicIntensity { value, seconds } => {
+                audio.music_intensity(value, seconds)
+            }
+            AudioRequest::MusicStop { quantize, fade } => {
+                audio.music_stop(Quantize::from_index(quantize), fade)
+            }
         }
     }
 }

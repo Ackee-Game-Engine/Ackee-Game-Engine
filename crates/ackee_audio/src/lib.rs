@@ -42,6 +42,7 @@ mod cache;
 pub mod dsp;
 mod fx;
 pub mod mix;
+pub mod music;
 pub mod reverb;
 pub mod spatial;
 pub mod voices;
@@ -71,6 +72,8 @@ pub use fx::MAX_BUSES;
 use fx::{FxBuilder, FxControl, Levels};
 use mix::Blend;
 pub use mix::{BusDef, BusMix, DuckDef, MasterDynamics, MixConfig, Snapshot, SnapshotBus};
+use music::{MusicCommand, MusicControl, MusicSoundData, StemSound};
+pub use music::{Quantize, Tempo};
 use reverb::{ReverbControl, ReverbEffectBuilder};
 pub use reverb::{ReverbPreset, ReverbSettings};
 pub use spatial::{Heard, Listener, Rolloff, Route, Spatial, SpatialMix};
@@ -347,6 +350,23 @@ pub enum AudioEvent {
     VoiceVirtual { handle: SoundHandle },
     /// A virtual voice came back, this many seconds into its file.
     VoiceReal { handle: SoundHandle, offset: f64 },
+    /// A music track was asked for (Phase 40e), on a beat or bar of the one playing, the old
+    /// one fading out over `fade` seconds.
+    MusicPlay {
+        track: String,
+        quantize: Quantize,
+        fade: f32,
+    },
+    /// A stinger was asked for, on a beat or bar.
+    MusicStinger {
+        path: PathBuf,
+        quantize: Quantize,
+        volume: f32,
+    },
+    /// The music's intensity was sent towards a value over a time.
+    MusicIntensity { value: f32, seconds: f32 },
+    /// The music was faded out.
+    MusicStop { quantize: Quantize, fade: f32 },
 }
 
 /// The words a report line gives filter settings: the low-pass and the high-pass, then the EQ
@@ -502,6 +522,27 @@ impl AudioEvent {
                 line
             }
             AudioEvent::VoiceVirtual { handle } => format!("voice {handle} virtual"),
+            AudioEvent::MusicPlay {
+                track,
+                quantize,
+                fade,
+            } => format!("music play {track} {} {}", quantize.name(), number(*fade)),
+            AudioEvent::MusicStinger {
+                path,
+                quantize,
+                volume,
+            } => format!(
+                "music stinger {} {} {}",
+                file(path),
+                quantize.name(),
+                number(*volume)
+            ),
+            AudioEvent::MusicIntensity { value, seconds } => {
+                format!("music intensity {} {}", number(*value), number(*seconds))
+            }
+            AudioEvent::MusicStop { quantize, fade } => {
+                format!("music stop {} {}", quantize.name(), number(*fade))
+            }
             AudioEvent::VoiceReal { handle, offset } => {
                 format!("voice {handle} real {}", number(*offset as f32))
             }
@@ -616,6 +657,25 @@ enum Command {
         handle: SoundHandle,
         offset: f64,
     },
+    /// Play a music track's stems (Phase 40e).
+    MusicPlay {
+        track: MusicTrack,
+        quantize: Quantize,
+        fade: f32,
+    },
+    MusicStinger {
+        path: PathBuf,
+        quantize: Quantize,
+        volume: f32,
+    },
+    MusicIntensity {
+        value: f32,
+        seconds: f32,
+    },
+    MusicStop {
+        quantize: Quantize,
+        fade: f32,
+    },
     Occlusion {
         handle: SoundHandle,
         occlusion: f32,
@@ -624,6 +684,18 @@ enum Command {
     /// Sounds larger than this many bytes stream (Phase 39b).
     StreamOver(Option<u64>),
     Shutdown,
+}
+
+/// A music track (Phase 40e): stems played together at a tempo, each faded by the music's
+/// intensity across its own range or always at full.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MusicTrack {
+    /// What the report calls it: its asset.
+    pub name: String,
+    pub tempo: Tempo,
+    /// The bus the music plays on (the first track's, for the whole run).
+    pub bus: Bus,
+    pub stems: Vec<(PathBuf, Option<(f32, f32)>)>,
 }
 
 /// A voice a sound container plays (Phase 40d), with what the engine chose for it.
@@ -726,6 +798,9 @@ pub struct Audio {
     /// The containers' voices and the clock they are kept in time by (Phase 40d).
     voices: Voices,
     clock: f64,
+    /// The music track last asked for and the intensity's target (Phase 40e).
+    music: Option<String>,
+    intensity: f32,
     /// The positional sounds the record still has: loops until they are stopped, one-shots
     /// until the device says they ended.
     spatial: BTreeMap<SoundHandle, SpatialSound>,
@@ -794,6 +869,8 @@ impl Audio {
             doppler: 1.0,
             voices: Voices::default(),
             clock: 0.0,
+            music: None,
+            intensity: 0.0,
             spatial: BTreeMap::new(),
             finished: None,
         }
@@ -1402,6 +1479,76 @@ impl Audio {
         self.settle_voices();
     }
 
+    /// Plays a music track, starting on `quantize` of the one playing (at once with none) and
+    /// fading that one out over `fade` seconds from there (Phase 40e). The device times it to
+    /// the sample; see [`music`].
+    pub fn music_play(&mut self, track: MusicTrack, quantize: Quantize, fade: f32) {
+        let fade = if fade.is_finite() { fade.max(0.0) } else { 0.0 };
+        self.events.push(AudioEvent::MusicPlay {
+            track: track.name.clone(),
+            quantize,
+            fade,
+        });
+        self.music = Some(track.name.clone());
+        self.send(Command::MusicPlay {
+            track,
+            quantize,
+            fade,
+        });
+    }
+
+    /// Plays a one-shot on `quantize` of the music playing, on the music's bus.
+    pub fn music_stinger(&mut self, path: impl AsRef<Path>, quantize: Quantize, volume: f32) {
+        let path = path.as_ref().to_path_buf();
+        self.events.push(AudioEvent::MusicStinger {
+            path: path.clone(),
+            quantize,
+            volume,
+        });
+        self.send(Command::MusicStinger {
+            path,
+            quantize,
+            volume,
+        });
+    }
+
+    /// Sends the music's intensity towards `value` (0 to 1) over `seconds`: stems fade in and
+    /// out across their ranges as it moves.
+    pub fn music_intensity(&mut self, value: f32, seconds: f32) {
+        let value = if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let seconds = if seconds.is_finite() {
+            seconds.max(0.0)
+        } else {
+            0.0
+        };
+        self.intensity = value;
+        self.events
+            .push(AudioEvent::MusicIntensity { value, seconds });
+        self.send(Command::MusicIntensity { value, seconds });
+    }
+
+    /// Fades the music out over `fade` seconds from `quantize` of what is playing.
+    pub fn music_stop(&mut self, quantize: Quantize, fade: f32) {
+        let fade = if fade.is_finite() { fade.max(0.0) } else { 0.0 };
+        self.events.push(AudioEvent::MusicStop { quantize, fade });
+        self.music = None;
+        self.send(Command::MusicStop { quantize, fade });
+    }
+
+    /// The music track last asked for, until it is stopped.
+    pub fn music_track(&self) -> Option<&str> {
+        self.music.as_deref()
+    }
+
+    /// Where the music's intensity was last sent.
+    pub fn music_intensity_target(&self) -> f32 {
+        self.intensity
+    }
+
     /// Whether a container's voice is being mixed; `None` for a handle that names none.
     pub fn voice_is_real(&self, handle: SoundHandle) -> Option<bool> {
         self.voices.get(handle).map(|v| v.real)
@@ -1977,6 +2124,15 @@ fn apply_spatial(voice: &mut Voice, listener: &Listener, now: Instant, placing: 
     }
 }
 
+/// Starts the music's sound on `bus`, for the rest of the run.
+fn start_music(mixer: &mut Mixer, bus: Bus) -> MusicControl {
+    let (data, control) = MusicSoundData::new();
+    if let Err(error) = mixer.play_data(bus, data) {
+        ackee_core::log::warn!(%error, "cannot start the music");
+    }
+    control
+}
+
 /// Starts a container's voice `offset` seconds into its file, on a track of its own: at first,
 /// or again after it was parked. `None` after logging why not.
 fn start_parked(
@@ -2072,6 +2228,7 @@ fn audio_thread(
     let mut stream_over: Option<u64> = None;
     let mut voices: HashMap<SoundHandle, Voice> = HashMap::new();
     let mut parked: HashMap<SoundHandle, Parked> = HashMap::new();
+    let mut music: Option<MusicControl> = None;
     let mut listener = Listener::default();
     let mut placing = Placing {
         occlusion: OcclusionSettings::default(),
@@ -2249,6 +2406,65 @@ fn audio_thread(
                     (&listener, now, &placing),
                 ) {
                     voices.insert(handle, voice);
+                }
+            }
+            Command::MusicPlay {
+                track,
+                quantize,
+                fade,
+            } => {
+                let control = music.get_or_insert_with(|| start_music(&mut mixer, track.bus));
+                let stems = track
+                    .stems
+                    .iter()
+                    .filter_map(|(path, fade)| {
+                        let data = source(&mut cache, &pinned, path, stream_over)?;
+                        match data {
+                            Source::Static(d) => StemSound::new(d, *fade).ok().map(|(s, _)| s),
+                            #[cfg(not(target_arch = "wasm32"))]
+                            Source::Streaming(d) => StemSound::new(d, *fade).ok().map(|(s, _)| s),
+                        }
+                    })
+                    .collect();
+                control.send(MusicCommand::Play {
+                    tempo: track.tempo,
+                    stems,
+                    quantize,
+                    fade,
+                });
+            }
+            Command::MusicStinger {
+                path,
+                quantize,
+                volume,
+            } => {
+                let control = music.get_or_insert_with(|| start_music(&mut mixer, Bus::Music));
+                let sound =
+                    source(&mut cache, &pinned, &path, stream_over).and_then(|data| match data {
+                        Source::Static(d) => {
+                            kira::sound::SoundData::into_sound(d).ok().map(|(s, _)| s)
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Source::Streaming(d) => {
+                            kira::sound::SoundData::into_sound(d).ok().map(|(s, _)| s)
+                        }
+                    });
+                if let Some(sound) = sound {
+                    control.send(MusicCommand::Stinger {
+                        sound,
+                        quantize,
+                        volume,
+                    });
+                }
+            }
+            Command::MusicIntensity { value, seconds } => {
+                if let Some(control) = &music {
+                    control.send(MusicCommand::Intensity { value, seconds });
+                }
+            }
+            Command::MusicStop { quantize, fade } => {
+                if let Some(control) = &music {
+                    control.send(MusicCommand::Stop { quantize, fade });
                 }
             }
             Command::ParkVoice { handle } => {

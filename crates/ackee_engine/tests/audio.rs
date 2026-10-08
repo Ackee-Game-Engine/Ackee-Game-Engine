@@ -405,3 +405,44 @@ fn a_container_chooses_by_the_seed_and_keeps_to_its_limit() {
         "avoid_repeat: {files:?}"
     );
 }
+
+/// Music from gameplay (Phase 40e): a track, a transition on the bar, a stinger on the beat
+/// and the intensity reach the report in the order asked; the timing itself is the audio
+/// crate's, tested to the sample there.
+#[test]
+fn music_requests_reach_the_report() {
+    use ackee_engine::audio::Quantize;
+    let mut sim = run("music_lines");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ackee-test-scratch/audio/music_lines");
+    std::fs::write(
+        dir.join("explore.music.ron"),
+        r#"(bpm: 100.0, stems: [(path: "sounds/rain.wav"), (path: "sounds/wind.wav", fade: Some((0.5, 0.9)))])"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("combat.music.ron"),
+        r#"(bpm: 140.0, beats_per_bar: 3, stems: [(path: "sounds/thunder.wav")])"#,
+    )
+    .unwrap();
+    ackee_engine::audio::music_play(sim.world_mut(), "explore.music.ron", Quantize::Now, 0.0);
+    sim.step().unwrap();
+    ackee_engine::audio::music_intensity(sim.world_mut(), 0.7, 2.0);
+    ackee_engine::audio::music_play(sim.world_mut(), "combat.music.ron", Quantize::Bar, 1.5);
+    ackee_engine::audio::music_stinger(sim.world_mut(), "sounds/thunder.wav", Quantize::Beat, 0.8);
+    ackee_engine::audio::music_play(sim.world_mut(), "missing.music.ron", Quantize::Bar, 1.0);
+    sim.step().unwrap();
+    let audio = sim.world().resource::<Audio>().unwrap();
+    assert_eq!(audio.music_track(), Some("combat.music.ron"));
+    assert_eq!(audio.music_intensity_target(), 0.7);
+    assert_eq!(
+        GameReport::capture(sim.world()).sounds,
+        [
+            "music play explore.music.ron now 0",
+            "music intensity 0.7 2",
+            "music play combat.music.ron bar 1.5",
+            "music stinger sounds/thunder.wav beat 0.8",
+        ],
+        "a track that does not load plays nothing"
+    );
+}

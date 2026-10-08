@@ -173,6 +173,23 @@ pub enum AudioRequest {
         weight: f32,
         seconds: f32,
     },
+    /// Play a `*.music.ron` track on `quantize` (0 now, 1 the next beat, 2 the next bar) of
+    /// the one playing, fading that one out over `fade` seconds (Phase 40e).
+    MusicPlay {
+        path: String,
+        quantize: u8,
+        fade: f32,
+    },
+    /// Play a one-shot on a beat or bar of the music.
+    MusicStinger {
+        path: String,
+        quantize: u8,
+        volume: f32,
+    },
+    /// Send the music's intensity towards a value over a time.
+    MusicIntensity { value: f32, seconds: f32 },
+    /// Fade the music out, from a beat or bar.
+    MusicStop { quantize: u8, fade: f32 },
     /// Play a voice of a sound container (Phase 40d): `path` is the `*.sound.ron` asset,
     /// relative to the asset directory; at a point for a positional one.
     Container {

@@ -1,0 +1,69 @@
+// The arena of level.ron split into sub-levels (Phase 43e): this persistent scene holds the
+// light, the camera, the game mode, the floor and the walls, and lists the pillars, the crates
+// and the pickups as sub-levels loaded with it. Its entities and theirs come into the world in
+// level.ron's order, so a replay plays out exactly as it does in the whole scene; the engine's
+// `split_scene` test holds the two to that in Rust and C++.
+(
+    sub_levels: [
+        (path: "arena/pillars.ron"),
+        (path: "arena/crates.ron"),
+        (path: "arena/pickups.ron"),
+    ],
+    globals: { "kills": 0.0, "pickups": 0.0, "shots": 0.0, "hits": 0.0 },
+    environment: (seed: 9),
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-50.0, 35.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.95, 0.88), intensity: 1.25, ambient: (0.22, 0.24, 0.3), shadows: true)),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 24.0, 20.0), look_at: Some((0.0, 0.0, 0.0))),
+            camera: Some((fov_degrees: 60.0, clear_color: (0.5, 0.62, 0.78, 1.0))),
+            components: [(type: "ArenaCamera")],
+        ),
+        (name: Some("GameMode"), components: [(type: "GameMode")]),
+
+        // ----- Floor and walls ----------------------------------------------------------
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 10.0)),
+            material: Some((base_color: (0.36, 0.4, 0.44, 1.0), roughness: 0.95)),
+            transform: (scale: (32.0, 1.0, 32.0)),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 0.5, 16.0)), layer: "arena")),
+        ),
+        (
+            name: Some("WallNorth"),
+            transform: (translation: (0.0, 1.0, -15.5), scale: (32.0, 2.0, 1.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.55, 0.52, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 1.0, 0.5)), layer: "arena")),
+        ),
+        (
+            name: Some("WallSouth"),
+            transform: (translation: (0.0, 1.0, 15.5), scale: (32.0, 2.0, 1.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.55, 0.52, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 1.0, 0.5)), layer: "arena")),
+        ),
+        (
+            name: Some("WallWest"),
+            transform: (translation: (-15.5, 1.0, 0.0), scale: (1.0, 2.0, 30.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.55, 0.52, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 1.0, 15.0)), layer: "arena")),
+        ),
+        (
+            name: Some("WallEast"),
+            transform: (translation: (15.5, 1.0, 0.0), scale: (1.0, 2.0, 30.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.55, 0.52, 0.48, 1.0), roughness: 0.9)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 1.0, 15.0)), layer: "arena")),
+        ),
+    ],
+)

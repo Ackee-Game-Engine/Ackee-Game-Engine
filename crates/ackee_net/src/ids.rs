@@ -14,6 +14,14 @@ use ackee_scene::SceneId;
 /// The first id a server allocates. Derived ids (from authored scene ids) are below it.
 pub const ALLOCATED_IDS_START: u32 = 1 << 31;
 
+/// Bits of a derived id that hold the authored id within its scene; the scene's namespace is
+/// above them (Phase 43).
+pub const DERIVED_LOCAL_BITS: u32 = 24;
+
+/// The last added-scene namespace whose authored ids derive: the namespace and the local id
+/// together stay below [`ALLOCATED_IDS_START`].
+pub const MAX_DERIVED_NAMESPACE: u64 = (1 << (31 - DERIVED_LOCAL_BITS)) - 1;
+
 /// An entity's identity on the network. Never 0, which means "no entity" in messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NetId(pub u32);
@@ -25,10 +33,18 @@ impl NetId {
     pub const NONE: NetId = NetId(0);
 
     /// The id a level entity with an authored scene id gets on every machine, or `None` for
-    /// runtime scene ids and authored ids too big for 31 bits (the editor never writes those).
+    /// runtime scene ids and authored ids too big for [`DERIVED_LOCAL_BITS`] bits (the editor
+    /// numbers from 1 and never gets near).
+    ///
+    /// An entity of an added scene (Phase 43, `ackee_scene::ids`) has its scene's namespace in
+    /// its id's high bits; here the namespace goes above the local id's 24 bits, so the server
+    /// and its clients, having added the same scenes in the same namespaces, agree on these too
+    /// without a spawn message. Namespaces up to [`MAX_DERIVED_NAMESPACE`] derive.
     pub fn derived(scene_id: SceneId) -> Option<NetId> {
-        let id = scene_id.0;
-        (id != 0 && id < u64::from(ALLOCATED_IDS_START)).then_some(NetId(id as u32))
+        let namespace = ackee_scene::ids::namespace_of(scene_id.0);
+        let local = scene_id.0 & ((1 << ackee_scene::ids::NAMESPACE_SHIFT) - 1);
+        (local != 0 && local < 1 << DERIVED_LOCAL_BITS && namespace <= MAX_DERIVED_NAMESPACE)
+            .then_some(NetId(((namespace << DERIVED_LOCAL_BITS) | local) as u32))
     }
 
     /// Whether a server allocated this id (as opposed to deriving it from a scene id).
@@ -155,6 +171,18 @@ mod tests {
             NetId::derived(SceneId(u64::from(ALLOCATED_IDS_START))),
             None
         );
+        assert_eq!(NetId::derived(SceneId(1 << DERIVED_LOCAL_BITS)), None);
+        // An added scene's entity 7, in namespace 2.
+        let added = ackee_scene::ids::namespaced(7, 2);
+        assert_eq!(NetId::derived(SceneId(added)), Some(NetId((2 << 24) | 7)));
+        assert!(!NetId((2 << 24) | 7).is_allocated());
+        let last = ackee_scene::ids::namespaced((1 << 24) - 1, MAX_DERIVED_NAMESPACE);
+        assert!(NetId::derived(SceneId(last)).is_some_and(|id| !id.is_allocated()));
+        let beyond = ackee_scene::ids::namespaced(7, MAX_DERIVED_NAMESPACE + 1);
+        assert_eq!(NetId::derived(SceneId(beyond)), None);
+        // An added scene's runtime ids do not derive.
+        let runtime = (2 << ackee_scene::ids::NAMESPACE_SHIFT) | RUNTIME_IDS_START;
+        assert_eq!(NetId::derived(SceneId(runtime)), None);
         assert!(!NetId(7).is_allocated());
         assert!(NetId(ALLOCATED_IDS_START).is_allocated());
     }

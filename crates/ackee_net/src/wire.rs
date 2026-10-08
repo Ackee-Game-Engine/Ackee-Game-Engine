@@ -28,6 +28,9 @@ pub const RPC: u8 = 11;
 pub const RAGDOLL: u8 = 12;
 /// The weather and the clock, whole, with the bolts scheduled this tick (reliable ordered).
 pub const WEATHER: u8 = 13;
+/// The scenes the server has added to the level, whole: each one's namespace and path
+/// (reliable ordered, Phase 43e).
+pub const SCENES: u8 = 14;
 
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {
@@ -66,6 +69,8 @@ pub fn max_from_server(kind: u8) -> Option<usize> {
         RPC => Some(crate::rpc::MAX_RPC_BYTES),
         RAGDOLL => Some(4096),
         WEATHER => Some(2048),
+        // At most `MAX_SENT_SCENES` paths of at most 255 bytes each, with their namespaces.
+        SCENES => Some(20_000),
         _ => None,
     }
 }
@@ -95,11 +100,12 @@ mod tests {
         }
         for kind in [
             WELCOME, REFUSED, SPAWN, DESPAWN, SNAPSHOT, INPUT_ACK, OWNER, RPC, RAGDOLL, WEATHER,
+            SCENES,
         ] {
             assert!(max_from_server(kind).is_some(), "servers send {kind}");
         }
         for kind in [
-            0, 14, 200, 255, WELCOME, SPAWN, SNAPSHOT, OWNER, RAGDOLL, WEATHER,
+            0, 15, 200, 255, WELCOME, SPAWN, SNAPSHOT, OWNER, RAGDOLL, WEATHER, SCENES,
         ] {
             assert!(
                 max_from_client(kind).is_none(),

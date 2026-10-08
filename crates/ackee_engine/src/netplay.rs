@@ -90,6 +90,7 @@ impl ackee_ecs::Component for RemoteBody {}
 mod lag;
 mod ragdoll;
 mod rpc;
+mod scenes;
 mod weather;
 
 pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
@@ -155,6 +156,8 @@ pub struct SessionStats {
     pub ragdoll_commands: u64,
     /// Weather messages sent (server, counted once per client) or applied (client).
     pub weather_messages: u64,
+    /// Added-scene lists sent (server, counted once per client) or applied (client).
+    pub scene_messages: u64,
     /// Messages from clients a server judged misbehavior (see [`Offense`]), and messages from
     /// the server a client dropped for their kind or size.
     pub offenses: u64,
@@ -243,6 +246,8 @@ pub struct ServerSession {
     teleport_marks: HashMap<Entity, u64>,
     /// What the clients have yet to be told about the weather (see the `weather` module).
     weather: weather::WeatherSync,
+    /// The added scenes the clients were last told of (see the `scenes` module).
+    scenes: scenes::ScenesSync,
 }
 
 impl ServerSession {
@@ -569,6 +574,7 @@ pub fn start_server(
         teleport_distance: TELEPORT_DISTANCE,
         teleport_marks: HashMap::new(),
         weather: weather::WeatherSync::default(),
+        scenes: scenes::ScenesSync::default(),
     });
     world.insert_resource(role);
     release_time(world);
@@ -974,6 +980,8 @@ fn server_receive(world: &mut World) {
     // rather than at the next beat.
     if !joined.is_empty() {
         weather::send_to_joined(world, &mut session, &joined);
+        // And the scenes added to the level, which it adds before anything else of them.
+        scenes::send_to_joined(world, &mut session, &joined);
     }
     let mut calls = Vec::new();
     'peers: for peer in session.session.clients() {
@@ -1248,6 +1256,8 @@ fn server_send(world: &mut World) {
     ragdoll::send_commands(world, &mut session);
     // The weather, at every transition, whenever a bolt struck, and once a second regardless.
     weather::send_if_due(world, &mut session);
+    // The added scenes, whenever the server's list changes (Phase 43e).
+    scenes::send_if_changed(world, &mut session);
     // Tell each client how far ahead its commands run.
     for peer in session.session.clients() {
         let buffered = session
@@ -1337,6 +1347,7 @@ fn client_receive(world: &mut World) {
         Rpc(Vec<u8>),
         Ragdoll(Vec<u8>),
         Weather(Vec<u8>),
+        Scenes(Vec<u8>),
     }
     let mut reliable = Vec::new();
     while let Some(bytes) = session
@@ -1366,6 +1377,7 @@ fn client_receive(world: &mut World) {
             Some(wire::RPC) => reliable.push(Reliable::Rpc(bytes)),
             Some(wire::RAGDOLL) => reliable.push(Reliable::Ragdoll(bytes)),
             Some(wire::WEATHER) => reliable.push(Reliable::Weather(bytes)),
+            Some(wire::SCENES) => reliable.push(Reliable::Scenes(bytes)),
             _ => {}
         }
     }
@@ -1383,6 +1395,7 @@ fn client_receive(world: &mut World) {
             }
             Reliable::Ragdoll(bytes) => ragdoll::apply(world, &mut session, &bytes),
             Reliable::Weather(bytes) => weather::apply(world, &mut session, &bytes),
+            Reliable::Scenes(bytes) => scenes::apply(world, &mut session, &bytes),
             Reliable::Rpc(bytes) => {
                 // The call runs gameplay code, which may use the session.
                 world.insert_resource(session);

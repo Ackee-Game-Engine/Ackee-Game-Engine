@@ -2766,20 +2766,20 @@ pub struct AckeeApi {
     // ----- ABI 1.29 -------------------------------------------------------------------------
     /// Adds the scene at `path` (relative to the asset directory) to the world beside the one
     /// playing (ABI 1.29), returning its handle; its entities arrive at the end of the frame,
-    /// their ids in a namespace of the scene's own. 0 for an empty path or a world that holds
-    /// as many added scenes as it can. A file that is missing or does not parse is found out at
+    /// their ids in a namespace of the scene's own. 0 for an empty path, a world that holds as
+    /// many added scenes as it can, and on a networked client, whose scenes are the server's. A file that is missing or does not parse is found out at
     /// the end of the frame: the log says why and the handle reads as `ACKEE_SCENE_NONE`.
     pub scene_add:
         unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u32,
     /// Takes an added scene's entities out of the world at the end of the frame, through the
-    /// same cleanup as any despawn. Whether it was added.
+    /// same cleanup as any despawn. Whether it was added; false on a networked client.
     pub scene_remove: unsafe extern "C" fn(host: *mut c_void, handle: u32) -> bool,
     /// Where an added scene is: `ACKEE_SCENE_*`.
     pub scene_added_state: unsafe extern "C" fn(host: *mut c_void, handle: u32) -> u32,
     /// Changes the scene to the one at `path` once it has preloaded, the scene playing now
     /// running on (and drawing its loading screen) until then; then it is an ordinary
-    /// `scene_load`. Fails, and asks for nothing, for an empty path and while a change is in
-    /// progress.
+    /// `scene_load`. Fails, and asks for nothing, for an empty path, while a change is in
+    /// progress, and on a networked client.
     pub scene_change:
         unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> AckeeStatus,
     /// How far the scene change in progress got, 0 to 1, never going back; negative when no

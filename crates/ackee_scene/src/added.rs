@@ -50,6 +50,27 @@ impl AddedScenes {
         Some(handle)
     }
 
+    /// Adds the scene at `path` in a namespace another machine chose: a networked client
+    /// taking the server's scenes (Phase 43e). Its handle; `None` when an added scene already
+    /// has the namespace, or it is out of range. A namespace being removed this frame may be
+    /// taken again: the removal goes first at the end of the frame.
+    pub fn add_in(&mut self, namespace: u64, path: &str) -> Option<u32> {
+        if !(1..=MAX_NAMESPACES).contains(&namespace)
+            || self.scenes.iter().any(|s| s.namespace == namespace)
+        {
+            return None;
+        }
+        self.next_handle += 1;
+        let handle = self.next_handle;
+        self.scenes.push(AddedScene {
+            handle,
+            path: path.to_owned(),
+            namespace,
+            loaded: false,
+        });
+        Some(handle)
+    }
+
     /// Takes an added scene away at the end of the frame. Whether it was there.
     pub fn remove(&mut self, handle: u32) -> bool {
         let Some(index) = self.scenes.iter().position(|s| s.handle == handle) else {

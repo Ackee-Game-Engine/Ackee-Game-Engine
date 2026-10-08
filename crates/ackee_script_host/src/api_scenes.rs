@@ -12,6 +12,14 @@ use ackee_script_api::*;
 use crate::api::with_host;
 use crate::api_gameplay::text;
 
+/// Whether this machine decides which scenes are in the world: not a networked client, whose
+/// scenes are the server's (`ackee_engine::netplay`).
+fn decides(world: &ackee_ecs::World) -> bool {
+    world
+        .resource::<ackee_net::NetRole>()
+        .is_none_or(|role| role.has_authority())
+}
+
 pub(crate) unsafe extern "C" fn scene_add(
     host: *mut c_void,
     path: *const c_char,
@@ -22,6 +30,9 @@ pub(crate) unsafe extern "C" fn scene_add(
         return 0;
     };
     with_host(host, 0, |_, world| {
+        if !decides(world) {
+            return 0;
+        }
         if world.resource::<AddedScenes>().is_none() {
             world.insert_resource(AddedScenes::default());
         }
@@ -35,9 +46,10 @@ pub(crate) unsafe extern "C" fn scene_add(
 
 pub(crate) unsafe extern "C" fn scene_remove(host: *mut c_void, handle: u32) -> bool {
     with_host(host, false, |_, world| {
-        world
-            .resource_mut::<AddedScenes>()
-            .is_some_and(|added| added.remove(handle))
+        decides(world)
+            && world
+                .resource_mut::<AddedScenes>()
+                .is_some_and(|added| added.remove(handle))
     })
 }
 
@@ -70,7 +82,7 @@ pub(crate) unsafe extern "C" fn scene_change(
         let asked = world
             .resource::<EngineRequests>()
             .is_some_and(|r| r.change_scene.is_some());
-        if asked || world.resource::<SceneChange>().is_some() {
+        if asked || !decides(world) || world.resource::<SceneChange>().is_some() {
             return ACKEE_ERROR;
         }
         crate::api_gameplay::requests(world).change_scene = Some(path.to_owned());

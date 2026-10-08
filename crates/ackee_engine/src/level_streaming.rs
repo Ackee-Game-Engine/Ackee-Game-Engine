@@ -155,6 +155,13 @@ pub fn reaches(world: &World) -> BTreeMap<String, Reach> {
 /// Adds, preloads and removes the volumes' levels by where the sources are. Runs in `Update`,
 /// after the scripts and before the preloads move along.
 pub fn update_level_streaming(world: &mut World) {
+    // A networked client's levels are the server's to decide (`netplay::scenes`).
+    if world
+        .resource::<ackee_net::NetRole>()
+        .is_some_and(|r| !r.has_authority())
+    {
+        return;
+    }
     let reach = reaches(world);
     if reach.is_empty()
         && world

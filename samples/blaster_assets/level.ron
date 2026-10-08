@@ -37,6 +37,8 @@
                 size: (0.09, 0.09),
                 color_start: (0.8, 0.85, 1.0, 0.8),
                 color_end: (0.8, 0.85, 1.0, 0.8),
+                // The faster stars streak (Phase 41).
+                stretch: 0.03,
                 additive: false,
             )),
         ),
@@ -66,8 +68,16 @@
                 spread_degrees: 15.0,
                 flat: true,
                 size: (0.35, 0.05),
+                // Blue-white at the nozzle, through orange, to nothing (Phase 41).
+                size_curve: Some((keys: [(t: 0.0, value: 0.22), (t: 0.2, value: 0.38), (t: 1.0, value: 0.04)])),
                 color_start: (2.0, 0.9, 0.3, 1.0),
                 color_end: (1.0, 0.2, 0.05, 0.0),
+                color_gradient: Some((keys: [
+                    (t: 0.0, color: (1.6, 1.9, 3.0, 1.0)),
+                    (t: 0.3, color: (2.0, 0.9, 0.3, 1.0)),
+                    (t: 1.0, color: (1.0, 0.2, 0.05, 0.0)),
+                ])),
+                stretch: 0.02,
                 additive: true,
             )),
         ),

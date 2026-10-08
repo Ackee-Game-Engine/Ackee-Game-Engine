@@ -652,13 +652,10 @@ impl RoomGraph {
             }
         }
         let mut result: Option<(f32, usize)> = None;
-        loop {
-            let Some(at) = (0..n)
-                .filter(|&i| !done[i] && best[i].is_finite())
-                .min_by(|&a, &b| best[a].total_cmp(&best[b]).then(a.cmp(&b)))
-            else {
-                break;
-            };
+        while let Some(at) = (0..n)
+            .filter(|&i| !done[i] && best[i].is_finite())
+            .min_by(|&a, &b| best[a].total_cmp(&best[b]).then(a.cmp(&b)))
+        {
             done[at] = true;
             let link = self.portals[at];
             if result.is_some_and(|(length, _)| best[at] >= length) {

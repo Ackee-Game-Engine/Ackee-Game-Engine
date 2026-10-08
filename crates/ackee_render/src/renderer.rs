@@ -13967,7 +13967,9 @@ impl RenderFrame {
             || subsurface
             || contact_shadows
             || generating
-            || outline_frame.is_some();
+            || outline_frame.is_some()
+            // Soft particles read the pre-pass's depth (Phase 41b).
+            || content.particles.iter().any(|e| e.desc.soft > 0.0);
         if effects.wanted() {
             self.camera_effects
                 .ensure_targets(&self.device, self.width, self.height);
@@ -13976,6 +13978,12 @@ impl RenderFrame {
             self.screen_space
                 .ensure_targets(&self.device, self.width, self.height);
         }
+        // Soft particles read the pre-pass's depth (Phase 41b); without one they are bound a
+        // stand-in and the view uniform says they are not soft this frame.
+        self.overlay.bind_depth(
+            &self.device,
+            pre_pass.then(|| self.screen_space.depth_view()),
+        );
         // A frame with no pre-pass has no motion vectors, so the next one has nothing to
         // reproject from: forget the history rather than compare against a stale one.
         if !pre_pass && self.screen_space.history.view_proj.is_some() {
@@ -14306,6 +14314,13 @@ impl RenderFrame {
                 view_proj: draw_view_proj.to_cols_array_2d(),
                 right: camera.right.extend(0.0).to_array(),
                 up: camera.up.extend(0.0).to_array(),
+                // What soft particles need to measure the gap to the scene behind them.
+                depth: [
+                    camera.projection.z_axis.z,
+                    camera.projection.w_axis.z,
+                    f32::from(u8::from(!camera.perspective)),
+                    f32::from(u8::from(pre_pass)),
+                ],
             }),
         );
 
@@ -17129,6 +17144,10 @@ impl RenderFrame {
                 graph.import("scatter albedo", screen_space.scatter_view()),
             )
         });
+        // Soft particles read the pre-pass's depth in the forward pass (Phase 41b).
+        if content.particles.iter().any(|e| e.desc.soft > 0.0) {
+            forward_reads.extend(motion_targets.map(|(scene_depth, ..)| scene_depth));
+        }
         // A frame Ray Reconstruction denoises also writes its guides from the pre-pass: the
         // vertex-path and meshlet draws' albedos, reflectance and depth, into three targets
         // more.

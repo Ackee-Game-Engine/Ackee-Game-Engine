@@ -3475,6 +3475,75 @@ pub struct ParticlesDesc {
     /// Degrees added to the turn at birth over the particle's life.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotation_curve: Option<CurveDesc>,
+    /// The texture as a sprite sheet the particle plays through (Phase 41b).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flipbook: Option<FlipbookDesc>,
+    /// Metres over which a particle fades out where it meets the scene behind it, so smoke
+    /// does not show a hard line on the ground (Phase 41b); 0 for none.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    #[reflect(range(0.0, 10.0))]
+    pub soft: f32,
+}
+
+/// A sprite sheet a particle plays through: `columns` by `rows` frames, left to right and top to
+/// bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct FlipbookDesc {
+    #[reflect(range(1.0, 255.0))]
+    pub columns: u32,
+    #[reflect(range(1.0, 255.0))]
+    pub rows: u32,
+    /// Frames used, from the first; 0 for every cell.
+    pub frames: u32,
+    /// Frames a second, looping; 0 plays the frames once over the particle's life.
+    pub fps: f32,
+    /// Crossfade from each frame to the next, rather than step.
+    pub blend: bool,
+}
+
+impl Default for FlipbookDesc {
+    fn default() -> Self {
+        Self {
+            columns: 4,
+            rows: 4,
+            frames: 0,
+            fps: 0.0,
+            blend: true,
+        }
+    }
+}
+
+impl FlipbookDesc {
+    /// Frames played: `frames`, or every cell, never more than there are cells.
+    pub fn frame_count(&self) -> u32 {
+        let cells = self.columns.clamp(1, 255) * self.rows.clamp(1, 255);
+        match self.frames {
+            0 => cells,
+            n => n.min(cells),
+        }
+    }
+
+    /// The frame shown `age` seconds into a life `t` of the way through: its whole part is the
+    /// frame, its fraction how far the crossfade to the next has gone (0 without blending).
+    pub fn frame(&self, age: f32, t: f32) -> f32 {
+        let n = self.frame_count() as f32;
+        let frame = if self.fps > 0.0 {
+            let x = age * self.fps;
+            x - n * (x / n).floor()
+        } else {
+            (t.clamp(0.0, 1.0) * n).min(n - 1.0)
+        };
+        if self.blend { frame } else { frame.floor() }
+    }
+
+    /// The sheet as instances carry it: columns and rows in one number (`columns * 256 +
+    /// rows`), and the frame count, negative when it loops.
+    pub fn sheet(&self) -> [f32; 2] {
+        let packed = (self.columns.clamp(1, 255) * 256 + self.rows.clamp(1, 255)) as f32;
+        let n = self.frame_count() as f32;
+        [packed, if self.fps > 0.0 { -n } else { n }]
+    }
 }
 
 fn is_zero_range(range: &[f32; 2]) -> bool {
@@ -3622,6 +3691,8 @@ impl Default for ParticlesDesc {
             drag_curve: None,
             rotation: [0.0, 0.0],
             rotation_curve: None,
+            flipbook: None,
+            soft: 0.0,
         }
     }
 }
@@ -5047,6 +5118,40 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_flipbook_plays_its_frames_once_over_life_or_loops_at_its_rate() {
+        let once = FlipbookDesc {
+            columns: 4,
+            rows: 2,
+            frames: 6,
+            fps: 0.0,
+            blend: false,
+        };
+        assert_eq!(once.frame_count(), 6);
+        assert_eq!(once.frame(0.0, 0.0), 0.0);
+        assert_eq!(once.frame(0.0, 0.5), 3.0);
+        assert_eq!(
+            once.frame(0.0, 1.0),
+            5.0,
+            "the last frame at death, not past it"
+        );
+        assert_eq!(once.sheet(), [4.0 * 256.0 + 2.0, 6.0]);
+        let looping = FlipbookDesc {
+            fps: 10.0,
+            blend: true,
+            frames: 0,
+            ..once
+        };
+        assert_eq!(looping.frame_count(), 8);
+        assert!(
+            (looping.frame(0.95, 0.0) - 1.5).abs() < 1e-5,
+            "9.5 frames in wraps to 1.5"
+        );
+        assert_eq!(looping.sheet()[1], -8.0, "negative when it loops");
+        let too_many = FlipbookDesc { frames: 99, ..once };
+        assert_eq!(too_many.frame_count(), 8);
+    }
     use super::*;
 
     /// `follow` is read where it is written and left out where it is false, so scenes written

@@ -376,11 +376,18 @@ impl ParticleEmitter {
                     0.0,
                 ),
             };
+            let (frame, sheet) = match &self.desc.flipbook {
+                Some(book) => (book.frame(p.age, t), book.sheet()),
+                None => (0.0, [0.0, 0.0]),
+            };
             ParticleInstance {
                 center: self.position_of(p).to_array(),
                 size,
                 color,
                 rotation: p.rotation + turn,
+                frame,
+                sheet,
+                soft: self.desc.soft.max(0.0),
                 ..Default::default()
             }
         })
@@ -416,6 +423,14 @@ impl ParticleEmitter {
             color_start: self.desc.color_start,
             color_end: self.desc.color_end,
             curves: [curves.unwrap_or(NO_CURVES), 0, 0, 0],
+            flipbook: match &self.desc.flipbook {
+                Some(book) => {
+                    let [packed, frames] = book.sheet();
+                    [packed, frames, book.fps, f32::from(u8::from(book.blend))]
+                }
+                None => [0.0; 4],
+            },
+            look: [self.desc.soft.max(0.0), 0.0, 0.0, 0.0],
         }
     }
 
@@ -461,6 +476,11 @@ pub(crate) struct EmitterParams {
     pub color_end: [f32; 4],
     /// x: where its curves start in the curve buffer ([`NO_CURVES`] for none).
     pub curves: [u32; 4],
+    /// The flipbook (Phase 41b): x the sheet's columns and rows packed, y the frame count
+    /// (negative when it loops), z frames a second, w 1 to crossfade; all 0 for none.
+    pub flipbook: [f32; 4],
+    /// x: the soft fade's depth in metres (Phase 41b).
+    pub look: [f32; 4],
 }
 
 /// Per-particle GPU data.
@@ -472,9 +492,14 @@ pub struct ParticleInstance {
     pub color: [f32; 4],
     /// The billboard's turn, in radians (Phase 41a).
     pub rotation: f32,
-    /// The flipbook frame, whole part and blend to the next (Phase 41b).
+    /// The flipbook frame: whole part the frame, fraction the crossfade to the next (Phase
+    /// 41b).
     pub frame: f32,
-    pub _pad: [f32; 2],
+    /// The flipbook's sheet ([`ackee_scene::format::FlipbookDesc::sheet`]); 0 for none.
+    pub sheet: [f32; 2],
+    /// Metres of soft fade where the particle meets the scene; 0 for none.
+    pub soft: f32,
+    pub _pad: [f32; 3],
 }
 
 /// The Full tier's particle simulation: a compute pass that turns every live particle's birth

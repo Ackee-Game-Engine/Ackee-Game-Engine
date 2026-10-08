@@ -25,6 +25,11 @@ struct EmitterParams {
     color_end: vec4<f32>,
     // x: where its baked curves start in `curves`, or NO_CURVES
     curves: vec4<u32>,
+    // x: the sheet's columns * 256 + rows, y: frames (negative when looping), z: frames a
+    // second, w: 1 to crossfade; all 0 without a flipbook (Phase 41b)
+    flipbook: vec4<f32>,
+    // x: the soft fade's depth in metres
+    look: vec4<f32>,
 };
 
 struct Instance {
@@ -33,8 +38,11 @@ struct Instance {
     color: vec4<f32>,
     // radians
     rotation: f32,
+    // whole part the frame, fraction the crossfade to the next
     frame: f32,
-    pad: vec2<f32>,
+    sheet: vec2<f32>,
+    soft: f32,
+    pad: vec3<f32>,
 };
 
 const NO_CURVES: u32 = 0xffffffffu;
@@ -105,7 +113,25 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {
         instance.color = sample_curve(emitter.curves.x, t);
         instance.rotation = state.wind.w + radians(size_turn.y);
     }
+    // The flipbook's frame, as `FlipbookDesc::frame` works it out.
     instance.frame = 0.0;
-    instance.pad = vec2<f32>(0.0);
+    instance.sheet = vec2<f32>(0.0);
+    if emitter.flipbook.x > 0.0 {
+        let n = abs(emitter.flipbook.y);
+        var frame: f32;
+        if emitter.flipbook.z > 0.0 {
+            let x = age * emitter.flipbook.z;
+            frame = x - n * floor(x / n);
+        } else {
+            frame = min(t * n, n - 1.0);
+        }
+        if emitter.flipbook.w == 0.0 {
+            frame = floor(frame);
+        }
+        instance.frame = frame;
+        instance.sheet = emitter.flipbook.xy;
+    }
+    instance.soft = emitter.look.x;
+    instance.pad = vec3<f32>(0.0);
     instances[index] = instance;
 }

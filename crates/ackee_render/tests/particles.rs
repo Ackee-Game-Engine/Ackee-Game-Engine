@@ -6,12 +6,12 @@
 
 use std::path::PathBuf;
 
-use ackee_asset::ImageData;
+use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
 use ackee_render::{
-    Camera, DirectionalLight, ParticleEmitter, PointLight, PostSettings, RenderError, Renderer,
-    Tier,
+    Camera, DirectionalLight, MaterialDesc, MeshRenderer, ParticleEmitter, PointLight,
+    PostSettings, RenderError, Renderer, Tier,
 };
 use ackee_scene::Transform;
 use ackee_scene::format::ParticlesDesc;
@@ -278,4 +278,151 @@ fn curved_particles_draw_the_same_on_both_tiers() {
     let lit = gpu.rgba8.iter().filter(|&&c| c > 30).count();
     assert!(lit > 500, "the curved fountain is visible: {lit}");
     assert_eq!(differing, 0, "compute and CPU curves differ");
+}
+
+/// A sprite sheet of four frames, each a solid colour: red, green, blue and white.
+fn sheet() -> ImageData {
+    let colours = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+    let rgba8 = (0..16 * 16)
+        .flat_map(|i| {
+            let (x, y) = (i % 16, i / 16);
+            let cell = (x / 8) + (y / 8) * 2;
+            let [r, g, b] = colours[cell as usize];
+            [r, g, b, 255]
+        })
+        .collect();
+    ImageData {
+        width: 16,
+        height: 16,
+        rgba8,
+    }
+}
+
+/// Phase 41b: a flipbook plays through its sheet, crossfading, the same on both tiers; one
+/// frame at a time it shows each frame's colour and none of the others'.
+#[test]
+fn flipbooks_play_the_same_on_both_tiers() {
+    use ackee_scene::format::FlipbookDesc;
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let texture = renderer.upload_texture(&sheet());
+    let desc = |blend| ParticlesDesc {
+        rate: 0.0,
+        burst: 40,
+        max_particles: 40,
+        lifetime: [2.0, 2.0],
+        speed: [0.0, 0.0],
+        area: [2.0, 1.0, 0.0],
+        size: [0.5, 0.5],
+        color_start: [1.0; 4],
+        color_end: [1.0; 4],
+        additive: false,
+        flipbook: Some(FlipbookDesc {
+            columns: 2,
+            rows: 2,
+            frames: 0,
+            fps: 0.0,
+            blend,
+        }),
+        ..Default::default()
+    };
+    let place = |blend, seconds: f32| {
+        let (mut world, entity) = scene(desc(blend), seconds);
+        world.get_mut::<ParticleEmitter>(entity).unwrap().texture = Some(texture);
+        world
+    };
+    // A quarter of the way through life without blending: the second frame, all green.
+    quiet(&mut renderer);
+    let green = render(&mut renderer, &place(false, 0.75));
+    save(&green, "particles_flipbook_frame1.png");
+    let count = |image: &ImageData, want: [u8; 3]| {
+        image
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| (0..3).all(|c| p[c].abs_diff(want[c]) < 40))
+            .count()
+    };
+    assert!(count(&green, [0, 255, 0]) > 200, "green frame drawn");
+    assert_eq!(count(&green, [255, 0, 0]), 0, "no red frame");
+    if renderer.caps().tier != Tier::Full {
+        return;
+    }
+    let world = place(true, 1.1);
+    let gpu = render(&mut renderer, &world);
+    renderer.set_tier(Tier::Downlevel).unwrap();
+    quiet(&mut renderer);
+    let cpu = render(&mut renderer, &world);
+    save(&gpu, "particles_flipbook_gpu.png");
+    save(&cpu, "particles_flipbook_cpu.png");
+    let differing = gpu
+        .rgba8
+        .iter()
+        .zip(&cpu.rgba8)
+        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .count();
+    assert_eq!(differing, 0, "compute and CPU flipbooks differ");
+}
+
+/// Phase 41b: a soft particle fades where it meets the floor behind it, so the band just above
+/// the floor is darker than the same particles hard-edged, and far from it they are the same.
+#[test]
+fn soft_particles_fade_into_the_scene_behind_them() {
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let floor = renderer.upload_mesh(&MeshData::plane(40.0, 1.0));
+    let black = renderer.create_material(MaterialDesc {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        ..Default::default()
+    });
+    let smoke = |soft| ParticlesDesc {
+        rate: 0.0,
+        burst: 200,
+        max_particles: 200,
+        lifetime: [10.0, 10.0],
+        speed: [0.0, 0.0],
+        area: [2.0, 0.6, 0.6],
+        size: [0.6, 0.6],
+        color_start: [1.0, 1.0, 1.0, 0.8],
+        color_end: [1.0, 1.0, 1.0, 0.8],
+        additive: false,
+        soft,
+        ..Default::default()
+    };
+    let draw = |renderer: &mut Renderer, soft| {
+        let (mut world, _) = scene(smoke(soft), 0.1);
+        // The floor through the middle of the cloud, at the emitter's height.
+        world.spawn_bundle((
+            Transform::from_xyz(0.0, 0.3, 0.0),
+            MeshRenderer {
+                mesh: floor,
+                material: black,
+            },
+        ));
+        quiet(renderer);
+        render(renderer, &world)
+    };
+    let hard = draw(&mut renderer, 0.0);
+    let soft = draw(&mut renderer, 1.0);
+    save(&hard, "particles_hard.png");
+    save(&soft, "particles_soft.png");
+    let brightness = |image: &ImageData| -> u64 {
+        image
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u64::from(p[0]))
+            .sum()
+    };
+    assert!(
+        brightness(&soft) * 10 < brightness(&hard) * 9,
+        "soft {} against hard {}",
+        brightness(&soft),
+        brightness(&hard)
+    );
+    assert!(brightness(&soft) > 0, "still drawn");
 }

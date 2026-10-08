@@ -135,6 +135,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "camera_effects.wgsl",
         include_str!("shaders/camera_effects.wgsl"),
     ),
+    (
+        "common/particle_look.wgsl",
+        include_str!("shaders/common/particle_look.wgsl"),
+    ),
     ("overlay.wgsl", include_str!("shaders/overlay.wgsl")),
     ("ui.wgsl", include_str!("shaders/ui.wgsl")),
     (

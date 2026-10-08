@@ -2,14 +2,10 @@
 // target. Sprites arrive as world-space vertices; particles are camera-facing billboards
 // built from per-instance data.
 
-struct View {
-    view_proj: mat4x4<f32>,
-    // xyz: camera right and up in world space (for billboards)
-    right: vec4<f32>,
-    up: vec4<f32>,
-};
+#include "common/particle_look.wgsl"
 
 @group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var scene_depth: texture_2d<f32>;
 @group(1) @binding(0) var color_texture: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
 
@@ -17,6 +13,8 @@ struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+    // x: flipbook frame, yz: sheet, w: soft fade metres (all 0 for a sprite)
+    @location(2) look: vec4<f32>,
 };
 
 @vertex
@@ -29,6 +27,7 @@ fn vs_sprite(
     out.clip_position = view.view_proj * vec4<f32>(position, 1.0);
     out.uv = uv;
     out.color = color;
+    out.look = vec4<f32>(0.0);
     return out;
 }
 
@@ -41,6 +40,8 @@ fn vs_particle(
     // radians (Phase 41a); 0 leaves the corner exactly where it was
     @location(3) rotation: f32,
     @location(4) frame: f32,
+    @location(5) sheet: vec2<f32>,
+    @location(6) soft: f32,
 ) -> VertexOut {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
@@ -55,12 +56,19 @@ fn vs_particle(
     out.clip_position = view.view_proj * vec4<f32>(world, 1.0);
     out.uv = vec2<f32>(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
     out.color = color;
+    out.look = vec4<f32>(frame, sheet, soft);
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let color = textureSample(color_texture, color_sampler, in.uv) * in.color;
+    // Both frames are always sampled, so the samples stay in uniform control flow; without a
+    // flipbook both are the plain texel and the crossfade adds nothing.
+    let cells = flipbook_uvs(in.uv, in.look.x, in.look.yz);
+    let first = textureSample(color_texture, color_sampler, cells.first);
+    let next = textureSample(color_texture, color_sampler, cells.next);
+    var color = (first + (next - first) * cells.blend) * in.color;
+    color.a *= soft_fade(scene_depth, in.clip_position, in.look.w);
     if color.a <= 0.001 {
         discard;
     }

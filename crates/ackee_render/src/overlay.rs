@@ -25,6 +25,9 @@ pub(crate) struct ViewUniform {
     pub(crate) view_proj: [[f32; 4]; 4],
     pub(crate) right: [f32; 4],
     pub(crate) up: [f32; 4],
+    /// x, y: the projection's depth scale and offset; z: 1 for orthographic; w: 1 when the
+    /// scene depth is bound (Phase 41b's soft particles).
+    pub(crate) depth: [f32; 4],
 }
 
 /// Which texture a batch uses: an uploaded texture, or a built-in default.
@@ -59,6 +62,8 @@ pub(crate) struct Overlay {
     pub(crate) sampler: wgpu::Sampler,
     pub(crate) view_buffer: wgpu::Buffer,
     pub(crate) view_bind_group: wgpu::BindGroup,
+    view_layout: wgpu::BindGroupLayout,
+    no_depth: wgpu::TextureView,
     pub(crate) sprite_buffer: wgpu::Buffer,
     sprite_capacity: usize,
     pub(crate) particle_buffer: wgpu::Buffer,
@@ -87,17 +92,30 @@ impl Overlay {
         });
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee overlay view layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                // Lit particles read the camera's axes in the fragment shader too.
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    // Lit particles read the camera's axes in the fragment shader too.
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                // The pre-pass's depth, read texel by texel for soft particles (Phase 41b).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
         });
         let texture_layout = crate::ui::texture_layout(device, "ackee overlay texture layout");
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -172,8 +190,9 @@ impl Overlay {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4],
         };
-        const PARTICLE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-            0 => Float32x3, 1 => Float32, 2 => Float32x4, 3 => Float32, 4 => Float32
+        const PARTICLE_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32, 2 => Float32x4, 3 => Float32, 4 => Float32,
+            5 => Float32x2, 6 => Float32
         ];
         let particle_layout = || wgpu::VertexBufferLayout {
             array_stride: size_of::<ParticleInstance>() as u64,
@@ -217,14 +236,25 @@ impl Overlay {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let view_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ackee overlay view bind group"),
-            layout: &view_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: view_buffer.as_entire_binding(),
-            }],
-        });
+        // Stands in for the scene depth in a frame without one: soft particles are not soft
+        // then (the view uniform says so), and the binding is still filled.
+        let no_depth = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("ackee overlay no depth"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let view_bind_group = Self::view_group(device, &view_layout, &view_buffer, &no_depth);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee overlay sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -241,6 +271,8 @@ impl Overlay {
             sampler,
             view_buffer,
             view_bind_group,
+            view_layout,
+            no_depth,
             sprite_buffer: buffer(
                 device,
                 "ackee sprite vertices",
@@ -257,8 +289,38 @@ impl Overlay {
         }
     }
 
-    /// Makes room for `count` particle instances without uploading any: the compute pass
-    /// fills them (Full tier).
+    fn view_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        buffer: &wgpu::Buffer,
+        depth: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee overlay view bind group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                },
+            ],
+        })
+    }
+
+    /// Binds this frame's scene depth for soft particles, or the stand-in without one.
+    pub(crate) fn bind_depth(&mut self, device: &wgpu::Device, depth: Option<&wgpu::TextureView>) {
+        self.view_bind_group = Self::view_group(
+            device,
+            &self.view_layout,
+            &self.view_buffer,
+            depth.unwrap_or(&self.no_depth),
+        );
+    }
+
     /// The pipeline for a particle batch.
     pub(crate) fn particle_pipeline(&self, lit: bool, additive: bool) -> &wgpu::RenderPipeline {
         match (lit, additive) {

@@ -320,10 +320,12 @@ names (ABI 1.18; see [Navigation](navigation.md)).
 | `ctx.apply_impulse(e, impulse)`, `apply_impulse_at_point(e, impulse, point)`, `apply_torque_impulse(e, impulse)` | same names |
 | `ctx.add_force(e, force)`, `add_force_at_point(e, force, point)`, `add_torque(e, torque)` | same names (call every fixed tick) |
 | `ctx.move_character(desired, dt)` | `move_character(desired, dt)` |
+| `ctx.resize_character(half_height)` (ABI 1.26) | `resize_character(half_height)` |
 | `ctx.raycast(origin, dir, max, exclude)` | `raycast(origin, dir, max, exclude)` |
 | `ctx.layer_mask(&["enemy", "default"])` | `layer_mask({"enemy", "default"})` |
 | `ctx.raycast_layers(origin, dir, max, exclude, mask)` | `raycast_layers(origin, dir, max, exclude, mask)` |
 | `ctx.overlaps()` / `ctx.overlaps_layers(mask)` / `ctx.overlaps_of(e, mask)` | `overlaps()` / `overlaps_layers(mask)` / `overlaps_of(e, mask)` |
+| `ctx.overlap_sphere(center, radius, mask)` / `ctx.overlap_box(center, half, rotation, mask)` / `ctx.overlap_capsule(center, half_height, radius, rotation, mask)` (ABI 1.26) | `overlap_sphere(center, radius)` / `overlap_box(...)` / `overlap_capsule(...)` |
 | `ctx.shape_cast(Shape::Ball { radius }, pos, rot, dir, max, exclude, mask)` | `shape_cast(ackee::Shape::ball(radius), pos, rot, dir, max, exclude, mask)` |
 | `ctx.joint_position(e, JointAxis::AngularX)` | `joint_position(e, ackee::JointAxis::AngularX)` |
 | `ctx.set_joint_motor_target(e, axis, position, velocity)` | `set_joint_motor_target(e, axis, position, velocity)` |
@@ -418,6 +420,7 @@ either way each is offered exactly once. See [Clip events](animation-graphs.md#c
 |---|---|
 | `ctx.play_sound("sounds/jump.wav", volume)` | `play_sound("sounds/jump.wav", volume)` |
 | `ctx.set_bus_reverb(Bus::Sfx, Reverb::CAVERN, 0.5)` / `ctx.clear_bus_reverb(Bus::Sfx, 0.5)` (ABI 1.19) | `set_bus_reverb(ackee::Bus::Sfx, ackee::Reverb::cavern(), 0.5f)` / `clear_bus_reverb(...)` |
+| `ctx.set_bus_volume(Bus::Music, 0.3)` / `ctx.bus_volume(Bus::Music)` (ABI 1.26; kept in the player's settings) | `set_bus_volume(ackee::Bus::Music, 0.3f)` / `bus_volume(ackee::Bus::Music)` |
 | `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
 | `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
 | `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |

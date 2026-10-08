@@ -1001,6 +1001,18 @@ protected:
         }
         return CharacterMove{{out.translation.x, out.translation.y, out.translation.z}, out.grounded};
     }
+    /// Whether the host has the ABI 1.26 calls: bus volumes, overlap queries and
+    /// `resize_character`.
+    [[nodiscard]] bool has_shipshape() const { return api().abi_minor >= ACKEE_SHIPSHAPE_MINOR; }
+    /// Makes this entity's character capsule `half_height` tall, keeping its feet in place: a
+    /// crouch, and standing up. False, changing nothing, when standing up would put it into
+    /// something solid (or on a host before ABI 1.26).
+    bool resize_character(float half_height) {
+        if (!has_shipshape()) {
+            return false;
+        }
+        return api().character_resize(context().host, context().entity, half_height);
+    }
     /// Closest solid hit along a ray (sensors ignored).
     [[nodiscard]] std::optional<RayHit> raycast(Vec3 origin, Vec3 direction, float max_distance,
                                                 std::optional<Entity> exclude = std::nullopt) const {
@@ -1091,6 +1103,45 @@ protected:
     [[nodiscard]] std::vector<Entity> overlaps_of(Entity e, LayerMask mask) const {
         return collect_entities([&](AckeeEntity* out, std::uint32_t capacity) {
             return api().overlaps_layers(context().host, e.raw(), mask.bits, out, capacity);
+        });
+    }
+    /// The entities with solid colliders on the layers in `mask` that a sphere overlaps, now:
+    /// no sensor, no step. Each once, in the order a sensor of the shape reports. Empty on a
+    /// host before ABI 1.26.
+    [[nodiscard]] std::vector<Entity> overlap_sphere(Vec3 center, float radius,
+                                                     LayerMask mask = LayerMask::all()) const {
+        if (api().abi_minor < ACKEE_SHIPSHAPE_MINOR) {
+            return {};
+        }
+        const AckeeVec3 c{center.x, center.y, center.z};
+        return collect_entities([&](AckeeEntity* out, std::uint32_t capacity) {
+            return api().overlap_sphere(context().host, &c, radius, mask.bits, out, capacity);
+        });
+    }
+    /// `overlap_sphere` for a box of `half_extents` turned by `rotation`.
+    [[nodiscard]] std::vector<Entity> overlap_box(Vec3 center, Vec3 half_extents, Quat rotation,
+                                                  LayerMask mask = LayerMask::all()) const {
+        if (api().abi_minor < ACKEE_SHIPSHAPE_MINOR) {
+            return {};
+        }
+        const AckeeVec3 c{center.x, center.y, center.z};
+        const AckeeVec3 h{half_extents.x, half_extents.y, half_extents.z};
+        const AckeeQuat r{rotation.x, rotation.y, rotation.z, rotation.w};
+        return collect_entities([&](AckeeEntity* out, std::uint32_t capacity) {
+            return api().overlap_box(context().host, &c, &h, &r, mask.bits, out, capacity);
+        });
+    }
+    /// `overlap_sphere` for a capsule along its local Y (`half_height` from its centre to each
+    /// end's centre) turned by `rotation`.
+    [[nodiscard]] std::vector<Entity> overlap_capsule(Vec3 center, float half_height, float radius, Quat rotation,
+                                                      LayerMask mask = LayerMask::all()) const {
+        if (api().abi_minor < ACKEE_SHIPSHAPE_MINOR) {
+            return {};
+        }
+        const AckeeVec3 c{center.x, center.y, center.z};
+        const AckeeQuat r{rotation.x, rotation.y, rotation.z, rotation.w};
+        return collect_entities([&](AckeeEntity* out, std::uint32_t capacity) {
+            return api().overlap_capsule(context().host, &c, half_height, radius, &r, mask.bits, out, capacity);
         });
     }
     /// Sweeps a shape from `position` (rotated by `rotation`) along `direction` for up to
@@ -1552,6 +1603,21 @@ protected:
         }
         return api().sound_clear_reverb(context().host, static_cast<std::uint32_t>(bus), seconds) ==
                ACKEE_OK;
+    }
+    /// Sets `bus`'s volume (1 as mixed, 0 silent) at the end of the frame; the player's
+    /// settings keep it, so it is set again at the next start (ABI 1.26; false before).
+    bool set_bus_volume(Bus bus, float volume) {
+        if (api().abi_minor < ACKEE_SHIPSHAPE_MINOR) {
+            return false;
+        }
+        return api().audio_bus_volume_set(context().host, static_cast<std::uint32_t>(bus), volume) == ACKEE_OK;
+    }
+    /// `bus`'s volume as last set (1 until it is, and on a host before ABI 1.26).
+    [[nodiscard]] float bus_volume(Bus bus) const {
+        if (api().abi_minor < ACKEE_SHIPSHAPE_MINOR) {
+            return 1.0f;
+        }
+        return api().audio_bus_volume_get(context().host, static_cast<std::uint32_t>(bus));
     }
 
     // ----- ABI 1.20: the window's mode and the monitors -----------------------------------------

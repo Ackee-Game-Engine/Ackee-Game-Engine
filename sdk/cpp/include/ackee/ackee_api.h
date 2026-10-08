@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 25
+#define ACKEE_API_VERSION_MINOR 26
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -75,6 +75,10 @@
 // The first minor version with [`AckeeApi::event_bind`] to
 // [`AckeeApi::entities_with_component`].
 #define ACKEE_EVENT_BIND_MINOR 25
+
+// The first minor version with [`AckeeApi::audio_bus_volume_set`] to
+// [`AckeeApi::character_resize`] (Phase 39).
+#define ACKEE_SHIPSHAPE_MINOR 26
 
 // [`AckeeApi::foot_features_set`]: foot locking, a planted foot pinned where it landed until
 // the animation lifts it.
@@ -641,6 +645,10 @@
 // The size of [`AckeeApi`] as ABI 1.24 laid it out, which is where the 1.25 entries begin: a
 // module built against 1.24 reads nothing past it.
 #define ACKEE_API_1_24_SIZE 1600
+
+// The size of [`AckeeApi`] as ABI 1.25 laid it out, which is where the 1.26 entries begin: a
+// module built against 1.25 reads nothing past it.
+#define ACKEE_API_1_25_SIZE 1648
 
 typedef int32_t AckeeStatus;
 
@@ -2093,6 +2101,45 @@ typedef struct {
                                         AckeeStr component,
                                         AckeeEntity *out,
                                         uint32_t capacity);
+    // Sets a bus's volume (`ACKEE_BUS_*`; 1 is as mixed, 0 silent) at the end of the frame,
+    // and keeps it in the player's settings, so it is set again at the next start (ABI 1.26).
+    AckeeStatus (*audio_bus_volume_set)(void *host, uint32_t bus, float volume);
+    // A bus's volume as last set (this frame included), from the player's settings; 1 until
+    // it is set, and for an unknown bus.
+    float (*audio_bus_volume_get)(void *host, uint32_t bus);
+    // The entities with solid colliders on the layers in `mask` that a sphere overlaps now: no
+    // sensor and no step needed. Each entity once, in entity order (as a sensor of the shape
+    // reports after a step); sensors are left out. Up to `capacity` written to `out`, and how
+    // many there are returned.
+    uint32_t (*overlap_sphere)(void *host,
+                               const AckeeVec3 *center,
+                               float radius,
+                               uint32_t mask,
+                               AckeeEntity *out,
+                               uint32_t capacity);
+    // [`AckeeApi::overlap_sphere`] for a box of `half_extents`, turned by `rotation`.
+    uint32_t (*overlap_box)(void *host,
+                            const AckeeVec3 *center,
+                            const AckeeVec3 *half_extents,
+                            const AckeeQuat *rotation,
+                            uint32_t mask,
+                            AckeeEntity *out,
+                            uint32_t capacity);
+    // [`AckeeApi::overlap_sphere`] for a capsule along its local Y, `half_height` from its
+    // centre to each end's centre, turned by `rotation`.
+    uint32_t (*overlap_capsule)(void *host,
+                                const AckeeVec3 *center,
+                                float half_height,
+                                float radius,
+                                const AckeeQuat *rotation,
+                                uint32_t mask,
+                                AckeeEntity *out,
+                                uint32_t capacity);
+    // Makes a character's capsule `half_height` tall, keeping its feet where they are: a
+    // crouch, and standing up. Growing is refused (false, nothing changes) when the taller
+    // capsule would overlap something solid; false too for an entity without a character
+    // controller and a capsule collider.
+    bool (*character_resize)(void *host, AckeeEntity entity, float half_height);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

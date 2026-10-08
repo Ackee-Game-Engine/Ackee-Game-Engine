@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 25;
+pub const ACKEE_API_VERSION_MINOR: u32 = 26;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -123,6 +123,9 @@ pub const ACKEE_FOOT_FEATURES_MINOR: u32 = 24;
 /// The first minor version with [`AckeeApi::event_bind`] to
 /// [`AckeeApi::entities_with_component`].
 pub const ACKEE_EVENT_BIND_MINOR: u32 = 25;
+/// The first minor version with [`AckeeApi::audio_bus_volume_set`] to
+/// [`AckeeApi::character_resize`] (Phase 39).
+pub const ACKEE_SHIPSHAPE_MINOR: u32 = 26;
 
 /// [`AckeeApi::foot_features_set`]: foot locking, a planted foot pinned where it landed until
 /// the animation lifts it.
@@ -2544,6 +2547,55 @@ pub struct AckeeApi {
         out: *mut AckeeEntity,
         capacity: u32,
     ) -> u32,
+
+    // ----- ABI 1.26 -------------------------------------------------------------------------
+    /// Sets a bus's volume (`ACKEE_BUS_*`; 1 is as mixed, 0 silent) at the end of the frame,
+    /// and keeps it in the player's settings, so it is set again at the next start (ABI 1.26).
+    pub audio_bus_volume_set:
+        unsafe extern "C" fn(host: *mut c_void, bus: u32, volume: f32) -> AckeeStatus,
+    /// A bus's volume as last set (this frame included), from the player's settings; 1 until
+    /// it is set, and for an unknown bus.
+    pub audio_bus_volume_get: unsafe extern "C" fn(host: *mut c_void, bus: u32) -> f32,
+    /// The entities with solid colliders on the layers in `mask` that a sphere overlaps now: no
+    /// sensor and no step needed. Each entity once, in entity order (as a sensor of the shape
+    /// reports after a step); sensors are left out. Up to `capacity` written to `out`, and how
+    /// many there are returned.
+    pub overlap_sphere: unsafe extern "C" fn(
+        host: *mut c_void,
+        center: *const AckeeVec3,
+        radius: f32,
+        mask: u32,
+        out: *mut AckeeEntity,
+        capacity: u32,
+    ) -> u32,
+    /// [`AckeeApi::overlap_sphere`] for a box of `half_extents`, turned by `rotation`.
+    pub overlap_box: unsafe extern "C" fn(
+        host: *mut c_void,
+        center: *const AckeeVec3,
+        half_extents: *const AckeeVec3,
+        rotation: *const AckeeQuat,
+        mask: u32,
+        out: *mut AckeeEntity,
+        capacity: u32,
+    ) -> u32,
+    /// [`AckeeApi::overlap_sphere`] for a capsule along its local Y, `half_height` from its
+    /// centre to each end's centre, turned by `rotation`.
+    pub overlap_capsule: unsafe extern "C" fn(
+        host: *mut c_void,
+        center: *const AckeeVec3,
+        half_height: f32,
+        radius: f32,
+        rotation: *const AckeeQuat,
+        mask: u32,
+        out: *mut AckeeEntity,
+        capacity: u32,
+    ) -> u32,
+    /// Makes a character's capsule `half_height` tall, keeping its feet where they are: a
+    /// crouch, and standing up. Growing is refused (false, nothing changes) when the taller
+    /// capsule would overlap something solid; false too for an entity without a character
+    /// controller and a capsule collider.
+    pub character_resize:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, half_height: f32) -> bool,
 }
 
 /// [`AckeeApi::nav_find_path`]: no path.
@@ -2824,7 +2876,8 @@ const _: () = {
     // ABI 1.24's last entry, and where 1.25's begin.
     assert!(std::mem::offset_of!(AckeeApi, foot_state) == 1592);
     assert!(std::mem::offset_of!(AckeeApi, event_bind) == ACKEE_API_1_24_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_24_SIZE + 6 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, audio_bus_volume_set) == ACKEE_API_1_25_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_25_SIZE + 6 * 8);
 };
 
 /// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
@@ -2846,6 +2899,11 @@ pub const ACKEE_API_1_23_SIZE: usize = 1584;
 /// module built against 1.24 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_24_SIZE: usize = 1600;
+
+/// The size of [`AckeeApi`] as ABI 1.25 laid it out, which is where the 1.26 entries begin: a
+/// module built against 1.25 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_25_SIZE: usize = 1648;
 
 #[cfg(test)]
 mod tests {

@@ -1242,6 +1242,12 @@ fn audio_thread(
     }
 }
 
+/// The player setting a bus's volume is kept under (Phase 39b): `audio.music_volume` and so
+/// on, beside the game's other player settings.
+pub fn bus_volume_setting(bus: Bus) -> String {
+    format!("audio.{}_volume", bus.name())
+}
+
 /// The side-car that marks a sound to stream whatever its size: `<sound>.stream`, empty.
 pub fn stream_marker(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();

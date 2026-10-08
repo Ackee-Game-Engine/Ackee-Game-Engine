@@ -49,6 +49,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Puppet",
             "probe_rust.Rig",
             "probe_rust.Screener",
+            "probe_rust.Shipper",
             "probe_rust.Steward",
             "probe_rust.Strider",
             "probe_rust.Surveyor",
@@ -250,6 +251,38 @@ fn frozen_abi_1_23_module_still_loads() {
     host.unload_all(&mut world);
 }
 
+/// A module built against ABI 1.25 (Phase 37f's bindings and component calls) loads on a
+/// newer host and finds `component_has` where 1.25 put it (Phase 39e).
+#[test]
+fn frozen_abi_1_25_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_25())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_25");
+    let ty = "probe_abi_1_25.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("height"), Some(PropertyValue::F32(5.0)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("table_holds_1_25"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("has_itself"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("has_nothing"), Some(PropertyValue::Bool(false)));
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn fixed_ticks_and_hierarchy() {
     let path = common::probe_rust("a");
@@ -410,6 +443,18 @@ fn bus_reverb_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_reverb(&mut host, &mut world, "probe_rust.Mixer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.26: bus volumes, overlap queries and a crouch from Rust gameplay code. The C++ half
+/// is `cpp_shipshape_from_gameplay_code`; both go through `common::check_shipshape`.
+#[test]
+fn shipshape_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_shipshape(&mut host, &mut world, "probe_rust.Shipper");
     host.unload_all(&mut world);
 }
 
@@ -586,6 +631,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Puppet",
             "probe_rust.Rig",
             "probe_rust.Screener",
+            "probe_rust.Shipper",
             "probe_rust.Steward",
             "probe_rust.Strider",
             "probe_rust.Surveyor",

@@ -158,11 +158,7 @@ pub fn stop(world: &mut World, handle: SoundHandle, seconds: f32) {
     );
 }
 
-/// The player setting a bus's volume is kept under, so an options menu's choice lasts
-/// between runs (Phase 39b): `audio.music_volume` and so on.
-pub fn bus_volume_setting(bus: Bus) -> String {
-    format!("audio.{}_volume", bus.name())
-}
+pub use ackee_audio::bus_volume_setting;
 
 /// Sets a bus's volume. It multiplies everything playing on that bus. The volume is kept in
 /// the player's settings and set again at the next start.

@@ -50,6 +50,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppPuppet",
             "probe_cpp20.CppRig",
             "probe_cpp20.CppScreener",
+            "probe_cpp20.CppShipper",
             "probe_cpp20.CppSteward",
             "probe_cpp20.CppStrider",
             "probe_cpp20.CppSurveyor",
@@ -69,6 +70,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppPuppet",
             "probe_cpp23.CppRig",
             "probe_cpp23.CppScreener",
+            "probe_cpp23.CppShipper",
             "probe_cpp23.CppSteward",
             "probe_cpp23.CppStrider",
             "probe_cpp23.CppSurveyor",
@@ -372,6 +374,21 @@ fn cpp_bus_reverb_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_reverb(&mut host, &mut world, &format!("{target}.CppMixer"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.26: bus volumes, overlap queries and a crouch from C++ gameplay code, through the
+/// same check the Rust probe runs (`shipshape_from_gameplay_code` in `rust_modules.rs`).
+#[test]
+fn cpp_shipshape_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_shipshape(&mut host, &mut world, &format!("{target}.CppShipper"));
         host.unload_all(&mut world);
     }
 }

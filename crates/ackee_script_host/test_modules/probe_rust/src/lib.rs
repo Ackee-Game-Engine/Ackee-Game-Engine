@@ -1584,6 +1584,53 @@ fn bus_of(bus: i32) -> Option<ackee::Bus> {
 
 impl Behaviour for Mixer {}
 
+/// Every ABI 1.26 call from gameplay code: a bus's volume, the three overlap queries and a
+/// character's resize. `CppShipper` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Shipper {
+    #[property]
+    volume_ok: bool,
+    #[property]
+    read_volume: f32,
+    #[property]
+    spheres: i32,
+    #[property]
+    boxes: i32,
+    #[property]
+    capsules: i32,
+    #[property]
+    resize_ok: bool,
+}
+
+#[ackee::functions]
+impl Shipper {
+    #[function]
+    fn volume(&mut self, ctx: &mut Context<'_>, bus: i32, value: f32) {
+        self.volume_ok = bus_of(bus).is_some_and(|bus| ctx.set_bus_volume(bus, value));
+        self.read_volume = bus_of(bus).map_or(-1.0, |bus| ctx.bus_volume(bus));
+    }
+
+    #[function]
+    fn overlaps(&mut self, ctx: &mut Context<'_>, x: f32, y: f32, z: f32, size: f32) {
+        let at = ackee::Vec3::new(x, y, z);
+        let all = ackee::LayerMask::ALL;
+        self.spheres = ctx.overlap_sphere(at, size, all).len() as i32;
+        self.boxes = ctx
+            .overlap_box(at, ackee::Vec3::splat(size), ackee::Quat::IDENTITY, all)
+            .len() as i32;
+        self.capsules = ctx
+            .overlap_capsule(at, size, size * 0.5, ackee::Quat::IDENTITY, all)
+            .len() as i32;
+    }
+
+    #[function]
+    fn resize(&mut self, ctx: &mut Context<'_>, half_height: f32) {
+        self.resize_ok = ctx.resize_character(half_height);
+    }
+}
+
+impl Behaviour for Shipper {}
+
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.
 #[derive(Component, Debug, Default)]

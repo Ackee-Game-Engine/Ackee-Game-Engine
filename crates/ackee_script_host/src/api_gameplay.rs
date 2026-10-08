@@ -314,6 +314,23 @@ pub(crate) unsafe extern "C" fn move_character(
     })
 }
 
+pub(crate) unsafe extern "C" fn character_resize(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    half_height: f32,
+) -> bool {
+    with_host(host, false, |_, world| {
+        let entity = from_abi_entity(entity);
+        if !world.has::<ackee_physics::CharacterController>(entity) {
+            return false;
+        }
+        with_physics(world, None, |world, physics| {
+            Some(physics.resize_character(world, entity, half_height))
+        })
+        .unwrap_or(false)
+    })
+}
+
 pub(crate) unsafe extern "C" fn raycast(
     host: *mut c_void,
     origin: *const AckeeVec3,

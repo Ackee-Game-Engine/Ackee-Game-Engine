@@ -123,6 +123,16 @@ fn out_quat(q: AckeeQuat) -> PropertyValue {
     PropertyValue::Quat([q.x, q.y, q.z, q.w])
 }
 
+/// An array of entities from an ABI call that counts them (with no buffer) and then fills
+/// one.
+fn entity_array(fill: impl Fn(*mut AckeeEntity, u32) -> u32) -> PropertyValue {
+    let count = fill(std::ptr::null_mut(), 0);
+    let mut entities = vec![AckeeEntity::default(); count as usize];
+    let written = fill(entities.as_mut_ptr(), count);
+    entities.truncate(written.min(count) as usize);
+    PropertyValue::Array(entities.into_iter().map(out_entity).collect())
+}
+
 fn out_entity(entity: AckeeEntity) -> PropertyValue {
     PropertyValue::Entity(from_abi_entity(entity).to_bits())
 }
@@ -392,6 +402,124 @@ fn physics() -> Vec<Native> {
             },
         )
         .at("Physics|Queries", &["overlaps_layers"]),
+        // ABI 1.26: overlaps without a sensor, a character's crouch and the buses' volumes.
+        context(
+            "overlap_sphere",
+            PURE,
+            &[
+                ("center", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("mask", TypeDesc::U32),
+            ],
+            Some(TypeDesc::Array(Box::new(TypeDesc::Entity))),
+            |host, _, args| {
+                let (center, radius, layers) = (v3(&args[0]), float(&args[1]), mask(&args[2]));
+                Ok(Some(entity_array(|out, capacity| {
+                    // SAFETY: `out` is null or holds `capacity` entities.
+                    unsafe {
+                        (HOST_API.overlap_sphere)(host, &center, radius, layers, out, capacity)
+                    }
+                })))
+            },
+        )
+        .at("Physics|Queries", &["overlap_sphere"]),
+        context(
+            "overlap_box",
+            PURE,
+            &[
+                ("center", TypeDesc::Vec3),
+                ("half_extents", TypeDesc::Vec3),
+                ("rotation", TypeDesc::Quat),
+                ("mask", TypeDesc::U32),
+            ],
+            Some(TypeDesc::Array(Box::new(TypeDesc::Entity))),
+            |host, _, args| {
+                let (center, half, rotation) = (v3(&args[0]), v3(&args[1]), quat(&args[2]));
+                let layers = mask(&args[3]);
+                Ok(Some(entity_array(|out, capacity| {
+                    // SAFETY: every input is readable; `out` is null or holds `capacity`.
+                    unsafe {
+                        (HOST_API.overlap_box)(
+                            host, &center, &half, &rotation, layers, out, capacity,
+                        )
+                    }
+                })))
+            },
+        )
+        .at("Physics|Queries", &["overlap_box"]),
+        context(
+            "overlap_capsule",
+            PURE,
+            &[
+                ("center", TypeDesc::Vec3),
+                ("half_height", TypeDesc::F32),
+                ("radius", TypeDesc::F32),
+                ("rotation", TypeDesc::Quat),
+                ("mask", TypeDesc::U32),
+            ],
+            Some(TypeDesc::Array(Box::new(TypeDesc::Entity))),
+            |host, _, args| {
+                let (center, half_height, radius) =
+                    (v3(&args[0]), float(&args[1]), float(&args[2]));
+                let (rotation, layers) = (quat(&args[3]), mask(&args[4]));
+                Ok(Some(entity_array(|out, capacity| {
+                    // SAFETY: every input is readable; `out` is null or holds `capacity`.
+                    unsafe {
+                        (HOST_API.overlap_capsule)(
+                            host,
+                            &center,
+                            half_height,
+                            radius,
+                            &rotation,
+                            layers,
+                            out,
+                            capacity,
+                        )
+                    }
+                })))
+            },
+        )
+        .at("Physics|Queries", &["overlap_capsule"]),
+        context(
+            "character_resize",
+            IMPURE,
+            &[entity(), ("half_height", TypeDesc::F32)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let done = unsafe {
+                    (HOST_API.character_resize)(host, target(me, &args[0]), float(&args[1]))
+                };
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Physics|Characters", &["character_resize"]),
+        context(
+            "audio_bus_volume_set",
+            IMPURE,
+            &[("bus", TypeDesc::I32), ("volume", TypeDesc::F32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let bus = u32::try_from(int(&args[0])).unwrap_or(u32::MAX);
+                // SAFETY: context function contract.
+                let status = unsafe { (HOST_API.audio_bus_volume_set)(host, bus, float(&args[1])) };
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Audio|Buses", &["audio_bus_volume_set"]),
+        context(
+            "audio_bus_volume_get",
+            PURE,
+            &[("bus", TypeDesc::I32)],
+            Some(TypeDesc::F32),
+            |host, _, args| {
+                let bus = u32::try_from(int(&args[0])).unwrap_or(u32::MAX);
+                // SAFETY: context function contract.
+                let volume = unsafe { (HOST_API.audio_bus_volume_get)(host, bus) };
+                Ok(Some(PropertyValue::F32(volume)))
+            },
+        )
+        .at("Audio|Buses", &["audio_bus_volume_get"]),
         context(
             "layer_mask",
             PURE,

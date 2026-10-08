@@ -157,6 +157,28 @@ pub fn probe_abi_1_23() -> PathBuf {
     .clone()
 }
 
+/// Builds the frozen ABI 1.25 probe module and returns its path.
+pub fn probe_abi_1_25() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_25");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_25", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_25 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_25"))
+    })
+    .clone()
+}
+
 pub fn library_file_name(stem: &str) -> String {
     format!(
         "{}{stem}{}",
@@ -1339,6 +1361,131 @@ pub fn check_display(
 /// ABI 1.19: the bus reverb calls from a module (`Mixer` in the Rust probe, `CppMixer` in the
 /// C++ one): each posts the request the engine applies, the SDKs' presets are the engine's
 /// number for number, and a bus the SDK cannot name is refused before it reaches the host.
+/// Every ABI 1.26 call through a probe's `Shipper` (Phase 39e): a bus volume set and read
+/// back (kept in the player's settings), the three overlap queries against a physics world,
+/// and a character's crouch and refused stand under a low ceiling.
+pub fn check_shipshape(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_physics::{
+        BodyKind, CharacterController, Collider, ColliderDesc, Physics, RigidBody, RigidBodyDesc,
+        ShapeDesc,
+    };
+    use ackee_reflect::PropertyValue::{self, F32, I32};
+    use ackee_scene::{AudioRequest, EngineRequests, PlayerSettings, Transform};
+
+    world.insert_resource(EngineRequests::default());
+    world.insert_resource(PlayerSettings::default());
+    world.insert_resource(Physics::default());
+    let solid = |world: &mut ackee_ecs::World, at: [f32; 3], half: [f32; 3]| {
+        world.spawn_bundle((
+            Transform::from_xyz(at[0], at[1], at[2]),
+            RigidBody(RigidBodyDesc {
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            }),
+            Collider(ColliderDesc {
+                shape: ShapeDesc::Cuboid { half_extents: half },
+                ..Default::default()
+            }),
+        ))
+    };
+    solid(world, [0.0, -0.5, 0.0], [20.0, 0.5, 20.0]);
+    solid(world, [5.0, 0.5, 0.0], [0.5, 0.5, 0.5]);
+    solid(world, [6.2, 0.5, 0.0], [0.5, 0.5, 0.5]);
+    // A ceiling 1.6 m up over the character.
+    solid(world, [0.0, 1.85, 0.0], [1.0, 0.25, 1.0]);
+    let character = world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.6, 0.0),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Capsule {
+                half_height: 0.2,
+                radius: 0.4,
+            },
+            ..Default::default()
+        }),
+        CharacterController {
+            desc: Default::default(),
+            grounded: false,
+        },
+    ));
+    world.resource_scope::<Physics, _>(|world, physics| {
+        physics.step(world, std::time::Duration::from_millis(16));
+    });
+    host.add_script(world, character, type_name).unwrap();
+    let call = |host: &mut ackee_script_host::ScriptHost,
+                world: &mut ackee_ecs::World,
+                name: &str,
+                args: Vec<PropertyValue>| {
+        host.call_function(world, character, type_name, name, &args)
+            .unwrap_or_else(|error| panic!("{type_name}.{name}: {error}"));
+    };
+    let get = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| {
+        host.get_property(world, character, type_name, name)
+    };
+
+    call(host, world, "volume", vec![I32(3), F32(0.25)]);
+    assert_eq!(
+        get(host, world, "volume_ok"),
+        Some(PropertyValue::Bool(true)),
+        "{type_name}"
+    );
+    assert_eq!(
+        get(host, world, "read_volume"),
+        Some(F32(0.25)),
+        "{type_name}"
+    );
+    let requests = world
+        .resource_mut::<EngineRequests>()
+        .map(|r| std::mem::take(&mut r.audio))
+        .unwrap_or_default();
+    assert_eq!(
+        requests,
+        [AudioRequest::BusVolume {
+            bus: 3,
+            volume: 0.25
+        }]
+    );
+    let kept = world.resource::<PlayerSettings>().unwrap();
+    assert_eq!(kept.values.get("audio.music_volume"), Some(&0.25));
+    call(host, world, "volume", vec![I32(9), F32(0.5)]);
+    assert_eq!(
+        get(host, world, "volume_ok"),
+        Some(PropertyValue::Bool(false)),
+        "no bus 9"
+    );
+
+    // Both crates, and nothing else, overlap a shape between them, clear of the floor.
+    call(
+        host,
+        world,
+        "overlaps",
+        vec![F32(5.6), F32(0.6), F32(0.0), F32(0.3)],
+    );
+    for shape in ["spheres", "boxes", "capsules"] {
+        assert_eq!(
+            get(host, world, shape),
+            Some(I32(2)),
+            "{type_name}: {shape}"
+        );
+    }
+
+    call(host, world, "resize", vec![F32(0.1)]);
+    assert_eq!(
+        get(host, world, "resize_ok"),
+        Some(PropertyValue::Bool(true)),
+        "a crouch"
+    );
+    call(host, world, "resize", vec![F32(0.6)]);
+    assert_eq!(
+        get(host, world, "resize_ok"),
+        Some(PropertyValue::Bool(false)),
+        "standing up into the ceiling"
+    );
+}
+
 pub fn check_reverb(
     host: &mut ackee_script_host::ScriptHost,
     world: &mut ackee_ecs::World,

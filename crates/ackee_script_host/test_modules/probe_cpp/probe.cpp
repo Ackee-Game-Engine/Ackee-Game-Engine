@@ -589,6 +589,49 @@ private:
 };
 ACKEE_REGISTER(CppMixer);
 
+// Every ABI 1.26 call from gameplay code, like `Shipper` in the Rust probe.
+class CppShipper : public ackee::Component {
+    ACKEE_COMPONENT(CppShipper)
+public:
+    ACKEE_PROPERTY(bool, volume_ok) = false;
+    ACKEE_PROPERTY(float, read_volume) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, spheres) = 0;
+    ACKEE_PROPERTY(std::int32_t, boxes) = 0;
+    ACKEE_PROPERTY(std::int32_t, capsules) = 0;
+    ACKEE_PROPERTY(bool, resize_ok) = false;
+
+    void volume(std::int32_t bus, float value) {
+        const auto which = bus_of(bus);
+        volume_ok = which && set_bus_volume(*which, value);
+        read_volume = which ? bus_volume(*which) : -1.0f;
+    }
+
+    void overlaps(float x, float y, float z, float size) {
+        const ackee::Vec3 at{x, y, z};
+        spheres = static_cast<std::int32_t>(overlap_sphere(at, size).size());
+        boxes = static_cast<std::int32_t>(overlap_box(at, ackee::Vec3{size, size, size}, ackee::Quat::identity()).size());
+        capsules = static_cast<std::int32_t>(overlap_capsule(at, size, size * 0.5f, ackee::Quat::identity()).size());
+    }
+
+    void resize(float half_height) { resize_ok = resize_character(half_height); }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(volume, ackee::params("bus", "value")),
+                    ACKEE_FUNCTION(overlaps, ackee::params("x", "y", "z", "size")),
+                    ACKEE_FUNCTION(resize, ackee::params("half_height")))
+
+private:
+    static std::optional<ackee::Bus> bus_of(std::int32_t bus) {
+        switch (bus) {
+        case 0: return ackee::Bus::Master;
+        case 1: return ackee::Bus::Ambience;
+        case 2: return ackee::Bus::Sfx;
+        case 3: return ackee::Bus::Music;
+        default: return std::nullopt;
+        }
+    }
+};
+ACKEE_REGISTER(CppShipper);
+
 // Every ABI 1.20 window mode and monitor call, like `Screener` in the Rust probe.
 class CppScreener : public ackee::Component {
     ACKEE_COMPONENT(CppScreener)

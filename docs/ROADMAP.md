@@ -154,29 +154,30 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.22 | 31 | Front of house: sounds at a position and following an entity, fonts, measured, wrapped and clipped text, typed text and key labels, and debug lines |
 | 1.23 | 32 | Pausing and scaling time, real time, and preloading assets with their state |
 | 1.24 | 35 (done) | Feet that stay put: foot locking, toe roll and stride warping switched per foot, and each foot's state |
-| 1.25 | 39 | Bus volumes, overlap queries without a sensor, crouching and resizing the character's capsule |
-| 1.26 | 40 | Filters, named buses and snapshots, occlusion settings, sound containers, music transitions and stems |
-| 1.27 | 42 | Property animation, sequences played and stopped, montages into graph slots |
-| 1.28 | 43 | Scenes added and removed by handle, streaming volumes, loading-screen progress |
-| 1.29 | 44 | Platform services: achievements, stats, leaderboards, presence, cloud saves, lobbies; module tests |
-| 1.30 | 45 | Blackboards, perception and environment queries (behaviour graphs themselves need no minor) |
-| 1.31 | 46 | Vehicles: input, state and tuning |
-| 1.32 | 50 | Skies set and blended, their rotation and exposure |
-| 1.33 | 51 | Terrain biomes and runtime scatter queries |
-| 1.34 | 52 | Water height, depth and flow; buoyancy; swimming |
-| 1.35 | 53 | Weather at a position, weather volumes, storms, forecasts, seasons, new precipitation kinds |
-| 1.36 | 54 | Gameplay tags, attributes and effects, data tables, input contexts, smart objects |
-| 1.37 | 55 | World origin or double-precision positions, as 55a decides |
-| 1.38 | 58 (planned) | Tilemaps, 2D physics, 2D lights, 2D skeletal animation |
-| 1.39 | 59 (planned) | New UI draws, rich text, world canvases, localised strings, captions and accessibility settings |
-| 1.40 | 60 (planned) | Local players, their devices and bindings; Steam Input; gyro and haptics |
-| 1.41 | 61 (planned) | Reconnecting, host migration, voice chat |
-| 1.42 | 62 (planned) | Fracture, damage and soft bodies |
-| 1.43 | 63 (planned) | Vertex animation playback and game post-effect parameters |
-| 1.44 | 64 (planned) | Synth graphs played and their parameters set |
-| 1.45 | 65 (planned) | Full-body IK effectors and rig targets |
-| 1.46 | 66 (planned) | Required components and observers (an extension table) |
-| 1.47 | 67 (planned) | Crowd agents and their goals |
+| 1.25 | 37 (done) | Listening across entities: event bindings between entities, script components found, added and removed by type |
+| 1.26 | 39 (done) | Bus volumes, overlap queries without a sensor, crouching and resizing the character's capsule |
+| 1.27 | 40 | Filters, named buses and snapshots, occlusion settings, sound containers, music transitions and stems |
+| 1.28 | 42 | Property animation, sequences played and stopped, montages into graph slots |
+| 1.29 | 43 | Scenes added and removed by handle, streaming volumes, loading-screen progress |
+| 1.30 | 44 | Platform services: achievements, stats, leaderboards, presence, cloud saves, lobbies; module tests |
+| 1.31 | 45 | Blackboards, perception and environment queries (behaviour graphs themselves need no minor) |
+| 1.32 | 46 | Vehicles: input, state and tuning |
+| 1.33 | 50 | Skies set and blended, their rotation and exposure |
+| 1.34 | 51 | Terrain biomes and runtime scatter queries |
+| 1.35 | 52 | Water height, depth and flow; buoyancy; swimming |
+| 1.36 | 53 | Weather at a position, weather volumes, storms, forecasts, seasons, new precipitation kinds |
+| 1.37 | 54 | Gameplay tags, attributes and effects, data tables, input contexts, smart objects |
+| 1.38 | 55 | World origin or double-precision positions, as 55a decides |
+| 1.39 | 58 (planned) | Tilemaps, 2D physics, 2D lights, 2D skeletal animation |
+| 1.40 | 59 (planned) | New UI draws, rich text, world canvases, localised strings, captions and accessibility settings |
+| 1.41 | 60 (planned) | Local players, their devices and bindings; Steam Input; gyro and haptics |
+| 1.42 | 61 (planned) | Reconnecting, host migration, voice chat |
+| 1.43 | 62 (planned) | Fracture, damage and soft bodies |
+| 1.44 | 63 (planned) | Vertex animation playback and game post-effect parameters |
+| 1.45 | 64 (planned) | Synth graphs played and their parameters set |
+| 1.46 | 65 (planned) | Full-body IK effectors and rig targets |
+| 1.47 | 66 (planned) | Required components and observers (an extension table) |
+| 1.48 | 67 (planned) | Crowd agents and their goals |
 | next free | 26 | ECS scripting: data component and system extension tables, chunked query iteration, per-system commands, module resources, typed data access and run-time insert and remove for behaviours, `Transform` as a query term with a C layout |
 | later | 11 (deferred) | Platform queries, save-store access |
 
@@ -1625,7 +1626,7 @@ What a character's feet and transitions need at run time, found missing by a gam
 **Not in this phase:** full-body IK solvers beyond what 35a needs, learned (neural) motion matching, and retargeting non-humanoid skeletons.
 
 ## Phases 36–67, planned 2026-10-07
-*Phases 36 and 37 are built (2026-10-08); the rest have not started.* These phases come from reviewing the engine against Unity, Unreal, Godot and Bevy after Phase 35 (Phases 50–56 from a second review the same day, Phase 57 and the planned Phases 58–67 from a third, from those engines' public documentation and the papers behind them, never Unreal's source): the visual scripting layer, gameplay and runtime systems, rendering, the editor and the pipeline. Every gap was checked in the code, not only in this file. Nothing below reopens an item in *Reviewed against Bevy and not planned*. User-written shaders, several cameras and render targets, and a retained UI stay where that section left them, and the items that would need them say so. Each phase keeps the rules for Phase 6 onward: both languages, an append-only ABI, both render tiers, and byte-identical parity. Where a phase is marked as waiting for a game, it is planned now so the design is ready, and built when a game asks for it. ABI minors are given in phase order from 1.25 and, as the *Planned ABI minors* table says, are taken in the order the phases merge. Phases 36 and 38 need no minor: they expose calls that already exist and change only the host, the graph crate and the editor. Phase 37 turned out to need one (binding a handler to another entity's event, and components by type, are new calls) and took 1.25, so each planned minor from Phase 39 on moves up by one. Neither do Phase 49, which changes packaging and tools, Phase 56, or Phase 57, which changes only tools.
+*Phases 36 and 37 are built (2026-10-08); the rest have not started.* These phases come from reviewing the engine against Unity, Unreal, Godot and Bevy after Phase 35 (Phases 50–56 from a second review the same day, Phase 57 and the planned Phases 58–67 from a third, from those engines' public documentation and the papers behind them, never Unreal's source): the visual scripting layer, gameplay and runtime systems, rendering, the editor and the pipeline. Every gap was checked in the code, not only in this file. Nothing below reopens an item in *Reviewed against Bevy and not planned*. User-written shaders, several cameras and render targets, and a retained UI stay where that section left them, and the items that would need them say so. Each phase keeps the rules for Phase 6 onward: both languages, an append-only ABI, both render tiers, and byte-identical parity. Where a phase is marked as waiting for a game, it is planned now so the design is ready, and built when a game asks for it. ABI minors are given in phase order from 1.25 and, as the *Planned ABI minors* table says, are taken in the order the phases merge. Phases 36 and 38 need no minor: they expose calls that already exist and change only the host, the graph crate and the editor. Phase 37 turned out to need one (binding a handler to another entity's event, and components by type, are new calls) and took 1.25, so each planned minor from Phase 39 on moves up by one: the *Planned ABI minors* table has the new numbers (Phase 39 took 1.26), and a phase's own text still names the minor it was planned with. Neither do Phase 49, which changes packaging and tools, Phase 56, or Phase 57, which changes only tools.
 
 | Phase | Milestone | Depends on | Size |
 |---|---|---|---|

@@ -35,6 +35,45 @@ fn post(host: *mut c_void, request: Option<AudioRequest>) -> AckeeStatus {
     })
 }
 
+pub(crate) unsafe extern "C" fn audio_bus_volume_set(
+    host: *mut c_void,
+    bus_index: u32,
+    volume: f32,
+) -> AckeeStatus {
+    let Some(index) = bus(bus_index) else {
+        return ACKEE_ERROR;
+    };
+    let volume = if volume.is_finite() {
+        volume.max(0.0)
+    } else {
+        1.0
+    };
+    // Kept in the player's settings, as the engine's own `audio::set_bus_volume` keeps it.
+    with_host(host, (), |_, world| {
+        if let Some(settings) = world.resource_mut::<ackee_scene::PlayerSettings>() {
+            let key = ackee_audio::bus_volume_setting(ackee_audio::Bus::from_index(index));
+            if settings.values.get(&key) != Some(&f64::from(volume)) {
+                settings.values.insert(key, f64::from(volume));
+                settings.dirty = true;
+            }
+        }
+    });
+    post(host, Some(AudioRequest::BusVolume { bus: index, volume }))
+}
+
+pub(crate) unsafe extern "C" fn audio_bus_volume_get(host: *mut c_void, bus_index: u32) -> f32 {
+    let Some(index) = bus(bus_index) else {
+        return 1.0;
+    };
+    with_host(host, 1.0, |_, world| {
+        let key = ackee_audio::bus_volume_setting(ackee_audio::Bus::from_index(index));
+        world
+            .resource::<ackee_scene::PlayerSettings>()
+            .and_then(|settings| settings.values.get(&key).copied())
+            .map_or(1.0, |volume| volume as f32)
+    })
+}
+
 pub(crate) unsafe extern "C" fn sound_set_reverb(
     host: *mut c_void,
     bus_index: u32,

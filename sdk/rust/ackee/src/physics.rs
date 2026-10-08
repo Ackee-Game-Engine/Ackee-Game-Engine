@@ -9,6 +9,15 @@ use glam::{Quat, Vec3};
 use crate::context::{RayHit, raw_vec3};
 use crate::{Context, Entity};
 
+fn raw_quat(q: Quat) -> AckeeQuat {
+    AckeeQuat {
+        x: q.x,
+        y: q.y,
+        z: q.z,
+        w: q.w,
+    }
+}
+
 /// A set of collision layers for queries: bit `i` is the project's layer `i` (from
 /// `ackee.toml`). Build one with [`Context::layer_mask`] or combine masks with `|`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -251,6 +260,94 @@ impl Context<'_> {
             // SAFETY: `out` holds `capacity` entities.
             unsafe { (self.api().overlaps_layers)(self.raw.host, entity.0, mask.0, out, capacity) }
         })
+    }
+
+    /// The entities with solid colliders on the layers in `mask` that a sphere overlaps, now:
+    /// no sensor, no step. Each once, in the order a sensor of the shape reports. Empty on a
+    /// host before ABI 1.26.
+    pub fn overlap_sphere(&self, center: Vec3, radius: f32, mask: LayerMask) -> Vec<Entity> {
+        if self.api().abi_minor < ACKEE_SHIPSHAPE_MINOR {
+            return Vec::new();
+        }
+        let center = raw_vec3(center);
+        self.collect_entities(|out, capacity| {
+            // SAFETY: `center` is readable and `out` holds `capacity` entities.
+            unsafe {
+                (self.api().overlap_sphere)(self.raw.host, &center, radius, mask.0, out, capacity)
+            }
+        })
+    }
+
+    /// [`Context::overlap_sphere`] for a box of `half_extents` turned by `rotation`.
+    pub fn overlap_box(
+        &self,
+        center: Vec3,
+        half_extents: Vec3,
+        rotation: Quat,
+        mask: LayerMask,
+    ) -> Vec<Entity> {
+        if self.api().abi_minor < ACKEE_SHIPSHAPE_MINOR {
+            return Vec::new();
+        }
+        let (center, half) = (raw_vec3(center), raw_vec3(half_extents));
+        let rotation = raw_quat(rotation);
+        self.collect_entities(|out, capacity| {
+            // SAFETY: inputs are readable and `out` holds `capacity` entities.
+            unsafe {
+                (self.api().overlap_box)(
+                    self.raw.host,
+                    &center,
+                    &half,
+                    &rotation,
+                    mask.0,
+                    out,
+                    capacity,
+                )
+            }
+        })
+    }
+
+    /// [`Context::overlap_sphere`] for a capsule along its local Y (`half_height` from its
+    /// centre to each end's centre) turned by `rotation`.
+    pub fn overlap_capsule(
+        &self,
+        center: Vec3,
+        half_height: f32,
+        radius: f32,
+        rotation: Quat,
+        mask: LayerMask,
+    ) -> Vec<Entity> {
+        if self.api().abi_minor < ACKEE_SHIPSHAPE_MINOR {
+            return Vec::new();
+        }
+        let center = raw_vec3(center);
+        let rotation = raw_quat(rotation);
+        self.collect_entities(|out, capacity| {
+            // SAFETY: inputs are readable and `out` holds `capacity` entities.
+            unsafe {
+                (self.api().overlap_capsule)(
+                    self.raw.host,
+                    &center,
+                    half_height,
+                    radius,
+                    &rotation,
+                    mask.0,
+                    out,
+                    capacity,
+                )
+            }
+        })
+    }
+
+    /// Makes this entity's character capsule `half_height` tall, keeping its feet in place: a
+    /// crouch, and standing up. `false`, changing nothing, when standing up would put it into
+    /// something solid (or on a host before ABI 1.26).
+    pub fn resize_character(&mut self, half_height: f32) -> bool {
+        if self.api().abi_minor < ACKEE_SHIPSHAPE_MINOR {
+            return false;
+        }
+        // SAFETY: no pointers.
+        unsafe { (self.api().character_resize)(self.raw.host, self.entity().0, half_height) }
     }
 
     /// Sweeps `shape` from `position` (rotated by `rotation`) along `direction` for up to

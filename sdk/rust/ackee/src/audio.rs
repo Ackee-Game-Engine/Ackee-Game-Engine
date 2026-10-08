@@ -108,6 +108,32 @@ impl Context<'_> {
         }
     }
 
+    /// Whether the host has the ABI 1.26 calls: bus volumes, overlap queries and
+    /// [`Context::resize_character`].
+    pub fn has_shipshape(&self) -> bool {
+        self.api().abi_minor >= ACKEE_SHIPSHAPE_MINOR
+    }
+
+    /// Sets `bus`'s volume (1 as mixed, 0 silent) at the end of the frame; the player's
+    /// settings keep it, so it is set again at the next start: an options menu's slider.
+    /// `false` on a host without the call.
+    pub fn set_bus_volume(&mut self, bus: Bus, volume: f32) -> bool {
+        if !self.has_shipshape() {
+            return false;
+        }
+        // SAFETY: no pointers.
+        unsafe { (self.api().audio_bus_volume_set)(self.raw.host, bus as u32, volume) == ACKEE_OK }
+    }
+
+    /// `bus`'s volume as last set (1 until it is, and on a host without the call).
+    pub fn bus_volume(&self, bus: Bus) -> f32 {
+        if !self.has_shipshape() {
+            return 1.0;
+        }
+        // SAFETY: no pointers.
+        unsafe { (self.api().audio_bus_volume_get)(self.raw.host, bus as u32) }
+    }
+
     /// Hands `bus`'s reverb back to the scene's reverb zones, easing over `seconds` to what
     /// they give it (nothing, for the master and music buses, which no zone drives).
     pub fn clear_bus_reverb(&mut self, bus: Bus, seconds: f32) -> bool {

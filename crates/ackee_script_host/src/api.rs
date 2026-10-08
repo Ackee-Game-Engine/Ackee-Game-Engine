@@ -224,6 +224,12 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     component_add: crate::bindings::component_add,
     component_remove: crate::bindings::component_remove,
     entities_with_component: crate::bindings::entities_with_component,
+    audio_bus_volume_set: crate::api_audio::audio_bus_volume_set,
+    audio_bus_volume_get: crate::api_audio::audio_bus_volume_get,
+    overlap_sphere: crate::api_physics::overlap_sphere,
+    overlap_box: crate::api_physics::overlap_box,
+    overlap_capsule: crate::api_physics::overlap_capsule,
+    character_resize: crate::api_gameplay::character_resize,
 };
 
 /// What a callback asked of the host that waits until it returns (ABI 1.25).

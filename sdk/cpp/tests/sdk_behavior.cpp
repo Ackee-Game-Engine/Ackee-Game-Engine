@@ -1632,6 +1632,17 @@ struct DisplayProbe : ackee::Component {
     using ackee::Component::window_mode;
 };
 
+// ABI 1.26: bus volumes, overlap queries and a character's resize.
+struct ShipshapeProbe : ackee::Component {
+    using ackee::Component::bus_volume;
+    using ackee::Component::has_shipshape;
+    using ackee::Component::overlap_box;
+    using ackee::Component::overlap_capsule;
+    using ackee::Component::overlap_sphere;
+    using ackee::Component::resize_character;
+    using ackee::Component::set_bus_volume;
+};
+
 // ABI 1.19: the bus reverb wrappers.
 struct ReverbProbe : ackee::Component {
     using ackee::Component::clear_bus_reverb;
@@ -1716,6 +1727,59 @@ struct WeatherProbe : ackee::Component {
     using ackee::Component::weather_changed;
     using ackee::Component::weather_events;
 };
+
+// ABI 1.26: bus volumes, overlap queries and a character's resize.
+struct FakeShipshape {
+    std::uint32_t bus = 99;
+    float volume = -1.0f;
+    AckeeVec3 center{};
+    float radius = -1.0f;
+    float half_height = -1.0f;
+    AckeeVec3 half_extents{};
+    std::uint32_t mask = 0;
+} g_ship;
+AckeeStatus fake_audio_bus_volume_set(void*, std::uint32_t bus, float volume) {
+    if (bus > ACKEE_BUS_MUSIC) {
+        return ACKEE_ERROR;
+    }
+    g_ship.bus = bus;
+    g_ship.volume = volume;
+    return ACKEE_OK;
+}
+float fake_audio_bus_volume_get(void*, std::uint32_t bus) { return bus == g_ship.bus ? g_ship.volume : 1.0f; }
+std::uint32_t fill_overlaps(AckeeEntity* out, std::uint32_t capacity) {
+    const AckeeEntity found[2]{{4, 1}, {9, 2}};
+    for (std::uint32_t i = 0; i < 2 && i < capacity; ++i) {
+        out[i] = found[i];
+    }
+    return 2;
+}
+std::uint32_t fake_overlap_sphere(void*, const AckeeVec3* center, float radius, std::uint32_t mask, AckeeEntity* out,
+                                  std::uint32_t capacity) {
+    g_ship.center = *center;
+    g_ship.radius = radius;
+    g_ship.mask = mask;
+    return fill_overlaps(out, capacity);
+}
+std::uint32_t fake_overlap_box(void*, const AckeeVec3* center, const AckeeVec3* half_extents, const AckeeQuat*,
+                               std::uint32_t mask, AckeeEntity* out, std::uint32_t capacity) {
+    g_ship.center = *center;
+    g_ship.half_extents = *half_extents;
+    g_ship.mask = mask;
+    return fill_overlaps(out, capacity);
+}
+std::uint32_t fake_overlap_capsule(void*, const AckeeVec3* center, float half_height, float radius, const AckeeQuat*,
+                                   std::uint32_t mask, AckeeEntity* out, std::uint32_t capacity) {
+    g_ship.center = *center;
+    g_ship.half_height = half_height;
+    g_ship.radius = radius;
+    g_ship.mask = mask;
+    return fill_overlaps(out, capacity);
+}
+bool fake_character_resize(void*, AckeeEntity, float half_height) {
+    g_ship.half_height = half_height;
+    return half_height <= 0.6f;
+}
 
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
@@ -1922,6 +1986,19 @@ const AckeeApi g_api{
     fake_asset_state,
     fake_foot_features_set,
     fake_foot_state,
+    // ABI 1.25's bindings and components are exercised by the probe modules, not here.
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    fake_audio_bus_volume_set,
+    fake_audio_bus_volume_get,
+    fake_overlap_sphere,
+    fake_overlap_box,
+    fake_overlap_capsule,
+    fake_character_resize,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2650,6 +2727,45 @@ int main() {
         check(!probe.has_bus_reverb() && !probe.set_bus_reverb(ackee::Bus::Sfx, ackee::Reverb::tunnel()) &&
                   !probe.clear_bus_reverb(ackee::Bus::Sfx),
               "an older host has no bus reverb");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.26: bus volumes, overlaps without a sensor and a crouch, here and on 1.25.
+    {
+        ShipshapeProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_shipshape(), "the fake host is ABI 1.26 or newer");
+        check(probe.set_bus_volume(ackee::Bus::Music, 0.3f) && g_ship.bus == ACKEE_BUS_MUSIC && g_ship.volume == 0.3f &&
+                  probe.bus_volume(ackee::Bus::Music) == 0.3f && probe.bus_volume(ackee::Bus::Sfx) == 1.0f,
+              "a bus volume set and read back");
+        const auto sphere = probe.overlap_sphere(ackee::Vec3{1.0f, 2.0f, 3.0f}, 1.5f, ackee::LayerMask{6});
+        check(sphere.size() == 2 && sphere[0].raw().index == 4 && sphere[1].raw().index == 9 &&
+                  g_ship.center.y == 2.0f && g_ship.radius == 1.5f && g_ship.mask == 6,
+              "a sphere's overlaps, every one");
+        check(probe.overlap_box(ackee::Vec3{}, ackee::Vec3{0.5f, 1.0f, 0.5f}, ackee::Quat::identity()).size() == 2 &&
+                  g_ship.half_extents.y == 1.0f && g_ship.mask == ackee::LayerMask::all().bits,
+              "a box's");
+        check(probe.overlap_capsule(ackee::Vec3{}, 0.8f, 0.3f, ackee::Quat::identity()).size() == 2 &&
+                  g_ship.half_height == 0.8f && g_ship.radius == 0.3f,
+              "a capsule's");
+        check(probe.resize_character(0.2f) && !probe.resize_character(0.9f) && g_ship.half_height == 0.9f,
+              "a crouch, and standing up refused");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SHIPSHAPE_MINOR - 1;
+        old_api.audio_bus_volume_set = nullptr;
+        old_api.audio_bus_volume_get = nullptr;
+        old_api.overlap_sphere = nullptr;
+        old_api.overlap_box = nullptr;
+        old_api.overlap_capsule = nullptr;
+        old_api.character_resize = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_shipshape() && !probe.set_bus_volume(ackee::Bus::Music, 0.5f) &&
+                  probe.bus_volume(ackee::Bus::Music) == 1.0f && probe.overlap_sphere(ackee::Vec3{}, 1.0f).empty() &&
+                  !probe.resize_character(0.2f),
+              "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

@@ -277,6 +277,94 @@ pub(crate) unsafe extern "C" fn overlaps_layers(
     })
 }
 
+/// Writes overlap results the ABI way: up to `capacity` to `out`, and how many there are.
+fn write_entities(entities: &[ackee_ecs::Entity], out: *mut AckeeEntity, capacity: u32) -> u32 {
+    if !out.is_null() {
+        for (i, e) in entities.iter().take(capacity as usize).enumerate() {
+            // SAFETY: the module guarantees `out` holds `capacity` entities.
+            unsafe { out.add(i).write(to_abi_entity(*e)) };
+        }
+    }
+    u32::try_from(entities.len()).unwrap_or(u32::MAX)
+}
+
+fn abi_quat(rotation: *const AckeeQuat) -> Option<Quat> {
+    // SAFETY: the module passes null or a readable quaternion.
+    let q = unsafe { rotation.as_ref() }?;
+    Some(Quat::from_xyzw(q.x, q.y, q.z, q.w))
+}
+
+pub(crate) unsafe extern "C" fn overlap_sphere(
+    host: *mut c_void,
+    center: *const AckeeVec3,
+    radius: f32,
+    mask: u32,
+    out: *mut AckeeEntity,
+    capacity: u32,
+) -> u32 {
+    // SAFETY: the module passes null or a readable vector.
+    let Some(center) = (unsafe { vec3(center) }) else {
+        return 0;
+    };
+    with_host(host, 0, |_, world| {
+        let found = world
+            .resource::<Physics>()
+            .map(|p| p.overlap_sphere(center, radius, LayerMask(mask)))
+            .unwrap_or_default();
+        write_entities(&found, out, capacity)
+    })
+}
+
+pub(crate) unsafe extern "C" fn overlap_box(
+    host: *mut c_void,
+    center: *const AckeeVec3,
+    half_extents: *const AckeeVec3,
+    rotation: *const AckeeQuat,
+    mask: u32,
+    out: *mut AckeeEntity,
+    capacity: u32,
+) -> u32 {
+    // SAFETY: the module passes null or readable values.
+    let (Some(center), Some(half), Some(rotation)) = (
+        unsafe { vec3(center) },
+        unsafe { vec3(half_extents) },
+        abi_quat(rotation),
+    ) else {
+        return 0;
+    };
+    with_host(host, 0, |_, world| {
+        let found = world
+            .resource::<Physics>()
+            .map(|p| p.overlap_box(center, half, rotation, LayerMask(mask)))
+            .unwrap_or_default();
+        write_entities(&found, out, capacity)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe extern "C" fn overlap_capsule(
+    host: *mut c_void,
+    center: *const AckeeVec3,
+    half_height: f32,
+    radius: f32,
+    rotation: *const AckeeQuat,
+    mask: u32,
+    out: *mut AckeeEntity,
+    capacity: u32,
+) -> u32 {
+    // SAFETY: the module passes null or readable values.
+    let (Some(center), Some(rotation)) = (unsafe { vec3(center) }, abi_quat(rotation)) else {
+        return 0;
+    };
+    with_host(host, 0, |_, world| {
+        let found = world
+            .resource::<Physics>()
+            .map(|p| p.overlap_capsule(center, half_height, radius, rotation, LayerMask(mask)))
+            .unwrap_or_default();
+        write_entities(&found, out, capacity)
+    })
+}
+
 pub(crate) unsafe extern "C" fn shape_cast(
     host: *mut c_void,
     shape: *const AckeeShape,

@@ -952,7 +952,7 @@ mod tests {
         error_of(expand_functions(item))
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn a_component_and_a_struct_are_named_field_structs() {
         assert_eq!(
             component(parse_quote! { struct Door<T> { a: T } }),
@@ -977,7 +977,7 @@ mod tests {
         assert!(expand_component(&parse_quote! { struct Marker; }).is_ok());
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn property_options_are_checked() {
         assert_eq!(
             property(quote!(#[property(notify = 3)] health: f32)),
@@ -1020,7 +1020,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn events_are_declared_with_named_parameters() {
         assert!(
             expand_component(&parse_quote! {
@@ -1047,7 +1047,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn an_enum_is_a_plain_repr_i32_enum() {
         assert_eq!(
             enumeration(parse_quote! { #[repr(i32)] struct State; }),
@@ -1088,7 +1088,7 @@ mod tests {
         assert!(expand_enum(&parse_quote! { #[repr(i32)] enum State { A = -1, B } }).is_ok());
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn functions_go_on_inherent_impls_with_a_receiver_and_named_parameters() {
         assert_eq!(
             functions(parse_quote! { impl Clone for Door { fn clone(&self) -> Self { todo!() } } }),

@@ -161,6 +161,12 @@ pub mod labels {
     pub const INTERPOLATION: &str = "interpolation";
     /// Fixed update: gameplay `on_fixed_tick` callbacks.
     pub const SCRIPTS_FIXED: &str = "scripts fixed";
+    /// Fixed update, after the scripts: agents see, hear and feel, and write what they are
+    /// most aware of to their blackboards (Phase 45c).
+    pub const PERCEPTION: &str = "perception";
+    /// Fixed update, after perception and before the animation and the physics: every
+    /// agent's behaviour tree takes one step (Phase 45a).
+    pub const BEHAVIOURS: &str = "behaviours";
     /// Fixed update, before gameplay: property clips write their fields (Phase 42a), so
     /// gameplay reads this tick's values.
     pub const PROPERTY_ANIMATION: &str = "property animation";
@@ -470,6 +476,22 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .label(SCRIPTS_FIXED)
             // Gameplay may do anything, the renderer included.
             .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::perception::update_perception)
+                .label(PERCEPTION)
+                .after(SCRIPTS_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive: a tree's tasks are gameplay and engine functions that may touch
+            // anything. Before the animation, so a montage a task starts plays this step.
+            system(crate::behaviour::update_behaviours)
+                .label(BEHAVIOURS)
+                .after(PERCEPTION)
+                .before(ANIMATION_FIXED)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -3094,6 +3116,28 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(zone) = &desc.reverb_zone {
         let _ = world.insert(entity, crate::reverb_zones::ReverbZone::from_desc(zone));
+    }
+    // Agents (Phase 45): memory, a tree, senses, and what senses find.
+    if let Some(board) = &desc.blackboard {
+        let _ = world.insert(entity, crate::blackboard::Blackboard::from_desc(board));
+    }
+    if let Some(behaviour) = &desc.behaviour {
+        let _ = world.insert(
+            entity,
+            crate::behaviour::Behaviour::new(behaviour.tree.clone(), behaviour.running),
+        );
+    }
+    if let Some(perception) = &desc.perception {
+        let _ = world.insert(
+            entity,
+            crate::perception::Perceiver::new(perception.clone()),
+        );
+    }
+    if let Some(perceivable) = &desc.perceivable {
+        let _ = world.insert(
+            entity,
+            crate::perception::Perceivable::from_desc(perceivable),
+        );
     }
     if let Some(volume) = &desc.streaming_volume {
         let _ = world.insert(

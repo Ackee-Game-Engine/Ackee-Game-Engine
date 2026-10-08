@@ -103,6 +103,7 @@ pub fn engine_registry() -> ReplicationRegistry {
         AnimationGraphSource,
     );
     registry.register("Face", FaceSource::fields(), FaceSource);
+    registry.register("Blackboard", BlackboardSource::fields(), BlackboardSource);
     registry
 }
 
@@ -217,6 +218,121 @@ impl ReplicationSource for AnimationGraphSource {
                 _ => continue,
             };
             graph.set(name, &set);
+        }
+        Ok(())
+    }
+}
+
+/// An agent's blackboard keys flagged `replicated` (Phase 45b).
+///
+/// Fields, in the registry's order: `bools`, `entities`, `floats`, `ints`, `names` and
+/// `vectors`, each the replicated keys of that type **in name order**, which both ends work
+/// out from the same scene section, so names never cross the wire. Entities are carried as
+/// entity references, so each end sees its own entity for the same networked one. Floats and
+/// vectors go at full precision: a key is a decision (where to go, how alarmed to be), and a
+/// client shown a rounding of it would decide differently from the server.
+#[derive(Debug)]
+struct BlackboardSource;
+
+/// The order [`BlackboardSource`]'s fields come in, sorted by name as the registry sorts them.
+const BLACKBOARD_FIELDS: [(&str, crate::blackboard::BlackboardKeyType); 6] = {
+    use crate::blackboard::BlackboardKeyType as K;
+    [
+        ("bools", K::Bool),
+        ("entities", K::Entity),
+        ("floats", K::Float),
+        ("ints", K::Int),
+        ("names", K::Name),
+        ("vectors", K::Vector),
+    ]
+};
+
+impl BlackboardSource {
+    fn fields() -> Vec<FieldDesc> {
+        use crate::blackboard::BlackboardKeyType as K;
+        BLACKBOARD_FIELDS
+            .iter()
+            .map(|(name, type_)| {
+                let item = match type_ {
+                    K::Bool => TypeDesc::Bool,
+                    K::Entity => TypeDesc::Entity,
+                    K::Float => TypeDesc::F32,
+                    K::Int => TypeDesc::I32,
+                    K::Name => TypeDesc::String,
+                    K::Vector => TypeDesc::Vec3,
+                };
+                field(name, TypeDesc::Array(Box::new(item)), None)
+            })
+            .collect()
+    }
+}
+
+impl ReplicationSource for BlackboardSource {
+    fn has(&self, world: &World, entity: Entity) -> bool {
+        world
+            .get::<crate::blackboard::Blackboard>(entity)
+            .is_some_and(|b| b.keys().any(|(_, k)| k.replicated))
+    }
+
+    fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
+        use crate::blackboard::BlackboardValue as V;
+        let board = world.get::<crate::blackboard::Blackboard>(entity)?;
+        Some(
+            BLACKBOARD_FIELDS
+                .iter()
+                .map(|(_, type_)| {
+                    PropertyValue::Array(
+                        board
+                            .replicated(*type_)
+                            .into_iter()
+                            .map(|(_, value)| match value {
+                                V::Bool(v) => PropertyValue::Bool(*v),
+                                V::Int(v) => PropertyValue::I32(*v),
+                                V::Float(v) => PropertyValue::F32(*v),
+                                V::Vector(v) => PropertyValue::Vec3(*v),
+                                V::Entity(v) => PropertyValue::Entity(*v),
+                                V::Name(v) => PropertyValue::String(v.clone()),
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn write(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        field: usize,
+        value: &PropertyValue,
+    ) -> Result<(), String> {
+        use crate::blackboard::BlackboardValue as V;
+        let (_, type_) = BLACKBOARD_FIELDS
+            .get(field)
+            .ok_or("Blackboard has six fields")?;
+        let PropertyValue::Array(items) = value else {
+            return Err("expected an array".into());
+        };
+        let board = world
+            .get_mut::<crate::blackboard::Blackboard>(entity)
+            .ok_or("no Blackboard")?;
+        let names: Vec<String> = board
+            .replicated(*type_)
+            .into_iter()
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        for (name, item) in names.iter().zip(items) {
+            let value = match item {
+                PropertyValue::Bool(v) => V::Bool(*v),
+                PropertyValue::I32(v) => V::Int(*v),
+                PropertyValue::F32(v) => V::Float(*v),
+                PropertyValue::Vec3(v) => V::Vector(*v),
+                PropertyValue::Entity(v) => V::Entity(*v),
+                PropertyValue::String(v) => V::Name(v.clone()),
+                _ => continue,
+            };
+            board.set(name, value);
         }
         Ok(())
     }

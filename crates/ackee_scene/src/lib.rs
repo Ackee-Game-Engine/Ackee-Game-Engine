@@ -5,6 +5,7 @@
 //! knows every subsystem.
 
 pub mod added;
+pub mod ai;
 pub mod character;
 pub mod format;
 pub mod hierarchy;

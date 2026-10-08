@@ -904,6 +904,33 @@ impl ScriptHost {
         Some(f(&graph.program, &mut state.instance))
     }
 
+    /// Runs `f` with a graph VM host acting for `entity`, as a component graph's callbacks
+    /// do: engine functions (latent ones' hidden poll and cancel halves included), other
+    /// components and function libraries. The engine runs behaviour graphs' functions and
+    /// latent tasks through it (Phase 45a).
+    pub fn with_graph_host<T>(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        f: impl FnOnce(&mut dyn ackee_graph::Host) -> T,
+    ) -> T {
+        let mut state = HostState::new(self);
+        let mut out = None;
+        state.call_object(world, entity, std::ptr::null_mut(), |ctx| {
+            // SAFETY: `ctx` is valid for the call.
+            let mut host = graph::GraphHost::new(unsafe { (*ctx).host }, entity, "");
+            out = Some(f(&mut host));
+            ACKEE_OK
+        });
+        self.finish(world, state);
+        out.expect("the callback always runs")
+    }
+
+    /// The description of an engine function, hidden halves of latent ones included.
+    pub fn native_desc(&self, name: &str) -> Option<FunctionDesc> {
+        natives::find(name).map(|n| n.desc.clone())
+    }
+
     /// The graph components whose run the debugger paused, with their call stacks
     /// (innermost frame first).
     pub fn paused_graphs(&self, world: &mut World) -> Vec<GraphPause> {

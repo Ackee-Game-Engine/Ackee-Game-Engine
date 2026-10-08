@@ -297,14 +297,25 @@ pub(crate) fn load_module(
                 )],
             });
         }
+        if asset.kind == GraphKind::Behaviour {
+            return Err(ScriptError::GraphInvalid {
+                path,
+                messages: vec![format!(
+                    "a behaviour graph is an asset, not a module component: name it \
+                     `{stem}{}`",
+                    ackee_graph::behaviour::BEHAVIOUR_GRAPH_EXTENSION
+                )],
+            });
+        }
         assets.push((path, stem, asset));
     }
     let registered = |stem: &str, asset: &GraphAsset| match asset.kind {
         // Types are qualified with the module, as a C++ or Rust module's are.
         GraphKind::Component | GraphKind::Types => format!("{name}.{stem}"),
-        GraphKind::FunctionLibrary | GraphKind::MacroLibrary | GraphKind::Animation => {
-            stem.to_owned()
-        }
+        GraphKind::FunctionLibrary
+        | GraphKind::MacroLibrary
+        | GraphKind::Animation
+        | GraphKind::Behaviour => stem.to_owned(),
     };
     let mut registry = registry(host, world, name);
     // Types first, so components' variables and functions can use them.
@@ -336,9 +347,12 @@ pub(crate) fn load_module(
             GraphKind::FunctionLibrary => {
                 libraries.push((stem.clone(), Arc::new(vm::Program::new(graph))));
             }
-            // Macro libraries compile where they are used, and animation graphs are refused
-            // above.
-            GraphKind::MacroLibrary | GraphKind::Animation | GraphKind::Types => {}
+            // Macro libraries compile where they are used, and animation and behaviour graphs
+            // are refused above.
+            GraphKind::MacroLibrary
+            | GraphKind::Animation
+            | GraphKind::Behaviour
+            | GraphKind::Types => {}
         }
     }
     components.sort_by(|a, b| a.name.cmp(&b.name));
@@ -922,7 +936,7 @@ pub(crate) struct GraphHost<'a> {
 }
 
 impl<'a> GraphHost<'a> {
-    fn new(host: *mut c_void, entity: Entity, component: &'a str) -> Self {
+    pub(crate) fn new(host: *mut c_void, entity: Entity, component: &'a str) -> Self {
         Self {
             host,
             entity,

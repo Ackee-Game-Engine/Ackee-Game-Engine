@@ -1121,6 +1121,18 @@ pub struct EntityDesc {
     /// [`StreamingVolumeDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub streaming_volume: Option<StreamingVolumeDesc>,
+    /// An agent's memory: typed keys (Phase 45, see [`crate::ai::BlackboardDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blackboard: Option<crate::ai::BlackboardDesc>,
+    /// The behaviour tree the agent runs (see [`crate::ai::BehaviourDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behaviour: Option<crate::ai::BehaviourDesc>,
+    /// What the agent sees, hears and feels (see [`crate::ai::PerceptionDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perception: Option<crate::ai::PerceptionDesc>,
+    /// What agents' sight can find (see [`crate::ai::PerceivableDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perceivable: Option<crate::ai::PerceivableDesc>,
     /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomDesc>,
@@ -5655,6 +5667,10 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         nav_area,
         reverb_zone,
         streaming_volume,
+        blackboard,
+        behaviour,
+        perception,
+        perceivable,
         room,
         portal
     );
@@ -7097,6 +7113,10 @@ mod tests {
             nav_area: Some(crate::navigation::NavAreaDesc::default()),
             reverb_zone: Some(ReverbZoneDesc::default()),
             streaming_volume: Some(StreamingVolumeDesc::default()),
+            blackboard: Some(crate::ai::BlackboardDesc::default()),
+            behaviour: Some(crate::ai::BehaviourDesc::default()),
+            perception: Some(crate::ai::PerceptionDesc::default()),
+            perceivable: Some(crate::ai::PerceivableDesc::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
             ..Default::default()

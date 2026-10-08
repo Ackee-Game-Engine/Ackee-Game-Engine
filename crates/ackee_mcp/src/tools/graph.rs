@@ -1233,6 +1233,7 @@ impl GraphTools {
             Some("function_library") => GraphKind::FunctionLibrary,
             Some("macro_library") => GraphKind::MacroLibrary,
             Some("animation") => GraphKind::Animation,
+            Some("behaviour") => GraphKind::Behaviour,
             Some("types") => GraphKind::Types,
             Some(other) => return Err(ToolError::new(format!("`{other}` is not a kind"))),
         };
@@ -1244,6 +1245,7 @@ impl GraphTools {
                 "a {} file's name ends with `{}`",
                 match kind {
                     GraphKind::Animation => "animation graph",
+                    GraphKind::Behaviour => "behaviour graph",
                     _ => "graph",
                 },
                 kind.extension()
@@ -1542,6 +1544,7 @@ fn describe(
                 GraphKind::FunctionLibrary => "function_library",
                 GraphKind::MacroLibrary => "macro_library",
                 GraphKind::Animation => "animation",
+                GraphKind::Behaviour => "behaviour",
                 GraphKind::Types => "types",
             }),
         ),

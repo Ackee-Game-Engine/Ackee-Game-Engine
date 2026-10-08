@@ -167,6 +167,24 @@ impl GraphAsset {
                     }
                 }
             }
+            GraphKind::Behaviour => {
+                if !self.variables.is_empty() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a behaviour graph keeps its state in the agent's blackboard, not in \
+                         variables",
+                    ));
+                }
+                if !self.event_graphs.is_empty() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a behaviour graph runs its tree, not event graphs",
+                    ));
+                }
+                for problem in crate::behaviour::check_tree(self) {
+                    out.push(Diagnostic::error(asset(), problem));
+                }
+            }
             GraphKind::Animation => {
                 if self.event_graphs.len() != 1 {
                     out.push(Diagnostic::error(
@@ -203,6 +221,12 @@ impl GraphAsset {
                     }
                 }
             }
+        }
+        if self.tree.is_some() && self.kind != GraphKind::Behaviour {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a behaviour graph has a tree",
+            ));
         }
         if (!self.structs.is_empty() || !self.enums.is_empty()) && self.kind != GraphKind::Types {
             out.push(Diagnostic::error(

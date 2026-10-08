@@ -94,6 +94,30 @@ pub(crate) fn latent(
     ]
 }
 
+/// A latent engine function's hidden cancel (see [`ackee_graph::latent_cancel_name`]): takes
+/// the handle and the start's arguments again and ends the work early.
+pub(crate) fn latent_cancel(
+    name: &'static str,
+    params: &[(&str, TypeDesc)],
+    cancel: crate::natives_context::ContextFn,
+) -> Native {
+    let mut cancel_params = vec![("handle", TypeDesc::U64)];
+    cancel_params.extend(params.iter().cloned());
+    Native {
+        desc: describe(
+            &ackee_graph::latent_cancel_name(name),
+            FunctionFlags::default(),
+            &cancel_params,
+            None,
+        ),
+        call: NativeCall::Context(cancel),
+        category: "",
+        covers: &[],
+        latent: false,
+        hidden: true,
+    }
+}
+
 /// A struct type the graph registry splits into output pins (its name ends in `.Outputs`).
 pub(crate) fn outputs_struct(name: &str, fields: &[(&str, TypeDesc)]) -> TypeDesc {
     TypeDesc::Struct(std::sync::Arc::new(ackee_reflect::StructDesc {

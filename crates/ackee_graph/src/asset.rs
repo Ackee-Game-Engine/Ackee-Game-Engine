@@ -63,6 +63,10 @@ pub enum GraphKind {
     /// Structs and enums (Phase 37g) that the module's graphs, and every other module's code,
     /// use as they use a C++ or Rust module's; nothing else.
     Types,
+    /// A behaviour graph (`*.behaviour.ron`, Phase 45): a tree of composites, decorators and
+    /// tasks, and the functions its conditions and tasks call, run once per agent per fixed
+    /// tick.
+    Behaviour,
 }
 
 impl GraphKind {
@@ -70,6 +74,7 @@ impl GraphKind {
     pub const fn extension(self) -> &'static str {
         match self {
             Self::Animation => ANIMATION_GRAPH_EXTENSION,
+            Self::Behaviour => crate::behaviour::BEHAVIOUR_GRAPH_EXTENSION,
             _ => GRAPH_EXTENSION,
         }
     }
@@ -78,6 +83,8 @@ impl GraphKind {
     pub fn of_file(name: &str) -> Option<Self> {
         if name.ends_with(ANIMATION_GRAPH_EXTENSION) {
             Some(Self::Animation)
+        } else if name.ends_with(crate::behaviour::BEHAVIOUR_GRAPH_EXTENSION) {
+            Some(Self::Behaviour)
         } else if name.ends_with(GRAPH_EXTENSION) {
             Some(Self::Component)
         } else {
@@ -99,6 +106,9 @@ pub struct GraphAsset {
     /// canonical bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub state_machines: Vec<StateMachine>,
+    /// Behaviour graphs only: the tree they run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree: Option<crate::behaviour::TreeNode>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub event_graphs: Vec<EventGraph>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -851,6 +861,28 @@ impl Writer {
         self.close("],");
     }
 
+    /// A behaviour tree node, one line per field, with its children indented under it.
+    fn tree(&mut self, opening: &str, node: &crate::behaviour::TreeNode) {
+        self.open(opening);
+        self.value("id", &node.id);
+        if !node.name.is_empty() {
+            self.value("name", &node.name);
+        }
+        self.value("kind", &node.kind);
+        self.inline_list("decorators", &node.decorators);
+        if !node.completed.is_empty() {
+            self.value("completed", &node.completed);
+        }
+        if !node.children.is_empty() {
+            self.open("children: [");
+            for child in &node.children {
+                self.tree("(", child);
+            }
+            self.close("],");
+        }
+        self.close("),");
+    }
+
     fn body(&mut self, body: &dyn GraphBody) {
         self.list("nodes", body.nodes());
         self.list("links", body.links());
@@ -956,6 +988,12 @@ impl GraphAsset {
             w.option("category", &def.category);
             w.body(def);
         });
+        w.list("events", &asset.events);
+        w.list("structs", &asset.structs);
+        w.list("enums", &asset.enums);
+        if let Some(tree) = &asset.tree {
+            w.tree("tree: (", tree);
+        }
         w.close(")");
         w.text
     }
@@ -1006,6 +1044,10 @@ impl GraphAsset {
 
     pub fn is_animation(&self) -> bool {
         self.kind == GraphKind::Animation
+    }
+
+    pub fn is_behaviour(&self) -> bool {
+        self.kind == GraphKind::Behaviour
     }
 
     /// Every event graph, function and macro, with the section that names it.

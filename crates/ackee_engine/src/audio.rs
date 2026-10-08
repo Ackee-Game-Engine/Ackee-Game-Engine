@@ -617,6 +617,24 @@ pub fn update_spatial_audio(world: &mut World) {
 /// Applies a frame's audio requests, in order. Called by `process_requests` after the
 /// one-shots, so that a loop started in the same frame as a one-shot is recorded after it.
 pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest>) {
+    // A positional sound is a noise agents can hear (Phase 45c), as loud as it carries, whether
+    // or not this machine has a device to play it on.
+    for request in &requests {
+        if let AudioRequest::PlayAt {
+            position,
+            volume,
+            max_distance,
+            ..
+        } = request
+        {
+            crate::perception::report_noise(
+                world,
+                Vec3::from_array(*position),
+                max_distance * volume.max(0.0),
+                None,
+            );
+        }
+    }
     if requests.is_empty() || world.resource::<Audio>().is_none() {
         return;
     }

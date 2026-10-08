@@ -19,7 +19,7 @@ use ackee_script_api::{
 };
 
 use crate::api::HOST_API;
-use crate::natives::{Native, latent, results};
+use crate::natives::{Native, latent, latent_cancel, results};
 use crate::natives_context::{context, float, target, text, vec};
 use crate::{from_abi_entity, to_abi_entity};
 
@@ -3225,6 +3225,17 @@ unsafe fn move_to_poll(host: *mut c_void, me: Entity, args: &[PropertyValue]) ->
     ])))
 }
 
+/// `move_to`'s cancel: forgets the path, so nothing walks it.
+unsafe fn move_to_cancel(host: *mut c_void, _: Entity, args: &[PropertyValue]) -> Answer {
+    let handle = wide(&args[0]);
+    crate::api::with_host(host, (), |_, world| {
+        if let Some(moves) = world.resource_mut::<Moves>() {
+            moves.moves.remove(&handle);
+        }
+    });
+    Ok(None)
+}
+
 /// `wait_for_animation_event`'s start: nothing to start, so handle 0.
 unsafe fn wait_event_start(_: *mut c_void, _: Entity, _: &[PropertyValue]) -> Answer {
     Ok(Some(PropertyValue::U64(0)))
@@ -3244,19 +3255,15 @@ unsafe fn wait_event_poll(host: *mut c_void, me: Entity, args: &[PropertyValue])
 
 fn navigation() -> Vec<Native> {
     let agent_pin = || ("agent", TypeDesc::I32);
-    let [move_to, move_to_poll] = latent(
-        "move_to",
-        &[
-            entity(),
-            agent_pin(),
-            ("goal", TypeDesc::Vec3),
-            ("speed", TypeDesc::F32),
-            ("acceptance", TypeDesc::F32),
-        ],
-        &[],
-        move_to_start,
-        move_to_poll,
-    );
+    let move_params = [
+        entity(),
+        agent_pin(),
+        ("goal", TypeDesc::Vec3),
+        ("speed", TypeDesc::F32),
+        ("acceptance", TypeDesc::F32),
+    ];
+    let [move_to, move_to_poll] = latent("move_to", &move_params, &[], move_to_start, move_to_poll);
+    let move_to_cancel = latent_cancel("move_to", &move_params, move_to_cancel);
     let [wait_event, wait_event_poll] = latent(
         "wait_for_animation_event",
         &[entity(), ("name", TypeDesc::String)],
@@ -3543,6 +3550,7 @@ fn navigation() -> Vec<Native> {
             ],
         ),
         move_to_poll,
+        move_to_cancel,
         wait_event.at(
             "Animation|Events",
             &["animation_event_count", "animation_event"],
@@ -3630,6 +3638,29 @@ unsafe fn montage_poll(host: *mut c_void, me: Entity, args: &[PropertyValue]) ->
     ])))
 }
 
+/// How long a montage a behaviour tree aborts takes to ease out, in seconds.
+const MONTAGE_CANCEL_SECONDS: f32 = 0.2;
+
+/// `play_montage`'s cancel: eases the slot's montage out, if it is still the one started.
+unsafe fn montage_cancel(host: *mut c_void, me: Entity, args: &[PropertyValue]) -> Answer {
+    let id = handle_of(&args[0]);
+    let who = target(me, &args[1]);
+    let slot = text(&args[2]);
+    // SAFETY: context function contract; the slot string is readable for the call.
+    unsafe {
+        if id != 0 && (HOST_API.montage_state)(host, who, id) == ACKEE_MONTAGE_PLAYING {
+            (HOST_API.montage_stop)(
+                host,
+                who,
+                slot.as_ptr().cast(),
+                slot.len(),
+                MONTAGE_CANCEL_SECONDS,
+            );
+        }
+    }
+    Ok(None)
+}
+
 fn actions() -> Vec<Native> {
     let [play_sequence, play_sequence_poll] = latent(
         "play_sequence",
@@ -3638,18 +3669,20 @@ fn actions() -> Vec<Native> {
         sequence_start,
         sequence_poll,
     );
+    let montage_params = [
+        entity(),
+        ("slot", TypeDesc::String),
+        ("montage", TypeDesc::String),
+        ("section", TypeDesc::String),
+    ];
     let [play_montage, play_montage_poll] = latent(
         "play_montage",
-        &[
-            entity(),
-            ("slot", TypeDesc::String),
-            ("montage", TypeDesc::String),
-            ("section", TypeDesc::String),
-        ],
+        &montage_params,
         &[("interrupted", TypeDesc::Bool)],
         montage_start,
         montage_poll,
     );
+    let play_montage_cancel = latent_cancel("play_montage", &montage_params, montage_cancel);
     vec![
         play_sequence.at("Sequences", &["sequence_play", "sequence_time"]),
         play_sequence_poll,
@@ -3726,6 +3759,7 @@ fn actions() -> Vec<Native> {
         .at("Sequences|Property clips", &["property_clip_stop"]),
         play_montage.at("Animation|Montages", &["montage_play", "montage_state"]),
         play_montage_poll,
+        play_montage_cancel,
         context(
             "stop_montage",
             IMPURE,

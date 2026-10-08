@@ -308,6 +308,14 @@ pub fn latent_poll_name(native: &str) -> String {
     format!("{native}#poll")
 }
 
+/// The host's name for the function that ends a latent engine function early, for the ones
+/// whose work outlives their polls (a path being walked, a montage playing). It takes the
+/// handle and the arguments as the poll does. A behaviour tree calls it when it aborts a
+/// running task (Phase 45a); a function without one simply stops being polled.
+pub fn latent_cancel_name(native: &str) -> String {
+    format!("{native}#cancel")
+}
+
 /// An engine function as a node: how it appears in the palette and whether it waits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NativeNode {
@@ -845,10 +853,11 @@ impl NodeRegistry {
                 self.macro_libraries
                     .insert(name.to_owned(), asset.macros.clone());
             }
-            // An animation graph offers nothing to other graphs: it is an asset the engine
-            // runs for an animator, not a component, library or macro library. Its own
+            // An animation or behaviour graph offers nothing to other graphs: it is an asset
+            // the engine runs for an animator or an agent, not a component, library or macro
+            // library. Its own
             // functions and macros still resolve inside it, through `ctx.asset`.
-            GraphKind::Animation => {}
+            GraphKind::Animation | GraphKind::Behaviour => {}
             GraphKind::Types => {
                 // Qualified with the module, as a C++ or Rust module's types are.
                 let owner = name.split('.').next().unwrap_or(name);

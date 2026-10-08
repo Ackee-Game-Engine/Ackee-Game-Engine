@@ -328,6 +328,12 @@ if (const auto result = move_character(desired_offset, dt)) {
   layer mask.
 - `overlaps()` lists the entities touching this entity's sensor collider (`overlaps_layers`
   with a mask, `overlaps_of` for another entity's sensor). Pickups and the Blaster ship use it.
+- `overlap_sphere(center, radius, mask)`, `overlap_box(center, half_extents, rotation, mask)`
+  and `overlap_capsule(center, half_height, radius, rotation, mask)` answer the same question
+  for a shape placed anywhere, at once: no sensor collider and no step. They list the entities
+  with solid colliders on the mask's layers that the shape overlaps, each once, in the same
+  order a sensor of that shape would report after a step (sensors themselves are left out).
+  An explosion's radius or a "is anything in the doorway" check is one call.
 - `shape_cast(shape, position, rotation, direction, max_distance, exclude, mask)` sweeps a
   primitive shape (ball, box, capsule, cylinder, cone, rounded box) and returns the first solid
   collider it touches: the entity, how far it travelled, the point and the surface normal, and

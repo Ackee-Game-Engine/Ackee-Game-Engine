@@ -104,7 +104,100 @@ pub(crate) fn query_shape(shape: &ShapeDesc) -> Option<SharedShape> {
     })
 }
 
+/// Entities in a stable order (by index), each once: how overlap queries answer.
+pub(crate) fn entity_order(mut entities: Vec<Entity>) -> Vec<Entity> {
+    entities.sort_by_key(|e| (e.index(), e.generation()));
+    entities.dedup();
+    entities
+}
+
 impl Physics {
+    /// The entities whose solid colliders on the layers in `mask` overlap a primitive `shape`
+    /// at `position`, turned by `rotation`, now (Phase 39c): no sensor and no step needed. They
+    /// are answered from rapier's query pipeline, as raycasts are, so colliders moved since
+    /// the last step are where that step left them. Sensors are left out, an entity with
+    /// several colliders is listed once, and the order is the entities' (as
+    /// [`Physics::overlapping_layers`] answers). Empty for mesh shapes and height fields.
+    pub fn overlap_shape(
+        &self,
+        shape: &ShapeDesc,
+        position: Vec3,
+        rotation: Quat,
+        mask: LayerMask,
+        exclude: Option<Entity>,
+    ) -> Vec<Entity> {
+        let Some(shape) = query_shape(shape) else {
+            return Vec::new();
+        };
+        let on_layers = on_layers(mask);
+        let excluded = self.excluded_bodies(exclude);
+        let wanted = |handle: ColliderHandle, collider: &rapier3d::geometry::Collider| {
+            on_layers(handle, collider)
+                && collider
+                    .parent()
+                    .is_none_or(|body| !excluded.contains(&body))
+        };
+        let filter = QueryFilter::default().exclude_sensors().predicate(&wanted);
+        let found: Vec<Entity> = self
+            .world
+            .intersect_shape(Pose::from_parts(position, rotation), &*shape, filter)
+            .filter_map(|(handle, _)| self.entity_by_collider.get(&handle).copied())
+            .collect();
+        entity_order(found)
+    }
+
+    /// [`Physics::overlap_shape`] for a sphere.
+    pub fn overlap_sphere(&self, center: Vec3, radius: f32, mask: LayerMask) -> Vec<Entity> {
+        self.overlap_shape(
+            &ShapeDesc::Ball { radius },
+            center,
+            Quat::IDENTITY,
+            mask,
+            None,
+        )
+    }
+
+    /// [`Physics::overlap_shape`] for a box of `half_extents`, turned by `rotation`.
+    pub fn overlap_box(
+        &self,
+        center: Vec3,
+        half_extents: Vec3,
+        rotation: Quat,
+        mask: LayerMask,
+    ) -> Vec<Entity> {
+        self.overlap_shape(
+            &ShapeDesc::Cuboid {
+                half_extents: half_extents.to_array(),
+            },
+            center,
+            rotation,
+            mask,
+            None,
+        )
+    }
+
+    /// [`Physics::overlap_shape`] for a capsule standing along its local Y, `half_height`
+    /// from its centre to each hemisphere's centre.
+    pub fn overlap_capsule(
+        &self,
+        center: Vec3,
+        half_height: f32,
+        radius: f32,
+        rotation: Quat,
+        mask: LayerMask,
+    ) -> Vec<Entity> {
+        self.overlap_shape(
+            &ShapeDesc::Capsule {
+                half_height,
+                radius,
+            },
+            center,
+            rotation,
+            mask,
+            None,
+        )
+    }
+
     /// Sweeps a primitive `shape` from `position` (turned by `rotation`) along `direction` for up
     /// to `max_distance` meters and returns the first solid collider on the layers in `mask` it
     /// touches. `None` also for mesh shapes and height fields, which can't be cast.

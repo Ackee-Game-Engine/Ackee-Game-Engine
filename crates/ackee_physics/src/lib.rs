@@ -1636,7 +1636,8 @@ impl Physics {
         self.overlapping_layers(entity, LayerMask::ALL)
     }
 
-    /// [`Physics::overlapping`], keeping colliders on the layers in `mask`.
+    /// [`Physics::overlapping`], keeping colliders on the layers in `mask`. Each entity once,
+    /// in the entities' order, as [`Physics::overlap_shape`] answers.
     pub fn overlapping_layers(&self, entity: Entity, mask: LayerMask) -> Vec<Entity> {
         let collider = match self.records.get(&entity) {
             Some(record) => record.collider,
@@ -1645,7 +1646,8 @@ impl Physics {
         let Some(collider) = collider else {
             return Vec::new();
         };
-        self.world
+        let found = self
+            .world
             .intersection_pairs_with(collider)
             .filter(|(.., intersecting)| *intersecting)
             .filter_map(|(h1, _, h2, _, _)| {
@@ -1660,7 +1662,8 @@ impl Physics {
                     .then(|| self.entity_by_collider.get(&other).copied())
                     .flatten()
             })
-            .collect()
+            .collect();
+        queries::entity_order(found)
     }
 }
 

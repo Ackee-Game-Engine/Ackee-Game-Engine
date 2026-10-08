@@ -10,12 +10,13 @@
 //! [`Instr::Ret`]urns to whoever called it, and ends the event or call when nothing did.
 
 use std::fmt;
+use std::sync::Arc;
 
-use ackee_reflect::{PropertyType, PropertyValue, TypeDesc};
+use ackee_reflect::{EnumDesc, PropertyType, PropertyValue, TypeDesc};
 
 use crate::asset::{NodeId, StateMachine};
 use crate::diagnostic::Section;
-use crate::registry::{EventOp, MathFn, NetQuery};
+use crate::registry::{EnumOp, EventOp, MathFn, NetQuery, StructOp};
 
 /// What a register or a function output holds. Nearly everything is a reflected value; a
 /// pose is a handle into the host's arena, which reflection has no type for.
@@ -116,6 +117,22 @@ pub enum Instr {
         dst: Reg,
         array: Operand,
         index: Operand,
+    },
+    /// A struct built from `fields` (`Make`: `args` are their values, `outs` the struct),
+    /// taken apart (`Break`: `args` is the struct, `outs` the fields) or changed
+    /// (`SetMembers`: the struct, then the fields' new values).
+    Struct {
+        op: StructOp,
+        fields: Arc<[String]>,
+        args: Box<[Operand]>,
+        outs: Box<[Reg]>,
+    },
+    /// An enum value's name, or the value a name names and whether one does.
+    Enum {
+        op: EnumOp,
+        desc: Arc<EnumDesc>,
+        src: Operand,
+        outs: Box<[Reg]>,
     },
     /// Reads instance variable `slot` (the asset's variable order).
     LoadVar {
@@ -444,6 +461,30 @@ impl fmt::Display for Disasm<'_> {
             Instr::MakeArray { dst, items } => {
                 write!(f, "MakeArray {} <- [{}]", r(dst), self.operands(items))
             }
+            Instr::Struct {
+                op,
+                fields,
+                args,
+                outs,
+            } => write!(
+                f,
+                "Struct{op:?} {} <- {} [{}]",
+                Self::regs(outs),
+                self.operands(args),
+                fields.join(", ")
+            ),
+            Instr::Enum {
+                op,
+                desc,
+                src,
+                outs,
+            } => write!(
+                f,
+                "Enum{op:?}.{} {} <- {}",
+                desc.name,
+                Self::regs(outs),
+                self.operand(src)
+            ),
             Instr::ArrayGet { dst, array, index } => write!(
                 f,
                 "ArrayGet {} <- {}[{}]",

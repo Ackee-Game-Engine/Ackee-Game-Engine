@@ -1347,3 +1347,106 @@ fn a_graph_walks_round_a_wall_with_move_to() {
         "an entity without a character controller can't walk"
     );
 }
+
+/// Phase 37b: a graph takes the Rust module's `Stats` apart and builds it again, changes one
+/// member and writes it back, and names `Mood` values.
+const STATS_GRAPH: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "copy", type: "Stats"),
+        (name: "mood_name", type: "string"),
+        (name: "mood_back", type: "Mood"),
+        (name: "parsed", type: "bool"),
+        (name: "moods", type: "string"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay"),
+                (id: 2, key: "get.Inventory.stats"),
+                (id: 3, key: "struct.Break.Stats"),
+                (id: 4, key: "struct.Make.Stats"),
+                (id: 5, key: "self.set.copy"),
+                (id: 6, key: "set.Inventory.stats"),
+                (id: 7, key: "struct.SetMembers.Stats", settings: {"members": ["level", "title"]}, pins: {"level": 5.0, "title": "Veteran"}),
+                (id: 8, key: "self.set.mood_name"),
+                (id: 9, key: "enum.ToString.Mood", pins: {"Value": "Sleepy"}),
+                (id: 10, key: "self.set.mood_back"),
+                (id: 11, key: "enum.FromString.Mood"),
+                (id: 12, key: "self.set.parsed"),
+                (id: 13, key: "flow.ForEachEnum.Mood"),
+                (id: 14, key: "self.set.moods"),
+                (id: 15, key: "string.Append"),
+                (id: 16, key: "self.get.moods"),
+                (id: 17, key: "enum.ToString.Mood"),
+            ],
+            links: [
+                (from: (1, "then"), to: (5, "exec")),
+                (from: (2, "Value"), to: (3, "Value")),
+                (from: (3, "health"), to: (4, "health")),
+                (from: (3, "level"), to: (4, "level")),
+                (from: (3, "title"), to: (4, "title")),
+                (from: (2, "Value.mood"), to: (4, "mood")),
+                (from: (4, "Result"), to: (5, "Value")),
+                (from: (5, "then"), to: (6, "exec")),
+                (from: (2, "Value"), to: (7, "Value")),
+                (from: (7, "Result"), to: (6, "Value")),
+                (from: (6, "then"), to: (8, "exec")),
+                (from: (9, "Result"), to: (8, "Value")),
+                (from: (8, "then"), to: (10, "exec")),
+                (from: (9, "Result"), to: (11, "Text")),
+                (from: (11, "Result"), to: (10, "Value")),
+                (from: (10, "then"), to: (12, "exec")),
+                (from: (11, "Success"), to: (12, "Value")),
+                (from: (12, "then"), to: (13, "exec")),
+                (from: (13, "LoopBody"), to: (14, "exec")),
+                (from: (16, "Value"), to: (15, "A")),
+                (from: (13, "Element"), to: (17, "Value")),
+                (from: (17, "Result"), to: (15, "B")),
+                (from: (15, "Result"), to: (14, "Value")),
+            ],
+        ),
+    ],
+)
+"#;
+
+#[test]
+fn graphs_round_trip_a_modules_structs_and_name_its_enums() {
+    let (mut world, mut host, _dir) = setup("stats", &[("Stats", STATS_GRAPH)]);
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, INVENTORY).unwrap();
+    let before = property(&host, &world, entity, INVENTORY, "stats");
+    host.add_script(&mut world, entity, "graphs.Stats").unwrap();
+    host.update(&mut world, 0.25);
+    assert_eq!(
+        property(&host, &world, entity, "graphs.Stats", "copy"),
+        before,
+        "Break then Make gives the struct back"
+    );
+    let PropertyValue::Struct(fields) = property(&host, &world, entity, INVENTORY, "stats") else {
+        panic!("`stats` is a struct");
+    };
+    let PropertyValue::Struct(old) = &before else {
+        panic!("`stats` is a struct");
+    };
+    let field = |fields: &[(String, PropertyValue)], name: &str| {
+        fields.iter().find(|(n, _)| n == name).unwrap().1.clone()
+    };
+    assert_eq!(field(&fields, "level"), PropertyValue::I32(5));
+    assert_eq!(
+        field(&fields, "title"),
+        PropertyValue::String("Veteran".into())
+    );
+    assert_eq!(field(&fields, "health"), field(old, "health"));
+    assert_eq!(field(&fields, "mood"), field(old, "mood"));
+    let get = |name: &str| property(&host, &world, entity, "graphs.Stats", name);
+    assert_eq!(get("mood_name"), PropertyValue::String("Sleepy".into()));
+    assert_eq!(get("mood_back"), PropertyValue::Enum(7));
+    assert_eq!(get("parsed"), PropertyValue::Bool(true));
+    assert_eq!(
+        get("moods"),
+        PropertyValue::String("CalmAngrySleepy".into())
+    );
+}

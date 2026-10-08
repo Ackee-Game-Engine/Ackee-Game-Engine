@@ -1114,3 +1114,137 @@ fn arrays_grow_as_values_and_loops_break_or_run_backwards() {
         Some(&ints(&[3, 5, 8]))
     );
 }
+
+/// The fixture's registry with a `stats.Stats` struct, for the struct nodes.
+fn registry_with_stats() -> ackee_graph::NodeRegistry {
+    use ackee_reflect::{FieldDesc, StructDesc, TypeDesc};
+    let mut registry = support::registry();
+    registry.add_struct(
+        "stats.Stats",
+        std::sync::Arc::new(StructDesc {
+            name: "Stats".into(),
+            size: 8,
+            align: 4,
+            fields: vec![
+                FieldDesc::new("Health", TypeDesc::I32, 0),
+                FieldDesc::new("Name", TypeDesc::String, 4),
+            ],
+        }),
+    );
+    registry
+}
+
+#[test]
+fn structs_are_made_split_and_changed_and_enums_name_their_values() {
+    let text = asset(
+        r#"(name: "stats", type: "Stats"), (name: "health", type: "i32"),
+           (name: "name", type: "string"), (name: "modes", type: "string"),
+           (name: "parsed", type: "DoorMode"), (name: "ok", type: "bool"),
+           (name: "missing", type: "bool"), (name: "flag", type: "i32")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "self.set.stats"),
+        (id: 3, key: "struct.Make.Stats", pins: {"Health": 5.0, "Name": "ada"}),
+        (id: 4, key: "self.set.stats"),
+        (id: 5, key: "struct.SetMembers.Stats", settings: {"members": ["Health"]}),
+        (id: 6, key: "self.get.stats"),
+        (id: 7, key: "math.Add.i32", pins: {"B": 10.0}),
+        (id: 8, key: "self.set.health"),
+        (id: 9, key: "self.set.name"),
+        (id: 10, key: "struct.Break.Stats"),
+        (id: 11, key: "flow.ForEachEnum.DoorMode"),
+        (id: 12, key: "self.set.modes"),
+        (id: 13, key: "string.Append"),
+        (id: 14, key: "self.get.modes"),
+        (id: 15, key: "enum.ToString.DoorMode"),
+        (id: 16, key: "self.set.parsed"),
+        (id: 17, key: "enum.FromString.DoorMode", pins: {"Text": "Sliding"}),
+        (id: 18, key: "self.set.ok"),
+        (id: 19, key: "self.set.missing"),
+        (id: 20, key: "enum.FromString.DoorMode", pins: {"Text": "sliding"}),
+        (id: 21, key: "self.set.flag"),
+        (id: 22, key: "convert.bool.i32"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (3, "Result"), to: (2, "Value")),
+        (from: (2, "then"), to: (4, "exec")),
+        (from: (6, "Value"), to: (5, "Value")),
+        (from: (6, "Value.Health"), to: (7, "A")),
+        (from: (7, "Result"), to: (5, "Health")),
+        (from: (5, "Result"), to: (4, "Value")),
+        (from: (4, "then"), to: (8, "exec")),
+        (from: (4, "Value.Health"), to: (8, "Value")),
+        (from: (8, "then"), to: (9, "exec")),
+        (from: (6, "Value"), to: (10, "Value")),
+        (from: (10, "Name"), to: (9, "Value")),
+        (from: (9, "then"), to: (11, "exec")),
+        (from: (11, "LoopBody"), to: (12, "exec")),
+        (from: (14, "Value"), to: (13, "A")),
+        (from: (11, "Element"), to: (15, "Value")),
+        (from: (15, "Result"), to: (13, "B")),
+        (from: (13, "Result"), to: (12, "Value")),
+        (from: (11, "Completed"), to: (16, "exec")),
+        (from: (17, "Result"), to: (16, "Value")),
+        (from: (16, "then"), to: (18, "exec")),
+        (from: (17, "Success"), to: (18, "Value")),
+        (from: (18, "then"), to: (19, "exec")),
+        (from: (20, "Success"), to: (19, "Value")),
+        (from: (19, "then"), to: (21, "exec")),
+        (from: (17, "Success"), to: (22, "Value")),
+        (from: (22, "Result"), to: (21, "Value")),
+        "#,
+        "",
+    );
+    let output = support::parse(&text).compile(&registry_with_stats());
+    let messages = support::messages(&output);
+    let graph = output.graph.unwrap_or_else(|| panic!("{messages:#?}"));
+    let program = Program::new(graph);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    let var = |name: &str| instance.variable(&program, name).unwrap().clone();
+    assert_eq!(var("health"), Value::I32(15));
+    assert_eq!(var("name"), Value::String("ada".into()));
+    assert_eq!(
+        var("stats"),
+        Value::Struct(std::sync::Arc::new(vec![
+            ("Health".into(), Value::I32(15)),
+            ("Name".into(), Value::String("ada".into())),
+        ]))
+    );
+    assert_eq!(var("modes"), Value::String("SwingingSliding".into()));
+    assert_eq!(var("parsed"), Value::Enum(1));
+    assert_eq!(var("ok"), Value::Bool(true));
+    assert_eq!(var("missing"), Value::Bool(false));
+    assert_eq!(var("flag"), Value::I32(1));
+}
+
+#[test]
+fn struct_nodes_refuse_fields_the_struct_has_not_got() {
+    let text = asset(
+        r#"(name: "stats", type: "Stats"), (name: "health", type: "i32")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "self.set.stats"),
+        (id: 3, key: "struct.SetMembers.Stats", settings: {"members": ["Mana"]}),
+        (id: 4, key: "self.set.health"),
+        (id: 5, key: "self.get.stats"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (3, "Result"), to: (2, "Value")),
+        (from: (2, "then"), to: (4, "exec")),
+        (from: (5, "Value.Mana"), to: (4, "Value")),
+        "#,
+        "",
+    );
+    let output = support::parse(&text).compile(&registry_with_stats());
+    let messages = support::messages(&output).join("\n");
+    assert!(output.graph.is_none());
+    assert!(
+        messages.contains("`Stats` has no field `Mana`"),
+        "{messages}"
+    );
+    assert!(messages.contains("has no pin `Value.Mana`"), "{messages}");
+}

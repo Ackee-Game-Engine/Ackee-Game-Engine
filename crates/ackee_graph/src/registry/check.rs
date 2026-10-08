@@ -271,8 +271,10 @@ fn check_links(
                 .node(end.node())
                 .pin(end.pin())
         };
-        let from = match from_def.pin_at(link.from.pin(), PinDir::Out) {
-            Some(pin) => pin,
+        let from_exec = match from_def.pin_at(link.from.pin(), PinDir::Out) {
+            Some(pin) => pin.kind.is_exec(),
+            // One field of a struct output, split.
+            None if from_def.split_output(link.from.pin()).is_some() => false,
             None if from_def.pin_at(link.from.pin(), PinDir::In).is_some() => {
                 out.push(Diagnostic::error(
                     at(&link.from),
@@ -305,7 +307,7 @@ fn check_links(
                 continue;
             }
         };
-        if from.kind.is_exec() != to.kind.is_exec() {
+        if from_exec != to.kind.is_exec() {
             out.push(Diagnostic::error(
                 at(&link.to),
                 "a link joins an execution pin to a value pin",

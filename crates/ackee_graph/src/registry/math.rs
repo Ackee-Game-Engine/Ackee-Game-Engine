@@ -529,6 +529,22 @@ pub(super) fn generated() -> Vec<NodeDef> {
         ],
     );
 
+    // A branch condition as a `Select` index or a count: false is 0, true is 1.
+    g.out.push(NodeDef {
+        key: "convert.bool.i32".to_owned(),
+        title: "To i32".to_owned(),
+        category: "Math|Conversions".to_owned(),
+        tooltip: None,
+        kind: NodeKind::Pure,
+        pins: vec![
+            input("Value", TypeDesc::Bool),
+            PinDef::output("Result", TypeDesc::I32),
+        ],
+        op: NodeOp::Convert {
+            from: TypeDesc::Bool,
+            to: TypeDesc::I32,
+        },
+    });
     for from in INTS.iter().chain(&FLOATS) {
         for to in INTS.iter().chain(&FLOATS) {
             if from == to {

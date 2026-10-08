@@ -551,6 +551,23 @@ pub(super) fn flow(
                 FlowOp::Reroute { exec: is_exec },
             )
         }
+        _ if rest.starts_with("ForEachEnum.") => {
+            let desc = super::structs::enum_type(registry, &rest["ForEachEnum.".len()..])?;
+            def(
+                &key,
+                &format!("For Each {}", desc.name),
+                "Flow",
+                NodeKind::Impure,
+                vec![
+                    PinDef::exec_in("exec"),
+                    PinDef::exec_out("LoopBody"),
+                    PinDef::output("Element", TypeDesc::Enum(desc.clone())),
+                    PinDef::output("Index", TypeDesc::I32),
+                    PinDef::exec_out("Completed"),
+                ],
+                NodeOp::Flow(FlowOp::ForEachEnum(desc)),
+            )
+        }
         _ => {
             let Some(enum_name) = rest.strip_prefix("SwitchEnum.") else {
                 return Err(ResolveError::Unknown);

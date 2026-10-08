@@ -31,9 +31,11 @@ pub fn implicit_conversion(from: &TypeDesc, to: &TypeDesc) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Input {
     /// An output pin of another node, converted from `from` to `to` if `convert` is set.
+    /// `field` names one field of a struct output split where it is linked from.
     Link {
         node: NodeId,
         pin: usize,
+        field: Option<String>,
         convert: Option<(PropertyType, PropertyType)>,
     },
     Const(PropertyValue),
@@ -107,6 +109,14 @@ pub(super) fn type_body(flat: FlatBody, diagnostics: &mut Vec<Diagnostic>) -> Ty
         let index = node.def.pin_index(name, dir)?;
         Some((index, node.def.pins[index].kind.clone()))
     };
+    // An output, or one field of a struct output split as `Pin.Field`.
+    let out_of = |id: NodeId, name: &str| -> Option<(usize, PinKind, Option<String>)> {
+        if let Some((index, kind)) = pin_of(id, name, PinDir::Out) {
+            return Some((index, kind, None));
+        }
+        let (index, field, ty) = flat.nodes.get(&id)?.def.split_output(name)?;
+        Some((index, PinKind::Value(ty), Some(field.to_owned())))
+    };
     let type_of = |groups: &BTreeMap<(NodeId, u8), TypeDesc>, id: NodeId, kind: &PinKind| match kind
     {
         // A pose has no reflected type, so nothing infers one from it and a wildcard next to
@@ -129,8 +139,8 @@ pub(super) fn type_body(flat: FlatBody, diagnostics: &mut Vec<Diagnostic>) -> Ty
         while changed {
             changed = false;
             for link in &flat.links {
-                let (Some((_, from_kind)), Some((_, to_kind))) = (
-                    pin_of(link.from.node(), link.from.pin(), PinDir::Out),
+                let (Some((_, from_kind, _)), Some((_, to_kind))) = (
+                    out_of(link.from.node(), link.from.pin()),
                     pin_of(link.to.node(), link.to.pin(), PinDir::In),
                 ) else {
                     continue;
@@ -229,8 +239,8 @@ pub(super) fn type_body(flat: FlatBody, diagnostics: &mut Vec<Diagnostic>) -> Ty
             }
             continue;
         }
-        let (Some((from_pin, from_kind)), Some((to_pin, to_kind))) = (
-            pin_of(from, link.from.pin(), PinDir::Out),
+        let (Some((from_pin, from_kind, field)), Some((to_pin, to_kind))) = (
+            out_of(from, link.from.pin()),
             pin_of(to, link.to.pin(), PinDir::In),
         ) else {
             continue;
@@ -247,6 +257,7 @@ pub(super) fn type_body(flat: FlatBody, diagnostics: &mut Vec<Diagnostic>) -> Ty
                 nodes.get_mut(&to).expect("resolved").inputs[to_pin] = Input::Link {
                     node: from,
                     pin: from_pin,
+                    field: None,
                     convert: None,
                 };
                 consumers.entry(from).or_default().push(to);
@@ -267,7 +278,10 @@ pub(super) fn type_body(flat: FlatBody, diagnostics: &mut Vec<Diagnostic>) -> Ty
             }
             continue;
         }
-        let from_ty = nodes[&from].types[from_pin].clone();
+        let from_ty = match (&field, &from_kind) {
+            (Some(_), PinKind::Value(ty)) => Some(ty.clone()),
+            _ => nodes[&from].types[from_pin].clone(),
+        };
         let to_ty = nodes[&to].types[to_pin].clone();
         let (Some(from_ty), Some(to_ty)) = (from_ty, to_ty) else {
             continue;
@@ -289,6 +303,7 @@ pub(super) fn type_body(flat: FlatBody, diagnostics: &mut Vec<Diagnostic>) -> Ty
         nodes.get_mut(&to).expect("resolved").inputs[to_pin] = Input::Link {
             node: from,
             pin: from_pin,
+            field,
             convert,
         };
         consumers.entry(from).or_default().push(to);

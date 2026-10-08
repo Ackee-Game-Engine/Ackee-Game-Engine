@@ -30,6 +30,7 @@ mod arrays;
 mod builtins;
 mod check;
 mod math;
+mod structs;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -73,6 +74,7 @@ pub(crate) fn ease_pin() -> PinDef {
     PinDef::input("Ease", TypeDesc::Enum(ease_enum())).with_default(PropertyValue::Enum(0))
 }
 pub use math::{MathFn, MathOp};
+pub use structs::{EnumOp, StructOp};
 
 /// Which way a pin faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -240,6 +242,8 @@ pub enum FlowOp {
     ForEachWithBreak,
     /// [`FlowOp::ForEach`] from the last element to the first.
     ReverseForEach,
+    /// [`FlowOp::ForEach`] over every value an enum names, in declaration order.
+    ForEachEnum(Arc<EnumDesc>),
     /// Passes a value or execution through, to tidy wires.
     Reroute {
         exec: bool,
@@ -372,6 +376,17 @@ pub enum NodeOp {
     ExpandSelfMacro(String),
     /// An array of this many items (`array.Make`).
     MakeArray(usize),
+    /// A struct built, taken apart or changed (`struct.*`); `fields` are the fields its
+    /// field pins stand for, in pin order.
+    Struct {
+        op: StructOp,
+        fields: Vec<String>,
+    },
+    /// An enum value to or from its name (`enum.*`).
+    Enum {
+        op: EnumOp,
+        desc: Arc<EnumDesc>,
+    },
     CallNative(String),
     /// A component function, on the entity given by the `Target` pin (0 for this entity).
     CallComponent {
@@ -447,6 +462,18 @@ impl NodeDef {
         self.pins
             .iter()
             .position(|p| p.name == name && p.dir == dir)
+    }
+
+    /// A split struct output: `Pin.Field` names the field `Field` of the struct output `Pin`.
+    /// Answers the struct pin's index, the field's name and its type.
+    pub fn split_output<'a>(&self, name: &'a str) -> Option<(usize, &'a str, TypeDesc)> {
+        let (pin, field) = name.split_once('.')?;
+        let index = self.pin_index(pin, PinDir::Out)?;
+        let PinKind::Value(TypeDesc::Struct(desc)) = &self.pins[index].kind else {
+            return None;
+        };
+        let found = desc.fields.iter().find(|f| f.name == field)?;
+        Some((index, field, found.ty.clone()))
     }
 
     /// The pin with this name and direction.
@@ -882,6 +909,8 @@ impl NodeRegistry {
             "event" if rest == "RepNotify" => builtins::rep_notify(&node.settings, ctx),
             "flow" => builtins::flow(self, rest, &node.settings),
             "array" => arrays::make(rest, &node.settings),
+            "struct" => structs::struct_node(self, rest, &node.settings),
+            "enum" => structs::enum_node(self, rest),
             "event" => builtins::event(self, rest, &node.settings, ctx),
             "function" => builtins::function_end(self, rest, ctx),
             "macro" => match rest {
@@ -1377,6 +1406,9 @@ impl NodeRegistry {
             if matches!(self.types[name], TypeDesc::Enum(_)) {
                 push(node(format!("flow.SwitchEnum.{name}")));
             }
+        }
+        for key in structs::catalog_keys(self) {
+            push(node(key));
         }
         for name in self.natives.keys() {
             push(node(format!("native.{name}")));

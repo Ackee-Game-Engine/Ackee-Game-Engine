@@ -6,6 +6,7 @@
 //! Code for a node's execution input is emitted once and jumped to from everywhere else.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ackee_reflect::{PropertyType, PropertyValue, TypeDesc};
 
@@ -17,6 +18,7 @@ use crate::asset::{NodeId, StateMachine};
 use crate::diagnostic::{Diagnostic, Location, Section};
 use crate::registry::{
     AnimOp, EventOp, FlowOp, LatentOp, MathFn, NetQuery, NodeKind, NodeOp, PinDir, PinKind,
+    StructOp,
 };
 
 /// The constants, names and indices shared by all bodies of a graph.
@@ -300,6 +302,7 @@ impl<'a> Codegen<'a> {
             Input::Link {
                 node: source,
                 pin: source_pin,
+                field,
                 convert,
             } => {
                 let source_node = self.node(source);
@@ -310,7 +313,10 @@ impl<'a> Codegen<'a> {
                         .entry(source)
                         .or_insert((node, typed.def.pins[pin].name.clone()));
                 }
-                let reg = self.output(source, source_pin);
+                let mut reg = self.output(source, source_pin);
+                if let Some(field) = field {
+                    reg = self.split_field(source, source_pin, reg, field);
+                }
                 match convert {
                     None => Operand::Reg(reg),
                     Some((from, to)) => {
@@ -327,6 +333,28 @@ impl<'a> Codegen<'a> {
                 }
             }
         }
+    }
+
+    /// One field of a struct output that a link splits: read into a register of its own for
+    /// each input it feeds.
+    fn split_field(&mut self, source: NodeId, pin: usize, src: Reg, field: String) -> Reg {
+        let ty = match &self.node(source).types[pin] {
+            Some(TypeDesc::Struct(desc)) => desc
+                .fields
+                .iter()
+                .find(|f| f.name == field)
+                .map(|f| f.ty.clone()),
+            _ => None,
+        }
+        .unwrap_or(TypeDesc::Bool);
+        let dst = self.register(ty);
+        self.emit(Instr::Struct {
+            op: StructOp::Break,
+            fields: Arc::from([field]),
+            args: Box::new([Operand::Reg(src)]),
+            outs: Box::new([dst]),
+        });
+        dst
     }
 
     fn input_named(&mut self, node: NodeId, pin: &str) -> Operand {
@@ -397,6 +425,28 @@ impl<'a> Codegen<'a> {
                 let items = self.value_inputs(id).into_boxed_slice();
                 let dst = self.output_named(id, "Result");
                 self.emit(Instr::MakeArray { dst, items });
+            }
+            NodeOp::Struct { op, fields } => {
+                let (op, fields) = (*op, Arc::from(fields.as_slice()));
+                let args = self.value_inputs(id).into_boxed_slice();
+                let outs = self.value_outputs(id).into_boxed_slice();
+                self.emit(Instr::Struct {
+                    op,
+                    fields,
+                    args,
+                    outs,
+                });
+            }
+            NodeOp::Enum { op, desc } => {
+                let (op, desc) = (*op, desc.clone());
+                let src = self.value_inputs(id)[0];
+                let outs = self.value_outputs(id).into_boxed_slice();
+                self.emit(Instr::Enum {
+                    op,
+                    desc,
+                    src,
+                    outs,
+                });
             }
             NodeOp::Convert { from, to } => {
                 let src = self.input_named(id, "Value");
@@ -1036,8 +1086,16 @@ impl<'a> Codegen<'a> {
                 }
                 self.tail(id, "Completed")
             }
-            FlowOp::ForEach => {
-                let array = self.input_named(id, "Array");
+            FlowOp::ForEach | FlowOp::ForEachEnum(_) => {
+                let array = match flow {
+                    FlowOp::ForEachEnum(desc) => self.constant(PropertyValue::Array(
+                        desc.values
+                            .iter()
+                            .map(|(_, v)| PropertyValue::Enum(*v))
+                            .collect(),
+                    )),
+                    _ => self.input_named(id, "Array"),
+                };
                 let index = self.output_named(id, "Index");
                 let element = self.output_named(id, "Element");
                 let len = self.register(TypeDesc::I32);

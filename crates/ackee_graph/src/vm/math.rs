@@ -368,6 +368,7 @@ pub(super) fn convert(to: PropertyType, value: &Value) -> Result<Value, String> 
         Value::F32(v) => number!(*v),
         Value::F64(v) => number!(*v),
         Value::Enum(v) if to == PropertyType::I32 => Value::I32(*v),
+        Value::Bool(v) if to == PropertyType::I32 => Value::I32(i32::from(*v)),
         Value::Asset(s) if to == PropertyType::String => Value::String(s.clone()),
         other => return Err(format!("can't convert a {} to {to}", other.kind_name())),
     })
@@ -643,6 +644,10 @@ mod tests {
             convert(PropertyType::String, &Value::Asset("a.png".into())).unwrap(),
             Value::String("a.png".into())
         );
-        assert!(convert(PropertyType::I32, &Value::Bool(true)).is_err());
+        assert_eq!(
+            convert(PropertyType::I32, &Value::Bool(true)).unwrap(),
+            Value::I32(1)
+        );
+        assert!(convert(PropertyType::F32, &Value::Bool(true)).is_err());
     }
 }

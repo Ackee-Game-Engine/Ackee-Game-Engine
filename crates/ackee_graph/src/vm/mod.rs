@@ -19,6 +19,7 @@
 mod arrays;
 pub mod debug;
 mod math;
+mod structs;
 mod value;
 
 use std::fmt;
@@ -1192,6 +1193,32 @@ impl Exec<'_> {
                 let at = usize::try_from(index).unwrap_or(0).min(last);
                 let value = self.get(frame, options[at]);
                 Self::set(frame, *dst, value);
+            }
+            Instr::Struct {
+                op,
+                fields,
+                args,
+                outs,
+            } => {
+                let values = self.args(frame, args);
+                let results = structs::struct_op(*op, fields, &values)
+                    .map_err(|e| self.error(frame, RuntimeErrorKind::Invalid(e)))?;
+                for (out, value) in outs.iter().zip(results) {
+                    Self::set(frame, *out, value);
+                }
+            }
+            Instr::Enum {
+                op,
+                desc,
+                src,
+                outs,
+            } => {
+                let value = self.get(frame, *src);
+                let results = structs::enum_op(*op, desc, &value)
+                    .map_err(|e| self.error(frame, RuntimeErrorKind::Invalid(e)))?;
+                for (out, value) in outs.iter().zip(results) {
+                    Self::set(frame, *out, value);
+                }
             }
             Instr::MakeArray { dst, items } => {
                 let values = self.args(frame, items);

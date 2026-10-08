@@ -161,6 +161,9 @@ pub mod labels {
     pub const INTERPOLATION: &str = "interpolation";
     /// Fixed update: gameplay `on_fixed_tick` callbacks.
     pub const SCRIPTS_FIXED: &str = "scripts fixed";
+    /// Fixed update, before gameplay: property clips write their fields (Phase 42a), so
+    /// gameplay reads this tick's values.
+    pub const PROPERTY_ANIMATION: &str = "property animation";
     /// Fixed update, before the animation: advances the weather and the time of day, and
     /// writes the wind every soft body reads.
     pub const WEATHER: &str = "weather";
@@ -403,6 +406,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 },
             )
             .label(INTERPOLATION),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive: a track writes any component, through the script host or the engine's
+            // registry. After the interpolation has kept last tick's transforms.
+            system(crate::property_animation::animate_properties)
+                .label(PROPERTY_ANIMATION)
+                .after(INTERPOLATION)
+                .before(SCRIPTS_FIXED),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -3184,6 +3196,18 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let seed = (u64::from(seed) << 32) | u64::from(entity.index());
         let emitter = build_emitter(world, asset_root, particles.clone(), seed, 0);
         let _ = world.insert(entity, emitter);
+    }
+    if let Some(animation) = &desc.property_animation {
+        let path = asset_root.join(&animation.clip);
+        match ackee_scene::format::PropertyClip::load(&path) {
+            Ok(clip) => {
+                let mut animator = crate::property_animation::PropertyAnimator::new(clip, &path);
+                animator.playing = animation.playing;
+                animator.speed = animation.speed;
+                let _ = world.insert(entity, animator);
+            }
+            Err(error) => ackee_core::log::error!(%error, "property clip not loaded"),
+        }
     }
     if let Some(trail) = &desc.trail {
         let texture = trail

@@ -45,6 +45,7 @@ pub mod perf_overlay;
 pub mod preload;
 pub mod privacy_prompt;
 pub mod probe_keyframes;
+pub mod property_animation;
 pub mod render_volumes;
 pub mod replication;
 pub mod reverb_zones;

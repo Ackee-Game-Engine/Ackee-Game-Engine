@@ -1224,6 +1224,45 @@ impl ScriptHost {
         )
     }
 
+    /// The type of a property of the script component `component` (short or qualified, as the
+    /// engine API names it) on `entity`: `None` if the entity has no such component or the
+    /// component no such property. What property animation converts its keys with (Phase 42).
+    pub fn field_type(
+        &self,
+        world: &World,
+        entity: Entity,
+        component: &str,
+        property: &str,
+    ) -> Option<ackee_reflect::TypeDesc> {
+        self.field_location(world, entity, component, property)
+            .map(|(_, field)| field.ty)
+    }
+
+    /// Reads a property of a script component named as [`ScriptHost::field_type`] names it.
+    pub fn read_field(
+        &self,
+        world: &World,
+        entity: Entity,
+        component: &str,
+        property: &str,
+    ) -> Option<PropertyValue> {
+        let qualified = self.resolve_type(component).ok()?;
+        self.get_property(world, entity, &qualified, property)
+    }
+
+    /// Writes a property of a script component named as [`ScriptHost::field_type`] names it.
+    pub fn write_field(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        component: &str,
+        property: &str,
+        value: PropertyValue,
+    ) -> Result<(), ScriptError> {
+        let qualified = self.resolve_type(component)?;
+        self.set_property(world, entity, &qualified, property, value)
+    }
+
     /// The live object and field description of a property, for engine API access by a
     /// (possibly short) type name.
     pub(crate) fn field_location(

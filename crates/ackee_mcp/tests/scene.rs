@@ -1031,6 +1031,7 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         camera_2d,
         particles,
         trail,
+        property_animation,
         animator,
         character,
         socket,

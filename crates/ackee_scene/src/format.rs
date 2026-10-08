@@ -1033,6 +1033,9 @@ pub struct EntityDesc {
     /// (Phase 41e).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trail: Option<TrailDesc>,
+    /// A property clip the entity plays: a door's swing, a light's flicker (Phase 42a).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub property_animation: Option<PropertyAnimationDesc>,
     /// Plays the skeletal animations of a skinned glTF mesh.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animator: Option<AnimatorDesc>,
@@ -3912,6 +3915,124 @@ impl Default for ParticlesDesc {
     }
 }
 
+/// What a property clip file is called: `<name>.propclip.ron` (Phase 42a).
+pub const PROPERTY_CLIP_SUFFIX: &str = ".propclip.ron";
+
+/// A property clip (Phase 42a): tracks that key reflected fields over time -- a door's hinge
+/// turning, a light's intensity flickering, a material-free colour fading -- evaluated on the
+/// fixed tick. Engine components are named as ADR 0013 names them (`Transform`, `PointLight`);
+/// a gameplay component by its type name, short or qualified.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PropertyClip {
+    /// Seconds; 0 for as long as the last key.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub length: f32,
+    pub looping: bool,
+    pub tracks: Vec<PropertyTrack>,
+}
+
+impl PropertyClip {
+    /// How long the clip is: its `length`, or its last key's time.
+    pub fn duration(&self) -> f32 {
+        if self.length > 0.0 {
+            return self.length;
+        }
+        self.tracks
+            .iter()
+            .flat_map(|t| t.keys.iter().map(|k| k.time))
+            .fold(0.0, f32::max)
+    }
+
+    /// Reads a clip file.
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let text =
+            ackee_vfs::read_to_string(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        ron::from_str(&text).map_err(|e| format!("`{}`: {e}", path.display()))
+    }
+}
+
+/// One keyed field.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PropertyTrack {
+    /// Which entity: names of children down from the clip's own entity, joined by `/`
+    /// (`"Hinge"`, `"Door/Hinge"`); empty for the entity itself.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    pub component: String,
+    pub field: String,
+    /// In time order (sorted when the clip is played).
+    pub keys: Vec<PropertyKey>,
+}
+
+/// A field's value at a time, and how it eases to the next key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PropertyKey {
+    /// Seconds from the start of the clip.
+    pub time: f32,
+    /// As a scene writes a property ([`PropertyLiteral`]): a number, a list of numbers for a
+    /// vector, colour or quaternion, `true`/`false`, a string.
+    pub value: PropertyLiteral,
+    #[serde(default, skip_serializing_if = "Ease::is_linear")]
+    pub ease: Ease,
+}
+
+/// How a key eases to the next one. Values that cannot be blended (a bool, a string, an enum,
+/// an entity) step whatever this says.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum Ease {
+    #[default]
+    Linear,
+    /// Holds the key's value until the next key.
+    Step,
+    /// Slow out of the key and into the next (smoothstep).
+    Smooth,
+    /// By a curve from 0 to 1 over the gap: the editor's curve widget (Phase 41f).
+    Curve(CurveDesc),
+}
+
+impl Ease {
+    pub fn is_linear(&self) -> bool {
+        matches!(self, Self::Linear)
+    }
+
+    /// How far toward the next key a fraction `f` of the gap is.
+    pub fn apply(&self, f: f32) -> f32 {
+        let f = f.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => f,
+            Self::Step => 0.0,
+            Self::Smooth => f * f * (3.0 - 2.0 * f),
+            Self::Curve(curve) if curve.keys.is_empty() => f,
+            Self::Curve(curve) => curve.sample(f),
+        }
+    }
+}
+
+/// An entity playing a property clip (Phase 42a).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct PropertyAnimationDesc {
+    /// The `*.propclip.ron` file, relative to the asset directory.
+    #[reflect(asset)]
+    pub clip: String,
+    /// Whether it plays from the start of the scene.
+    pub playing: bool,
+    #[reflect(range(0.0, 4.0))]
+    pub speed: f32,
+}
+
+impl Default for PropertyAnimationDesc {
+    fn default() -> Self {
+        Self {
+            clip: String::new(),
+            playing: true,
+            speed: 1.0,
+        }
+    }
+}
+
 /// A ragdoll for a skinned glTF mesh: physics bodies for its bones, from a `*.ragdoll.ron`
 /// file or generated from the skeleton. Needs an `animator` (every skinned mesh has one).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5304,6 +5425,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         camera_2d,
         particles,
         trail,
+        property_animation,
         animator,
         character,
         socket,

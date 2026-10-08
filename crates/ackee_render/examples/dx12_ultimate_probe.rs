@@ -26,9 +26,12 @@
 //! ```text
 //! cargo run -p ackee_render --example dx12_ultimate_probe
 //! ```
-#![expect(
-    unsafe_code,
-    reason = "the probe queries the raw D3D12 device behind wgpu-hal"
+#![cfg_attr(
+    windows,
+    expect(
+        unsafe_code,
+        reason = "the probe queries the raw D3D12 device behind wgpu-hal"
+    )
 )]
 
 #[cfg(not(windows))]

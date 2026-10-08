@@ -86,6 +86,10 @@ pub(crate) fn request_device(
 /// NGX's Vulkan device extensions where DLSS was asked for and [`request_device`] would make a
 /// DLSS device on `adapter`; empty everywhere else. For a device another path makes that must
 /// carry them too: RTX Mega Geometry's ([`crate::mega_geometry`]).
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "read only by the Windows Vulkan device path")
+)]
 pub(crate) fn ngx_device_extensions(adapter: &wgpu::Adapter) -> Vec<std::ffi::CString> {
     #[cfg(windows)]
     if dlss_asked_for() {

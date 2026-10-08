@@ -149,6 +149,10 @@ pub struct MicromapStats {
 /// index names the same triangle in both; and a raw build that reads buffers of its own needs
 /// nothing of wgpu's state tracking for the arena's buffers, which on D3D12 it could not have.
 #[derive(Debug)]
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "read only by the Windows micromap builds")
+)]
 pub(crate) struct MicromapInputs {
     pub positions: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
@@ -158,10 +162,18 @@ pub(crate) struct MicromapInputs {
 #[derive(Debug, Clone)]
 pub(crate) struct AttachedMicromap {
     pub binding: OpacityMicromapBinding,
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "read only by the Windows micromap builds")
+    )]
     pub inputs: Arc<MicromapInputs>,
 }
 
 /// One BLAS a frame builds over a micromap.
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "read only by the Windows micromap builds")
+)]
 pub(crate) struct MicromapBlas {
     pub mesh: Handle<GpuMesh>,
     pub blas: wgpu::Blas,

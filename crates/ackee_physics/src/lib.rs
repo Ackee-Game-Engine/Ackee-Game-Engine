@@ -36,6 +36,7 @@ mod debug_draw;
 mod joints;
 mod queries;
 mod terrain;
+pub mod vehicle;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -58,6 +59,7 @@ pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
 pub use terrain::{TerrainSurface, TerrainTileShape, TreeCapsule};
+pub use vehicle::{Vehicle, VehicleDesc, VehicleInput, VehicleState, WheelState};
 
 /// Whether this build uses cross-platform deterministic floating point (the `deterministic`
 /// cargo feature).
@@ -382,6 +384,9 @@ pub struct Physics {
     /// Characters standing on a kinematic body after their last move, with where that body
     /// was then (Phase 39d): the next move carries them as far as it has moved since.
     platforms: HashMap<Entity, (Entity, Transform)>,
+    /// Vehicles by chassis entity (Phase 46a): their input as of the last sync and their
+    /// state, which a snapshot keeps.
+    vehicles: HashMap<Entity, vehicle::VehicleRecord>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -430,6 +435,7 @@ pub struct PhysicsSnapshot {
     bone_joints: HashMap<Entity, Vec<ImpulseJointHandle>>,
     bone_by_collider: HashMap<ColliderHandle, u16>,
     terrain_tiles: HashMap<(Entity, (u32, u32)), terrain::TerrainTileRecord>,
+    vehicles: HashMap<Entity, vehicle::VehicleRecord>,
 }
 
 impl std::fmt::Debug for PhysicsSnapshot {
@@ -470,6 +476,7 @@ impl Physics {
             terrain_tiles: HashMap::new(),
             synced_tick: None,
             platforms: HashMap::new(),
+            vehicles: HashMap::new(),
         }
     }
 
@@ -638,6 +645,8 @@ impl Physics {
     }
 
     fn simulate(&mut self) {
+        // Wheels push the chassis before the solver runs (Phase 46a).
+        self.update_vehicles(self.world.integration_parameters.dt);
         let (collision_send, collision_recv) = std::sync::mpsc::channel();
         let (force_send, force_recv) = std::sync::mpsc::channel();
         let collector = ChannelEventCollector::new(collision_send, force_send);
@@ -828,6 +837,7 @@ impl Physics {
                 collider.set_position_wrt_parent(offset);
             }
         }
+        self.sync_vehicles(world);
     }
 
     /// A body for `entity`, with its own collider if it has one.
@@ -1106,6 +1116,7 @@ impl Physics {
             bone_joints: self.bone_joints.clone(),
             bone_by_collider: self.bone_by_collider.clone(),
             terrain_tiles: self.terrain_tiles.clone(),
+            vehicles: self.vehicles.clone(),
         }
     }
 
@@ -1138,6 +1149,7 @@ impl Physics {
         self.bone_joints = s.bone_joints;
         self.bone_by_collider = s.bone_by_collider;
         self.terrain_tiles = s.terrain_tiles;
+        self.vehicles = s.vehicles;
         self.broken_joints.clear();
         self.fixed = s.fixed;
         self.events.clear();
@@ -1183,6 +1195,7 @@ impl Physics {
                 .iter()
                 .for_each(|x| hash.write_u32(x.to_bits()));
         }
+        vehicle::hash_vehicles(&self.vehicles, &mut |x| hash.write_u32(x));
         hash.0
     }
 
@@ -1202,12 +1215,14 @@ impl Physics {
         for entity in self.bone_entities() {
             self.remove_bones(entity);
         }
+        self.vehicles.clear();
         self.events.clear();
         self.force_events.clear();
         self.broken_joints.clear();
     }
 
     fn write_back(&mut self, world: &mut World) {
+        self.write_back_vehicles(world);
         // Parents before children: a child body's local transform is taken relative to its
         // parent's pose, so the parent must already be in place. Fixed bodies never move, so
         // only the others are ordered (and written).

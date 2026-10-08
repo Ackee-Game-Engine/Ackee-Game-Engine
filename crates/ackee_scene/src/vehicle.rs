@@ -133,6 +133,11 @@ pub struct VehicleDesc {
     /// How fast steering moves towards where it is asked to be, degrees a second.
     #[reflect(range(1.0, 1000.0), step = 1.0)]
     pub steer_speed: f32,
+    /// How much of the tyres' sideways and driving forces tip the chassis: 1 pushes at the
+    /// ground, as a real tyre does, 0 at the height of the centre of mass, which never rolls
+    /// it. A game's cars sit between.
+    #[reflect(range(0.0, 1.0), step = 0.01)]
+    pub roll_influence: f32,
 }
 
 impl Default for VehicleDesc {
@@ -157,10 +162,11 @@ impl Default for VehicleDesc {
             final_drive: 3.7,
             shift_up_rpm: 5800.0,
             shift_down_rpm: 2200.0,
-            brake_force: 4000.0,
-            handbrake_force: 6000.0,
+            brake_force: 2500.0,
+            handbrake_force: 4000.0,
             max_steer_degrees: 32.0,
             steer_speed: 180.0,
+            roll_influence: 0.2,
         }
     }
 }

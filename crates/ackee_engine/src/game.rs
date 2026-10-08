@@ -6569,6 +6569,11 @@ pub struct GameReport {
     /// has been, and a parity failure that says which of the two moved is worth two fields.
     /// Left out of the JSON when absent, on the same terms.
     pub surface: Option<u64>,
+    /// A hash of every named vehicle (Phase 46a): its chassis body's exact pose and velocities
+    /// and its own state, gear, revs, steering and each wheel's length and turn. A replayed
+    /// drive is held to this as tightly as the physics steps it. Left out of the JSON when no
+    /// entity is a vehicle.
+    pub vehicles: std::collections::BTreeMap<String, u64>,
 }
 
 impl GameReport {
@@ -6619,6 +6624,17 @@ impl GameReport {
             surface: world
                 .resource::<crate::surface::SurfaceGrid>()
                 .map(crate::surface::SurfaceGrid::hash),
+            vehicles: world
+                .resource::<ackee_physics::Physics>()
+                .map(|physics| {
+                    world
+                        .query_ref::<(Entity, &Name, &ackee_physics::Vehicle)>()
+                        .filter_map(|(entity, name, _)| {
+                            Some((name.0.clone(), physics.vehicle_hash(entity)?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             // The one-shots as they have always been printed, then the loop, fade and bus
             // lines. In that order rather than in time order, because a run without loops must
             // write exactly the bytes it wrote before loops existed, and this way it does:
@@ -6665,6 +6681,7 @@ impl GameReport {
         let poses = hashes("poses", &self.poses);
         let hair = hashes("hair", &self.hair);
         let cloth = hashes("cloth", &self.cloth);
+        let vehicles = hashes("vehicles", &self.vehicles);
         // And the weather, on the same terms: a scene without any writes the bytes it always
         // did, which is what makes every parity report from before Phase 21 still compare.
         let weather = self
@@ -6701,7 +6718,7 @@ impl GameReport {
                 .collect(),
         );
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -6714,7 +6731,8 @@ impl GameReport {
             surface,
             achievements,
             stats,
-            leaderboards
+            leaderboards,
+            vehicles
         )
     }
 }

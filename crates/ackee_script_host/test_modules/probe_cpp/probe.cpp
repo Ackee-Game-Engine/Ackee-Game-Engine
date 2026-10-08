@@ -812,6 +812,38 @@ public:
 };
 ACKEE_REGISTER(CppAlarmWriter);
 
+// Every ABI 1.32 call from gameplay code, like `Mechanic` in the Rust probe.
+class CppMechanic : public ackee::Component {
+    ACKEE_COMPONENT(CppMechanic)
+public:
+    ACKEE_PROPERTY(bool, set) = false;
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(std::int32_t, gear) = -9;
+    ACKEE_PROPERTY(std::int32_t, wheel_count) = -1;
+    ACKEE_PROPERTY(float, wheel_y) = 0.0f;
+    ACKEE_PROPERTY(bool, no_wheel) = false;
+
+    void inspect() {
+        const ackee::Entity me = entity();
+        ackee::VehicleInput input;
+        input.throttle = 0.5f;
+        input.steer = -1.0f;
+        input.handbrake = true;
+        set = set_vehicle_input(me, input);
+        const ackee::Entity rock = find_entity("Rock").value_or(ackee::Entity{});
+        refused = !set_vehicle_input(rock, input) && !vehicle_state(rock).has_value();
+        const ackee::VehicleState state = vehicle_state(me).value_or(ackee::VehicleState{});
+        gear = state.gear;
+        wheel_count = static_cast<std::int32_t>(state.wheel_count);
+        const auto wheel = vehicle_wheel(me, 0);
+        wheel_y = wheel ? wheel->position.y : -1.0f;
+        no_wheel = !vehicle_wheel(me, 9).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(inspect))
+};
+ACKEE_REGISTER(CppMechanic);
+
 // Tests (ABI 1.30), like `FailsOnFrame` and `PassesQuietly` in the Rust probe.
 class CppFailsOnFrame : public ackee::Component {
     ACKEE_COMPONENT(CppFailsOnFrame)

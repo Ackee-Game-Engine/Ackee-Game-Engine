@@ -121,8 +121,8 @@ pub mod prelude {
         LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
         NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat,
         RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
-        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, Weather, WeatherEvent, WindowMode,
-        WindowState,
+        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, VehicleInput, VehicleState, VehicleWheel,
+        Weather, WeatherEvent, WindowMode, WindowState,
     };
 }
 

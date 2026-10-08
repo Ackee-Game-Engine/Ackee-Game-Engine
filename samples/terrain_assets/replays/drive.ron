@@ -1,0 +1,19 @@
+// A drive up from the beach: full throttle north, a swerve right and back left, a handbrake
+// turn, then braking and backing up. Frames are 60 Hz; `ackee parity` takes its screenshot at
+// frame 420 and the engine's test simulates 900.
+(
+    events: [
+        (frame: 30, key: KeyW, down: true),
+        (frame: 200, key: KeyD, down: true),
+        (frame: 260, key: KeyD, down: false),
+        (frame: 330, key: KeyA, down: true),
+        (frame: 380, key: KeyA, down: false),
+        (frame: 450, key: Space, down: true),
+        (frame: 450, key: KeyD, down: true),
+        (frame: 480, key: Space, down: false),
+        (frame: 490, key: KeyD, down: false),
+        (frame: 600, key: KeyW, down: false),
+        (frame: 600, key: KeyS, down: true),
+        (frame: 820, key: KeyS, down: false),
+    ],
+)

@@ -1571,6 +1571,28 @@ pub fn probe_abi_1_30() -> PathBuf {
     .clone()
 }
 
+/// Builds the frozen ABI 1.31 probe module and returns its path.
+pub fn probe_abi_1_31() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_31");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_31", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_31 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_31"))
+    })
+    .clone()
+}
+
 /// Every ABI 1.30 call through a probe's `Storefront` (Phase 44e), against a recording backend:
 /// both languages must leave the same record and the same calls at the store behind.
 pub fn check_storefront(
@@ -1860,6 +1882,51 @@ pub fn check_agents(
     assert_eq!(state.damage, vec![(entity, None, 5.0)]);
     world.remove_resource::<FakeAgentState>();
     host.set_agent_api(None);
+}
+
+/// Every ABI 1.32 call through a probe's vehicle component (Phase 46), on an entity with a
+/// `Vehicle` and a rock without one: both languages must read and leave the same.
+pub fn check_vehicles(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_physics::{Vehicle, VehicleDesc, VehicleInput};
+    use ackee_reflect::PropertyValue::{Bool, F32, I32};
+    world.spawn_bundle((
+        ackee_scene::Transform::default(),
+        ackee_scene::Name("Rock".into()),
+    ));
+    let entity = world.spawn_bundle((
+        ackee_scene::Transform::from_xyz(0.0, 2.0, 0.0),
+        Vehicle::new(VehicleDesc::default()),
+    ));
+    host.add_script(world, entity, type_name).unwrap();
+    host.call_function(world, entity, type_name, "inspect", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.inspect: {error}"));
+    let get = |name: &str| host.get_property(world, entity, type_name, name);
+    // The default buggy's first wheel is mounted 0.1 m below the chassis, and a wheel that has
+    // not been stepped sits at its rest length, 0.35 m, below that.
+    let want = [
+        ("set", Bool(true)),
+        ("refused", Bool(true)),
+        ("gear", I32(0)),
+        ("wheel_count", I32(4)),
+        ("wheel_y", F32(2.0 - 0.1 - 0.35)),
+        ("no_wheel", Bool(true)),
+    ];
+    for (name, value) in want {
+        assert_eq!(get(name), Some(value), "{type_name}: {name}");
+    }
+    assert_eq!(
+        world.get::<Vehicle>(entity).unwrap().input,
+        VehicleInput {
+            throttle: 0.5,
+            brake: 0.0,
+            steer: -1.0,
+            handbrake: true,
+        }
+    );
 }
 
 /// Builds the frozen ABI 1.28 probe module and returns its path.

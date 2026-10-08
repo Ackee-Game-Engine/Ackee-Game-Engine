@@ -260,3 +260,12 @@ name = "hound"
 frames = 600
 replay = "hound_assets/replays/chase.ron"
 simulate_frames = 1500
+
+[[sample]]
+name = "buggy"
+# Phase 46: the vehicle is the engine's, solved in the physics step; the modules hand it the
+# player's input and draw its wheels.
+frames = 420
+replay = "terrain_assets/replays/drive.ron"
+simulate_frames = 900
+package = true

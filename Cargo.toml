@@ -60,6 +60,7 @@ members = [
     "samples/nav_tower_rust",
     "samples/reach_rust",
     "samples/hound_rust",
+    "samples/buggy_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
     "crates/ackee_script_host/test_modules/probe_abi_1_21",
@@ -71,6 +72,7 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_28",
     "crates/ackee_script_host/test_modules/probe_abi_1_29",
     "crates/ackee_script_host/test_modules/probe_abi_1_30",
+    "crates/ackee_script_host/test_modules/probe_abi_1_31",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.

@@ -1085,9 +1085,11 @@ ackee::module!(
         Timekeeper,
         Strider,
         Listener,
+        Mechanic,
         Shipper,
         Heard,
         Director,
+        Driver,
         Streamer,
         Storefront,
         FailsOnFrame,
@@ -1124,9 +1126,11 @@ ackee::module!(
         Timekeeper,
         Strider,
         Listener,
+        Mechanic,
         Shipper,
         Heard,
         Director,
+        Driver,
         Streamer,
         Storefront,
         FailsOnFrame,
@@ -2385,6 +2389,67 @@ impl Behaviour for AlarmReader {
         self.seen = ctx.blackboard_int(me, "alarm").unwrap_or(-1);
     }
 }
+
+/// Drives its own vehicle by the networked `Throttle` and `Steer` axes and the `Brake` action
+/// each fixed step (Phase 46a), which a predicting client re-runs as it re-simulates.
+#[derive(Component, Debug, Default)]
+pub struct Driver;
+
+impl Behaviour for Driver {
+    fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, _step: f32) {
+        let me = ctx.entity();
+        let input = VehicleInput {
+            throttle: ctx.axis("Throttle"),
+            brake: if ctx.action_down("Brake") { 1.0 } else { 0.0 },
+            steer: ctx.axis("Steer"),
+            handbrake: false,
+        };
+        ctx.set_vehicle_input(me, input);
+    }
+}
+
+/// Every ABI 1.32 call from gameplay code (Phase 46): an input set on its own vehicle and
+/// refused for an entity that is none, its state, a wheel and one it lacks. `CppMechanic` in
+/// the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Mechanic {
+    #[property]
+    set: bool,
+    #[property]
+    refused: bool,
+    #[property]
+    gear: i32,
+    #[property]
+    wheel_count: i32,
+    #[property]
+    wheel_y: f32,
+    #[property]
+    no_wheel: bool,
+}
+
+#[ackee::functions]
+impl Mechanic {
+    #[function]
+    fn inspect(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        let input = VehicleInput {
+            throttle: 0.5,
+            brake: 0.0,
+            steer: -1.0,
+            handbrake: true,
+        };
+        self.set = ctx.set_vehicle_input(me, input);
+        let rock = ctx.find_entity("Rock").unwrap_or_default();
+        self.refused = !ctx.set_vehicle_input(rock, input) && ctx.vehicle_state(rock).is_none();
+        let state = ctx.vehicle_state(me).unwrap_or_default();
+        self.gear = state.gear;
+        self.wheel_count = state.wheel_count as i32;
+        self.wheel_y = ctx.vehicle_wheel(me, 0).map_or(-1.0, |w| w.position.y);
+        self.no_wheel = ctx.vehicle_wheel(me, 9).is_none();
+    }
+}
+
+impl Behaviour for Mechanic {}
 
 /// A test (ABI 1.30) that fails on its fifth frame; `CppFailsOnFrame` in the C++ probe too.
 #[ackee::test(scene = "level.ron", frames = 30)]

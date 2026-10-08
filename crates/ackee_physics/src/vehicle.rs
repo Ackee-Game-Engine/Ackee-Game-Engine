@@ -222,6 +222,31 @@ impl Physics {
         }
     }
 
+    /// A hash of one vehicle: its chassis body's pose and velocities and its own state, by
+    /// their exact bits. `None` for an entity that is not a vehicle.
+    pub fn vehicle_hash(&self, entity: Entity) -> Option<u64> {
+        let record = self.vehicles.get(&entity)?;
+        let body = self.world.bodies.get(self.records.get(&entity)?.body)?;
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut write = |x: u32| {
+            for b in x.to_le_bytes() {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        let pose = body.position();
+        for v in [pose.translation, body.linvel(), body.angvel()] {
+            v.to_array().iter().for_each(|x| write(x.to_bits()));
+        }
+        pose.rotation
+            .to_array()
+            .iter()
+            .for_each(|x| write(x.to_bits()));
+        let single: HashMap<Entity, VehicleRecord> = [(entity, record.clone())].into();
+        hash_vehicles(&single, &mut write);
+        Some(hash)
+    }
+
     /// A vehicle's state as of the last step.
     pub fn vehicle_state(&self, entity: Entity) -> Option<&VehicleState> {
         self.vehicles.get(&entity).map(|r| &r.state)

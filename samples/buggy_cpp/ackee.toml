@@ -1,0 +1,14 @@
+[project]
+name = "buggy_cpp"
+language = "cpp"
+
+[game]
+scene = "../terrain_assets/buggy.ron"
+input = "../terrain_assets/buggy_input.ron"
+
+# As the island sample: uncompressed ground textures, so a package renders as the loose files.
+[cook]
+compress_textures = false
+
+[window]
+title = "Ackee Buggy (C++)"

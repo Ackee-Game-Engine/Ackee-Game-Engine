@@ -231,3 +231,51 @@ fn lit_particles_take_the_scene_light() {
         );
     }
 }
+
+/// Phase 41a: curves and gradients for size, colour and alpha, a turn at birth and over life,
+/// and speed and drag curves (stepped on the CPU): the compute pass, reading the baked curves,
+/// draws exactly what the CPU draws from the same samples.
+#[test]
+fn curved_particles_draw_the_same_on_both_tiers() {
+    use ackee_scene::format::{CurveDesc, GradientDesc};
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: no Full tier to compare");
+        return;
+    }
+    quiet(&mut renderer);
+    let desc = ParticlesDesc {
+        size_curve: Some(CurveDesc::new(&[(0.0, 0.05), (0.3, 0.3), (1.0, 0.1)])),
+        color_gradient: Some(GradientDesc::new(&[
+            (0.0, [1.0, 1.0, 0.6, 1.0]),
+            (0.4, [1.0, 0.4, 0.1, 1.0]),
+            (1.0, [0.3, 0.3, 0.3, 1.0]),
+        ])),
+        alpha_curve: Some(CurveDesc::new(&[(0.0, 0.0), (0.1, 1.0), (1.0, 0.0)])),
+        speed_curve: Some(CurveDesc::new(&[(0.0, 1.5), (1.0, 0.2)])),
+        drag_curve: Some(CurveDesc::new(&[(0.0, 0.5), (1.0, 2.0)])),
+        rotation: [0.0, 180.0],
+        rotation_curve: Some(CurveDesc::new(&[(0.0, 0.0), (1.0, 270.0)])),
+        texture: None,
+        ..fountain()
+    };
+    let (world, _) = scene(desc, 1.2);
+    let gpu = render(&mut renderer, &world);
+    assert!(renderer.stats().gpu_particles);
+    renderer.set_tier(Tier::Downlevel).unwrap();
+    quiet(&mut renderer);
+    let cpu = render(&mut renderer, &world);
+    save(&gpu, "particles_curves_gpu.png");
+    save(&cpu, "particles_curves_cpu.png");
+    let differing = gpu
+        .rgba8
+        .iter()
+        .zip(&cpu.rgba8)
+        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .count();
+    let lit = gpu.rgba8.iter().filter(|&&c| c > 30).count();
+    assert!(lit > 500, "the curved fountain is visible: {lit}");
+    assert_eq!(differing, 0, "compute and CPU curves differ");
+}

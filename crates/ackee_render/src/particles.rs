@@ -6,6 +6,17 @@
 //! drops dead ones. Placing them, sizing them and fading them is the work the Full tier's
 //! compute pass does (`particles.wgsl`); the Downlevel tier does it on the CPU in
 //! [`ParticleEmitter::instances`].
+//!
+//! # Curves (Phase 41a)
+//!
+//! Size, colour, alpha and turn over a particle's life come from curves and gradients
+//! ([`ParticlesDesc::size_curve`] and the rest), baked into [`CURVE_SAMPLES`] samples a curve
+//! ([`CurveTables`]). Both tiers read the same samples and interpolate them the same way
+//! ([`sample_table`]), so the compute pass draws what the CPU draws. An emitter with a speed or
+//! drag curve can't be placed in closed form, so its particles are **stepped** on the CPU each
+//! update (in sub-steps of at most 1/120 s, so the same frame times give the same paths) and the
+//! compute pass takes them where they are. An emitter without any of the new fields is drawn
+//! exactly as before.
 
 use ackee_core::Handle;
 use ackee_core::math::{Quat, Vec3};
@@ -28,7 +39,80 @@ pub struct Particle {
     pub wind: Vec3,
     pub age: f32,
     pub lifetime: f32,
+    /// The billboard's turn at birth, in radians ([`ParticlesDesc::rotation`]).
+    pub rotation: f32,
+    /// Where a stepped particle is and how fast it is going (Phase 41a): `None` for one placed
+    /// in closed form from its birth.
+    pub stepped: Option<(Vec3, Vec3)>,
 }
+
+/// Samples a curve or gradient is baked into, over a particle's life from birth to death.
+pub const CURVE_SAMPLES: usize = 64;
+
+/// The value at life fraction `t` of a baked table: straight lines between its samples. The
+/// compute pass reads the same samples the same way.
+pub fn sample_table<const N: usize>(table: &[[f32; N]; CURVE_SAMPLES], t: f32) -> [f32; N] {
+    let x = t.clamp(0.0, 1.0) * (CURVE_SAMPLES - 1) as f32;
+    let i = (x.floor() as usize).min(CURVE_SAMPLES - 2);
+    let f = x - i as f32;
+    std::array::from_fn(|c| table[i][c] + (table[i + 1][c] - table[i][c]) * f)
+}
+
+/// An emitter's curves baked into samples: the colour (gradient or straight line, times the
+/// alpha curve) and the size and the degrees of turn added over life.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurveTables {
+    pub color: [[f32; 4]; CURVE_SAMPLES],
+    /// x: size, y: degrees of turn added since birth.
+    pub size_turn: [[f32; 4]; CURVE_SAMPLES],
+}
+
+impl CurveTables {
+    /// The tables of `desc`, or `None` when it has no curve the drawing reads (it is drawn as
+    /// it always was).
+    pub fn bake(desc: &ParticlesDesc) -> Option<Self> {
+        if desc.size_curve.is_none()
+            && desc.color_gradient.is_none()
+            && desc.alpha_curve.is_none()
+            && desc.rotation_curve.is_none()
+        {
+            return None;
+        }
+        let at = |i: usize| i as f32 / (CURVE_SAMPLES - 1) as f32;
+        let [size_start, size_end] = desc.size;
+        let color = std::array::from_fn(|i| {
+            let t = at(i);
+            let mut color = match &desc.color_gradient {
+                Some(gradient) => gradient.sample(t),
+                None => std::array::from_fn(|c| {
+                    desc.color_start[c] + (desc.color_end[c] - desc.color_start[c]) * t
+                }),
+            };
+            if let Some(alpha) = &desc.alpha_curve {
+                color[3] *= alpha.sample(t);
+            }
+            color
+        });
+        let size_turn = std::array::from_fn(|i| {
+            let t = at(i);
+            let size = desc
+                .size_curve
+                .as_ref()
+                .map_or(size_start + (size_end - size_start) * t, |c| c.sample(t));
+            let turn = desc.rotation_curve.as_ref().map_or(0.0, |c| c.sample(t));
+            [size.max(0.0), turn, 0.0, 0.0]
+        });
+        Some(Self { color, size_turn })
+    }
+}
+
+/// Whether particles of `desc` are stepped on the CPU rather than placed in closed form.
+pub fn is_stepped(desc: &ParticlesDesc) -> bool {
+    desc.speed_curve.is_some() || desc.drag_curve.is_some()
+}
+
+/// The longest sub-step a stepped particle takes.
+const STEP: f32 = 1.0 / 120.0;
 
 /// Emits and simulates particles at its entity's position. The engine updates it each
 /// frame; the renderer draws the live particles as camera-facing quads.
@@ -46,6 +130,8 @@ pub struct ParticleEmitter {
     spawn_debt: f32,
     pending_burst: u32,
     rng: Rng,
+    /// The curves baked for the description they were baked from (Phase 41a).
+    tables: Option<(ParticlesDesc, Option<CurveTables>)>,
 }
 
 impl Component for ParticleEmitter {}
@@ -60,8 +146,30 @@ impl ParticleEmitter {
             wind: Vec3::ZERO,
             spawn_debt: 0.0,
             rng: Rng::new(seed),
+            tables: None,
             texture,
             desc,
+        }
+    }
+
+    /// The emitter's curves, baked again when its description has changed since.
+    pub fn curve_tables(&mut self) -> Option<&CurveTables> {
+        if self
+            .tables
+            .as_ref()
+            .is_none_or(|(desc, _)| *desc != self.desc)
+        {
+            self.tables = Some((self.desc.clone(), CurveTables::bake(&self.desc)));
+        }
+        self.tables.as_ref().and_then(|(_, tables)| tables.as_ref())
+    }
+
+    /// The curves as they are, without baking: what [`ParticleEmitter::curve_tables`] last
+    /// baked if the description is unchanged, else baked now.
+    fn tables_now(&self) -> std::borrow::Cow<'_, Option<CurveTables>> {
+        match &self.tables {
+            Some((desc, tables)) if *desc == self.desc => std::borrow::Cow::Borrowed(tables),
+            _ => std::borrow::Cow::Owned(CurveTables::bake(&self.desc)),
         }
     }
 
@@ -118,6 +226,9 @@ impl ParticleEmitter {
 
     /// Where a particle is now.
     pub fn position_of(&self, particle: &Particle) -> Vec3 {
+        if let Some((position, _)) = particle.stepped {
+            return position;
+        }
         particle.position
             + self
                 .motion(particle.velocity, particle.wind, particle.age)
@@ -126,8 +237,39 @@ impl ParticleEmitter {
 
     /// How fast a particle is going now.
     pub fn velocity_of(&self, particle: &Particle) -> Vec3 {
+        if let Some((_, velocity)) = particle.stepped {
+            return velocity;
+        }
         self.motion(particle.velocity, particle.wind, particle.age)
             .1
+    }
+
+    /// Moves a stepped particle on by `delta` seconds, in sub-steps of at most [`STEP`]:
+    /// gravity and drag (times the drag curve) change its velocity, and it moves at that
+    /// velocity times the speed curve, plus its wind.
+    fn step(desc: &ParticlesDesc, particle: &mut Particle, delta: f32) {
+        let Some((mut position, mut velocity)) = particle.stepped else {
+            return;
+        };
+        let gravity = Vec3::from(desc.gravity);
+        let drag = desc.drag.max(0.0);
+        let steps = (delta / STEP).ceil().max(1.0) as u32;
+        let h = delta / steps as f32;
+        let mut age = particle.age;
+        for _ in 0..steps {
+            let t = (age / particle.lifetime).clamp(0.0, 1.0);
+            let drag_now = drag
+                * desc
+                    .drag_curve
+                    .as_ref()
+                    .map_or(1.0, |c| c.sample(t))
+                    .max(0.0);
+            let speed = desc.speed_curve.as_ref().map_or(1.0, |c| c.sample(t));
+            velocity += (gravity - velocity * drag_now) * h;
+            position += (velocity * speed + particle.wind) * h;
+            age += h;
+        }
+        particle.stepped = Some((position, velocity));
     }
 
     /// Ages the particles, drops the dead ones and emits new ones, with the emitter at
@@ -135,9 +277,12 @@ impl ParticleEmitter {
     pub fn update(&mut self, delta: f32, transform: &Transform) {
         let delta = delta.max(0.0);
         for particle in &mut self.particles {
+            Self::step(&self.desc, particle, delta);
             particle.age += delta;
         }
         self.particles.retain(|p| p.age < p.lifetime);
+        // Baked here, where the emitter can be changed, so drawing never has to.
+        self.curve_tables();
 
         self.elapsed += delta;
         if let Some(duration) = self.desc.duration
@@ -186,14 +331,27 @@ impl ParticleEmitter {
                 self.rng.range(-az, az)
             },
         );
+        let position = transform.translation + transform.rotation * offset;
+        let velocity = heading * self.rng.range(min_speed, max_speed);
+        let lifetime = self.rng.range(min_life, max_life).max(0.01);
+        // Drawn only for an emitter that turns its particles, so one that does not draws from
+        // its random numbers exactly what it did before there were turns.
+        let [turn_min, turn_max] = self.desc.rotation;
+        let rotation = if turn_min == 0.0 && turn_max == 0.0 {
+            0.0
+        } else {
+            self.rng.range(turn_min, turn_max).to_radians()
+        };
         Particle {
-            position: transform.translation + transform.rotation * offset,
-            velocity: heading * self.rng.range(min_speed, max_speed),
+            position,
+            velocity,
             // Folded here rather than at every step: how much a particle follows the wind is
             // decided once, at birth, so what it carries is a velocity and not two numbers.
             wind: self.wind * self.desc.wind,
             age: 0.0,
-            lifetime: self.rng.range(min_life, max_life).max(0.01),
+            lifetime,
+            rotation,
+            stepped: is_stepped(&self.desc).then_some((position, velocity)),
         }
     }
 
@@ -201,15 +359,29 @@ impl ParticleEmitter {
     /// Full tier).
     pub fn instances(&self) -> impl Iterator<Item = ParticleInstance> + '_ {
         let [size_start, size_end] = self.desc.size;
+        let tables = self.tables_now();
         self.particles.iter().map(move |p| {
             let t = (p.age / p.lifetime).clamp(0.0, 1.0);
-            let color = std::array::from_fn(|i| {
-                self.desc.color_start[i] + (self.desc.color_end[i] - self.desc.color_start[i]) * t
-            });
+            let (size, color, turn) = match tables.as_ref() {
+                Some(tables) => {
+                    let [size, turn, ..] = sample_table(&tables.size_turn, t);
+                    (size, sample_table(&tables.color, t), turn.to_radians())
+                }
+                None => (
+                    size_start + (size_end - size_start) * t,
+                    std::array::from_fn(|i| {
+                        self.desc.color_start[i]
+                            + (self.desc.color_end[i] - self.desc.color_start[i]) * t
+                    }),
+                    0.0,
+                ),
+            };
             ParticleInstance {
                 center: self.position_of(p).to_array(),
-                size: size_start + (size_end - size_start) * t,
+                size,
                 color,
+                rotation: p.rotation + turn,
+                ..Default::default()
             }
         })
     }
@@ -217,16 +389,24 @@ impl ParticleEmitter {
     /// Each live particle's birth state and age, for the compute pass, with `emitter` as its
     /// index into the emitter parameters.
     pub(crate) fn states(&self, emitter: u32) -> impl Iterator<Item = ParticleState> + '_ {
-        self.particles.iter().map(move |p| ParticleState {
-            position_age: p.position.extend(p.age).to_array(),
-            velocity_lifetime: p.velocity.extend(p.lifetime).to_array(),
-            wind: p.wind.extend(0.0).to_array(),
-            emitter: [emitter, 0, 0, 0],
+        self.particles.iter().map(move |p| {
+            // A stepped particle goes to the compute pass where it is, flagged to stay there.
+            let (position, velocity, placed) = match p.stepped {
+                Some((position, velocity)) => (position, velocity, 1),
+                None => (p.position, p.velocity, 0),
+            };
+            ParticleState {
+                position_age: position.extend(p.age).to_array(),
+                velocity_lifetime: velocity.extend(p.lifetime).to_array(),
+                wind: p.wind.extend(p.rotation).to_array(),
+                emitter: [emitter, placed, 0, 0],
+            }
         })
     }
 
     /// The emitter's simulation parameters for the compute pass.
-    pub(crate) fn params(&self) -> EmitterParams {
+    /// `curves` is where its baked curves start in the frame's curve buffer, or `None`.
+    pub(crate) fn params(&self, curves: Option<u32>) -> EmitterParams {
         let [size_start, size_end] = self.desc.size;
         EmitterParams {
             gravity_drag: Vec3::from(self.desc.gravity)
@@ -235,7 +415,23 @@ impl ParticleEmitter {
             size: [size_start, size_end, 0.0, 0.0],
             color_start: self.desc.color_start,
             color_end: self.desc.color_end,
+            curves: [curves.unwrap_or(NO_CURVES), 0, 0, 0],
         }
+    }
+
+    /// The baked curves as the compute pass reads them: the colour samples, then the size and
+    /// turn samples.
+    pub(crate) fn curve_rows(&self) -> Option<Vec<[f32; 4]>> {
+        let tables = self.tables_now();
+        let tables = tables.as_ref().as_ref()?;
+        Some(
+            tables
+                .color
+                .iter()
+                .chain(&tables.size_turn)
+                .copied()
+                .collect(),
+        )
     }
 }
 
@@ -245,10 +441,14 @@ impl ParticleEmitter {
 pub(crate) struct ParticleState {
     pub position_age: [f32; 4],
     pub velocity_lifetime: [f32; 4],
-    /// xyz: the velocity the wind gives it, for the whole of its life.
+    /// xyz: the velocity the wind gives it, for the whole of its life; w: its turn at birth.
     pub wind: [f32; 4],
+    /// x: its emitter; y: 1 when it is already where it is drawn (stepped on the CPU).
     pub emitter: [u32; 4],
 }
+
+/// [`EmitterParams::curves`] for an emitter without baked curves.
+pub(crate) const NO_CURVES: u32 = u32::MAX;
 
 /// What the compute pass needs of an emitter: `xyz` gravity and `w` drag, the size at birth and
 /// death, and the colors.
@@ -259,15 +459,22 @@ pub(crate) struct EmitterParams {
     pub size: [f32; 4],
     pub color_start: [f32; 4],
     pub color_end: [f32; 4],
+    /// x: where its curves start in the curve buffer ([`NO_CURVES`] for none).
+    pub curves: [u32; 4],
 }
 
 /// Per-particle GPU data.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ParticleInstance {
     pub center: [f32; 3],
     pub size: f32,
     pub color: [f32; 4],
+    /// The billboard's turn, in radians (Phase 41a).
+    pub rotation: f32,
+    /// The flipbook frame, whole part and blend to the next (Phase 41b).
+    pub frame: f32,
+    pub _pad: [f32; 2],
 }
 
 /// The Full tier's particle simulation: a compute pass that turns every live particle's birth
@@ -277,10 +484,12 @@ pub(crate) struct ParticleCompute {
     pipeline: wgpu::ComputePipeline,
     states: wgpu::Buffer,
     params: wgpu::Buffer,
+    /// The baked curves of the frame's emitters that have them (Phase 41a).
+    curves: wgpu::Buffer,
     counts: wgpu::Buffer,
     /// The bind group and what it was built for: the instance buffer's generation and the
-    /// capacities of the state and parameter buffers.
-    bind_group: Option<(u64, usize, usize, wgpu::BindGroup)>,
+    /// capacities of the state, parameter and curve buffers.
+    bind_group: Option<(u64, [usize; 3], wgpu::BindGroup)>,
     particles: u32,
 }
 
@@ -302,6 +511,7 @@ impl ParticleCompute {
                 storage(0, true),
                 storage(1, true),
                 storage(2, false),
+                storage(4, true),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -322,6 +532,7 @@ impl ParticleCompute {
                 "ackee particle emitters",
                 size_of::<EmitterParams>(),
             ),
+            curves: storage_buffer(device, "ackee particle curves", 16),
             counts: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee particle counts"),
                 size: 16,
@@ -378,6 +589,7 @@ impl ParticleCompute {
         generation: u64,
         states: &[ParticleState],
         params: &[EmitterParams],
+        curves: &[[f32; 4]],
     ) {
         self.particles = states.len() as u32;
         if states.is_empty() {
@@ -401,14 +613,21 @@ impl ParticleCompute {
             "ackee particle emitters",
             params.len(),
             size_of::<EmitterParams>(),
+        ) | grow(
+            &mut self.curves,
+            "ackee particle curves",
+            curves.len(),
+            size_of::<[f32; 4]>(),
         );
-        let sizes = (self.states.size() as usize, self.params.size() as usize);
+        let sizes = [
+            self.states.size() as usize,
+            self.params.size() as usize,
+            self.curves.size() as usize,
+        ];
         let stale = self
             .bind_group
             .as_ref()
-            .is_none_or(|&(built, states, params, _)| {
-                (built, states, params) != (generation, sizes.0, sizes.1)
-            });
+            .is_none_or(|&(built, built_sizes, _)| (built, built_sizes) != (generation, sizes));
         if grew || stale {
             fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
                 wgpu::BindGroupEntry {
@@ -424,12 +643,16 @@ impl ParticleCompute {
                     entry(1, &self.params),
                     entry(2, instances),
                     entry(3, &self.counts),
+                    entry(4, &self.curves),
                 ],
             });
-            self.bind_group = Some((generation, sizes.0, sizes.1, group));
+            self.bind_group = Some((generation, sizes, group));
         }
         queue.write_buffer(&self.states, 0, bytemuck::cast_slice(states));
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(params));
+        if !curves.is_empty() {
+            queue.write_buffer(&self.curves, 0, bytemuck::cast_slice(curves));
+        }
         queue.write_buffer(
             &self.counts,
             0,
@@ -601,6 +824,93 @@ mod tests {
             "{drifted}"
         );
         assert!((blown - calm - breeze).length() < 1e-5, "{blown}");
+    }
+
+    #[test]
+    fn curves_bake_and_sample_the_same_way_on_every_tier() {
+        use ackee_scene::format::{CurveDesc, GradientDesc};
+        assert!(CurveTables::bake(&desc()).is_none(), "no curves, no tables");
+        let curved = ParticlesDesc {
+            size_curve: Some(CurveDesc::new(&[(0.0, 0.1), (0.5, 0.4), (1.0, 0.0)])),
+            color_gradient: Some(GradientDesc::new(&[
+                (0.0, [1.0, 0.0, 0.0, 1.0]),
+                (1.0, [0.0, 0.0, 1.0, 1.0]),
+            ])),
+            alpha_curve: Some(CurveDesc::new(&[(0.0, 1.0), (1.0, 0.0)])),
+            rotation_curve: Some(CurveDesc::new(&[(0.0, 0.0), (1.0, 90.0)])),
+            ..desc()
+        };
+        let tables = CurveTables::bake(&curved).unwrap();
+        let [size, turn, ..] = sample_table(&tables.size_turn, 0.5);
+        assert!((size - 0.4).abs() < 1e-6 && (turn - 45.0).abs() < 1e-4);
+        let colour = sample_table(&tables.color, 0.25);
+        assert!((colour[0] - 0.75).abs() < 1e-5 && (colour[3] - 0.75).abs() < 1e-5);
+        assert_eq!(sample_table(&tables.size_turn, 1.0)[0], 0.0);
+        // A curve without keys is 1; keys in any order are sorted.
+        assert_eq!(CurveDesc::default().sample(0.3), 1.0);
+        assert_eq!(CurveDesc::new(&[(1.0, 2.0), (0.0, 0.0)]).sample(0.5), 1.0);
+    }
+
+    #[test]
+    fn stepped_particles_follow_the_closed_form_when_the_curves_are_flat() {
+        use ackee_scene::format::CurveDesc;
+        let plain = ParticlesDesc {
+            rate: 0.0,
+            drag: 0.7,
+            ..desc()
+        };
+        let flat = ParticlesDesc {
+            speed_curve: Some(CurveDesc::new(&[(0.0, 1.0)])),
+            ..plain.clone()
+        };
+        let at = Transform::from_xyz(0.0, 1.0, 0.0);
+        let mut closed = ParticleEmitter::new(plain, None, 5);
+        let mut stepped = ParticleEmitter::new(flat, None, 5);
+        for _ in 0..30 {
+            closed.update(1.0 / 60.0, &at);
+            stepped.update(1.0 / 60.0, &at);
+        }
+        let (a, b) = (closed.particles[0], stepped.particles[0]);
+        assert!(b.stepped.is_some() && a.stepped.is_none());
+        let gap = closed.position_of(&a).distance(stepped.position_of(&b));
+        assert!(gap < 2e-3, "within a sub-step's error: {gap}");
+        // A speed curve that stops the particle stops it where it is.
+        let stop = ParticlesDesc {
+            rate: 0.0,
+            speed_curve: Some(CurveDesc::new(&[(0.0, 0.0)])),
+            gravity: [0.0, -9.8, 0.0],
+            ..desc()
+        };
+        let mut still = ParticleEmitter::new(stop, None, 5);
+        still.update(0.0, &at);
+        let born = still.position_of(&still.particles[0]);
+        still.update(0.4, &at);
+        assert_eq!(still.position_of(&still.particles[0]), born);
+    }
+
+    #[test]
+    fn turns_are_drawn_only_for_an_emitter_that_turns() {
+        let at = Transform::default();
+        let mut plain = ParticleEmitter::new(desc(), None, 11);
+        let mut turned = ParticleEmitter::new(
+            ParticlesDesc {
+                rotation: [0.0, 360.0],
+                ..desc()
+            },
+            None,
+            11,
+        );
+        plain.update(0.0, &at);
+        turned.update(0.0, &at);
+        assert!(plain.particles.iter().all(|p| p.rotation == 0.0));
+        assert!(turned.particles.iter().any(|p| p.rotation != 0.0));
+        // The first particle is born the same either way; the turn is drawn after it.
+        assert_eq!(plain.particles[0].velocity, turned.particles[0].velocity);
+        assert!(
+            plain
+                .instances()
+                .all(|i| i.rotation == 0.0 && i.frame == 0.0)
+        );
     }
 
     fn emitter_duration_stops() {

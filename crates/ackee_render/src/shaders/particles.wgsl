@@ -9,9 +9,10 @@ struct ParticleState {
     // xyz: the speed it left with, w: its lifetime in seconds
     velocity_lifetime: vec4<f32>,
     // xyz: the velocity the wind gives it, read when it was born and carried for the whole of
-    // its life (ParticlesDesc::wind is already folded into it)
+    // its life (ParticlesDesc::wind is already folded into it); w: its turn at birth, radians
     wind: vec4<f32>,
-    // x: which emitter it belongs to
+    // x: which emitter it belongs to; y: 1 when position_age.xyz is already where it is (a
+    // particle stepped on the CPU, Phase 41a)
     emitter: vec4<u32>,
 };
 
@@ -22,19 +23,40 @@ struct EmitterParams {
     size: vec4<f32>,
     color_start: vec4<f32>,
     color_end: vec4<f32>,
+    // x: where its baked curves start in `curves`, or NO_CURVES
+    curves: vec4<u32>,
 };
 
 struct Instance {
     center: vec3<f32>,
     size: f32,
     color: vec4<f32>,
+    // radians
+    rotation: f32,
+    frame: f32,
+    pad: vec2<f32>,
 };
+
+const NO_CURVES: u32 = 0xffffffffu;
+const CURVE_SAMPLES: u32 = 64u;
 
 @group(0) @binding(0) var<storage, read> states: array<ParticleState>;
 @group(0) @binding(1) var<storage, read> emitters: array<EmitterParams>;
 @group(0) @binding(2) var<storage, read_write> instances: array<Instance>;
 // x: live particles
 @group(0) @binding(3) var<uniform> counts: vec4<u32>;
+// The emitters' baked curves (Phase 41a): per emitter, 64 colour samples and then 64 samples of
+// (size, degrees of turn added since birth). Read as `particles.rs`'s `sample_table` reads them.
+@group(0) @binding(4) var<storage, read> curves: array<vec4<f32>>;
+
+fn sample_curve(first: u32, t: f32) -> vec4<f32> {
+    let x = clamp(t, 0.0, 1.0) * f32(CURVE_SAMPLES - 1u);
+    let i = min(u32(floor(x)), CURVE_SAMPLES - 2u);
+    let f = x - f32(i);
+    let a = curves[first + i];
+    let b = curves[first + i + 1u];
+    return a + (b - a) * f;
+}
 
 // How far a particle born with `velocity` has travelled after `age` seconds. `wind` is the
 // constant velocity the wind gives it, which neither gravity nor drag bends: a straight drift
@@ -61,17 +83,29 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {
     let age = state.position_age.w;
     let lifetime = state.velocity_lifetime.w;
     let t = clamp(age / lifetime, 0.0, 1.0);
-    let position = state.position_age.xyz
-        + offset(
+    var position = state.position_age.xyz;
+    if state.emitter.y == 0u {
+        position += offset(
             state.velocity_lifetime.xyz,
             emitter.gravity_drag.xyz,
             emitter.gravity_drag.w,
             state.wind.xyz,
             age,
         );
+    }
     var instance: Instance;
     instance.center = position;
-    instance.size = mix(emitter.size.x, emitter.size.y, t);
-    instance.color = mix(emitter.color_start, emitter.color_end, t);
+    if emitter.curves.x == NO_CURVES {
+        instance.size = mix(emitter.size.x, emitter.size.y, t);
+        instance.color = mix(emitter.color_start, emitter.color_end, t);
+        instance.rotation = state.wind.w;
+    } else {
+        let size_turn = sample_curve(emitter.curves.x + CURVE_SAMPLES, t);
+        instance.size = size_turn.x;
+        instance.color = sample_curve(emitter.curves.x, t);
+        instance.rotation = state.wind.w + radians(size_turn.y);
+    }
+    instance.frame = 0.0;
+    instance.pad = vec2<f32>(0.0);
     instances[index] = instance;
 }

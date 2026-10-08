@@ -172,8 +172,9 @@ impl Overlay {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4],
         };
-        const PARTICLE_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x4];
+        const PARTICLE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32, 2 => Float32x4, 3 => Float32, 4 => Float32
+        ];
         let particle_layout = || wgpu::VertexBufferLayout {
             array_stride: size_of::<ParticleInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
@@ -433,18 +434,40 @@ pub(crate) fn build_particles(
 
 /// What the compute pass needs to build the same instances (Full tier): every live particle's
 /// birth state in draw order, and each emitter's parameters.
-pub(crate) fn build_particle_states(
-    emitters: &[ParticleEmitter],
-    camera: Vec3,
-) -> (Vec<ParticleState>, Vec<EmitterParams>, Vec<ParticleBatch>) {
+pub(crate) fn build_particle_states(emitters: &[ParticleEmitter], camera: Vec3) -> ParticleUpload {
     let order = particle_order(emitters, camera);
     let states = order
         .iter()
         .enumerate()
         .flat_map(|(i, e)| e.states(i as u32))
         .collect();
-    let params = order.iter().map(|e| e.params()).collect();
-    (states, params, particle_batches(&order))
+    let mut curves: Vec<[f32; 4]> = Vec::new();
+    let params = order
+        .iter()
+        .map(|e| {
+            let offset = e.curve_rows().map(|rows| {
+                let at = curves.len() as u32;
+                curves.extend(rows);
+                at
+            });
+            e.params(offset)
+        })
+        .collect();
+    ParticleUpload {
+        states,
+        params,
+        curves,
+        batches: particle_batches(&order),
+    }
+}
+
+/// What the compute pass takes for a frame's particles.
+pub(crate) struct ParticleUpload {
+    pub(crate) states: Vec<ParticleState>,
+    pub(crate) params: Vec<EmitterParams>,
+    /// The baked curves of the emitters that have them, back to back.
+    pub(crate) curves: Vec<[f32; 4]>,
+    pub(crate) batches: Vec<ParticleBatch>,
 }
 
 /// A soft round dot (white, alpha falling off to the edge) for untextured particles.

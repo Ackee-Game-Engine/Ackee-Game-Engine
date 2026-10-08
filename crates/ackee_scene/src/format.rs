@@ -3453,6 +3453,142 @@ pub struct ParticlesDesc {
     pub duration: Option<f32>,
     /// Remove the entity once it has stopped emitting and all particles died.
     pub despawn_when_done: bool,
+    /// Size over the particle's life (Phase 41a), in place of `size`'s straight line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_curve: Option<CurveDesc>,
+    /// Linear RGBA over the particle's life, in place of `color_start` to `color_end`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_gradient: Option<GradientDesc>,
+    /// Multiplies the alpha over the particle's life.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha_curve: Option<CurveDesc>,
+    /// Multiplies the particle's velocity over its life: 1 as it is, 0 stopped. An emitter
+    /// with this or `drag_curve` is stepped on the CPU rather than placed in closed form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed_curve: Option<CurveDesc>,
+    /// Multiplies `drag` over the particle's life.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drag_curve: Option<CurveDesc>,
+    /// The billboard's turn at birth, drawn between the two, in degrees.
+    #[serde(skip_serializing_if = "is_zero_range")]
+    pub rotation: [f32; 2],
+    /// Degrees added to the turn at birth over the particle's life.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation_curve: Option<CurveDesc>,
+}
+
+fn is_zero_range(range: &[f32; 2]) -> bool {
+    *range == [0.0, 0.0]
+}
+
+/// One point of a [`CurveDesc`]: a value at a fraction of a particle's life.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct CurveKey {
+    /// 0 at birth, 1 at death.
+    #[reflect(range(0.0, 1.0))]
+    pub t: f32,
+    pub value: f32,
+}
+
+/// A number over a particle's life (Phase 41a): straight lines between its keys, the first
+/// key's value before it and the last's after.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct CurveDesc {
+    pub keys: Vec<CurveKey>,
+}
+
+impl CurveDesc {
+    /// A curve through `keys` (`(t, value)` pairs).
+    pub fn new(keys: &[(f32, f32)]) -> Self {
+        Self {
+            keys: keys
+                .iter()
+                .map(|&(t, value)| CurveKey { t, value })
+                .collect(),
+        }
+    }
+
+    /// The value at `t` (keys in any order; sorted by `t` here).
+    pub fn sample(&self, t: f32) -> f32 {
+        let mut keys: Vec<CurveKey> = self
+            .keys
+            .iter()
+            .copied()
+            .filter(|k| k.t.is_finite() && k.value.is_finite())
+            .collect();
+        keys.sort_by(|a, b| a.t.total_cmp(&b.t));
+        sample_keys(&keys, t, |k| k.t, |k| k.value, |a, b, f| a + (b - a) * f).unwrap_or(1.0)
+    }
+}
+
+/// One point of a [`GradientDesc`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct GradientKey {
+    #[reflect(range(0.0, 1.0))]
+    pub t: f32,
+    /// Linear RGBA.
+    #[reflect(color)]
+    pub color: [f32; 4],
+}
+
+/// A colour over a particle's life (Phase 41a), in straight lines between its keys.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct GradientDesc {
+    pub keys: Vec<GradientKey>,
+}
+
+impl GradientDesc {
+    /// A gradient through `keys` (`(t, rgba)` pairs).
+    pub fn new(keys: &[(f32, [f32; 4])]) -> Self {
+        Self {
+            keys: keys
+                .iter()
+                .map(|&(t, color)| GradientKey { t, color })
+                .collect(),
+        }
+    }
+
+    /// The colour at `t`.
+    pub fn sample(&self, t: f32) -> [f32; 4] {
+        let mut keys: Vec<GradientKey> = self
+            .keys
+            .iter()
+            .copied()
+            .filter(|k| k.t.is_finite() && k.color.iter().all(|c| c.is_finite()))
+            .collect();
+        keys.sort_by(|a, b| a.t.total_cmp(&b.t));
+        sample_keys(
+            &keys,
+            t,
+            |k| k.t,
+            |k| k.color,
+            |a, b, f| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f),
+        )
+        .unwrap_or([1.0; 4])
+    }
+}
+
+/// Straight lines between sorted keys; `None` with no keys.
+fn sample_keys<K, V: Copy>(
+    keys: &[K],
+    t: f32,
+    at: impl Fn(&K) -> f32,
+    value: impl Fn(&K) -> V,
+    lerp: impl Fn(V, V, f32) -> V,
+) -> Option<V> {
+    let first = keys.first()?;
+    if t <= at(first) {
+        return Some(value(first));
+    }
+    for pair in keys.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if t <= at(b) {
+            let span = at(b) - at(a);
+            let f = if span > 0.0 { (t - at(a)) / span } else { 1.0 };
+            return Some(lerp(value(a), value(b), f));
+        }
+    }
+    keys.last().map(value)
 }
 
 impl Default for ParticlesDesc {
@@ -3479,6 +3615,13 @@ impl Default for ParticlesDesc {
             emitting: true,
             duration: None,
             despawn_when_done: false,
+            size_curve: None,
+            color_gradient: None,
+            alpha_curve: None,
+            speed_curve: None,
+            drag_curve: None,
+            rotation: [0.0, 0.0],
+            rotation_curve: None,
         }
     }
 }

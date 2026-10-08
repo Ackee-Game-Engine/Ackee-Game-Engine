@@ -15936,12 +15936,11 @@ impl RenderFrame {
         // instances on the CPU.
         let simulate_particles = self.particle_compute.is_some();
         let particle_batches = if simulate_particles {
-            let (states, params, batches) =
-                crate::overlay::build_particle_states(&content.particles, camera.position);
+            let upload = crate::overlay::build_particle_states(&content.particles, camera.position);
             self.overlay
                 .upload(&self.device, &self.queue, &sprite_vertices, &[]);
             self.overlay
-                .reserve_particles(&self.device, states.len().max(1));
+                .reserve_particles(&self.device, upload.states.len().max(1));
             let generation = self.overlay.particle_generation;
             self.particle_compute
                 .as_mut()
@@ -15951,10 +15950,11 @@ impl RenderFrame {
                     &self.queue,
                     &self.overlay.particle_buffer,
                     generation,
-                    &states,
-                    &params,
+                    &upload.states,
+                    &upload.params,
+                    &upload.curves,
                 );
-            batches
+            upload.batches
         } else {
             let (mut instances, mut batches) =
                 crate::overlay::build_particles(&content.particles, camera.position);

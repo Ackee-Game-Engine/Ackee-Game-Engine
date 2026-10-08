@@ -970,6 +970,7 @@ fn cpu_field(
                 center: position.to_array(),
                 size,
                 color: colour,
+                ..Default::default()
             })
         })
         .collect()

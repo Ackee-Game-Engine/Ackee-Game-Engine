@@ -137,6 +137,27 @@ using ackee::mathf::Stream;
 using ackee::mathf::up;
 using ackee::mathf::wrap;
 } // namespace mathf
+namespace strings {
+using ackee::strings::compare;
+using ackee::strings::ends_with;
+using ackee::strings::find;
+using ackee::strings::fingerprint;
+using ackee::strings::fingerprint_value;
+using ackee::strings::format;
+using ackee::strings::is_decimal;
+using ackee::strings::is_space;
+using ackee::strings::join;
+using ackee::strings::length;
+using ackee::strings::lower;
+using ackee::strings::parse_float;
+using ackee::strings::parse_int;
+using ackee::strings::replace;
+using ackee::strings::split;
+using ackee::strings::starts_with;
+using ackee::strings::substring;
+using ackee::strings::trim;
+using ackee::strings::upper;
+} // namespace strings
 
 // The window's mode and the monitors (ABI 1.20).
 using ackee::DisplayMode;

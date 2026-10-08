@@ -58,6 +58,7 @@ mod privacy;
 mod ragdoll;
 mod reflect;
 mod sound;
+pub mod strings;
 mod terrain;
 mod text;
 mod time;

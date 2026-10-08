@@ -1314,3 +1314,55 @@ fn random_nodes_draw_from_the_graph_s_own_stream() {
         assert!(messages.contains(message), "{messages}");
     }
 }
+
+#[test]
+fn string_nodes_cut_join_format_and_parse() {
+    let text = asset(
+        r#"(name: "joined", type: "string"), (name: "line", type: "string"),
+           (name: "number", type: "i32"), (name: "parsed", type: "bool"),
+           (name: "bad", type: "bool")"#,
+        r#"
+        (id: 1, key: "event.BeginPlay"),
+        (id: 2, key: "self.set.joined"),
+        (id: 3, key: "string.Join", pins: {"Separator": " + "}),
+        (id: 4, key: "string.Split", pins: {"Text": " a,b , c ", "Separator": ","}),
+        (id: 5, key: "self.set.line"),
+        (id: 6, key: "string.Format", settings: {"args": 3.0}, pins: {"Format": "{0} has {2} {1}s {{ok}}", "Arg0": "Ada", "Arg1": "key"}),
+        (id: 7, key: "string.Upper", pins: {"Text": "three"}),
+        (id: 8, key: "self.set.number"),
+        (id: 9, key: "string.ParseInt"),
+        (id: 10, key: "string.Trim", pins: {"Text": "  -42 \n"}),
+        (id: 11, key: "self.set.parsed"),
+        (id: 12, key: "self.set.bad"),
+        (id: 13, key: "string.ParseFloat", pins: {"Text": "1e"}),
+        (id: 14, key: "logic.Not"),
+        "#,
+        r#"
+        (from: (1, "then"), to: (2, "exec")),
+        (from: (4, "Result"), to: (3, "Pieces")),
+        (from: (3, "Result"), to: (2, "Value")),
+        (from: (2, "then"), to: (5, "exec")),
+        (from: (7, "Result"), to: (6, "Arg2")),
+        (from: (6, "Result"), to: (5, "Value")),
+        (from: (5, "then"), to: (8, "exec")),
+        (from: (10, "Result"), to: (9, "Text")),
+        (from: (9, "Result"), to: (8, "Value")),
+        (from: (8, "then"), to: (11, "exec")),
+        (from: (9, "Success"), to: (11, "Value")),
+        (from: (11, "then"), to: (12, "exec")),
+        (from: (13, "Success"), to: (14, "Value")),
+        (from: (14, "Result"), to: (12, "Value")),
+        "#,
+        "",
+    );
+    let program = program(&text);
+    let mut instance = program.instantiate();
+    let mut host = Recorder::default();
+    fire(&program, &mut instance, &mut host, EventOp::BeginPlay, &[]);
+    let var = |name: &str| instance.variable(&program, name).unwrap().clone();
+    assert_eq!(var("joined"), Value::String(" a + b  +  c ".into()));
+    assert_eq!(var("line"), Value::String("Ada has THREE keys {ok}".into()));
+    assert_eq!(var("number"), Value::I32(-42));
+    assert_eq!(var("parsed"), Value::Bool(true));
+    assert_eq!(var("bad"), Value::Bool(true));
+}

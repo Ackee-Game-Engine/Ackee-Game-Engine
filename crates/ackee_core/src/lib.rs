@@ -7,6 +7,7 @@ pub mod log;
 pub mod mathf;
 pub mod profile;
 pub mod spatial;
+pub mod strings;
 pub mod tasks;
 pub mod time;
 

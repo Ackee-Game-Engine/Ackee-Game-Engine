@@ -156,6 +156,25 @@ pub enum MathFn {
     RandomBool,
     RandomUnitVector,
     RandomPointInBox,
+    /// Phase 37d, the text helpers of `ackee_core::strings`: positions count characters.
+    Substring,
+    Split,
+    Join,
+    Replace,
+    Find,
+    /// ASCII letters only.
+    Upper,
+    Lower,
+    /// ASCII white space only.
+    Trim,
+    StartsWith,
+    EndsWith,
+    Compare,
+    /// Two outputs: the number, and whether the text was one.
+    ParseInt,
+    ParseFloat,
+    /// `{0}`, `{1}`, ... in the first operand replaced by the rest.
+    Format,
 }
 
 impl MathFn {
@@ -591,6 +610,7 @@ pub(super) fn generated() -> Vec<NodeDef> {
     );
 
     gameplay_maths(&mut g);
+    text_helpers(&mut g);
 
     // A branch condition as a `Select` index or a count: false is 0, true is 1.
     g.out.push(NodeDef {
@@ -939,5 +959,108 @@ pub(super) fn random_node(
         kind: NodeKind::Impure,
         pins: all,
         op: NodeOp::Random { func, stream },
+    })
+}
+
+/// Phase 37d's nodes: what `ackee_core::strings` computes.
+fn text_helpers(g: &mut Gen) {
+    use MathFn::*;
+    let string = TypeDesc::String;
+    let text = |name: &str| input(name, TypeDesc::String);
+    let result = |ty: TypeDesc| PinDef::output("Result", ty);
+    let category = "Math|string";
+    let mut add = |func: MathFn, pins: Vec<PinDef>| {
+        g.custom(&format!("string.{func:?}"), func, &string, category, pins);
+    };
+    add(
+        Substring,
+        vec![
+            text("Text"),
+            input("Start", TypeDesc::I32),
+            with_default("Length", TypeDesc::I32, PropertyValue::I32(1)),
+            result(string.clone()),
+        ],
+    );
+    add(
+        Split,
+        vec![
+            text("Text"),
+            with_default(
+                "Separator",
+                string.clone(),
+                PropertyValue::String(",".into()),
+            ),
+            result(TypeDesc::Array(Box::new(string.clone()))),
+        ],
+    );
+    add(
+        Join,
+        vec![
+            input("Pieces", TypeDesc::Array(Box::new(string.clone()))),
+            with_default(
+                "Separator",
+                string.clone(),
+                PropertyValue::String(", ".into()),
+            ),
+            result(string.clone()),
+        ],
+    );
+    add(
+        Replace,
+        vec![
+            text("Text"),
+            text("From"),
+            text("To"),
+            result(string.clone()),
+        ],
+    );
+    add(
+        Find,
+        vec![text("Text"), text("Part"), result(TypeDesc::I32)],
+    );
+    for func in [Upper, Lower, Trim] {
+        add(func, vec![text("Text"), result(string.clone())]);
+    }
+    for func in [StartsWith, EndsWith] {
+        add(
+            func,
+            vec![text("Text"), text("Part"), result(TypeDesc::Bool)],
+        );
+    }
+    add(Compare, vec![text("A"), text("B"), result(TypeDesc::I32)]);
+    for (func, ty) in [(ParseInt, TypeDesc::I32), (ParseFloat, TypeDesc::F32)] {
+        add(
+            func,
+            vec![
+                text("Text"),
+                result(ty),
+                PinDef::output("Success", TypeDesc::Bool),
+            ],
+        );
+    }
+}
+
+/// The most arguments a `string.Format` node takes.
+pub const MAX_FORMAT_ARGS: usize = 16;
+
+/// `string.Format`: the format and `args` texts (2 by default) to put in its `{0}`, `{1}`, ...
+pub(super) fn format_node(
+    settings: &std::collections::BTreeMap<String, super::PropertyLiteral>,
+) -> Result<NodeDef, super::ResolveError> {
+    let args = super::builtins::count_setting(settings, "args", 2, 1)?.min(MAX_FORMAT_ARGS);
+    let mut pins = vec![input("Format", TypeDesc::String)];
+    pins.extend((0..args).map(|i| input(&format!("Arg{i}"), TypeDesc::String)));
+    pins.push(PinDef::output("Result", TypeDesc::String));
+    Ok(NodeDef {
+        key: "string.Format".to_owned(),
+        title: "Format Text".to_owned(),
+        category: "Math|string".to_owned(),
+        tooltip: None,
+        kind: NodeKind::Pure,
+        pins,
+        op: NodeOp::Math(MathOp {
+            func: MathFn::Format,
+            ty: TypeDesc::String,
+        }),
     })
 }

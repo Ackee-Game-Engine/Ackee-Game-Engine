@@ -917,6 +917,7 @@ impl NodeRegistry {
             "struct" => structs::struct_node(self, rest, &node.settings),
             "enum" => structs::enum_node(self, rest),
             "random" => math::random_node(rest, &node.settings, ctx),
+            "string" if rest == "Format" => math::format_node(&node.settings),
             "event" => builtins::event(self, rest, &node.settings, ctx),
             "function" => builtins::function_end(self, rest, ctx),
             "macro" => match rest {

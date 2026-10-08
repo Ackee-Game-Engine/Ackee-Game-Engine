@@ -224,6 +224,9 @@ pub(super) fn math(func: MathFn, kind: PropertyType, args: &[Value]) -> Result<V
     if let Some(result) = super::mathf::gameplay(func, args) {
         return result;
     }
+    if let Some(result) = super::strings::text_op(func, args) {
+        return result;
+    }
     if let [a, b] = args
         && let Some(result) = binary(func, a, b)
     {

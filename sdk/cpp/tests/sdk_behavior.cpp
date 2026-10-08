@@ -2925,6 +2925,16 @@ int main() {
         check(same, "a stream follows its seed");
     }
 
+    // Text helpers (Phase 37d): the Rust SDK's and the graph VM's, byte for byte.
+    {
+        check(ackee::strings::fingerprint() == ackee::strings::fingerprint_value, "the strings fingerprint is pinned");
+        check(ackee::strings::substring("a\xc3\xa9z", 1, 1) == "\xc3\xa9" && ackee::strings::find("a\xc3\xa9z", "z") == 2,
+              "positions count characters");
+        check(ackee::strings::format("{0} scored {1}", {"Ada", "12"}) == "Ada scored 12" &&
+                  ackee::strings::parse_int("+7") == 7 && !ackee::strings::parse_float("inf").has_value(),
+              "format and parse");
+    }
+
     ackee::log_info("{} + {} = {}", 1, 2, 3);
     check(g_engine.logs.back() == "2:1 + 2 = 3", "std::format logging");
 

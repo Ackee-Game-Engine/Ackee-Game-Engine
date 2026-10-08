@@ -224,6 +224,7 @@ pub(super) fn parametric_defaults() -> Vec<(&'static str, BTreeMap<String, Prope
         ("flow.ReverseForEach", BTreeMap::new()),
         ("flow.ForLoopWithBreak", BTreeMap::new()),
         ("array.Make", BTreeMap::new()),
+        ("string.Format", BTreeMap::new()),
         ("flow.While", BTreeMap::new()),
         ("flow.Gate", BTreeMap::new()),
         ("flow.DoOnce", BTreeMap::new()),

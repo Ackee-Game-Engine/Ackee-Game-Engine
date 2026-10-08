@@ -20,6 +20,7 @@ mod arrays;
 pub mod debug;
 mod math;
 mod mathf;
+mod strings;
 mod structs;
 mod value;
 
@@ -1476,12 +1477,26 @@ impl Exec<'_> {
                 args,
                 outs,
             } => {
-                let mut values: [Value; 6] = Default::default();
-                for (slot, op) in values.iter_mut().zip(args.iter()) {
-                    *slot = self.get(frame, *op);
-                }
-                let values = &values[..args.len().min(6)];
-                if func.is_random() {
+                // Most operations take a few operands, held on the stack; `string.Format`
+                // can take more.
+                let mut stack: [Value; 6] = Default::default();
+                let heap: Vec<Value>;
+                let values: &[Value] = if args.len() <= stack.len() {
+                    for (slot, op) in stack.iter_mut().zip(args.iter()) {
+                        *slot = self.get(frame, *op);
+                    }
+                    &stack[..args.len()]
+                } else {
+                    heap = self.args(frame, args);
+                    &heap
+                };
+                if let Some(parsed) = strings::parse(*func, values) {
+                    let parsed =
+                        parsed.map_err(|e| self.error(frame, RuntimeErrorKind::Math(e)))?;
+                    for (out, value) in outs.iter().zip(parsed) {
+                        Self::set(frame, *out, value);
+                    }
+                } else if func.is_random() {
                     let (value, state) = mathf::random(*func, values)
                         .map_err(|e| self.error(frame, RuntimeErrorKind::Math(e)))?;
                     if let [out, next] = **outs {

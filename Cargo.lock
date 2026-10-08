@@ -206,7 +206,9 @@ dependencies = [
  "ackee_vfs",
  "image",
  "pollster",
+ "ron",
  "serde",
+ "toml 1.1.6+spec-1.1.0",
  "windows",
  "winit",
 ]

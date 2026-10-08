@@ -987,6 +987,8 @@ impl GamePlugin {
         let settings = load_player_settings(&self.assets);
         apply_privacy(&settings);
         world.insert_resource(settings);
+        // The player's own volumes (an options menu's sliders), as the last run left them.
+        crate::audio::apply_saved_bus_volumes(world);
         world.insert_resource(StatusText::default());
         world.insert_resource(SceneEnvironment::default());
         world.insert_resource(GameRandom(Rng::new(1)));

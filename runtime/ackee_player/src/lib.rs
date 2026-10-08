@@ -83,6 +83,8 @@ struct Args {
     game_asks_consent: bool,
     /// `[game] save_version`, written into every save slot.
     save_version: u32,
+    /// `[audio] stream_over_kb`.
+    stream_over_kb: Option<u32>,
     /// `--crash-test panic|native|stack-overflow`: crash on purpose once the crash reporter is
     /// set up, to check that a game's reports arrive.
     crash_test: Option<String>,
@@ -312,6 +314,7 @@ fn parse_args() -> Result<Args, String> {
                 args.ui = Some(manifest.ui);
                 args.debug = Some(manifest.debug);
                 args.save_version = manifest.game.as_ref().map_or(0, |g| g.save_version);
+                args.stream_over_kb = manifest.audio.stream_over_kb;
             }
             "--connect" => args.connect = Some(value("--connect")?),
             "--listen" => {
@@ -375,6 +378,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     }
     args.game_asks_consent |= config.game.game_asks_consent;
     args.save_version = config.game.save_version;
+    args.stream_over_kb = config.game.stream_over_kb;
     if args.ui.is_none() {
         args.ui = Some(config.ui.clone());
     }
@@ -998,6 +1002,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 .insert_resource(ackee_engine::game::SaveSettings {
                     version: args.save_version,
                 });
+            ackee_engine::audio::set_stream_over_kb(app.world_mut(), args.stream_over_kb);
             // The project's fallback fonts, relative to the asset directory (or names in the
             // pack), and whether gameplay's debug lines are drawn (Phase 31).
             let ui = args.ui.clone().unwrap_or_default();

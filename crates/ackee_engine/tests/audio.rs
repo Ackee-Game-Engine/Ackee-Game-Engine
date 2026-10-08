@@ -180,3 +180,46 @@ fn ambience_beds_start_and_stop_with_their_inputs() {
         ]
     );
 }
+
+/// Phase 39b: a bus volume gameplay sets (an options menu's slider) is kept in the player's
+/// settings and set again when the game next starts.
+#[test]
+fn bus_volumes_survive_a_restart() {
+    let start = |dir: &Path| {
+        let mut app = App::new();
+        app.add_plugin(GamePlugin {
+            assets: GameAssets {
+                root: dir.to_path_buf(),
+                scene: dir.join("level.ron"),
+                save_dir: dir.join("saves"),
+            },
+            input_map: None,
+            audio_output: false,
+            hot_reload: false,
+            physics_layers: Default::default(),
+            net: Default::default(),
+        });
+        app.into_simulation().expect("the scene starts")
+    };
+    let dir = assets("bus_volumes_restart");
+    let mut sim = start(&dir);
+    assert_eq!(
+        ackee_engine::audio::bus_volume(sim.world(), Bus::Music),
+        1.0
+    );
+    ackee_engine::audio::set_bus_volume(sim.world_mut(), Bus::Music, 0.3);
+    ackee_engine::audio::set_bus_volume(sim.world_mut(), Bus::Sfx, 0.75);
+    sim.step().unwrap();
+    assert_eq!(
+        ackee_engine::audio::bus_volume(sim.world(), Bus::Music),
+        0.3
+    );
+    drop(sim);
+
+    let sim = start(&dir);
+    let audio = sim.world().resource::<Audio>().unwrap();
+    assert_eq!(audio.bus_volume(Bus::Music), 0.3);
+    assert_eq!(audio.bus_volume(Bus::Sfx), 0.75);
+    assert_eq!(audio.bus_volume(Bus::Ambience), 1.0);
+    assert_eq!(ackee_engine::audio::bus_volume(sim.world(), Bus::Sfx), 0.75);
+}

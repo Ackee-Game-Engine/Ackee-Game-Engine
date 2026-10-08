@@ -136,13 +136,16 @@ gltf = { version = "1.4", features = [
     "KHR_texture_transform",
 ] }
 # `ogg` is the container and `vorbis` the codec inside it; a long ambience bed is an .ogg, so
-# both are needed to decode one.
+# both are needed to decode one. `mp3` and `flac` (Phase 39b) are symphonia's decoders, under
+# the MPL-2.0 the licence gate already admits for symphonia.
 kira = { version = "0.12", default-features = false, features = [
     "cpal",
     "wav",
     "pcm",
     "ogg",
     "vorbis",
+    "mp3",
+    "flac",
 ] }
 libloading = "0.8.9"
 # Builds ackee_ngx's C++ shim against the DLSS SDK when one is configured.

@@ -89,6 +89,9 @@ pub struct Manifest {
     /// `[debug]`: gameplay's debug lines and the player's performance overlay (Phase 31).
     #[serde(default)]
     pub debug: DebugSection,
+    /// `[audio]`: which sounds stream (Phase 39b).
+    #[serde(default)]
+    pub audio: AudioSection,
     /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
     /// module, in order.
     #[serde(default)]
@@ -484,6 +487,15 @@ pub struct GameSection {
     /// can migrate or refuse a slot from an older version (Phase 39a).
     #[serde(default)]
     pub save_version: u32,
+}
+
+/// `[audio]`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AudioSection {
+    /// Sounds whose files are larger than this many kilobytes stream (decode as they play)
+    /// instead of being decoded whole; a sound beside a `<sound>.stream` file always streams.
+    pub stream_over_kb: Option<u32>,
 }
 
 /// The game window.

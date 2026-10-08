@@ -129,6 +129,9 @@ pub struct LauncherGame {
     /// The project's `[game] save_version`, written into every save slot.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub save_version: u32,
+    /// The project's `[audio] stream_over_kb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_over_kb: Option<u32>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -319,6 +322,7 @@ mod tests {
                 telemetry_endpoint: None,
                 game_asks_consent: false,
                 save_version: 3,
+                stream_over_kb: Some(512),
             },
             window: LauncherWindow {
                 title: "Ackee \"Blaster\"".into(),

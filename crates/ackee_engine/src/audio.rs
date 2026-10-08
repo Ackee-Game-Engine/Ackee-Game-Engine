@@ -158,8 +158,27 @@ pub fn stop(world: &mut World, handle: SoundHandle, seconds: f32) {
     );
 }
 
-/// Sets a bus's volume. It multiplies everything playing on that bus.
+/// The player setting a bus's volume is kept under, so an options menu's choice lasts
+/// between runs (Phase 39b): `audio.music_volume` and so on.
+pub fn bus_volume_setting(bus: Bus) -> String {
+    format!("audio.{}_volume", bus.name())
+}
+
+/// Sets a bus's volume. It multiplies everything playing on that bus. The volume is kept in
+/// the player's settings and set again at the next start.
 pub fn set_bus_volume(world: &mut World, bus: Bus, volume: f32) {
+    let volume = if volume.is_finite() {
+        volume.max(0.0)
+    } else {
+        1.0
+    };
+    if let Some(settings) = world.resource_mut::<ackee_scene::PlayerSettings>() {
+        let key = bus_volume_setting(bus);
+        if settings.values.get(&key) != Some(&f64::from(volume)) {
+            settings.values.insert(key, f64::from(volume));
+            settings.dirty = true;
+        }
+    }
     request(
         world,
         AudioRequest::BusVolume {
@@ -167,6 +186,35 @@ pub fn set_bus_volume(world: &mut World, bus: Bus, volume: f32) {
             volume,
         },
     );
+}
+
+/// A bus's volume: as last set (this frame included), from the player's settings, or 1.
+pub fn bus_volume(world: &World, bus: Bus) -> f32 {
+    world
+        .resource::<ackee_scene::PlayerSettings>()
+        .and_then(|settings| settings.values.get(&bus_volume_setting(bus)).copied())
+        .map_or(1.0, |volume| volume as f32)
+}
+
+/// Sets every bus to the volume the player's settings keep for it (at start).
+pub fn apply_saved_bus_volumes(world: &mut World) {
+    for bus in [Bus::Master, Bus::Ambience, Bus::Sfx, Bus::Music] {
+        let saved = world
+            .resource::<ackee_scene::PlayerSettings>()
+            .and_then(|settings| settings.values.get(&bus_volume_setting(bus)).copied());
+        if let (Some(volume), Some(audio)) = (saved, world.resource_mut::<Audio>()) {
+            audio.set_bus_volume(bus, volume as f32);
+        }
+    }
+}
+
+/// Sounds whose files are larger than `kilobytes` stream rather than being decoded whole
+/// (`[audio] stream_over_kb` in `ackee.toml`; `None` streams only sounds marked by a
+/// `<sound>.stream` side-car).
+pub fn set_stream_over_kb(world: &mut World, kilobytes: Option<u32>) {
+    if let Some(audio) = world.resource_mut::<Audio>() {
+        audio.set_stream_over(kilobytes.map(|kb| u64::from(kb) * 1024));
+    }
 }
 
 /// Takes a bus's reverb from the scene's reverb zones and sends it towards `reverb` over

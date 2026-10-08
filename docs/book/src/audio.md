@@ -81,6 +81,10 @@ audio::set_bus_volume(world, Bus::Music, 0.3);
 
 One-shots go to `sfx` unless another bus is named; `master` carries the other three.
 
+A bus's volume is the player's to choose, so it is kept in their settings
+(`audio.music_volume` and so on, beside the saves in `player_settings.ron`) and set again when
+the game next starts: an options menu's music and effects sliders are a call each, and last.
+
 ## Sounds that arrive late
 
 Sound travels 343 m a second, so a strike a kilometre away is heard nearly three seconds after
@@ -198,9 +202,14 @@ them with their blend (see [The editor](editor.md)).
 
 Decoded sounds are cached under a budget (64 MiB by default) and the entries that have gone
 longest unused are dropped once it is over; a clip a loop is still playing is never dropped.
-Long ambience beds are decoded whole like everything else rather than streamed, because assets
-reach the engine through the virtual file system and may live inside a pack, where streaming
-would hold the same bytes in memory anyway.
+Long sounds can **stream** instead: set `stream_over_kb` under `[audio]` in `ackee.toml`, and a
+sound whose file is larger than that many kilobytes is decoded as it plays rather than whole,
+holding only its compressed bytes (a few minutes of music decoded whole is ten times its file
+or more). An empty file named `<sound>.stream` beside a sound (`music/theme.ogg.stream`) makes
+it stream whatever its size. A streamed sound is read again each time it starts and never
+enters the cache. On the web everything is decoded whole.
+
+Sounds can be WAV, Ogg Vorbis, MP3 or FLAC.
 
 Loop starts, volume and pitch changes, fades, stops and bus changes are recorded like one-shots
 and appear in the game report's `sounds`, after the one-shot lines:

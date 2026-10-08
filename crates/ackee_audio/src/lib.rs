@@ -50,6 +50,11 @@ use std::time::{Duration, Instant};
 use ackee_core::math::Vec3;
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
+#[cfg(not(target_arch = "wasm32"))]
+use kira::sound::{
+    FromFileError,
+    streaming::{StreamingSoundData, StreamingSoundHandle},
+};
 use kira::track::{TrackBuilder, TrackHandle};
 use kira::{
     AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Panning, PlaybackRate, Tween,
@@ -354,6 +359,8 @@ enum Command {
         position: Vec3,
     },
     Listener(Listener),
+    /// Sounds larger than this many bytes stream (Phase 39b).
+    StreamOver(Option<u64>),
     Shutdown,
 }
 
@@ -369,6 +376,8 @@ pub struct Audio {
     live: HashSet<SoundHandle>,
     /// Where each bus's reverb was last sent, by [`Bus::index`].
     reverbs: [ReverbSettings; 4],
+    /// Each bus's volume as last set, by [`Bus::index`].
+    bus_volumes: [f32; 4],
     /// Where positional sounds are heard from.
     listener: Listener,
     /// The positional sounds the record still has: loops until they are stopped, one-shots
@@ -432,6 +441,7 @@ impl Audio {
             next_handle: 1,
             live: HashSet::new(),
             reverbs: [ReverbSettings::OFF; 4],
+            bus_volumes: [1.0; 4],
             listener: Listener::default(),
             spatial: BTreeMap::new(),
             finished: None,
@@ -712,8 +722,21 @@ impl Audio {
 
     /// Sets a bus's volume. It multiplies what is playing on it.
     pub fn set_bus_volume(&mut self, bus: Bus, volume: f32) {
+        self.bus_volumes[bus.index() as usize] = volume;
         self.events.push(AudioEvent::BusVolume { bus, volume });
         self.send(Command::BusVolume { bus, volume });
+    }
+
+    /// A bus's volume as last set (1 until it is).
+    pub fn bus_volume(&self, bus: Bus) -> f32 {
+        self.bus_volumes[bus.index() as usize]
+    }
+
+    /// Sounds whose files are larger than `bytes` stream (are decoded as they play) rather
+    /// than being decoded whole and cached; `None` streams only sounds marked by a side-car
+    /// (see [`wants_stream`]). Music and long ambience beds are what this is for.
+    pub fn set_stream_over(&mut self, bytes: Option<u64>) {
+        self.send(Command::StreamOver(bytes));
     }
 
     /// Sends a bus's reverb towards `reverb` over `seconds` (at once for 0).
@@ -841,14 +864,29 @@ impl Mixer {
         self.reverbs[bus.index() as usize].set(reverb, seconds);
     }
 
-    fn play(&mut self, bus: Bus, data: StaticSoundData) -> Result<StaticSoundHandle, String> {
+    fn play_data<D: kira::sound::SoundData>(
+        &mut self,
+        bus: Bus,
+        data: D,
+    ) -> Result<D::Handle, String>
+    where
+        D::Error: std::fmt::Debug,
+    {
         match bus {
             Bus::Master => self.manager.main_track().play(data),
             Bus::Ambience => self.ambience.play(data),
             Bus::Sfx => self.sfx.play(data),
             Bus::Music => self.music.play(data),
         }
-        .map_err(|e| e.to_string())
+        .map_err(|e| format!("{e:?}"))
+    }
+
+    fn play(&mut self, bus: Bus, source: Source) -> Result<Playing, String> {
+        match source {
+            Source::Static(data) => self.play_data(bus, data).map(Playing::Static),
+            #[cfg(not(target_arch = "wasm32"))]
+            Source::Streaming(data) => self.play_data(bus, data).map(Playing::Streaming),
+        }
     }
 
     fn set_volume(&mut self, bus: Bus, volume: Decibels) {
@@ -862,10 +900,83 @@ impl Mixer {
     }
 }
 
+/// A sound ready to play: decoded whole (and cached), or streamed from its file's bytes.
+enum Source {
+    Static(StaticSoundData),
+    #[cfg(not(target_arch = "wasm32"))]
+    Streaming(StreamingSoundData<FromFileError>),
+}
+
+impl Source {
+    fn volume(self, volume: Decibels) -> Self {
+        match self {
+            Self::Static(data) => Self::Static(data.volume(volume)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Streaming(data) => Self::Streaming(data.volume(volume)),
+        }
+    }
+
+    fn panning(self, panning: Panning) -> Self {
+        match self {
+            Self::Static(data) => Self::Static(data.panning(panning)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Streaming(data) => Self::Streaming(data.panning(panning)),
+        }
+    }
+
+    fn looped(self) -> Self {
+        match self {
+            Self::Static(data) => Self::Static(data.loop_region(..)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Streaming(data) => Self::Streaming(data.loop_region(..)),
+        }
+    }
+}
+
+/// A sound the device is playing.
+enum Playing {
+    Static(StaticSoundHandle),
+    #[cfg(not(target_arch = "wasm32"))]
+    Streaming(StreamingSoundHandle<FromFileError>),
+}
+
+/// Calls the same method on either kind of handle.
+macro_rules! playing {
+    ($self:expr, $handle:ident => $call:expr) => {
+        match $self {
+            Playing::Static($handle) => $call,
+            #[cfg(not(target_arch = "wasm32"))]
+            Playing::Streaming($handle) => $call,
+        }
+    };
+}
+
+impl Playing {
+    fn state(&self) -> PlaybackState {
+        playing!(self, h => h.state())
+    }
+
+    fn set_volume(&mut self, volume: Decibels, tween: Tween) {
+        playing!(self, h => h.set_volume(volume, tween));
+    }
+
+    fn set_panning(&mut self, panning: Panning, tween: Tween) {
+        playing!(self, h => h.set_panning(panning, tween));
+    }
+
+    fn set_playback_rate(&mut self, rate: PlaybackRate, tween: Tween) {
+        playing!(self, h => h.set_playback_rate(rate, tween));
+    }
+
+    fn stop(&mut self, tween: Tween) {
+        playing!(self, h => h.stop(tween));
+    }
+}
+
 /// A loop or a positional sound the device is playing, and the file it came from (so the cache
 /// knows not to drop it).
 struct Voice {
-    sound: StaticSoundHandle,
+    sound: Playing,
     path: PathBuf,
     /// Where a positional sound is, and its own volume and fade.
     spatial: Option<VoiceSpatial>,
@@ -948,6 +1059,7 @@ fn audio_thread(
     };
     let _ = ready.send(true);
     let mut cache = SoundCache::new(budget);
+    let mut stream_over: Option<u64> = None;
     let mut voices: HashMap<SoundHandle, Voice> = HashMap::new();
     let mut listener = Listener::default();
     loop {
@@ -981,7 +1093,7 @@ fn audio_thread(
         let pinned: HashSet<PathBuf> = voices.values().map(|voice| voice.path.clone()).collect();
         match command {
             Command::Play { bus, path, volume } => {
-                let Some(data) = decode(&mut cache, &pinned, &path) else {
+                let Some(data) = source(&mut cache, &pinned, &path, stream_over) else {
                     continue;
                 };
                 let data = data.volume(linear_to_decibels(volume));
@@ -995,10 +1107,10 @@ fn audio_thread(
                 path,
                 volume,
             } => {
-                let Some(data) = decode(&mut cache, &pinned, &path) else {
+                let Some(data) = source(&mut cache, &pinned, &path, stream_over) else {
                     continue;
                 };
-                let data = data.volume(linear_to_decibels(volume)).loop_region(..);
+                let data = data.volume(linear_to_decibels(volume)).looped();
                 match mixer.play(bus, data) {
                     Ok(sound) => {
                         voices.insert(
@@ -1022,7 +1134,7 @@ fn audio_thread(
                 spatial,
                 looping,
             } => {
-                let Some(data) = decode(&mut cache, &pinned, &path) else {
+                let Some(data) = source(&mut cache, &pinned, &path, stream_over) else {
                     // Nothing will play, so nothing will end: say so now.
                     let _ = finished.send(handle);
                     continue;
@@ -1038,7 +1150,7 @@ fn audio_thread(
                     .volume(linear_to_decibels(mix.gain))
                     .panning(Panning(mix.pan));
                 if looping {
-                    data = data.loop_region(..);
+                    data = data.looped();
                 }
                 match mixer.play(bus, data) {
                     Ok(sound) => {
@@ -1109,6 +1221,7 @@ fn audio_thread(
             Command::BusVolume { bus, volume } => {
                 mixer.set_volume(bus, linear_to_decibels(volume));
             }
+            Command::StreamOver(bytes) => stream_over = bytes,
             Command::BusReverb {
                 bus,
                 reverb,
@@ -1129,6 +1242,57 @@ fn audio_thread(
     }
 }
 
+/// The side-car that marks a sound to stream whatever its size: `<sound>.stream`, empty.
+pub fn stream_marker(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".stream");
+    path.with_file_name(name)
+}
+
+/// Whether the sound at `path`, `size` bytes, streams: it is marked by a side-car, or larger
+/// than `stream_over` bytes. Never on the web, where kira has no streaming sounds.
+pub fn wants_stream(path: &Path, size: u64, stream_over: Option<u64>) -> bool {
+    if cfg!(target_arch = "wasm32") {
+        return false;
+    }
+    stream_over.is_some_and(|limit| size > limit) || ackee_vfs::is_file(stream_marker(path))
+}
+
+/// A sound to play: streamed when [`wants_stream`] says so (never cached, so it holds only
+/// its file's bytes), otherwise decoded whole through the cache. `None` after logging why not.
+fn source(
+    cache: &mut SoundCache,
+    pinned: &HashSet<PathBuf>,
+    path: &Path,
+    stream_over: Option<u64>,
+) -> Option<Source> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !cache.contains(path) {
+        let marked = ackee_vfs::is_file(stream_marker(path));
+        if marked || stream_over.is_some() {
+            match ackee_vfs::read(path) {
+                Ok(bytes) if wants_stream(path, bytes.len() as u64, stream_over) => {
+                    return match StreamingSoundData::from_cursor(std::io::Cursor::new(bytes)) {
+                        Ok(data) => Some(Source::Streaming(data)),
+                        Err(error) => {
+                            ackee_core::log::error!(%error, path = %path.display(), "cannot stream sound");
+                            None
+                        }
+                    };
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    ackee_core::log::error!(%error, path = %path.display(), "cannot load sound");
+                    return None;
+                }
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = stream_over;
+    decode(cache, pinned, path).map(Source::Static)
+}
+
 /// The decoded clip for `path`, or `None` after logging why not.
 fn decode(
     cache: &mut SoundCache,
@@ -1146,10 +1310,10 @@ fn decode(
 
 /// Decodes a sound from a mounted pack or the disk.
 ///
-/// Everything is decoded whole rather than streamed: assets reach the engine through
-/// [`ackee_vfs`], which hands back the bytes of a file that may live inside a pack, so kira's
-/// streaming sounds would hold the same compressed bytes in memory and buy nothing. What keeps
-/// a long ambience bed from filling memory is the cache budget, not streaming.
+/// Sounds are decoded whole unless they stream (see [`wants_stream`]): a streamed sound holds
+/// its file's compressed bytes, which [`ackee_vfs`] hands back whole, and decodes as it plays,
+/// where a decoded one holds every sample; for a few minutes of music that is ten times the
+/// memory or more.
 fn load_sound(path: &Path) -> Result<StaticSoundData, String> {
     let bytes = ackee_vfs::read(path).map_err(|e| e.to_string())?;
     StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())
@@ -1192,6 +1356,64 @@ pub fn write_wav(path: &Path, sample_rate: u32, samples: &[f32]) -> std::io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wav(name: &str, seconds: f32) -> PathBuf {
+        let dir = std::env::temp_dir().join("ackee_audio_streaming");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let rate = 22_050;
+        let samples: Vec<f32> = (0..(rate as f32 * seconds) as usize)
+            .map(|i| (i as f32 * 0.05).sin() * 0.5)
+            .collect();
+        write_wav(&path, rate, &samples).unwrap();
+        path
+    }
+
+    /// Phase 39b: a sound over the limit streams, so however often it plays the decoded cache
+    /// holds none of it; one under the limit is decoded once and kept.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_streamed_sound_keeps_the_cache_flat() {
+        let long = wav("long.wav", 4.0);
+        let short = wav("short.wav", 0.1);
+        let mut cache = SoundCache::new(DEFAULT_CACHE_BUDGET);
+        let pinned = HashSet::new();
+        let limit = Some(64 * 1024);
+        for _ in 0..5 {
+            let played = source(&mut cache, &pinned, &long, limit).expect("it plays");
+            assert!(matches!(played, Source::Streaming(_)));
+        }
+        assert_eq!(cache.bytes(), 0, "a streamed sound is never decoded whole");
+        assert!(matches!(
+            source(&mut cache, &pinned, &short, limit),
+            Some(Source::Static(_))
+        ));
+        let decoded = cache.bytes();
+        assert!(decoded > 0);
+        source(&mut cache, &pinned, &short, limit);
+        assert_eq!(cache.bytes(), decoded, "decoded once");
+
+        // Without a limit nothing streams, unless a side-car says so.
+        assert!(matches!(
+            source(&mut cache, &pinned, &long, None),
+            Some(Source::Static(_))
+        ));
+        let marked = wav("marked.wav", 0.1);
+        std::fs::write(stream_marker(&marked), "").unwrap();
+        assert!(matches!(
+            source(&mut cache, &pinned, &marked, None),
+            Some(Source::Streaming(_))
+        ));
+    }
+
+    #[test]
+    fn bus_volumes_are_remembered() {
+        let mut audio = Audio::silent();
+        assert_eq!(audio.bus_volume(Bus::Music), 1.0);
+        audio.set_bus_volume(Bus::Music, 0.25);
+        assert_eq!(audio.bus_volume(Bus::Music), 0.25);
+        assert_eq!(audio.bus_volume(Bus::Sfx), 1.0);
+    }
 
     #[test]
     fn a_positional_sound_is_a_report_line_with_its_place() {

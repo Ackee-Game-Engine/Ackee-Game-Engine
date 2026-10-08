@@ -112,7 +112,7 @@ Source: https://iolite-engine.com/blog_posts/minimal_agx_implementation, which
 takes its values from Troy Sobotka's AgX (https://github.com/sobotka/AgX).
 
 ==============================================================================
-Rust crates (411)
+Rust crates (413)
 ==============================================================================
 
 Each crate, the licence it is offered under and the one this list follows. The
@@ -415,6 +415,8 @@ texts are below, grouped where crates share one word for word.
   strict-num 0.1.1: MIT
   subtle 2.6.1: BSD-3-Clause
   symphonia 0.6.1: MPL-2.0
+  symphonia-bundle-flac 0.6.1: MPL-2.0
+  symphonia-bundle-mp3 0.6.1: MPL-2.0
   symphonia-codec-pcm 0.6.1: MPL-2.0
   symphonia-codec-vorbis 0.6.1: MPL-2.0
   symphonia-common 0.6.1: MPL-2.0
@@ -534,6 +536,8 @@ The crates under the Mozilla Public License 2.0 are used unmodified. Their
 source code is available where they are published:
 
   https://crates.io/crates/symphonia/0.6.1
+  https://crates.io/crates/symphonia-bundle-flac/0.6.1
+  https://crates.io/crates/symphonia-bundle-mp3/0.6.1
   https://crates.io/crates/symphonia-codec-pcm/0.6.1
   https://crates.io/crates/symphonia-codec-vorbis/0.6.1
   https://crates.io/crates/symphonia-common/0.6.1
@@ -7335,10 +7339,10 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-Used by: symphonia 0.6.1, symphonia-codec-pcm 0.6.1, symphonia-codec-vorbis
-  0.6.1, symphonia-common 0.6.1, symphonia-core 0.6.1, symphonia-format-ogg
-  0.6.1, symphonia-format-riff 0.6.1, symphonia-metadata 0.6.1, triple_buffer
-  9.0.0
+Used by: symphonia 0.6.1, symphonia-bundle-flac 0.6.1, symphonia-bundle-mp3
+  0.6.1, symphonia-codec-pcm 0.6.1, symphonia-codec-vorbis 0.6.1,
+  symphonia-common 0.6.1, symphonia-core 0.6.1, symphonia-format-ogg 0.6.1,
+  symphonia-format-riff 0.6.1, symphonia-metadata 0.6.1, triple_buffer 9.0.0
   (LICENSE)
 ------------------------------------------------------------------------------
 

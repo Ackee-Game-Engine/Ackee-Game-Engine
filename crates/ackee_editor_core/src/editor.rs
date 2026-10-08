@@ -1271,6 +1271,11 @@ impl Editor {
             .map_or(0, |game| game.save_version);
         self.world
             .insert_resource(ackee_engine::game::SaveSettings { version });
+        let stream_over = self
+            .project
+            .as_ref()
+            .and_then(|p| p.manifest.audio.stream_over_kb);
+        ackee_engine::audio::set_stream_over_kb(&mut self.world, stream_over);
         self.apply_collision_layers();
     }
 

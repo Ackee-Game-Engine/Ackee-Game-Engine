@@ -630,3 +630,32 @@ fn an_animation_graph_is_created_read_and_compiled() {
     assert_eq!(opened["kind"], "animation");
     assert!(opened.get("stateMachines").is_none(), "{opened}");
 }
+
+/// Phase 36f: every ABI call has engine nodes or a reason, and an assistant can ask which.
+#[test]
+fn coverage_names_every_abi_call_with_its_nodes_or_its_reason() {
+    let (_dir, _session, mut harness) = harness("graph_coverage");
+    let result = harness.call("graph.coverage", json!({ "limit": 1000 }));
+    let coverage = ok(&result);
+    let calls = coverage["calls"].as_array().expect("the calls");
+    assert_eq!(coverage["total"].as_u64(), Some(calls.len() as u64));
+    assert!(calls.len() > 150, "the whole ABI");
+    for call in calls {
+        assert!(
+            call["nodes"].as_array().is_some_and(|n| !n.is_empty())
+                || call["excluded"].as_str().is_some_and(|why| !why.is_empty()),
+            "{call} has neither nodes nor a reason"
+        );
+    }
+    let raycast = harness.call("graph.coverage", json!({ "call": "raycast_layers" }));
+    assert_eq!(
+        ok(&raycast)["calls"][0]["nodes"],
+        json!(["native.raycast_hit"])
+    );
+    let memory = harness.call("graph.coverage", json!({ "call": "string_release" }));
+    assert!(
+        ok(&memory)["calls"][0]["excluded"]
+            .as_str()
+            .is_some_and(|why| why.contains("memory"))
+    );
+}

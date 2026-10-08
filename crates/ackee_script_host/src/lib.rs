@@ -43,7 +43,13 @@ mod error;
 mod graph;
 mod module;
 mod natives;
-pub use natives::Coverage;
+pub use natives::{Coverage, graph_nodes_reference, graph_nodes_reference_path};
+
+/// How graphs reach each call of the scripting ABI, in the ABI table's order (Phase 36f): the
+/// same for every host, so tools can ask without one.
+pub fn graph_coverage() -> Vec<Coverage> {
+    natives::coverage()
+}
 mod natives_api;
 mod natives_context;
 mod slot;
@@ -1417,7 +1423,7 @@ impl ScriptHost {
     /// How graphs reach each call of the scripting ABI: the engine nodes that go through it,
     /// or why it has none (Phase 36f). In the ABI table's order.
     pub fn graph_coverage(&self) -> Vec<natives::Coverage> {
-        natives::coverage()
+        graph_coverage()
     }
 
     /// Calls an engine-provided function by name.

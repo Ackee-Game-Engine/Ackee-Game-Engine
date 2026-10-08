@@ -1,0 +1,4 @@
+// Input map shared by reach_rust, reach_cpp and reach_graph: the probe reads none.
+(
+    actions: {},
+)

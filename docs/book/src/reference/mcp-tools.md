@@ -1040,6 +1040,22 @@ Permission: `read`
 
 Returns: one entry per node with its key, title and category.
 
+### `graph.coverage`
+
+Every call of the scripting API with the engine nodes that make it, or why graphs make it another way or not at all.
+
+Generated from the same table that gives graphs their `native.*` nodes, so a call missing a node is never silent: it is listed here with its reason (fields through `get.*` and `set.*`, functions through `call.*`, the ABI's own memory, consent).
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `call` | string | optional | Only calls containing this text |
+| `offset` | int | optional | Skip this many |
+| `limit` | int | optional | Return at most this many |
+
+Returns: one entry per ABI call, in the ABI's order, with its `nodes` (catalog keys) or the `excluded` reason, and how many calls have nodes.
+
 ### `graph.search`
 
 The catalog, fuzzy-matched, best first.

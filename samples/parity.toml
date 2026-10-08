@@ -55,6 +55,15 @@ simulate_frames = 480
 package = true
 
 [[sample]]
+name = "reach"
+# Phase 36's engine nodes held to the SDKs: the graph probe writes what the Rust and C++
+# probes write.
+frames = 60
+replay = "reach_assets/replays/idle.ron"
+simulate_frames = 120
+graph = true
+
+[[sample]]
 name = "graph_interop"
 frames = 150
 replay = "graph_interop_assets/replays/play.ron"

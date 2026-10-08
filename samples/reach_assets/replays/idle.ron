@@ -1,0 +1,4 @@
+// The reach probe takes no input; the parity test only needs the frames to run.
+(
+    events: [],
+)

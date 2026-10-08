@@ -1,0 +1,54 @@
+// The reach probe (Phase 36): a crate on a floor and a probe beside it. The probe's `Prober`
+// (samples/reach_rust, samples/reach_cpp, and as a graph in samples/reach_graph) spawns a child
+// and parents it, pushes the crate once, and every tick writes what it reads back --
+// a ray's hit, the crate's velocity and position, its own children -- into globals, so the
+// three languages' reports compare engine calls a graph reaches through Phase 36's nodes.
+(
+    globals: {
+        "children": 0.0,
+        "child_alive": 0.0,
+        "ray_hit": 0.0,
+        "ray_distance": 0.0,
+        "ray_normal_y": 0.0,
+        "crate_x": 0.0,
+        "crate_vz": 0.0,
+        "pushed": 0.0,
+    },
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-50.0, 30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.97, 0.92), intensity: 1.0, ambient: (0.12, 0.13, 0.16))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 3.0, 8.0), look_at: Some((1.0, 0.5, 0.0))),
+            camera: Some((fov_degrees: 55.0, clear_color: (0.08, 0.09, 0.11, 1.0))),
+        ),
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((base_color: (0.32, 0.33, 0.36, 1.0), roughness: 0.9)),
+            transform: (scale: (20.0, 1.0, 20.0)),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (10.0, 0.5, 10.0)))),
+        ),
+        (
+            name: Some("Crate"),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.62, 0.45, 0.28, 1.0), roughness: 0.8)),
+            transform: (translation: (2.0, 0.5, 0.0)),
+            rigid_body: Some((kind: Dynamic)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 0.5, 0.5)))),
+        ),
+        (
+            name: Some("Probe"),
+            transform: (translation: (0.0, 1.0, 0.0)),
+            components: [(type: "Prober")],
+        ),
+    ],
+)

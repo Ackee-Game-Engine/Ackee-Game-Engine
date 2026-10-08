@@ -167,6 +167,20 @@ with `native.animation_event_fired` and the three nodes beside it — see
 through the same engine API C++ and Rust code uses, so they behave exactly like the SDKs'
 functions; an `entity` pin left empty means the graph's own entity.
 
+Every call of the scripting API is a node, or is reached another way and listed with the reason
+(`get.*` and `set.*` for fields, `call.*` for functions, the `net.*` nodes, events): the
+[Engine nodes](reference/graph-engine-nodes.md) reference is generated from the engine's own
+table, so it lists every one of them with its pins. The table below is the original set and
+the ones most graphs reach for first.
+
+Since Phase 36 a node can have **several outputs**: `native.raycast_hit` gives `hit`, `entity`,
+`position`, `normal` and `distance` on pins of their own, where `native.raycast` gives only the
+entity, and `native.transform` gives location, rotation and scale together. And some nodes are
+**latent**, like `latent.Delay`: `native.preload`, `native.move_to` and
+`native.wait_for_animation_event` start, wait a tick or more, and leave by `Completed` or
+`Failed`. They belong in event graphs, as every latent node does; a run that reaches one while it
+is still waiting ends there and starts nothing.
+
 | Function | Does |
 |---|---|
 | `log`, `set_status` | Writes to the log; sets the player's status line |
@@ -181,6 +195,7 @@ functions; an `entity` pin left empty means the graph's own entity.
 | `ui_screen_size`, `ui_rect`, `ui_text` | Draws the HUD this frame, in UI units (the screen is 720 tall); `align` is 0 left, 1 center, 2 right |
 | `save_game`, `load_game` | Saves or loads a slot at the end of the frame |
 | `elapsed`, `random` | Seconds since the game started; the game's seeded random numbers |
+| `debug_line` | A line drawn this frame, in a colour, through the scene or on top of it |
 | `set_animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | One parameter of the entity's animation graph; a pin has one type, so there is one node per type |
 | `animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | Reads one back; a parameter the graph holds as another type reads as that type's zero |
 | `play_animation_graph`, `animation_state` | Swaps the graph; the state a machine is in |

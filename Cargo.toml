@@ -56,6 +56,7 @@ members = [
     "samples/import_gallery_rust",
     "samples/breachline_rust",
     "samples/nav_tower_rust",
+    "samples/reach_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
     "crates/ackee_script_host/test_modules/probe_abi_1_21",

@@ -139,6 +139,26 @@ pub const TOOLS: &[ToolDesc] = &[
         long_running: false,
     },
     ToolDesc {
+        name: "graph.coverage",
+        title: "How graphs reach the engine",
+        summary: "Every call of the scripting API with the engine nodes that make it, or why \
+                  graphs make it another way or not at all.",
+        details: "Generated from the same table that gives graphs their `native.*` nodes, so a \
+                  call missing a node is never silent: it is listed here with its reason \
+                  (fields through `get.*` and `set.*`, functions through `call.*`, the ABI's \
+                  own memory, consent).",
+        permission: Permission::Read,
+        params: &[
+            Param::optional("call", ParamType::Text, "Only calls containing this text"),
+            Param::optional("offset", ParamType::COUNT, "Skip this many"),
+            Param::optional("limit", ParamType::COUNT, "Return at most this many"),
+        ],
+        result: "one entry per ABI call, in the ABI's order, with its `nodes` (catalog keys) \
+                 or the `excluded` reason, and how many calls have nodes.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
         name: "graph.search",
         title: "Find a node",
         summary: "The catalog, fuzzy-matched, best first.",
@@ -749,6 +769,7 @@ impl ToolSet for GraphTools {
             }
             "graph.create" => return self.create(args),
             "graph.catalog" => return self.catalog(args),
+            "graph.coverage" => return coverage(args),
             "graph.search" => return self.search(args),
             "graph.compile" => return self.compile(args),
             "graph.add_connected_node" => return self.add_connected_node(args),
@@ -1566,4 +1587,29 @@ fn params_of(
         })
         .collect::<Result<Vec<_>, ToolError>>()
         .map(Some)
+}
+
+/// `graph.coverage`: every ABI call with the engine nodes that make it, or why there are none.
+fn coverage(args: &Args) -> Result<ToolOutput, ToolError> {
+    let wanted = args.opt_text("call")?.map(str::to_ascii_lowercase);
+    let offset = args.opt_int("offset")?.unwrap_or(0);
+    let limit = args.opt_int("limit")?;
+    let all = ackee_engine::script_host::graph_coverage();
+    let with_nodes = all.iter().filter(|c| !c.nodes.is_empty()).count();
+    let entries: Vec<Value> = all
+        .iter()
+        .filter(|c| wanted.as_ref().is_none_or(|w| c.call.contains(w.as_str())))
+        .map(|c| match c.excluded {
+            Some(why) => json!({ "call": c.call, "excluded": why }),
+            None => json!({ "call": c.call, "nodes": c.nodes }),
+        })
+        .collect();
+    let total = entries.len();
+    let (shown, next) = page(&entries, offset, limit);
+    Ok(ToolOutput::json(compact([
+        ("calls", json!(shown)),
+        ("total", json!(total)),
+        ("withNodes", json!(with_nodes)),
+        ("nextOffset", next),
+    ])))
 }

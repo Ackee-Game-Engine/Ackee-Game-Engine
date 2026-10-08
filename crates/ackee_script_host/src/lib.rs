@@ -37,6 +37,7 @@ mod api_physics;
 mod api_privacy;
 mod api_ragdoll;
 mod api_reflect;
+mod api_scenes;
 mod api_terrain;
 mod api_time;
 mod api_weather;

@@ -608,6 +608,23 @@ enum class MontageState : std::uint32_t {
     Stopped = ACKEE_MONTAGE_STOPPED,
 };
 
+/// A scene added to the world (ABI 1.29), from `Component::add_scene`; 0 is none.
+struct SceneHandle {
+    std::uint32_t handle = 0;
+    explicit operator bool() const { return handle != 0; }
+    bool operator==(const SceneHandle&) const = default;
+};
+
+/// Where an added scene is (ABI 1.29).
+enum class AddedScene : std::uint32_t {
+    /// Not added: never, removed, or its file did not load.
+    None = ACKEE_SCENE_NONE,
+    /// Its entities arrive at the end of the frame.
+    Pending = ACKEE_SCENE_PENDING,
+    /// Its entities are in the world.
+    Loaded = ACKEE_SCENE_LOADED,
+};
+
 /// How a positional sound fades between its minimum and maximum distances (ABI 1.22).
 enum class Rolloff : std::uint32_t {
     /// The inverse-distance law of a real point source, eased to reach silence at the maximum.
@@ -1792,6 +1809,54 @@ protected:
             return MontageState::Unknown;
         }
         return static_cast<MontageState>(api().montage_state(context().host, e.raw(), montage.id));
+    }
+
+    // ----- ABI 1.29: additive scenes and scene changes ----------------------------------------
+
+    /// Whether the host has the ABI 1.29 calls.
+    [[nodiscard]] bool has_streaming() const { return api().abi_minor >= ACKEE_STREAMING_MINOR; }
+    /// Adds the scene at `path` (relative to the asset directory) at the end of the frame; an
+    /// empty handle for an empty path or a world with no room for another.
+    SceneHandle add_scene(std::string_view path) {
+        if (!has_streaming()) {
+            return SceneHandle{};
+        }
+        return SceneHandle{api().scene_add(context().host, path.data(), path.size())};
+    }
+    /// Takes an added scene's entities away at the end of the frame. Whether it was added.
+    bool remove_scene(SceneHandle scene) {
+        return has_streaming() && api().scene_remove(context().host, scene.handle);
+    }
+    /// Where an added scene is.
+    [[nodiscard]] AddedScene added_scene(SceneHandle scene) const {
+        if (!has_streaming()) {
+            return AddedScene::None;
+        }
+        switch (api().scene_added_state(context().host, scene.handle)) {
+        case ACKEE_SCENE_PENDING:
+            return AddedScene::Pending;
+        case ACKEE_SCENE_LOADED:
+            return AddedScene::Loaded;
+        default:
+            return AddedScene::None;
+        }
+    }
+    /// Changes the scene to the one at `path` once it has preloaded; until then this scene
+    /// runs on. False for an empty path, while a change is in progress, and on an older host.
+    bool change_scene(std::string_view path) {
+        return has_streaming() && api().scene_change(context().host, path.data(), path.size()) == ACKEE_OK;
+    }
+    /// How far the scene change in progress got, 0 to 1, never going back; empty when none is
+    /// in progress.
+    [[nodiscard]] std::optional<float> scene_change_progress() const {
+        if (!has_streaming()) {
+            return std::nullopt;
+        }
+        float progress = api().scene_change_progress(context().host);
+        if (progress < 0.0f) {
+            return std::nullopt;
+        }
+        return progress;
     }
 
     // ----- ABI 1.20: the window's mode and the monitors -----------------------------------------

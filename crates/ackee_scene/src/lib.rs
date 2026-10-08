@@ -64,6 +64,20 @@ impl Component for PrefabSource {}
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Globals(pub std::collections::BTreeMap<String, f64>);
 
+/// A scene change in progress (Phase 43d; the engine's `scene_change` module runs it). A world
+/// resource, there from the frame the change was asked for in until the scene is replaced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneChange {
+    /// The scene coming, relative to the asset directory.
+    pub path: String,
+    /// How far it got, 0 to 1; never less than on the frame before.
+    pub progress: f32,
+    /// Frames it has been loading for, counting this one.
+    pub frames: u32,
+    /// The scene is replaced at the end of this frame.
+    pub swapping: bool,
+}
+
 /// Work requested by gameplay code, applied by the engine at the end of the frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EngineRequests {

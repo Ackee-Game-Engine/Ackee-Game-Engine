@@ -217,6 +217,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(networking());
     natives.extend(navigation());
     natives.extend(actions());
+    natives.extend(scenes());
     natives
 }
 
@@ -3789,5 +3790,102 @@ fn actions() -> Vec<Native> {
             },
         )
         .at("Animation|Montages", &["montage_state"]),
+    ]
+}
+
+// ----- Additive scenes and scene changes (ABI 1.29) -----------------------------------------
+
+use ackee_script_api::{ACKEE_SCENE_LOADED, ACKEE_SCENE_NONE, ACKEE_SCENE_PENDING};
+
+/// `add_scene`'s start: the scene's handle, 0 when it could not be added.
+unsafe fn scene_add_start(host: *mut c_void, _: Entity, args: &[PropertyValue]) -> Answer {
+    let path = text(&args[0]);
+    // SAFETY: the path is readable for the call.
+    let handle = unsafe { (HOST_API.scene_add)(host, path.as_ptr().cast(), path.len()) };
+    Ok(Some(PropertyValue::U64(u64::from(handle))))
+}
+
+/// `add_scene`'s poll: done once its entities are in the world; failed when it was never
+/// added or did not load.
+unsafe fn scene_add_poll(host: *mut c_void, _: Entity, args: &[PropertyValue]) -> Answer {
+    let handle = handle_of(&args[0]);
+    let state = match handle {
+        0 => ACKEE_SCENE_NONE,
+        // SAFETY: context function contract.
+        _ => unsafe { (HOST_API.scene_added_state)(host, handle) },
+    };
+    let (done, ok) = match state {
+        ACKEE_SCENE_PENDING => (false, true),
+        ACKEE_SCENE_LOADED => (true, true),
+        _ => (true, false),
+    };
+    Ok(Some(results(vec![
+        ("done", PropertyValue::Bool(done)),
+        ("ok", PropertyValue::Bool(ok)),
+        ("handle", PropertyValue::U32(handle)),
+    ])))
+}
+
+fn scenes() -> Vec<Native> {
+    let [add_scene, add_scene_poll] = latent(
+        "add_scene",
+        &[("path", TypeDesc::Asset)],
+        &[("handle", TypeDesc::U32)],
+        scene_add_start,
+        scene_add_poll,
+    );
+    vec![
+        add_scene.at("Game|Scenes", &["scene_add", "scene_added_state"]),
+        add_scene_poll,
+        context(
+            "remove_scene",
+            IMPURE,
+            &[("handle", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let removed = unsafe { (HOST_API.scene_remove)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(removed)))
+            },
+        )
+        .at("Game|Scenes", &["scene_remove"]),
+        context(
+            "scene_added",
+            PURE,
+            &[("handle", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let state = unsafe { (HOST_API.scene_added_state)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(state == ACKEE_SCENE_LOADED)))
+            },
+        )
+        .at("Game|Scenes", &["scene_added_state"]),
+        context(
+            "change_scene",
+            IMPURE,
+            &[("path", TypeDesc::Asset)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let path = text(&args[0]);
+                // SAFETY: the path is readable for the call.
+                let status =
+                    unsafe { (HOST_API.scene_change)(host, path.as_ptr().cast(), path.len()) };
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Game|Scenes", &["scene_change"]),
+        context(
+            "scene_change_progress",
+            PURE,
+            &[],
+            Some(TypeDesc::F32),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                let progress = unsafe { (HOST_API.scene_change_progress)(host) };
+                Ok(Some(PropertyValue::F32(progress)))
+            },
+        )
+        .at("Game|Scenes", &["scene_change_progress"]),
     ]
 }

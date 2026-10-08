@@ -60,6 +60,7 @@ mod privacy;
 mod ragdoll;
 mod reflect;
 mod sound;
+mod streaming;
 pub mod strings;
 mod terrain;
 mod text;
@@ -94,6 +95,7 @@ pub use reflect::{
     Value,
 };
 pub use sound::{Rolloff, Spatial};
+pub use streaming::{AddedScene, SceneHandle};
 pub use terrain::TerrainLayer;
 pub use text::Font;
 pub use time::AssetState;

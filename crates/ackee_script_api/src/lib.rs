@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 28;
+pub const ACKEE_API_VERSION_MINOR: u32 = 29;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -132,6 +132,16 @@ pub const ACKEE_HEARD_MINOR: u32 = 27;
 /// The first minor version with [`AckeeApi::sequence_play`] to
 /// [`AckeeApi::property_clip_stop`] (Phase 42).
 pub const ACKEE_ACTION_MINOR: u32 = 28;
+/// The first minor version with [`AckeeApi::scene_add`] to
+/// [`AckeeApi::scene_change_progress`] (Phase 43).
+pub const ACKEE_STREAMING_MINOR: u32 = 29;
+
+/// [`AckeeApi::scene_added_state`]: no scene with that handle is added.
+pub const ACKEE_SCENE_NONE: u32 = 0;
+/// Its entities arrive at the end of the frame.
+pub const ACKEE_SCENE_PENDING: u32 = 1;
+/// Its entities are in the world.
+pub const ACKEE_SCENE_LOADED: u32 = 2;
 
 /// [`AckeeApi::montage_state`]: no montage with that id was played on the entity.
 pub const ACKEE_MONTAGE_UNKNOWN: u32 = 0;
@@ -2752,6 +2762,29 @@ pub struct AckeeApi {
     ) -> AckeeStatus,
     /// Stops the entity's property clip where it is. Whether it was playing.
     pub property_clip_stop: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+
+    // ----- ABI 1.29 -------------------------------------------------------------------------
+    /// Adds the scene at `path` (relative to the asset directory) to the world beside the one
+    /// playing (ABI 1.29), returning its handle; its entities arrive at the end of the frame,
+    /// their ids in a namespace of the scene's own. 0 for an empty path or a world that holds
+    /// as many added scenes as it can. A file that is missing or does not parse is found out at
+    /// the end of the frame: the log says why and the handle reads as `ACKEE_SCENE_NONE`.
+    pub scene_add:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u32,
+    /// Takes an added scene's entities out of the world at the end of the frame, through the
+    /// same cleanup as any despawn. Whether it was added.
+    pub scene_remove: unsafe extern "C" fn(host: *mut c_void, handle: u32) -> bool,
+    /// Where an added scene is: `ACKEE_SCENE_*`.
+    pub scene_added_state: unsafe extern "C" fn(host: *mut c_void, handle: u32) -> u32,
+    /// Changes the scene to the one at `path` once it has preloaded, the scene playing now
+    /// running on (and drawing its loading screen) until then; then it is an ordinary
+    /// `scene_load`. Fails, and asks for nothing, for an empty path and while a change is in
+    /// progress.
+    pub scene_change:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> AckeeStatus,
+    /// How far the scene change in progress got, 0 to 1, never going back; negative when no
+    /// change is in progress.
+    pub scene_change_progress: unsafe extern "C" fn(host: *mut c_void) -> f32,
 }
 
 /// [`AckeeApi::nav_find_path`]: no path.
@@ -3035,7 +3068,8 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, audio_bus_volume_set) == ACKEE_API_1_25_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, audio_bus_find) == ACKEE_API_1_26_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, sequence_play) == ACKEE_API_1_27_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_27_SIZE + 9 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, scene_add) == ACKEE_API_1_28_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_28_SIZE + 5 * 8);
 };
 
 /// The size of [`AckeeApi`] as ABI 1.21 laid it out, which is where the 1.22 entries begin: a
@@ -3072,6 +3106,11 @@ pub const ACKEE_API_1_26_SIZE: usize = 1696;
 /// module built against 1.27 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_27_SIZE: usize = 1776;
+
+/// The size of [`AckeeApi`] as ABI 1.28 laid it out, which is where the 1.29 entries begin: a
+/// module built against 1.28 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_28_SIZE: usize = 1848;
 
 #[cfg(test)]
 mod tests {

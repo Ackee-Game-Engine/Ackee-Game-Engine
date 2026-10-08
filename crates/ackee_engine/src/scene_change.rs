@@ -19,21 +19,8 @@
 //! two frames whatever the disk; in a wall-clock one it takes as long as the disk does.
 
 use ackee_ecs::World;
+pub use ackee_scene::SceneChange;
 use ackee_scene::{AssetPreloads, EngineRequests, PreloadState};
-
-/// A scene change in progress. A world resource, there from the frame the change was asked for
-/// in until the scene is replaced.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SceneChange {
-    /// The scene coming, relative to the asset directory.
-    pub path: String,
-    /// How far it got, 0 to 1; never less than on the frame before.
-    pub progress: f32,
-    /// Frames it has been loading for, counting this one.
-    pub frames: u32,
-    /// The scene is replaced at the end of this frame.
-    pub swapping: bool,
-}
 
 /// The scene change in progress, if any: what a loading screen reads.
 pub fn loading(world: &World) -> Option<&SceneChange> {

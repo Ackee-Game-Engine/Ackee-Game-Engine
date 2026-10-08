@@ -54,6 +54,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppScreener",
             "probe_cpp20.CppShipper",
             "probe_cpp20.CppSteward",
+            "probe_cpp20.CppStreamer",
             "probe_cpp20.CppStrider",
             "probe_cpp20.CppSurveyor",
             "probe_cpp20.CppThruster",
@@ -76,6 +77,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppScreener",
             "probe_cpp23.CppShipper",
             "probe_cpp23.CppSteward",
+            "probe_cpp23.CppStreamer",
             "probe_cpp23.CppStrider",
             "probe_cpp23.CppSurveyor",
             "probe_cpp23.CppThruster",
@@ -606,6 +608,21 @@ fn spinner_samples_share_behaviour() {
         "1 second at 90 deg/s, got {angle}"
     );
     host.unload_all(&mut world);
+}
+
+/// ABI 1.29: additive scenes and scene changes from C++ gameplay code, through the same check
+/// the Rust probe runs (`streaming_from_gameplay_code` in `rust_modules.rs`).
+#[test]
+fn cpp_streaming_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_streaming(&mut host, &mut world, &format!("{target}.CppStreamer"));
+        host.unload_all(&mut world);
+    }
 }
 
 /// ABI 1.28: sequences, property clips and montages from C++ gameplay code, through the same

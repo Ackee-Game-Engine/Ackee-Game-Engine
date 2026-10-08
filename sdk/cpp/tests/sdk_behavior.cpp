@@ -1925,6 +1925,47 @@ AckeeStatus fake_property_clip_play(void*, AckeeEntity, const char* path, std::s
 }
 bool fake_property_clip_stop(void*, AckeeEntity) { return true; }
 
+// ABI 1.29: additive scenes and scene changes.
+struct StreamingProbe : ackee::Component {
+    using ackee::Component::add_scene;
+    using ackee::Component::added_scene;
+    using ackee::Component::change_scene;
+    using ackee::Component::has_streaming;
+    using ackee::Component::remove_scene;
+    using ackee::Component::scene_change_progress;
+};
+
+struct FakeStreaming {
+    std::string path;
+    std::uint32_t added = 0;
+    float progress = -1.0f;
+} g_streaming;
+std::uint32_t fake_scene_add(void*, const char* path, std::size_t length) {
+    g_streaming.path.assign(path, length);
+    if (g_streaming.path.empty()) {
+        return 0;
+    }
+    g_streaming.added = 3;
+    return 3;
+}
+bool fake_scene_remove(void*, std::uint32_t handle) {
+    const bool was = handle != 0 && handle == g_streaming.added;
+    g_streaming.added = 0;
+    return was;
+}
+std::uint32_t fake_scene_added_state(void*, std::uint32_t handle) {
+    return handle != 0 && handle == g_streaming.added ? ACKEE_SCENE_LOADED : ACKEE_SCENE_NONE;
+}
+AckeeStatus fake_scene_change(void*, const char* path, std::size_t length) {
+    if (length == 0 || g_streaming.progress >= 0.0f) {
+        return ACKEE_ERROR;
+    }
+    g_streaming.path.assign(path, length);
+    g_streaming.progress = 0.25f;
+    return ACKEE_OK;
+}
+float fake_scene_change_progress(void*) { return g_streaming.progress; }
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -2162,6 +2203,11 @@ const AckeeApi g_api{
     fake_montage_state,
     fake_property_clip_play,
     fake_property_clip_stop,
+    fake_scene_add,
+    fake_scene_remove,
+    fake_scene_added_state,
+    fake_scene_change,
+    fake_scene_change_progress,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2978,6 +3024,43 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.29: additive scenes and scene changes, here and on 1.28.
+    {
+        StreamingProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_streaming(), "the fake host is ABI 1.29 or newer");
+        const ackee::SceneHandle east = probe.add_scene("levels/east.ron");
+        check(east && east.handle == 3 && g_streaming.path == "levels/east.ron" &&
+                  probe.added_scene(east) == ackee::AddedScene::Loaded,
+              "a scene is added");
+        check(!probe.add_scene(""), "an empty path is not");
+        check(probe.remove_scene(east) && probe.added_scene(east) == ackee::AddedScene::None &&
+                  !probe.remove_scene(east),
+              "and removed once");
+        check(!probe.scene_change_progress().has_value(), "no change in progress");
+        check(probe.change_scene("levels/next.ron") && g_streaming.path == "levels/next.ron" &&
+                  probe.scene_change_progress() == 0.25f,
+              "a scene change, with its progress");
+        check(!probe.change_scene("levels/other.ron"), "not two at once");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_STREAMING_MINOR - 1;
+        old_api.scene_add = nullptr;
+        old_api.scene_remove = nullptr;
+        old_api.scene_added_state = nullptr;
+        old_api.scene_change = nullptr;
+        old_api.scene_change_progress = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_streaming() && !probe.add_scene("levels/east.ron") &&
+                  !probe.remove_scene(ackee::SceneHandle{3}) &&
+                  probe.added_scene(ackee::SceneHandle{3}) == ackee::AddedScene::None &&
+                  !probe.change_scene("levels/next.ron") && !probe.scene_change_progress().has_value(),
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

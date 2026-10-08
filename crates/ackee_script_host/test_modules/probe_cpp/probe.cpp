@@ -671,6 +671,39 @@ public:
 };
 ACKEE_REGISTER(CppDirector);
 
+// Every ABI 1.29 call from gameplay code, like `Streamer` in the Rust probe.
+class CppStreamer : public ackee::Component {
+    ACKEE_COMPONENT(CppStreamer)
+public:
+    ACKEE_PROPERTY(std::int32_t, east) = 0;
+    ACKEE_PROPERTY(std::int32_t, east_state) = 0;
+    ACKEE_PROPERTY(std::int32_t, empty) = 0;
+    ACKEE_PROPERTY(float, progress_before) = 0.0f;
+    ACKEE_PROPERTY(bool, changed) = false;
+    ACKEE_PROPERTY(float, progress) = 0.0f;
+    ACKEE_PROPERTY(bool, changed_again) = false;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, removed_again) = false;
+    ACKEE_PROPERTY(std::int32_t, east_after) = 0;
+
+    void stream() {
+        const ackee::SceneHandle scene = add_scene("levels/east.ron");
+        east = static_cast<std::int32_t>(scene.handle);
+        east_state = scene ? static_cast<std::int32_t>(added_scene(scene)) : -1;
+        empty = static_cast<std::int32_t>(add_scene("").handle);
+        progress_before = scene_change_progress().value_or(-1.0f);
+        changed = change_scene("levels/next.ron");
+        progress = scene_change_progress().value_or(-1.0f);
+        changed_again = change_scene("levels/other.ron");
+        removed = scene && remove_scene(scene);
+        removed_again = scene && remove_scene(scene);
+        east_after = scene ? static_cast<std::int32_t>(added_scene(scene)) : -1;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(stream))
+};
+ACKEE_REGISTER(CppStreamer);
+
 // Every ABI 1.27 call from gameplay code, like `Heard` in the Rust probe.
 class CppHeard : public ackee::Component {
     ACKEE_COMPONENT(CppHeard)

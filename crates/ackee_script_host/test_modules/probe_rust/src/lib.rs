@@ -1064,7 +1064,7 @@ ackee::module!(
     [
         Probe, Despawner, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel,
         Actor, Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper,
-        Strider, Listener, Heard, Director
+        Strider, Listener, Heard, Director, Streamer
     ]
 );
 
@@ -1074,7 +1074,7 @@ ackee::module!(
     [
         Probe, Added, Rig, Inventory, Thruster, Puppet, Mover, Netter, Surveyor, Parallel, Actor,
         Weatherman, Gamer, Navigator, Mixer, Screener, Steward, Concierge, Timekeeper, Strider,
-        Listener, Heard, Director
+        Listener, Heard, Director, Streamer
     ]
 );
 
@@ -2114,3 +2114,59 @@ impl Director {
 }
 
 impl Behaviour for Director {}
+
+/// Every ABI 1.29 call from gameplay code (Phase 43e): a scene added and its state, an empty
+/// path, a scene change and its progress before and after it is asked for, a second change in
+/// the same frame, and the added scene removed twice. `CppStreamer` in the C++ probe does
+/// exactly the same, so the two leave the same world behind.
+#[derive(Component, Debug, Default)]
+pub struct Streamer {
+    #[property]
+    east: i32,
+    #[property]
+    east_state: i32,
+    #[property]
+    empty: i32,
+    #[property]
+    progress_before: f32,
+    #[property]
+    changed: bool,
+    #[property]
+    progress: f32,
+    #[property]
+    changed_again: bool,
+    #[property]
+    removed: bool,
+    #[property]
+    removed_again: bool,
+    #[property]
+    east_after: i32,
+}
+
+fn added_number(state: ackee::AddedScene) -> i32 {
+    match state {
+        ackee::AddedScene::None => 0,
+        ackee::AddedScene::Pending => 1,
+        ackee::AddedScene::Loaded => 2,
+    }
+}
+
+#[ackee::functions]
+impl Streamer {
+    #[function]
+    fn stream(&mut self, ctx: &mut Context<'_>) {
+        let east = ctx.add_scene("levels/east.ron");
+        self.east = east.map_or(0, |h| h.0 as i32);
+        self.east_state = east.map_or(-1, |h| added_number(ctx.added_scene(h)));
+        self.empty = ctx.add_scene("").map_or(0, |h| h.0 as i32);
+        self.progress_before = ctx.scene_change_progress().unwrap_or(-1.0);
+        self.changed = ctx.change_scene("levels/next.ron");
+        self.progress = ctx.scene_change_progress().unwrap_or(-1.0);
+        self.changed_again = ctx.change_scene("levels/other.ron");
+        self.removed = east.is_some_and(|h| ctx.remove_scene(h));
+        self.removed_again = east.is_some_and(|h| ctx.remove_scene(h));
+        self.east_after = east.map_or(-1, |h| added_number(ctx.added_scene(h)));
+    }
+}
+
+impl Behaviour for Streamer {}

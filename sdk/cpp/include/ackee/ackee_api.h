@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 28
+#define ACKEE_API_VERSION_MINOR 29
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -87,6 +87,19 @@
 // The first minor version with [`AckeeApi::sequence_play`] to
 // [`AckeeApi::property_clip_stop`] (Phase 42).
 #define ACKEE_ACTION_MINOR 28
+
+// The first minor version with [`AckeeApi::scene_add`] to
+// [`AckeeApi::scene_change_progress`] (Phase 43).
+#define ACKEE_STREAMING_MINOR 29
+
+// [`AckeeApi::scene_added_state`]: no scene with that handle is added.
+#define ACKEE_SCENE_NONE 0
+
+// Its entities arrive at the end of the frame.
+#define ACKEE_SCENE_PENDING 1
+
+// Its entities are in the world.
+#define ACKEE_SCENE_LOADED 2
 
 // [`AckeeApi::montage_state`]: no montage with that id was played on the entity.
 #define ACKEE_MONTAGE_UNKNOWN 0
@@ -689,6 +702,10 @@
 // The size of [`AckeeApi`] as ABI 1.27 laid it out, which is where the 1.28 entries begin: a
 // module built against 1.27 reads nothing past it.
 #define ACKEE_API_1_27_SIZE 1776
+
+// The size of [`AckeeApi`] as ABI 1.28 laid it out, which is where the 1.29 entries begin: a
+// module built against 1.28 reads nothing past it.
+#define ACKEE_API_1_28_SIZE 1848
 
 typedef int32_t AckeeStatus;
 
@@ -2281,6 +2298,25 @@ typedef struct {
                                       size_t length);
     // Stops the entity's property clip where it is. Whether it was playing.
     bool (*property_clip_stop)(void *host, AckeeEntity entity);
+    // Adds the scene at `path` (relative to the asset directory) to the world beside the one
+    // playing (ABI 1.29), returning its handle; its entities arrive at the end of the frame,
+    // their ids in a namespace of the scene's own. 0 for an empty path or a world that holds
+    // as many added scenes as it can. A file that is missing or does not parse is found out at
+    // the end of the frame: the log says why and the handle reads as `ACKEE_SCENE_NONE`.
+    uint32_t (*scene_add)(void *host, const char *path, size_t length);
+    // Takes an added scene's entities out of the world at the end of the frame, through the
+    // same cleanup as any despawn. Whether it was added.
+    bool (*scene_remove)(void *host, uint32_t handle);
+    // Where an added scene is: `ACKEE_SCENE_*`.
+    uint32_t (*scene_added_state)(void *host, uint32_t handle);
+    // Changes the scene to the one at `path` once it has preloaded, the scene playing now
+    // running on (and drawing its loading screen) until then; then it is an ordinary
+    // `scene_load`. Fails, and asks for nothing, for an empty path and while a change is in
+    // progress.
+    AckeeStatus (*scene_change)(void *host, const char *path, size_t length);
+    // How far the scene change in progress got, 0 to 1, never going back; negative when no
+    // change is in progress.
+    float (*scene_change_progress)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

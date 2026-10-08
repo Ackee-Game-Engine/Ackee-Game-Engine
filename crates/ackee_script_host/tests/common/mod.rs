@@ -1527,6 +1527,81 @@ pub fn check_action(
     host.set_action_api(None);
 }
 
+/// Builds the frozen ABI 1.28 probe module and returns its path.
+pub fn probe_abi_1_28() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_28");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_28", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_28 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_28"))
+    })
+    .clone()
+}
+
+/// Every ABI 1.29 call through a probe's `Streamer` (Phase 43e): a scene added and its state,
+/// an empty path, a scene change and its progress before and after it is asked for, a second
+/// change refused, and the added scene removed twice. Each is the world state the engine acts
+/// on at the end of the frame, so both languages must leave the same behind.
+pub fn check_streaming(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_reflect::PropertyValue::{Bool, F32, I32};
+    world.insert_resource(ackee_scene::EngineRequests::default());
+    let entity = world.spawn_bundle((ackee_scene::Transform::default(),));
+    host.add_script(world, entity, type_name).unwrap();
+    host.call_function(world, entity, type_name, "stream", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.stream: {error}"));
+    let get = |name: &str| host.get_property(world, entity, type_name, name);
+    let want = [
+        ("east", I32(1)),
+        ("east_state", I32(1)),
+        ("empty", I32(0)),
+        ("progress_before", F32(-1.0)),
+        ("changed", Bool(true)),
+        ("progress", F32(0.0)),
+        ("changed_again", Bool(false)),
+        ("removed", Bool(true)),
+        ("removed_again", Bool(false)),
+        ("east_after", I32(0)),
+    ];
+    for (name, value) in want {
+        assert_eq!(get(name), Some(value), "{type_name}: {name}");
+    }
+    let added = world.resource::<ackee_scene::AddedScenes>().unwrap();
+    assert!(added.scenes.is_empty(), "{type_name}: {added:?}");
+    assert_eq!(
+        added
+            .removing
+            .iter()
+            .map(|s| s.path.as_str())
+            .collect::<Vec<_>>(),
+        ["levels/east.ron"],
+        "{type_name}"
+    );
+    assert_eq!(
+        world
+            .resource::<ackee_scene::EngineRequests>()
+            .unwrap()
+            .change_scene
+            .as_deref(),
+        Some("levels/next.ron"),
+        "{type_name}"
+    );
+}
+
 /// Builds the frozen ABI 1.26 probe module and returns its path.
 pub fn probe_abi_1_26() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();

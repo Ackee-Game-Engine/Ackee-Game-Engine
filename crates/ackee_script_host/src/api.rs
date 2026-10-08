@@ -249,6 +249,11 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     montage_state: crate::api_action::montage_state,
     property_clip_play: crate::api_action::property_clip_play,
     property_clip_stop: crate::api_action::property_clip_stop,
+    scene_add: crate::api_scenes::scene_add,
+    scene_remove: crate::api_scenes::scene_remove,
+    scene_added_state: crate::api_scenes::scene_added_state,
+    scene_change: crate::api_scenes::scene_change,
+    scene_change_progress: crate::api_scenes::scene_change_progress,
 };
 
 /// What a callback asked of the host that waits until it returns (ABI 1.25).

@@ -11,21 +11,12 @@ use serde::{Deserialize, Serialize};
 use crate::format::{AtmosphereDesc, EnvironmentDesc, VolumetricCloudsDesc};
 
 /// A preset.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SkyPreset {
     pub atmosphere: AtmosphereDesc,
     /// `None` for a clear sky.
     pub clouds: Option<VolumetricCloudsDesc>,
-}
-
-impl Default for SkyPreset {
-    fn default() -> Self {
-        Self {
-            atmosphere: AtmosphereDesc::default(),
-            clouds: None,
-        }
-    }
 }
 
 impl SkyPreset {

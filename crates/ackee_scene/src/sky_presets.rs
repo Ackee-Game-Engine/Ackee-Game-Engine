@@ -117,7 +117,11 @@ pub fn built_in(name: &str) -> Option<SkyPreset> {
         // Air that scatters red more than blue: a pink sky and a blue sunset.
         "alien" => SkyPreset {
             atmosphere: AtmosphereDesc {
-                rayleigh: [earth.rayleigh[2], earth.rayleigh[1] * 0.8, earth.rayleigh[0]],
+                rayleigh: [
+                    earth.rayleigh[2],
+                    earth.rayleigh[1] * 0.8,
+                    earth.rayleigh[0],
+                ],
                 ozone: [0.0; 3],
                 ..earth
             },
@@ -135,10 +139,18 @@ mod tests {
     fn every_built_in_preset_round_trips_and_applies() {
         for name in BUILT_IN {
             let preset = built_in(name).unwrap();
-            assert_eq!(SkyPreset::parse(&preset.to_ron()).unwrap(), preset, "{name}");
+            assert_eq!(
+                SkyPreset::parse(&preset.to_ron()).unwrap(),
+                preset,
+                "{name}"
+            );
             let applied = preset.apply(&EnvironmentDesc::default());
             assert_eq!(applied.volumetric_clouds, preset.clouds);
-            assert_eq!(applied.exposure, EnvironmentDesc::default().exposure, "the rest kept");
+            assert_eq!(
+                applied.exposure,
+                EnvironmentDesc::default().exposure,
+                "the rest kept"
+            );
         }
         assert!(built_in("nowhere").is_none());
         // The alien sky really is red-scattering.

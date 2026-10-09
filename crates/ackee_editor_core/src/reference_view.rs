@@ -48,7 +48,9 @@ impl std::fmt::Debug for ReferenceState {
 }
 
 fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 /// Tone maps and encodes one pixel's radiance.
@@ -56,7 +58,11 @@ fn encode(c: Vec3, exposure: f32) -> [u8; 4] {
     let srgb = |v: f32| {
         let v = v * exposure;
         let v = v / (1.0 + v);
-        let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        let v = if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
         (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
     };
     [srgb(c.x), srgb(c.y), srgb(c.z), 255]

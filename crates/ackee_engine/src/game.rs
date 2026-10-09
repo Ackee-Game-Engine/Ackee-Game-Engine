@@ -2445,14 +2445,13 @@ fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root
     }
     let loaded = world.resource::<LoadedSky>().and_then(|l| l.0.as_deref());
     if loaded != skybox {
-        let environment =
-            skybox.and_then(|path| match crate::sky::load(asset_root, path) {
-                Ok(environment) => Some(environment),
-                Err(error) => {
-                    ackee_core::log::error!(%error, "cannot load the sky");
-                    None
-                }
-            });
+        let environment = skybox.and_then(|path| match crate::sky::load(asset_root, path) {
+            Ok(environment) => Some(environment),
+            Err(error) => {
+                ackee_core::log::error!(%error, "cannot load the sky");
+                None
+            }
+        });
         world.remove_resource::<crate::sky::SkyBlend>();
         crate::sky::install(world, skybox.map(str::to_owned), environment);
     }
@@ -3834,7 +3833,12 @@ pub fn render_assets(world: &World) -> RenderAssets {
     let name = |path: &Path| path.to_string_lossy().replace('\\', "/");
     let mut textures: Vec<(String, Handle<GpuTexture>)> = Vec::new();
     textures.extend(cache.textures.iter().map(|(p, h)| (name(p), *h)));
-    textures.extend(cache.material_textures.iter().map(|((p, _), h)| (name(p), *h)));
+    textures.extend(
+        cache
+            .material_textures
+            .iter()
+            .map(|((p, _), h)| (name(p), *h)),
+    );
     textures.extend(
         cache
             .model_textures

@@ -13,9 +13,9 @@ use ackee_reflect::{FunctionFlags, PropertyValue, TypeDesc};
 use ackee_script_api::{
     ACKEE_ASSET_FAILED, ACKEE_ASSET_READY, ACKEE_OK, AckeeCharacterMove, AckeeColor,
     AckeeDisplayMode, AckeeEntity, AckeeFootState, AckeeMonitor, AckeeNavHit, AckeeNavPoint,
-    AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeScatterPoint, AckeeRayHit, AckeeRect, AckeeShape,
-    AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3,
-    AckeeVehicleInput, AckeeVehicleState, AckeeVehicleWheel, AckeeWindowMode,
+    AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeRayHit, AckeeRect, AckeeScatterPoint,
+    AckeeShape, AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2,
+    AckeeVec3, AckeeVehicleInput, AckeeVehicleState, AckeeVehicleWheel, AckeeWindowMode,
 };
 
 use crate::api::HOST_API;

@@ -3,13 +3,13 @@
 
 use std::path::{Path, PathBuf};
 
-use ackee_engine::terrain::{TerrainAsset, TerrainLayer, TerrainManifest};
 use ackee_engine::terragen::build::{Hashes, build_tiles, dimensions_from_stack};
 use ackee_engine::terragen::graph::Graph;
 use ackee_engine::terragen::heightmap::{Heightmap, Region, export_splat};
 use ackee_engine::terragen::scatter::Scatter;
 use ackee_engine::terragen::spline::Frame;
 use ackee_engine::terragen::{generate, stamp_images};
+use ackee_engine::terrain::{TerrainAsset, TerrainLayer, TerrainManifest};
 
 pub const USAGE: &str = "\
     ackee terrain generate <graph.terraingen.ron> --out <name.terrain.ron> [--seed N]
@@ -54,7 +54,10 @@ fn dimensions(
     let manifest = TerrainManifest::load(manifest_path).map_err(|e| e.to_string())?;
     let given = |name: &str| -> Result<Option<f32>, String> {
         value(options, name)
-            .map(|v| v.parse::<f32>().map_err(|_| format!("{name} takes a number of metres")))
+            .map(|v| {
+                v.parse::<f32>()
+                    .map_err(|_| format!("{name} takes a number of metres"))
+            })
             .transpose()
     };
     match (given("--world-size")?, given("--height")?) {
@@ -67,7 +70,11 @@ fn dimensions(
     }
 }
 
-pub fn cmd_terrain(action: &str, positional: &[String], options: &[(String, Option<String>)]) -> Result<(), String> {
+pub fn cmd_terrain(
+    action: &str,
+    positional: &[String],
+    options: &[(String, Option<String>)],
+) -> Result<(), String> {
     let path = |i: usize, what: &str| -> Result<PathBuf, String> {
         positional
             .get(i)
@@ -82,16 +89,29 @@ pub fn cmd_terrain(action: &str, positional: &[String], options: &[(String, Opti
                 .ok_or_else(|| format!("ackee terrain generate needs --out\n\n{USAGE}"))?;
             let text = std::fs::read_to_string(&graph_path)
                 .map_err(|e| format!("cannot read `{}`: {e}", graph_path.display()))?;
-            let mut graph = Graph::parse(&text).map_err(|e| format!("`{}`: {e}", graph_path.display()))?;
+            let mut graph =
+                Graph::parse(&text).map_err(|e| format!("`{}`: {e}", graph_path.display()))?;
             if let Some(seed) = value(options, "--seed") {
-                graph.seed = seed.parse().map_err(|_| "--seed takes a whole number".to_owned())?;
+                graph.seed = seed
+                    .parse()
+                    .map_err(|_| "--seed takes a whole number".to_owned())?;
             }
             let images = stamp_images(&graph, graph_path.parent().unwrap_or(Path::new(".")))?;
-            let existing = TerrainManifest::load(&out).ok().filter(|m| m.tiles == graph.tiles);
+            let existing = TerrainManifest::load(&out)
+                .ok()
+                .filter(|m| m.tiles == graph.tiles);
             let layers = existing.as_ref().map_or_else(
                 || {
-                    let count = graph.outputs.splat.iter().map(|s| s.layer + 1).max().unwrap_or(1);
-                    (0..count).map(|i| TerrainLayer::new(format!("layer{i}"))).collect()
+                    let count = graph
+                        .outputs
+                        .splat
+                        .iter()
+                        .map(|s| s.layer + 1)
+                        .max()
+                        .unwrap_or(1);
+                    (0..count)
+                        .map(|i| TerrainLayer::new(format!("layer{i}")))
+                        .collect()
                 },
                 |m| m.layers.clone(),
             );
@@ -102,12 +122,15 @@ pub fn cmd_terrain(action: &str, positional: &[String], options: &[(String, Opti
                 generated.asset.manifest = TerrainManifest { hashes, ..existing };
             }
             if let Some(dir) = out.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
             }
             let report = generated.asset.save(&out).map_err(|e| e.to_string())?;
             if let Some(biome) = &generated.biome {
                 let path = ackee_engine::terrain::biome_path(&out);
-                biome.save(&path).map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
+                biome
+                    .save(&path)
+                    .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
             }
             println!(
                 "generated {} × {} tiles (seed {}) in {:.1} s; wrote {} tiles to `{}`",
@@ -125,9 +148,16 @@ pub fn cmd_terrain(action: &str, positional: &[String], options: &[(String, Opti
             let (size, height) = dimensions(&manifest, options)?;
             let built = build_tiles(&manifest, size, height, Hashes::Update)?;
             if built.built {
-                println!("built {} tiles of `{}` from its stack", built.tiles, manifest.display());
+                println!(
+                    "built {} tiles of `{}` from its stack",
+                    built.tiles,
+                    manifest.display()
+                );
             } else {
-                println!("`{}` has no layer stack; its tiles are what it is", manifest.display());
+                println!(
+                    "`{}` has no layer stack; its tiles are what it is",
+                    manifest.display()
+                );
             }
             Ok(())
         }
@@ -174,16 +204,25 @@ pub fn cmd_terrain(action: &str, positional: &[String], options: &[(String, Opti
             if let Some(out) = value(options, "--splat") {
                 let first = PathBuf::from(out);
                 export_splat(&asset, 0, &first)?;
-                let stem = first.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let stem = first
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let second = first.with_file_name(format!("{stem}_1.png"));
                 export_splat(&asset, 1, &second)?;
-                println!("wrote the splat weights to `{}` and `{}`", first.display(), second.display());
+                println!(
+                    "wrote the splat weights to `{}` and `{}`",
+                    first.display(),
+                    second.display()
+                );
                 wrote = true;
             }
             if wrote {
                 Ok(())
             } else {
-                Err(format!("ackee terrain export needs --height or --splat\n\n{USAGE}"))
+                Err(format!(
+                    "ackee terrain export needs --height or --splat\n\n{USAGE}"
+                ))
             }
         }
         "scatter" => {
@@ -196,12 +235,23 @@ pub fn cmd_terrain(action: &str, positional: &[String], options: &[(String, Opti
             )
             .map_err(|e| format!("`{}`: {e}", rules.display()))?;
             let mut asset = TerrainAsset::load(&manifest).map_err(|e| e.to_string())?;
-            let biome = ackee_engine::terrain::BiomeMap::load(&ackee_engine::terrain::biome_path(&manifest)).ok();
+            let biome = ackee_engine::terrain::BiomeMap::load(&ackee_engine::terrain::biome_path(
+                &manifest,
+            ))
+            .ok();
             let frame = Frame {
-                spacing: size / (asset.manifest.tiles.0 * ackee_engine::terrain::CELL_RESOLUTION) as f32,
+                spacing: size
+                    / (asset.manifest.tiles.0 * ackee_engine::terrain::CELL_RESOLUTION) as f32,
                 height_range: height,
             };
-            let placed = ackee_engine::terragen::apply::apply_scatter(&scatter, &mut asset, frame, biome.as_ref(), &[], None)?;
+            let placed = ackee_engine::terragen::apply::apply_scatter(
+                &scatter,
+                &mut asset,
+                frame,
+                biome.as_ref(),
+                &[],
+                None,
+            )?;
             asset.save(&manifest).map_err(|e| e.to_string())?;
             println!(
                 "scattered {} trees, {} props and {} runtime points",

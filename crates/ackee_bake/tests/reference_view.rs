@@ -19,12 +19,26 @@ const TOLERANCE: f32 = 0.02;
 
 fn quad(center: Vec3, normal: Vec3, size: f32, material: u32) -> [Triangle; 2] {
     let (u, v) = normal.any_orthonormal_pair();
-    let (u, v) = if u.cross(v).dot(normal) > 0.0 { (u, v) } else { (v, u) };
+    let (u, v) = if u.cross(v).dot(normal) > 0.0 {
+        (u, v)
+    } else {
+        (v, u)
+    };
     let h = size * 0.5;
     let corner = |a: f32, b: f32| center + u * a * h + v * b * h;
     [
-        Triangle { a: corner(-1.0, -1.0), b: corner(1.0, -1.0), c: corner(1.0, 1.0), material },
-        Triangle { a: corner(-1.0, -1.0), b: corner(1.0, 1.0), c: corner(-1.0, 1.0), material },
+        Triangle {
+            a: corner(-1.0, -1.0),
+            b: corner(1.0, -1.0),
+            c: corner(1.0, 1.0),
+            material,
+        },
+        Triangle {
+            a: corner(-1.0, -1.0),
+            b: corner(1.0, 1.0),
+            c: corner(-1.0, 1.0),
+            material,
+        },
     ]
 }
 
@@ -34,7 +48,11 @@ fn yard() -> BakeScene {
     for axis in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::Z, Vec3::NEG_Z] {
         triangles.extend(quad(Vec3::new(1.2, 0.5, 0.0) + axis * 0.5, axis, 1.0, 2));
     }
-    let material = |albedo: Vec3| Material { albedo, emissive: Vec3::ZERO, double_sided: false };
+    let material = |albedo: Vec3| Material {
+        albedo,
+        emissive: Vec3::ZERO,
+        double_sided: false,
+    };
     BakeScene {
         bvh: Bvh::new(triangles),
         materials: vec![

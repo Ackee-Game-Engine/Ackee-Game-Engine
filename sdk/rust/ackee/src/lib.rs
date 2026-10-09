@@ -60,6 +60,7 @@ mod physics;
 mod privacy;
 mod ragdoll;
 mod reflect;
+mod sky;
 mod sound;
 mod storefront;
 mod streaming;
@@ -69,7 +70,6 @@ mod terrain_gen;
 mod text;
 mod time;
 mod transform;
-mod sky;
 mod vehicles;
 mod weather;
 

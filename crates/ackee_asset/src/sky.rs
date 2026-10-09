@@ -241,8 +241,7 @@ pub fn load_source(asset: &SkyAsset, sky_file: &Path) -> Result<SkySource, Strin
     let dir = sky_file.parent().unwrap_or(Path::new("."));
     let read = |name: &str| -> Result<HdrImage, String> {
         let path = dir.join(name);
-        let bytes =
-            ackee_vfs::read(&path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        let bytes = ackee_vfs::read(&path).map_err(|e| format!("`{}`: {e}", path.display()))?;
         HdrImage::decode(&bytes).map_err(|e| format!("`{}`: {e}", path.display()))
     };
     match &asset.image {
@@ -272,7 +271,8 @@ pub fn illuminance(cube: &CubeMap, normal: Vec3) -> Vec3 {
                 let d = face_direction(face, u, v).normalize();
                 let cos = d.dot(normal);
                 if cos > 0.0 {
-                    sum += cube.texel(face, x, y) * cos * CubeMap::texel_solid_angle(cube.size, u, v);
+                    sum +=
+                        cube.texel(face, x, y) * cos * CubeMap::texel_solid_angle(cube.size, u, v);
                 }
             }
         }
@@ -309,7 +309,11 @@ impl SkySource {
                         for x in 0..cube.size {
                             let (u, v) = CubeMap::texel_coordinates(cube.size, x, y);
                             let d = face_direction(face, u, v).normalize();
-                            f(d, cube.texel(face, x, y), CubeMap::texel_solid_angle(cube.size, u, v));
+                            f(
+                                d,
+                                cube.texel(face, x, y),
+                                CubeMap::texel_solid_angle(cube.size, u, v),
+                            );
                         }
                     }
                 }

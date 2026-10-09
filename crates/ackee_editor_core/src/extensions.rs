@@ -8,7 +8,10 @@
 //! was clicked or changed ([`Interaction`]), which the next draw reads, so the headless editor
 //! drives an extension exactly as the window does.
 
-#![expect(unsafe_code, reason = "editor extensions are libraries called through a C ABI")]
+#![expect(
+    unsafe_code,
+    reason = "editor extensions are libraries called through a C ABI"
+)]
 
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
@@ -28,8 +31,16 @@ use crate::history::{self, Edit};
 pub enum Widget {
     Label(String),
     Button(String),
-    Checkbox { text: String, value: bool },
-    Slider { text: String, value: f32, min: f32, max: f32 },
+    Checkbox {
+        text: String,
+        value: bool,
+    },
+    Slider {
+        text: String,
+        value: f32,
+        min: f32,
+        max: f32,
+    },
     Separator,
 }
 
@@ -86,7 +97,9 @@ impl Extensions {
 impl std::fmt::Debug for Extensions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<&str> = self.loaded.iter().map(|l| l.name.as_str()).collect();
-        f.debug_struct("Extensions").field("loaded", &names).finish_non_exhaustive()
+        f.debug_struct("Extensions")
+            .field("loaded", &names)
+            .finish_non_exhaustive()
     }
 }
 
@@ -102,7 +115,9 @@ fn shadow_copy(path: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let name = format!(
         "{}-{}-{}.{}",
-        path.file_stem().and_then(|s| s.to_str()).unwrap_or("extension"),
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("extension"),
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed),
         path.extension().and_then(|s| s.to_str()).unwrap_or("lib")
@@ -119,7 +134,9 @@ unsafe fn string(text: *const c_char) -> String {
         return String::new();
     }
     // SAFETY: as the caller promises.
-    unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// # Safety
@@ -141,13 +158,19 @@ fn load(path: &Path) -> Result<Loaded, String> {
     // SAFETY: the symbol has the entry point's type, as the ABI requires.
     let init: libloading::Symbol<'_, AckeeEditorExtensionInit> =
         unsafe { library.get(ENTRY_POINT.as_bytes()) }.map_err(|_| {
-            format!("`{}` is not an editor extension (no `{ENTRY_POINT}`)", path.display())
+            format!(
+                "`{}` is not an editor extension (no `{ENTRY_POINT}`)",
+                path.display()
+            )
         })?;
     // SAFETY: the entry point with the editor's table, which lives for the program.
     let desc = unsafe { init(&API) };
     // SAFETY: null, or the extension's description, which lives as long as the library.
     let desc = unsafe { desc.as_ref() }.ok_or_else(|| {
-        format!("`{}` refused the editor (built for another ABI version?)", path.display())
+        format!(
+            "`{}` refused the editor (built for another ABI version?)",
+            path.display()
+        )
     })?;
     if desc.version != ACKEE_EDITOR_API_VERSION {
         return Err(format!(
@@ -232,11 +255,19 @@ extern "C" fn ui_checkbox(ui: *mut AckeeEditorUi, s: *const c_char, value: *mut 
     let Some(value) = (unsafe { value.as_mut() }) else {
         return false;
     };
-    let changed = recorder.input.checked.iter().find(|(i, _)| *i == index).map(|(_, v)| *v);
+    let changed = recorder
+        .input
+        .checked
+        .iter()
+        .find(|(i, _)| *i == index)
+        .map(|(_, v)| *v);
     if let Some(new) = changed {
         *value = new;
     }
-    recorder.widgets.push(Widget::Checkbox { text: text(s), value: *value });
+    recorder.widgets.push(Widget::Checkbox {
+        text: text(s),
+        value: *value,
+    });
     changed.is_some()
 }
 
@@ -253,11 +284,21 @@ extern "C" fn ui_slider(
     let Some(value) = (unsafe { value.as_mut() }) else {
         return false;
     };
-    let changed = recorder.input.slid.iter().find(|(i, _)| *i == index).map(|(_, v)| *v);
+    let changed = recorder
+        .input
+        .slid
+        .iter()
+        .find(|(i, _)| *i == index)
+        .map(|(_, v)| *v);
     if let Some(new) = changed {
         *value = new.clamp(min.min(max), max.max(min));
     }
-    recorder.widgets.push(Widget::Slider { text: text(s), value: *value, min, max });
+    recorder.widgets.push(Widget::Slider {
+        text: text(s),
+        value: *value,
+        min,
+        max,
+    });
     changed.is_some()
 }
 
@@ -281,7 +322,12 @@ fn write_out(value: &str, out: *mut c_char, capacity: u32) -> u32 {
     value.len() as u32
 }
 
-extern "C" fn host_entity_name(h: *mut AckeeEditorHost, entity: u64, out: *mut c_char, capacity: u32) -> u32 {
+extern "C" fn host_entity_name(
+    h: *mut AckeeEditorHost,
+    entity: u64,
+    out: *mut c_char,
+    capacity: u32,
+) -> u32 {
     let name = host(h)
         .editor
         .description(Entity::from_bits(entity))
@@ -341,7 +387,12 @@ extern "C" fn host_position(h: *mut AckeeEditorHost, entity: u64, out: *mut f32)
     true
 }
 
-extern "C" fn host_gizmo_line(h: *mut AckeeEditorHost, from: *const f32, to: *const f32, rgba: u32) {
+extern "C" fn host_gizmo_line(
+    h: *mut AckeeEditorHost,
+    from: *const f32,
+    to: *const f32,
+    rgba: u32,
+) {
     let read = |p: *const f32| {
         // SAFETY: three floats, as the ABI requires.
         (!p.is_null()).then(|| unsafe { [*p, *p.add(1), *p.add(2)] })
@@ -404,7 +455,11 @@ impl Editor {
 
     /// The loaded extensions' names.
     pub fn extensions(&self) -> Vec<String> {
-        self.extensions.loaded.iter().map(|l| l.name.clone()).collect()
+        self.extensions
+            .loaded
+            .iter()
+            .map(|l| l.name.clone())
+            .collect()
     }
 
     /// Reloads extensions whose library changed and drops those whose library is gone, as
@@ -417,7 +472,11 @@ impl Editor {
             let now = stamp(&path);
             if now.is_none() {
                 let gone = self.extensions.loaded.remove(index);
-                report.push(format!("extension {} removed ({} is gone)", gone.name, path.display()));
+                report.push(format!(
+                    "extension {} removed ({} is gone)",
+                    gone.name,
+                    path.display()
+                ));
                 continue;
             }
             if now != self.extensions.loaded[index].stamp {
@@ -486,17 +545,21 @@ impl Editor {
     /// Draws a panel: its widgets, with what was done to them since it was last drawn
     /// applied. `None` for a title no extension has.
     pub fn extension_panel(&mut self, title: &str) -> Option<Vec<Widget>> {
-        let input = self.extensions.pending.remove(&panel_key(title)).unwrap_or_default();
+        let input = self
+            .extensions
+            .pending
+            .remove(&panel_key(title))
+            .unwrap_or_default();
         let (widgets, _) = self.with_extensions(|extensions, call| {
             let draw = extensions
                 .loaded
                 .iter()
                 .find_map(|l| l.panels.iter().find(|(t, _)| t == title).map(|(_, f)| *f))?;
-            let mut recorder = Recorder { widgets: Vec::new(), input };
-            draw(
-                (&raw mut recorder).cast(),
-                std::ptr::from_mut(call).cast(),
-            );
+            let mut recorder = Recorder {
+                widgets: Vec::new(),
+                input,
+            };
+            draw((&raw mut recorder).cast(), std::ptr::from_mut(call).cast());
             Some(recorder.widgets)
         });
         widgets
@@ -508,7 +571,11 @@ impl Editor {
         let Some(desc) = self.description(entity) else {
             return Vec::new();
         };
-        let components: Vec<String> = desc.components.iter().map(|c| c.type_name.clone()).collect();
+        let components: Vec<String> = desc
+            .components
+            .iter()
+            .map(|c| c.type_name.clone())
+            .collect();
         let mut inputs: HashMap<String, Interaction> = components
             .iter()
             .filter_map(|c| {
@@ -523,7 +590,10 @@ impl Editor {
                     for (_, draw) in loaded.inspectors.iter().filter(|(c, _)| c == component) {
                         let key = inspector_key(component, entity);
                         let input = inputs.remove(&key).unwrap_or_default();
-                        let mut recorder = Recorder { widgets: Vec::new(), input };
+                        let mut recorder = Recorder {
+                            widgets: Vec::new(),
+                            input,
+                        };
                         draw(
                             (&raw mut recorder).cast(),
                             std::ptr::from_mut(&mut *call).cast(),
@@ -545,7 +615,10 @@ impl Editor {
             .into_iter()
             .filter_map(|e| {
                 let desc = self.description(e)?;
-                Some((e, desc.components.into_iter().map(|c| c.type_name).collect()))
+                Some((
+                    e,
+                    desc.components.into_iter().map(|c| c.type_name).collect(),
+                ))
             })
             .collect();
         let ((), lines) = self.with_extensions(|extensions, call| {
@@ -563,10 +636,12 @@ impl Editor {
     /// Runs a menu item by its path. Whether an extension has it.
     pub fn run_extension_menu_item(&mut self, path: &str) -> bool {
         let (ran, _) = self.with_extensions(|extensions, call| {
-            let run = extensions
-                .loaded
-                .iter()
-                .find_map(|l| l.menu_items.iter().find(|(p, _)| p == path).map(|(_, f)| *f));
+            let run = extensions.loaded.iter().find_map(|l| {
+                l.menu_items
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .map(|(_, f)| *f)
+            });
             if let Some(run) = run {
                 run(std::ptr::from_mut(call).cast());
             }
@@ -593,9 +668,15 @@ impl Editor {
             ron::from_str(value).map_err(|e| format!("`{value}`: {e}"))?;
         let path = self.authored_path(entity)?;
         let resolved = self.description(entity).ok_or("no such entity")?;
-        let authored = history::entity_at(self.document(), &path).ok_or("no such entity")?.clone();
+        let authored = history::entity_at(self.document(), &path)
+            .ok_or("no such entity")?
+            .clone();
         let mut after = authored.clone();
-        let target = match after.components.iter().position(|c| c.type_name == component) {
+        let target = match after
+            .components
+            .iter()
+            .position(|c| c.type_name == component)
+        {
             Some(index) => index,
             None => {
                 let inherited: ComponentDesc = resolved
@@ -607,7 +688,9 @@ impl Editor {
                 after.components.len() - 1
             }
         };
-        after.components[target].properties.insert(property.to_owned(), literal);
+        after.components[target]
+            .properties
+            .insert(property.to_owned(), literal);
         self.perform(
             Edit::Entity {
                 path,

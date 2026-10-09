@@ -9,12 +9,12 @@
 
 use std::path::Path;
 
+use crate::scatter::{GroundSample, Scatter};
 use ackee_core::math::Vec3;
 use ackee_ecs::{Component, Entity, World};
+use ackee_scene::hierarchy::world_transform;
 use ackee_terrain::stack::StackSource;
 use ackee_terrain::{BiomeMap, Terrain, TerrainManifest, TerrainStream};
-use ackee_scene::hierarchy::world_transform;
-use crate::scatter::{GroundSample, Scatter};
 
 /// A terrain's biome map and runtime scatter.
 #[derive(Debug, Clone, Default)]
@@ -58,9 +58,19 @@ pub fn load(manifest_path: &Path, manifest: &TerrainManifest) -> Option<TerrainG
 }
 
 /// Where a world point is on a terrain: metres from its −X −Z corner.
-fn corner_metres(world: &World, entity: Entity, terrain: &Terrain, depth: f32, x: f32, z: f32) -> (f32, f32) {
+fn corner_metres(
+    world: &World,
+    entity: Entity,
+    terrain: &Terrain,
+    depth: f32,
+    x: f32,
+    z: f32,
+) -> (f32, f32) {
     let origin = world_transform(world, entity).map_or(Vec3::ZERO, |t| t.translation);
-    (x - origin.x + terrain.world_size * 0.5, z - origin.z + depth * 0.5)
+    (
+        x - origin.x + terrain.world_size * 0.5,
+        z - origin.z + depth * 0.5,
+    )
 }
 
 /// The biome under a world point: its index and name (the name may be empty when the manifest
@@ -80,7 +90,11 @@ pub fn biome_at(world: &World, x: f32, z: f32) -> Option<(u8, String)> {
         }
         let cell = layout.cell_size();
         let index = map.at_sample(mx / cell, mz / cell);
-        let name = generated.biome_names.get(usize::from(index)).cloned().unwrap_or_default();
+        let name = generated
+            .biome_names
+            .get(usize::from(index))
+            .cloned()
+            .unwrap_or_default();
         return Some((index, name));
     }
     None
@@ -125,7 +139,8 @@ impl GroundSample for StreamedGround<'_> {
     }
 
     fn biome(&self, x: f32, z: f32) -> Option<u8> {
-        self.biome.map(|map| map.at_sample(x / self.cell, z / self.cell))
+        self.biome
+            .map(|map| map.at_sample(x / self.cell, z / self.cell))
     }
 }
 
@@ -165,7 +180,11 @@ pub fn scatter_near(world: &World, layer: &str, center: Vec3, radius: f32) -> Ve
             else {
                 continue;
             };
-            for point in scatter.cells_in(area).into_iter().flat_map(|cell| scatter.cell_points(cell, &ground, &[], true)) {
+            for point in scatter
+                .cells_in(area)
+                .into_iter()
+                .flat_map(|cell| scatter.cell_points(cell, &ground, &[], true))
+            {
                 if point.layer != index {
                     continue;
                 }
@@ -177,7 +196,11 @@ pub fn scatter_near(world: &World, layer: &str, center: Vec3, radius: f32) -> Ve
                 out.push((
                     distance,
                     ScatterPoint {
-                        position: Vec3::new(point.x + offset.x, base + height * terrain.height_scale, point.z + offset.z),
+                        position: Vec3::new(
+                            point.x + offset.x,
+                            base + height * terrain.height_scale,
+                            point.z + offset.z,
+                        ),
                         yaw: point.yaw,
                         scale: point.scale,
                     },
@@ -185,6 +208,9 @@ pub fn scatter_near(world: &World, layer: &str, center: Vec3, radius: f32) -> Ve
             }
         }
     }
-    out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.position.x.total_cmp(&b.1.position.x)));
+    out.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then(a.1.position.x.total_cmp(&b.1.position.x))
+    });
     out.into_iter().map(|(_, p)| p).collect()
 }

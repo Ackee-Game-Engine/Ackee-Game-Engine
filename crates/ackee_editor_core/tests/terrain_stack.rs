@@ -166,10 +166,15 @@ fn sculpting_writes_into_the_selected_paint_layer() {
         .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
         .max()
         .unwrap();
-    assert!(worst <= 2, "rebuilding moved the sculpted ground by {worst} steps");
+    assert!(
+        worst <= 2,
+        "rebuilding moved the sculpted ground by {worst} steps"
+    );
     // And hiding the Sculpt layer takes the stroke away.
     let mut hidden = stack.clone();
     hidden[2].visible = false;
-    editor.set_terrain_stack(vale, hidden, "Hide sculpt").unwrap();
+    editor
+        .set_terrain_stack(vale, hidden, "Hide sculpt")
+        .unwrap();
     assert_ne!(tiles(&mut editor, vale)[0], sculpted[0]);
 }

@@ -413,7 +413,10 @@ fn run(
         AssetCommand::UseSky(path) => {
             if let Some(sun) = state.report(editor.use_sky(&path)) {
                 state.notify(match sun {
-                    Some(sun) => format!("The sky and its sun ({:.1} klx) are the scene's", sun.illuminance),
+                    Some(sun) => format!(
+                        "The sky and its sun ({:.1} klx) are the scene's",
+                        sun.illuminance
+                    ),
                     None => "The sky is the scene's; it has no sun to match".to_owned(),
                 });
             }
@@ -427,7 +430,11 @@ fn run(
             }
         }
         AssetCommand::MakeVariant(path) => {
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let stem = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             let variant = (1..)
                 .map(|n| match n {
                     1 => path.with_file_name(format!("{stem}_variant.ron")),

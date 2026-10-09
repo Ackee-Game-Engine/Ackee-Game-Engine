@@ -617,7 +617,11 @@ fn frozen_abi_1_32_module_still_loads() {
     assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
     assert_eq!(get("table_holds_1_32"), Some(PropertyValue::Bool(true)));
     assert_eq!(get("thinking"), Some(PropertyValue::Bool(false)), "no tree");
-    assert_eq!(get("vehicle_found"), Some(PropertyValue::Bool(false)), "not a vehicle");
+    assert_eq!(
+        get("vehicle_found"),
+        Some(PropertyValue::Bool(false)),
+        "not a vehicle"
+    );
     host.unload_all(&mut world);
 }
 
@@ -641,7 +645,11 @@ fn frozen_abi_1_33_module_still_loads() {
     let get = |name| host.get_property(&world, entity, ty, name);
     assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
     assert_eq!(get("table_holds_1_33"), Some(PropertyValue::Bool(true)));
-    assert_eq!(get("vehicle_found"), Some(PropertyValue::Bool(false)), "not a vehicle");
+    assert_eq!(
+        get("vehicle_found"),
+        Some(PropertyValue::Bool(false)),
+        "not a vehicle"
+    );
     assert_eq!(get("sky_taken"), Some(PropertyValue::Bool(true)));
     host.unload_all(&mut world);
 }

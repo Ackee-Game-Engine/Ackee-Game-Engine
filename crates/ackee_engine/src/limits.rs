@@ -537,6 +537,32 @@ pub fn all() -> Vec<Limit> {
             None,
             "ackee_render::foliage::MAX_FOLIAGE_LODS",
         ),
+        limit(
+            "vat-texels",
+            "Scene",
+            "Texels in a vertex animation texture (vertices times frames)",
+            "baked asset",
+            Value::Count(
+                u64::from(ackee_asset::vat::VAT_WIDTH) * u64::from(ackee_asset::vat::VAT_MAX_ROWS),
+            ),
+            Value::Count(
+                u64::from(ackee_asset::vat::VAT_WIDTH) * u64::from(ackee_asset::vat::VAT_MAX_ROWS),
+            ),
+            "The bake is refused: fewer frames a second, or fewer clips.",
+            Some("ADR 0098"),
+            "ackee_asset::vat::VAT_MAX_ROWS",
+        ),
+        limit(
+            "post-effect-parameters",
+            "Scene",
+            "Parameters of a game post effect",
+            "effect",
+            count(ackee_scene::render_extras::MAX_POST_PARAMETERS),
+            count(ackee_scene::render_extras::MAX_POST_PARAMETERS),
+            "The effect is refused when it loads.",
+            Some("ADR 0098"),
+            "ackee_scene::render_extras::MAX_POST_PARAMETERS",
+        ),
         // Physics, networking and scripting.
         limit(
             "physics-layers",

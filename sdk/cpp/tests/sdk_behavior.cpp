@@ -2225,6 +2225,62 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.44: crowds and post effects.
+struct ExtrasProbe : ackee::Component {
+    using ackee::Component::add_crowd_member;
+    using ackee::Component::crowd_member;
+    using ackee::Component::crowd_member_count;
+    using ackee::Component::enable_post_effect;
+    using ackee::Component::has_render_extras;
+    using ackee::Component::play_crowd_clip;
+    using ackee::Component::post_effect_parameter;
+    using ackee::Component::set_crowd_member;
+    using ackee::Component::set_post_effect_parameter;
+};
+
+std::string g_extras_calls;
+std::uint32_t fake_vat_member_count(void*, AckeeEntity e) { return e.index == 9 ? 12 : 0; }
+bool fake_vat_member(void*, AckeeEntity e, std::uint32_t member, AckeeVatMember* out) {
+    if (e.index != 9 || member >= 12) {
+        return false;
+    }
+    *out = AckeeVatMember{AckeeVec3{1.0f, 0.0f, 2.0f}, 0.5f, 1.0f, 1, 0.25f, 1.5f};
+    return true;
+}
+bool fake_vat_set_member(void*, AckeeEntity e, std::uint32_t member, const AckeeVatMember* value) {
+    g_extras_calls += std::format("set {} {} {};", member, value->clip, value->speed);
+    return e.index == 9 && member < 12;
+}
+std::uint32_t fake_vat_add_member(void*, AckeeEntity e, const AckeeVatMember*) {
+    return e.index == 9 ? 12 : ACKEE_NO_MEMBER;
+}
+bool fake_vat_play(void*, AckeeEntity e, std::uint32_t member, const char* clip, std::size_t length, float time,
+                   float speed) {
+    g_extras_calls += std::format("play {} {} {} {};", member, std::string_view(clip, length), time, speed);
+    return e.index == 9;
+}
+bool fake_post_effect_set(void*, const char* effect, std::size_t effect_length, const char* parameter,
+                          std::size_t parameter_length, float x, float, float, float w) {
+    g_extras_calls += std::format("post {} {} {} {};", std::string_view(effect, effect_length),
+                                  std::string_view(parameter, parameter_length), x, w);
+    return std::string_view(effect, effect_length) == "vignette";
+}
+bool fake_post_effect_get(void*, const char* effect, std::size_t effect_length, const char*, std::size_t,
+                          float* out) {
+    if (std::string_view(effect, effect_length) != "vignette") {
+        return false;
+    }
+    out[0] = 0.4f;
+    out[1] = 0.0f;
+    out[2] = 0.0f;
+    out[3] = 1.0f;
+    return true;
+}
+bool fake_post_effect_enable(void*, const char* effect, std::size_t effect_length, bool enabled) {
+    g_extras_calls += std::format("enable {} {};", std::string_view(effect, effect_length), enabled);
+    return std::string_view(effect, effect_length) == "vignette";
+}
+
 // ABI 1.43: destruction and soft bodies.
 struct DestructionProbe : ackee::Component {
     using ackee::Component::destructible_damage;
@@ -3179,6 +3235,14 @@ const AckeeApi g_api{
     fake_soft_body_impulse,
     fake_soft_body_volume,
     fake_soft_body_set_compliance,
+    fake_vat_member_count,
+    fake_vat_member,
+    fake_vat_set_member,
+    fake_vat_add_member,
+    fake_vat_play,
+    fake_post_effect_set,
+    fake_post_effect_get,
+    fake_post_effect_enable,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3996,6 +4060,45 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.44: crowds and post effects, here and on 1.43.
+    {
+        ExtrasProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_extras_calls.clear();
+        const ackee::Entity crowd = ackee::Entity(AckeeEntity{9, 1});
+        const ackee::Entity other = ackee::Entity(AckeeEntity{3, 1});
+        check(probe.has_render_extras() && probe.crowd_member_count(crowd) == 12 &&
+                  probe.crowd_member_count(other) == 0,
+              "a crowd's size");
+        check(probe.crowd_member(crowd, 4) ==
+                      ackee::CrowdMember{ackee::Vec3{1.0f, 0.0f, 2.0f}, 0.5f, 1.0f, 1, 0.25f, 1.5f} &&
+                  !probe.crowd_member(crowd, 12) && !probe.crowd_member(other, 0),
+              "a member");
+        ackee::CrowdMember walker;
+        walker.clip = 2;
+        walker.speed = 0.5f;
+        check(probe.set_crowd_member(crowd, 3, walker) && probe.add_crowd_member(crowd, walker) == 12u &&
+                  !probe.add_crowd_member(other, walker) && probe.play_crowd_clip(crowd, 5, "wave", 0.5f, 2.0f),
+              "members placed and played");
+        check(probe.set_post_effect_parameter("vignette", "strength", {0.7f, 0.0f, 0.0f, 1.0f}) &&
+                  probe.post_effect_parameter("vignette", "strength") == std::array<float, 4>{0.4f, 0.0f, 0.0f, 1.0f} &&
+                  !probe.post_effect_parameter("grain", "amount") && probe.enable_post_effect("vignette", false),
+              "post effects");
+        check(g_extras_calls == "set 3 2 0.5;play 5 wave 0.5 2;post vignette strength 0.7 1;enable vignette false;",
+              std::format("the calls: {}", g_extras_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_RENDER_EXTRAS_MINOR - 1;
+        old_api.vat_member_count = nullptr;
+        old_api.post_effect_set = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_render_extras() && probe.crowd_member_count(crowd) == 0 &&
+                  !probe.set_post_effect_parameter("vignette", "strength", {1.0f, 0.0f, 0.0f, 0.0f}),
+              "an older host has no crowds");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

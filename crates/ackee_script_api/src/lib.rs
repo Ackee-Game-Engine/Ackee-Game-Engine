@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 43;
+pub const ACKEE_API_VERSION_MINOR: u32 = 44;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -178,6 +178,11 @@ pub const ACKEE_STAYING_CONNECTED_MINOR: u32 = 42;
 /// The first minor version with destruction and soft bodies, [`AckeeApi::destruction_damage_at`]
 /// to [`AckeeApi::soft_body_set_compliance`] (Phase 62).
 pub const ACKEE_DESTRUCTION_MINOR: u32 = 43;
+/// The first minor version with crowds and post effects, [`AckeeApi::vat_member_count`] to
+/// [`AckeeApi::post_effect_enable`] (Phase 63).
+pub const ACKEE_RENDER_EXTRAS_MINOR: u32 = 44;
+/// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
+pub const ACKEE_NO_MEMBER: u32 = u32::MAX;
 /// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
 /// threshold, and a moment after.
 pub const ACKEE_TALK_VOICE_ACTIVITY: u32 = 0;
@@ -3831,6 +3836,91 @@ pub struct AckeeApi {
         edge: f32,
         volume: f32,
     ) -> bool,
+
+    // ----- ABI 1.44 -------------------------------------------------------------------------
+    // Rendering extras (Phase 63): the members of a crowd drawn from vertex animation textures,
+    // and the parameters of the game's own post effects. A member plays on by the fixed step;
+    // a post effect is named by its file's stem and its parameters by the names its
+    // `*.post.ron` gives them.
+    /// How many members a crowd has; 0 for an entity that is not one.
+    pub vat_member_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// A member of a crowd. False for an entity that is not one, or a member past the end.
+    pub vat_member: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        member: u32,
+        out: *mut AckeeVatMember,
+    ) -> bool,
+    /// Replaces a member. False for an entity that is not a crowd, a member past the end or a
+    /// clip it does not have.
+    pub vat_set_member: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        member: u32,
+        value: *const AckeeVatMember,
+    ) -> bool,
+    /// Adds a member; its index, or [`ACKEE_NO_MEMBER`].
+    pub vat_add_member: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        value: *const AckeeVatMember,
+    ) -> u32,
+    /// Plays a clip by name on a member, from `time` seconds at `speed` times its rate.
+    pub vat_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        member: u32,
+        clip: *const c_char,
+        clip_length: usize,
+        time: f32,
+        speed: f32,
+    ) -> bool,
+    /// Sets a post effect's parameter from the next frame on. False where there is no such
+    /// effect or parameter.
+    pub post_effect_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        effect: *const c_char,
+        effect_length: usize,
+        parameter: *const c_char,
+        parameter_length: usize,
+        x: f32,
+        y: f32,
+        z: f32,
+        w: f32,
+    ) -> bool,
+    /// Reads a post effect's parameter into `out` (four floats).
+    pub post_effect_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        effect: *const c_char,
+        effect_length: usize,
+        parameter: *const c_char,
+        parameter_length: usize,
+        out: *mut f32,
+    ) -> bool,
+    /// Turns a post effect on or off. False where there is no such effect.
+    pub post_effect_enable: unsafe extern "C" fn(
+        host: *mut c_void,
+        effect: *const c_char,
+        effect_length: usize,
+        enabled: bool,
+    ) -> bool,
+}
+
+/// A member of a crowd (ABI 1.44).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVatMember {
+    /// Relative to the crowd's entity.
+    pub position: AckeeVec3,
+    /// About +Y, radians.
+    pub yaw: f32,
+    pub scale: f32,
+    /// Index into the crowd's clips, in the order its `*.vat.ron` lists them.
+    pub clip: u32,
+    /// Seconds into the clip.
+    pub time: f32,
+    /// 1 at the clip's own rate.
+    pub speed: f32,
 }
 
 /// How broken a destructible is (ABI 1.43).
@@ -4420,7 +4510,10 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, voice_set_mode) == ACKEE_API_1_41_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, destruction_damage_at) == ACKEE_API_1_41_SIZE + 10 * 8);
     assert!(std::mem::offset_of!(AckeeApi, destruction_damage_at) == ACKEE_API_1_42_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_42_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, vat_member_count) == ACKEE_API_1_42_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, vat_member_count) == ACKEE_API_1_43_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_43_SIZE + 8 * 8);
+    assert!(size_of::<AckeeVatMember>() == 32);
     assert!(size_of::<AckeeDestructibleState>() == 16);
     assert!(size_of::<AckeeConnectionEvent>() == 12);
     assert!(size_of::<AckeePlayerInfo>() == 12);
@@ -4544,6 +4637,10 @@ pub const ACKEE_API_1_41_SIZE: usize = 2872;
 /// The size of [`AckeeApi`] as ABI 1.42 laid it out, which is where the 1.43 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_42_SIZE: usize = 2952;
+
+/// The size of [`AckeeApi`] as ABI 1.43 laid it out, which is where the 1.44 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_43_SIZE: usize = 3016;
 
 #[cfg(test)]
 mod tests {

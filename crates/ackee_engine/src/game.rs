@@ -223,6 +223,8 @@ pub mod labels {
     /// Fixed update, after [`PHYSICS`]: contact forces damage destructibles, and broken ones
     /// come apart into bodies (Phase 62b).
     pub const DESTRUCTION: &str = "destruction";
+    /// Crowds drawn from vertex animation textures play on (Phase 63b).
+    pub const VAT_CROWDS: &str = "vat crowds";
     /// Update, after the particles: particles hit the physics scene (Phase 41c).
     pub const PARTICLE_COLLISION: &str = "particle_collision";
     /// Update, after the sockets: entity trails follow where their entities now are (Phase
@@ -754,6 +756,23 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::FixedUpdate,
             system(crate::soft_bodies::update_soft_bodies)
                 .after(DESTRUCTION)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Crowds (Phase 63b): made once the renderer can take their textures, then played
+            // on by the step.
+            system(|world: &mut World| {
+                crate::render_extras::activate_vat_crowds(world);
+                crate::render_extras::step_vat_crowds(world);
+            })
+            .label(VAT_CROWDS)
+            .after(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::PostUpdate,
+            system(crate::render_extras::draw_vat_crowds)
+                .after(TRANSFORMS)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -2215,6 +2234,8 @@ pub fn apply_environment(world: &mut World, environment: EnvironmentDesc) {
 fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_root: &Path) {
     // 2D physics and lighting (Phase 58).
     crate::two_d::apply_environment(world, &environment);
+    // The game's own post effects (Phase 63c), in place of the last scene's.
+    crate::render_extras::apply_post_effects(world, asset_root, &environment.post_effects);
     apply_sky(
         world,
         environment.skybox.as_deref(),
@@ -3562,6 +3583,21 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let _ = world.insert(
             entity,
             crate::soft_bodies::PendingSoftBody(settings.clone(), desc.mesh.clone()),
+        );
+    }
+    // Rendering extras (Phase 63): a flare on a light, a crowd from a baked mesh.
+    if let Some(section) = &desc.lens_flare {
+        match crate::render_extras::load_flare(asset_root, section) {
+            Ok(flare) => {
+                let _ = world.insert(entity, flare);
+            }
+            Err(error) => ackee_core::log::warn!(%error, "a lens flare is left out"),
+        }
+    }
+    if let Some(crowd) = &desc.vat_crowd {
+        let _ = world.insert(
+            entity,
+            crate::render_extras::PendingVatCrowd(crowd.clone(), desc.material.clone()),
         );
     }
     if let Some(body) = desc.rigid_body.filter(|_| desc.soft_body.is_none()) {
@@ -6010,6 +6046,34 @@ impl ModelMaterial {
     }
 }
 
+/// A crowd's material (Phase 63b): the entity's own, else the baked primitive's in its model,
+/// shared as any entity's is.
+pub(crate) fn crowd_material(
+    world: &mut World,
+    asset_root: &Path,
+    scene: Option<&SceneMaterial>,
+    model: &str,
+    slot: Option<usize>,
+) -> Handle<Material> {
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .unwrap_or_default();
+    let model = asset_root.join(model);
+    let material = match world.resource_mut::<Renderer>() {
+        Some(renderer) => shared_material(
+            &mut cache,
+            renderer,
+            asset_root,
+            scene,
+            Some(&model),
+            ModelMaterial::Slot(slot),
+        ),
+        None => Handle::from_raw_parts(u32::MAX, 0),
+    };
+    world.insert_resource(cache);
+    material
+}
+
 /// The GPU material for an entity: an existing one with the same source, or a new one.
 ///
 /// Parameters come from the material file the scene names, else the scene's inline
@@ -7040,6 +7104,9 @@ pub struct GameReport {
     /// A hash of every named soft body's particles (Phase 62c). Left out of the JSON when there
     /// are none.
     pub soft_bodies: std::collections::BTreeMap<String, u64>,
+    /// A hash of every named crowd's members: their clips, times and places (Phase 63b). Left
+    /// out of the JSON when there are none.
+    pub crowds: std::collections::BTreeMap<String, u64>,
 }
 
 impl GameReport {
@@ -7135,6 +7202,7 @@ impl GameReport {
                 .unwrap_or_default(),
             destruction: crate::destruction::destruction_hashes(world),
             soft_bodies: crate::soft_bodies::soft_body_hashes(world),
+            crowds: crate::render_extras::crowd_hashes(world),
         }
     }
 
@@ -7226,8 +7294,10 @@ impl GameReport {
         // And destruction and soft bodies (Phase 62), on the same terms.
         let destruction = hashes("destruction", &self.destruction);
         let soft_bodies = hashes("soft_bodies", &self.soft_bodies);
+        // And crowds (Phase 63b).
+        let crowds = hashes("crowds", &self.crowds);
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7247,7 +7317,8 @@ impl GameReport {
             tilemaps,
             captions,
             destruction,
-            soft_bodies
+            soft_bodies,
+            crowds
         )
     }
 }

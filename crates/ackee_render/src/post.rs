@@ -572,6 +572,19 @@ impl PostProcess {
     /// The bloom chain is sized from what it reads, so an upscaled frame blooms at the output's
     /// size and the composite reads it one to one. Otherwise the composite stretches the scene
     /// to the output, or hands it to FSR 1 ([`PostProcess::set_spatial`]).
+    /// What the chain reads: the upscaler's output where one runs, else the HDR scene.
+    pub(crate) fn source_view(&self) -> &wgpu::TextureView {
+        match &self.upscaled {
+            Some((_, view)) => view,
+            None => &self.hdr_view,
+        }
+    }
+
+    /// The format the chain writes: the window's or the offscreen target's.
+    pub(crate) fn output_format(&self) -> wgpu::TextureFormat {
+        self.output_format
+    }
+
     pub(crate) fn set_upscaled(
         &mut self,
         device: &wgpu::Device,

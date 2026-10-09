@@ -1,0 +1,11 @@
+// The robot's idle, walk and wave, baked into vertex animation textures for the crowd
+// (Phase 63b). Cooked to `robots.vat.ron.vat`; without the cooked file the game bakes it as the
+// scene loads.
+(
+    model: "models/robot.gltf",
+    clips: [
+        (name: "Idle", fps: 30.0),
+        (name: "Walk", fps: 30.0),
+        (name: "Wave", fps: 30.0),
+    ],
+)

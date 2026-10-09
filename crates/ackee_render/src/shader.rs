@@ -189,6 +189,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "foliage_cull.wgsl",
         include_str!("shaders/foliage_cull.wgsl"),
     ),
+    ("flares.wgsl", include_str!("shaders/flares.wgsl")),
     ("vat.wgsl", include_str!("shaders/vat.wgsl")),
     ("vat_shadow.wgsl", include_str!("shaders/vat_shadow.wgsl")),
     ("vat_motion.wgsl", include_str!("shaders/vat_motion.wgsl")),

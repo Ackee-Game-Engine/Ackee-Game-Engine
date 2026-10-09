@@ -14,11 +14,13 @@
 use glam::{Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
-use crate::MeshData;
+use crate::{MeshData, ModelData};
 use crate::animation::{AnimationClip, Skeleton};
 
 /// Texels per row of a vertex animation texture.
 pub const VAT_WIDTH: u32 = 4096;
+/// Rows a vertex animation texture may have: what every GPU the engine runs on takes.
+pub const VAT_MAX_ROWS: u32 = 16_384;
 
 /// One clip's frames in a [`VatAsset`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,13 +181,153 @@ pub fn bake(
         asset.frame_count += frames;
     }
     let texels = u64::from(asset.frame_count) * u64::from(vertex_count);
-    if texels.div_ceil(u64::from(VAT_WIDTH)) > 16384 {
+    if texels.div_ceil(u64::from(VAT_WIDTH)) > u64::from(VAT_MAX_ROWS) {
         return Err(format!(
-            "{} frames of {vertex_count} vertices do not fit a 4096×16384 texture",
+            "{} frames of {vertex_count} vertices do not fit a {VAT_WIDTH}×{VAT_MAX_ROWS} texture",
             asset.frame_count
         ));
     }
     Ok(asset)
+}
+
+/// Bakes clips of a model's skinned primitive: `primitive`, or the first with joints. `clips`
+/// names the clips with their rates; empty, every clip the model has at 30 frames a second.
+/// Returns the asset and the primitive's index, whose mesh is the one to draw it with.
+pub fn bake_model(
+    model: &ModelData,
+    primitive: Option<usize>,
+    clips: &[(String, f32)],
+) -> Result<(VatAsset, usize), String> {
+    let skeleton = model
+        .skeleton
+        .as_ref()
+        .ok_or("the model has no skeleton")?;
+    let index = match primitive {
+        Some(i) if i < model.primitives.len() => i,
+        Some(i) => return Err(format!("the model has no primitive {i}")),
+        None => model
+            .primitives
+            .iter()
+            .position(|p| !p.mesh.joints.is_empty())
+            .ok_or("the model has no skinned primitive")?,
+    };
+    let chosen: Vec<(&AnimationClip, f32)> = if clips.is_empty() {
+        model.animations.iter().map(|clip| (clip, 30.0)).collect()
+    } else {
+        clips
+            .iter()
+            .map(|(name, fps)| {
+                model
+                    .animations
+                    .iter()
+                    .find(|clip| &clip.name == name)
+                    .map(|clip| (clip, *fps))
+                    .ok_or_else(|| format!("the model has no clip `{name}`"))
+            })
+            .collect::<Result<_, _>>()?
+    };
+    let asset = bake(&model.primitives[index].mesh, skeleton, &chosen)?;
+    Ok((asset, index))
+}
+
+/// The first bytes of a cooked `.vat`.
+const MAGIC: &[u8; 8] = b"ACKVAT01";
+
+impl VatAsset {
+    /// The cooked form: a header, the clips, then the positions and normals as little-endian
+    /// `f32`s.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64 + self.positions.len() * 32);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&self.vertex_count.to_le_bytes());
+        out.extend_from_slice(&self.frame_count.to_le_bytes());
+        out.extend_from_slice(&(self.clips.len() as u32).to_le_bytes());
+        for clip in &self.clips {
+            out.extend_from_slice(&(clip.name.len() as u32).to_le_bytes());
+            out.extend_from_slice(clip.name.as_bytes());
+            out.extend_from_slice(&clip.start.to_le_bytes());
+            out.extend_from_slice(&clip.frames.to_le_bytes());
+            out.extend_from_slice(&clip.fps.to_le_bytes());
+        }
+        for v in self.bounds_min.iter().chain(&self.bounds_max) {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for texel in self.positions.iter().chain(&self.normals) {
+            for v in texel {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    /// Reads [`VatAsset::to_bytes`]' form.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        struct Cursor<'a>(&'a [u8]);
+        impl<'a> Cursor<'a> {
+            fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+                if self.0.len() < n {
+                    return Err("not a cooked VAT".into());
+                }
+                let (head, rest) = self.0.split_at(n);
+                self.0 = rest;
+                Ok(head)
+            }
+            fn u32(&mut self) -> Result<u32, String> {
+                let b = self.take(4)?;
+                Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            }
+        }
+        let bad = || "not a cooked VAT".to_owned();
+        let mut cursor = Cursor(bytes);
+        if cursor.take(8)? != MAGIC {
+            return Err(bad());
+        }
+        let vertex_count = cursor.u32()?;
+        let frame_count = cursor.u32()?;
+        let clip_count = cursor.u32()?;
+        let mut clips = Vec::new();
+        for _ in 0..clip_count.min(4096) {
+            let len = cursor.u32()? as usize;
+            let name = String::from_utf8(cursor.take(len)?.to_vec()).map_err(|_| bad())?;
+            let start = cursor.u32()?;
+            let frames = cursor.u32()?;
+            let fps = f32::from_bits(cursor.u32()?);
+            clips.push(VatClip {
+                name,
+                start,
+                frames,
+                fps,
+            });
+        }
+        let mut bounds = [0.0f32; 6];
+        for b in &mut bounds {
+            *b = f32::from_bits(cursor.u32()?);
+        }
+        let texels = (vertex_count as usize)
+            .checked_mul(frame_count as usize)
+            .ok_or_else(bad)?;
+        let mut read = |count: usize| -> Result<Vec<[f32; 4]>, String> {
+            let raw = cursor.take(count.checked_mul(16).ok_or_else(bad)?)?;
+            Ok(raw
+                .chunks_exact(16)
+                .map(|t| {
+                    let f = |i: usize| f32::from_le_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
+                    [f(0), f(4), f(8), f(12)]
+                })
+                .collect())
+        };
+        let positions = read(texels)?;
+        let normals = read(texels)?;
+        Ok(Self {
+            vertex_count,
+            frame_count,
+            clips,
+            positions,
+            normals,
+            bounds_min: [bounds[0], bounds[1], bounds[2]],
+            bounds_max: [bounds[3], bounds[4], bounds[5]],
+        })
+    }
 }
 
 /// Where an instance is in its clip: the two frames around `time` and how far between them.
@@ -288,6 +430,42 @@ mod tests {
         // The bottom never moves.
         assert_eq!(vat.frame_positions(30)[0], vat.frame_positions(0)[0]);
         assert_eq!(vat.texture_size(), (310, 1));
+        // The cooked form reads back as it was written.
+        assert_eq!(VatAsset::from_bytes(&vat.to_bytes()).unwrap(), vat);
+        assert!(VatAsset::from_bytes(&vat.to_bytes()[..40]).is_err());
+        assert!(VatAsset::from_bytes(b"not a vat").is_err());
+    }
+
+    #[test]
+    fn a_model_bakes_its_skinned_primitive_and_named_clips() {
+        let (mesh, skeleton, clip) = bar();
+        let model = ModelData {
+            primitives: vec![
+                crate::Primitive {
+                    mesh: MeshData::cube(1.0),
+                    material: None,
+                    transform: Mat4::IDENTITY.to_cols_array_2d(),
+                    name: None,
+                    variant_materials: Vec::new(),
+                },
+                crate::Primitive {
+                    mesh,
+                    material: None,
+                    transform: Mat4::IDENTITY.to_cols_array_2d(),
+                    name: None,
+                    variant_materials: Vec::new(),
+                },
+            ],
+            skeleton: Some(skeleton),
+            animations: vec![clip],
+            ..Default::default()
+        };
+        let (vat, primitive) = bake_model(&model, None, &[]).unwrap();
+        assert_eq!((primitive, vat.frame_count), (1, 31));
+        let (vat, _) = bake_model(&model, None, &[("bend".into(), 10.0)]).unwrap();
+        assert_eq!(vat.frame_count, 11);
+        assert!(bake_model(&model, None, &[("run".into(), 10.0)]).unwrap_err().contains("run"));
+        assert!(bake_model(&model, Some(0), &[]).unwrap_err().contains("not skinned"));
     }
 
     #[test]

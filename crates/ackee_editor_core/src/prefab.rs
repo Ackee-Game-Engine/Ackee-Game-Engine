@@ -154,6 +154,8 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         world_canvas: differs(&template.world_canvas, &edited.world_canvas),
         destructible: differs(&template.destructible, &edited.destructible),
         soft_body: differs(&template.soft_body, &edited.soft_body),
+        lens_flare: differs(&template.lens_flare, &edited.lens_flare),
+        vat_crowd: differs(&template.vat_crowd, &edited.vat_crowd),
         components,
         // The prefab's children always come first; the instance adds any after them.
         children: edited

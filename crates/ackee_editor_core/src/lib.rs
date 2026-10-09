@@ -55,7 +55,7 @@ pub use camera::{EditorCamera, ViewAngle};
 pub use character_creator::{CreatorSession, CreatorState};
 pub use editor::{
     ComponentView, DropTarget, Editor, EditorOptions, EntityKind, HierarchyRow, PlayState, Preset,
-    PresetCategory, PropertyRow, collider_children, transform_desc,
+    PresetCategory, PropertyRow, VatPreview, collider_children, transform_desc,
 };
 pub use history::{Edit, EntityPath, History};
 pub use level_tools::{CameraBookmark, Matching, SceneViewState};

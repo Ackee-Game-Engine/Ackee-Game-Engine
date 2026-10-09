@@ -851,6 +851,22 @@ struct Spatial {
     friend bool operator==(const Spatial&, const Spatial&) = default;
 };
 
+/// One member of a crowd (ABI 1.44).
+struct CrowdMember {
+    /// Relative to the crowd's entity.
+    Vec3 position{};
+    /// About +Y, radians.
+    float yaw = 0.0f;
+    float scale = 1.0f;
+    /// Index into the crowd's clips, in the order its `*.vat.ron` lists them.
+    std::uint32_t clip = 0;
+    /// Seconds into the clip.
+    float time = 0.0f;
+    /// 1 at the clip's own rate.
+    float speed = 1.0f;
+    friend bool operator==(const CrowdMember&, const CrowdMember&) = default;
+};
+
 /// How broken a destructible is (ABI 1.43).
 struct DestructibleState {
     std::uint32_t pieces = 0;
@@ -2269,6 +2285,79 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.44: crowds and post effects ------------------------------------------------
+    //
+    // A crowd is one entity drawing many members of a baked mesh in one draw, each playing a
+    // clip of its own; members play on by the fixed step. Post effects are the game's own
+    // full-screen shaders, named by their files' stems, their parameters by the names their
+    // `*.post.ron` gives them. On an older host no entity is a crowd and no effect is there: as
+    // the Rust SDK.
+
+    /// Whether the host has the ABI 1.44 calls.
+    [[nodiscard]] bool has_render_extras() const { return api().abi_minor >= ACKEE_RENDER_EXTRAS_MINOR; }
+    /// A member as the ABI carries it.
+    static AckeeVatMember raw_member(const CrowdMember& m) {
+        return AckeeVatMember{AckeeVec3{m.position.x, m.position.y, m.position.z}, m.yaw, m.scale, m.clip, m.time,
+                              m.speed};
+    }
+    /// How many members a crowd has; 0 for an entity that is not one.
+    [[nodiscard]] std::uint32_t crowd_member_count(Entity crowd) const {
+        return has_render_extras() ? api().vat_member_count(context().host, crowd.raw()) : 0;
+    }
+    /// A member of a crowd.
+    [[nodiscard]] std::optional<CrowdMember> crowd_member(Entity crowd, std::uint32_t member) const {
+        AckeeVatMember out{};
+        if (!has_render_extras() || !api().vat_member(context().host, crowd.raw(), member, &out)) {
+            return std::nullopt;
+        }
+        return CrowdMember{Vec3{out.position.x, out.position.y, out.position.z}, out.yaw, out.scale, out.clip,
+                           out.time, out.speed};
+    }
+    /// Replaces a member. False for a member past the end or a clip the crowd does not have.
+    bool set_crowd_member(Entity crowd, std::uint32_t member, const CrowdMember& value) {
+        const AckeeVatMember raw = raw_member(value);
+        return has_render_extras() && api().vat_set_member(context().host, crowd.raw(), member, &raw);
+    }
+    /// Adds a member; its index.
+    std::optional<std::uint32_t> add_crowd_member(Entity crowd, const CrowdMember& value) {
+        if (!has_render_extras()) {
+            return std::nullopt;
+        }
+        const AckeeVatMember raw = raw_member(value);
+        const std::uint32_t index = api().vat_add_member(context().host, crowd.raw(), &raw);
+        if (index == ACKEE_NO_MEMBER) {
+            return std::nullopt;
+        }
+        return index;
+    }
+    /// Plays a clip by name on a member, from `time` seconds at `speed` times its rate.
+    bool play_crowd_clip(Entity crowd, std::uint32_t member, std::string_view clip, float time, float speed) {
+        return has_render_extras()
+            && api().vat_play(context().host, crowd.raw(), member, clip.data(), clip.size(), time, speed);
+    }
+    /// Sets a post effect's parameter from the next frame on.
+    bool set_post_effect_parameter(std::string_view effect, std::string_view parameter,
+                                   const std::array<float, 4>& value) {
+        return has_render_extras()
+            && api().post_effect_set(context().host, effect.data(), effect.size(), parameter.data(),
+                                     parameter.size(), value[0], value[1], value[2], value[3]);
+    }
+    /// A post effect's parameter.
+    [[nodiscard]] std::optional<std::array<float, 4>> post_effect_parameter(std::string_view effect,
+                                                                           std::string_view parameter) const {
+        std::array<float, 4> value{};
+        if (!has_render_extras()
+            || !api().post_effect_get(context().host, effect.data(), effect.size(), parameter.data(),
+                                      parameter.size(), value.data())) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Turns a post effect on or off.
+    bool enable_post_effect(std::string_view effect, bool enabled) {
+        return has_render_extras() && api().post_effect_enable(context().host, effect.data(), effect.size(), enabled);
     }
 
     // ----- ABI 1.43: destruction and soft bodies ---------------------------------------------

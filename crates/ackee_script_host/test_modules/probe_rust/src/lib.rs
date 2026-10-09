@@ -1097,6 +1097,7 @@ ackee::module!(
         Couch,
         Lifeline,
         Rubble,
+        Crowded,
         Diver,
         Shipper,
         Heard,
@@ -1150,6 +1151,7 @@ ackee::module!(
         Couch,
         Lifeline,
         Rubble,
+        Crowded,
         Diver,
         Shipper,
         Heard,
@@ -2956,6 +2958,63 @@ impl Lifeline {
 }
 
 impl Behaviour for Lifeline {}
+
+/// Every ABI 1.44 call from gameplay code (Phase 63): a crowd's members read, placed, added
+/// and played, and a post effect's parameter. `CppCrowded` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Crowded {
+    #[property]
+    members: i32,
+    #[property]
+    clip: i32,
+    #[property]
+    speed: f32,
+    #[property]
+    placed: bool,
+    #[property]
+    added: i32,
+    #[property]
+    played: bool,
+    #[property]
+    strength: f32,
+    #[property]
+    tuned: bool,
+    #[property]
+    missing: bool,
+    #[property]
+    disabled: bool,
+}
+
+#[ackee::functions]
+impl Crowded {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, crowd: Entity) {
+        self.members = ctx.crowd_member_count(crowd) as i32;
+        let member = ctx.crowd_member(crowd, 4).unwrap_or_default();
+        self.clip = member.clip as i32;
+        self.speed = member.speed;
+        let walker = ackee::CrowdMember {
+            clip: 2,
+            speed: 0.5,
+            ..member
+        };
+        self.placed = ctx.set_crowd_member(crowd, 3, walker);
+        let newcomer = ackee::CrowdMember {
+            position: Vec3::new(4.0, 0.0, 0.0),
+            ..walker
+        };
+        self.added = ctx.add_crowd_member(crowd, newcomer).map_or(-1, |i| i as i32);
+        self.played = ctx.play_crowd_clip(crowd, 5, "wave", 0.5, 2.0);
+        self.strength = ctx
+            .post_effect_parameter("vignette", "strength")
+            .map_or(-1.0, |v| v[0]);
+        self.tuned = ctx.set_post_effect_parameter("vignette", "strength", [0.7, 0.0, 0.0, 1.0]);
+        self.missing = ctx.post_effect_parameter("grain", "amount").is_none();
+        self.disabled = ctx.enable_post_effect("vignette", false);
+    }
+}
+
+impl Behaviour for Crowded {}
 
 /// Every ABI 1.43 call from gameplay code (Phase 62): blows, a destructible's state and hash,
 /// and soft bodies. `CppRubble` in the C++ probe does the same.

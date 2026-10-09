@@ -29,6 +29,7 @@
 - [Skeletal animation](animation.md)
 - [Ragdolls](ragdolls.md)
 - [Destruction and soft bodies](destruction.md)
+- [Rendering extras](rendering-extras.md)
 - [Characters](characters.md)
 - [Animation graphs](animation-graphs.md)
 - [Sequences and montages](sequences.md)

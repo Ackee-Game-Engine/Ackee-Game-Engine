@@ -177,6 +177,168 @@ impl PostEffectDesc {
     }
 }
 
+/// An entity's `lens_flare` section: its light flares, by an asset or as it says itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LensFlareDesc {
+    /// A `*.flare.ron`, relative to the asset root. Without one, `inline` (or the default
+    /// flare) is used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flare: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inline: Option<FlareDesc>,
+    /// Times the flare's own intensity.
+    pub intensity: f32,
+}
+
+impl Default for LensFlareDesc {
+    fn default() -> Self {
+        Self {
+            flare: None,
+            inline: None,
+            intensity: 1.0,
+        }
+    }
+}
+
+/// One clip a `*.vat.ron` bakes, and the rate it is sampled at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VatClipDesc {
+    pub name: String,
+    pub fps: f32,
+}
+
+impl Default for VatClipDesc {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            fps: 30.0,
+        }
+    }
+}
+
+/// A `*.vat.ron`: what to bake into vertex animation textures, cooked to `<asset>.vat`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VatSourceDesc {
+    /// The skinned glTF, relative to the asset root.
+    pub model: String,
+    /// Which of its primitives (the first skinned one when `None`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primitive: Option<usize>,
+    /// The clips, in order; every clip the model has, at 30 a second, when empty.
+    pub clips: Vec<VatClipDesc>,
+}
+
+impl VatSourceDesc {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        ron::from_str(text).map_err(|e| format!("not a VAT source: {e}"))
+    }
+}
+
+/// One member of a crowd as the scene places it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VatInstanceDesc {
+    /// Relative to the entity.
+    pub position: [f32; 3],
+    /// Turned about +Y, degrees.
+    pub yaw: f32,
+    pub scale: f32,
+    /// The clip it plays (the first when empty).
+    pub clip: String,
+    /// Where in the clip it starts, seconds.
+    pub time: f32,
+    /// How fast it plays: 1 at the clip's own rate.
+    pub speed: f32,
+}
+
+impl Default for VatInstanceDesc {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            yaw: 0.0,
+            scale: 1.0,
+            clip: String::new(),
+            time: 0.0,
+            speed: 1.0,
+        }
+    }
+}
+
+/// A grid of a crowd's members, each starting at a time of its own from `seed`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VatGridDesc {
+    pub columns: u32,
+    pub rows: u32,
+    /// Metres between neighbours.
+    pub spacing: f32,
+    pub clip: String,
+    pub seed: u64,
+}
+
+impl Default for VatGridDesc {
+    fn default() -> Self {
+        Self {
+            columns: 10,
+            rows: 10,
+            spacing: 1.5,
+            clip: String::new(),
+            seed: 1,
+        }
+    }
+}
+
+/// An entity's `vat_crowd` section: a crowd of one baked mesh, drawn in one draw (Phase 63b).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VatCrowdDesc {
+    /// The `*.vat.ron`, relative to the asset root.
+    pub vat: String,
+    pub shadows: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<VatInstanceDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<VatGridDesc>,
+}
+
+impl VatCrowdDesc {
+    /// Every member: the listed ones, then the grid's, row by row, centred on the entity.
+    pub fn members(&self) -> Vec<VatInstanceDesc> {
+        let mut members = self.instances.clone();
+        if let Some(grid) = &self.grid {
+            let mut state = grid.seed;
+            let mut next = || {
+                // SplitMix64: a time per member that is the same on every machine.
+                state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+            };
+            let half = |n: u32| (n.max(1) - 1) as f32 * grid.spacing * 0.5;
+            for row in 0..grid.rows {
+                for column in 0..grid.columns {
+                    members.push(VatInstanceDesc {
+                        position: [
+                            column as f32 * grid.spacing - half(grid.columns),
+                            0.0,
+                            row as f32 * grid.spacing - half(grid.rows),
+                        ],
+                        yaw: next() * 360.0,
+                        clip: grid.clip.clone(),
+                        time: next() * 10.0,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        members
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +360,30 @@ mod tests {
                 .unwrap_err()
                 .contains("twice")
         );
+        let vat = VatSourceDesc::parse(r#"(model: "people/walker.glb", clips: [(name: "walk")])"#)
+            .unwrap();
+        assert_eq!(vat.clips[0].fps, 30.0);
+    }
+
+    #[test]
+    fn a_grid_crowd_is_the_same_every_time() {
+        let crowd = VatCrowdDesc {
+            vat: "walker.vat.ron".into(),
+            instances: vec![VatInstanceDesc::default()],
+            grid: Some(VatGridDesc {
+                columns: 3,
+                rows: 2,
+                spacing: 2.0,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let members = crowd.members();
+        assert_eq!(members.len(), 7);
+        assert_eq!(members[1].position, [-2.0, 0.0, -1.0]);
+        assert_eq!(members[6].position, [2.0, 0.0, 1.0]);
+        assert_eq!(members, crowd.members());
+        assert!(members[1..].iter().all(|m| (0.0..10.0).contains(&m.time)));
+        assert_ne!(members[1].time, members[2].time);
     }
 }

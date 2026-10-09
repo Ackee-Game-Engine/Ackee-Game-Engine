@@ -149,6 +149,13 @@ pub enum CookKind {
     /// A fracture asset (`*.fracture.ron`, Phase 62a), stored with the geometry collection its
     /// mesh breaks into (`<asset>.collection`).
     Fracture,
+    /// A vertex animation texture's source (`*.vat.ron`, Phase 63b), stored with the textures
+    /// it bakes (`<asset>.vat`).
+    Vat,
+    /// A lens flare (`*.flare.ron`, Phase 63a), checked and stored as it is.
+    Flare,
+    /// A post effect (`*.post.ron`, Phase 63c), its shader checked against the interface.
+    PostEffect,
     Model,
     ConvexHull,
     VirtualGeometry,
@@ -211,6 +218,9 @@ impl CookKind {
             Self::Strings => "strings",
             Self::TileSet => "tile set",
             Self::Fracture => "fracture",
+            Self::Vat => "vertex animation",
+            Self::Flare => "lens flare",
+            Self::PostEffect => "post effect",
             Self::Model => "model",
             Self::ConvexHull => "convex hull",
             Self::VirtualGeometry => "virtual geometry",
@@ -747,6 +757,39 @@ fn cook_one(
                 clusters: (0, 0),
             });
             (CookKind::Fracture, bytes, true)
+        }
+        "ron" if name.ends_with(".vat.ron") => {
+            let depth = Path::new(name).components().count();
+            let root = path
+                .ancestors()
+                .nth(depth)
+                .ok_or_else(|| format!("`{name}`: no asset root above it"))?;
+            let (asset, _, _) = crate::render_extras::bake_vat(root, name)?;
+            out.push(CookedEntry {
+                name: crate::render_extras::cooked_name(name),
+                kind: CookKind::Vat,
+                source_size: 0,
+                data: asset.to_bytes(),
+                compress: true,
+                meshlets: (0, 0),
+                clusters: (0, 0),
+            });
+            (CookKind::Vat, bytes, true)
+        }
+        "ron" if name.ends_with(".flare.ron") => {
+            let text = utf8(name, &bytes)?;
+            ackee_scene::render_extras::FlareDesc::parse(text)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Flare, bytes, true)
+        }
+        "ron" if name.ends_with(".post.ron") => {
+            let depth = Path::new(name).components().count();
+            let root = path
+                .ancestors()
+                .nth(depth)
+                .ok_or_else(|| format!("`{name}`: no asset root above it"))?;
+            crate::render_extras::load_post_effect(root, name)?;
+            (CookKind::PostEffect, bytes, true)
         }
         "ron" if name.ends_with(ackee_2d::tileset::TILESET_SUFFIX) => {
             let text = utf8(name, &bytes)?;

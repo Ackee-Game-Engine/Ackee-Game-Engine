@@ -65,6 +65,8 @@ pub mod privacy_prompt;
 pub mod probe_keyframes;
 pub mod profile_stream;
 pub mod property_animation;
+pub mod render_extras;
+pub mod render_extras_api;
 pub mod render_volumes;
 pub mod replication;
 pub mod reverb_zones;

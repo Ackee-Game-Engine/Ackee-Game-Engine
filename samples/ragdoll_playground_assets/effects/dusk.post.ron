@@ -1,0 +1,10 @@
+// A game post effect (Phase 63c): after tonemapping, the picture warms and darkens at its
+// edges by `strength`, which the Spectators component sets as the crowd cheers.
+(
+    stage: AfterTonemap,
+    shader: "effects/dusk.wgsl",
+    parameters: [
+        ("strength", 0.0),
+        ("tint", (1.0, 0.82, 0.62, 1.0)),
+    ],
+)

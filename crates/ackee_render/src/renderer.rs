@@ -1876,6 +1876,8 @@ pub(crate) struct FrameSettings {
     /// Texture streaming's feedback this frame writes (Phase 28i): the frame's number, which
     /// its readback is taken by, and the words in use. `None` while nothing streams.
     texture_feedback: Option<(u64, u32)>,
+    /// A game's own post effects and their parameters (Phase 63c).
+    post_effects: crate::post_effects::PostEffects,
 }
 
 /// The render scales a renderer is asked to draw at: `scale` without an upscaler, `upscale`
@@ -1983,6 +1985,8 @@ pub(crate) struct FrameContent {
     water_movers: Vec<crate::water::RippleMover>,
     /// How strong the sky events are (Phase 53g).
     sky_events: Option<crate::sky_events::SkyEvents>,
+    /// Lights with a lens flare, in entity order (Phase 63a).
+    flares: Vec<crate::flares::FlareSource>,
     /// The UI's commands, copied before the canvas is cleared for the next frame.
     ui: Option<ackee_scene::ui::UiCanvas>,
     /// The images the UI names, resolved to their views while the texture pool was at hand.
@@ -4359,6 +4363,12 @@ pub(crate) struct RenderFrame {
     water: crate::water::WaterRenderer,
     /// Rainbows, cirrus, the horizon band and lens drops (Phase 53g).
     sky_events: crate::sky_events::SkyEventsRenderer,
+    flares: crate::flares::FlareRenderer,
+    /// A game's post effects: their pipelines and scratch pictures, the list the last packet
+    /// carried, and the clock their `post_seconds()` reads (Phase 63c).
+    post_effects_gpu: crate::post_effects::PostEffectsGpu,
+    post_effect_list: crate::post_effects::PostEffects,
+    post_effect_seconds: f32,
     /// The cloud deck overhead, and the shadow it throws on the ground.
     clouds: crate::clouds::Clouds,
     /// Timestamp queries per graph pass, where the device supports them.
@@ -5249,18 +5259,26 @@ impl Renderer {
             );
             let sky_events =
                 crate::sky_events::SkyEventsRenderer::new(&device, &shaders.sky_events);
+            let flares = crate::flares::FlareRenderer::new(&device, &shaders.flares);
             (
                 overlay,
                 ui,
                 debug_lines,
                 particle_compute,
                 precipitation,
-                (water, sky_events),
+                (water, sky_events, flares),
             )
         };
         let (
             scene,
-            (overlay, ui, debug_lines, particle_compute, precipitation, (water, sky_events)),
+            (
+                overlay,
+                ui,
+                debug_lines,
+                particle_compute,
+                precipitation,
+                (water, sky_events, flares),
+            ),
         ) = build_both(build_scene, build_overlays);
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
@@ -5579,6 +5597,7 @@ impl Renderer {
             frame_real_delta: 1.0 / 60.0,
             physical_camera: None,
             profiler_frame: None,
+            post_effects: Default::default(),
             render_scale: RenderScale {
                 scale: 1.0,
                 upscale: 1.0,
@@ -5798,6 +5817,10 @@ impl Renderer {
                 precipitation,
                 water,
                 sky_events,
+                flares,
+                post_effects_gpu: crate::post_effects::PostEffectsGpu::new(&device, &queue),
+                post_effect_list: Default::default(),
+                post_effect_seconds: 0.0,
                 clouds,
                 gpu_timer,
                 pipeline_cache,
@@ -7733,6 +7756,141 @@ impl Renderer {
 
     pub fn destroy_vat(&mut self, vat: Handle<crate::GpuVat>) {
         self.assets.vat_sets.remove(vat);
+    }
+
+    /// Adds a game's post effect under `name`, or replaces the one there (Phase 63c). The
+    /// source is checked against the interface first; an effect that does not compile is
+    /// refused with naga's message, and nothing changes.
+    pub fn add_post_effect(
+        &mut self,
+        name: &str,
+        effect: crate::post_effects::PostEffect,
+    ) -> Result<(), String> {
+        if effect.parameters.len() > crate::post_effects::MAX_POST_PARAMETERS {
+            return Err(format!(
+                "{} parameters; a post effect has at most {}",
+                effect.parameters.len(),
+                crate::post_effects::MAX_POST_PARAMETERS
+            ));
+        }
+        crate::post_effects::validate_post_effect(&effect.source)?;
+        std::sync::Arc::make_mut(&mut self.assets.settings.post_effects.effects)
+            .insert(name.to_owned(), effect);
+        Ok(())
+    }
+
+    /// Removes a post effect; `false` where there was none by that name.
+    pub fn remove_post_effect(&mut self, name: &str) -> bool {
+        std::sync::Arc::make_mut(&mut self.assets.settings.post_effects.effects)
+            .remove(name)
+            .is_some()
+    }
+
+    /// A post effect by name.
+    pub fn post_effect(&self, name: &str) -> Option<&crate::post_effects::PostEffect> {
+        self.assets.settings.post_effects.effects.get(name)
+    }
+
+    /// The post effects' names, in order.
+    pub fn post_effect_names(&self) -> Vec<String> {
+        self.assets
+            .settings
+            .post_effects
+            .effects
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    /// Sets parameter `index` of a post effect (`params.values[index]` in its shader) from
+    /// the next frame on; `false` where there is no such effect or parameter.
+    pub fn set_post_effect_parameter(&mut self, name: &str, index: usize, value: [f32; 4]) -> bool {
+        if index >= crate::post_effects::MAX_POST_PARAMETERS {
+            return false;
+        }
+        let effects = &mut self.assets.settings.post_effects.effects;
+        match effects.get(name).map(|e| e.parameters.get(index).copied()) {
+            Some(Some(current)) if current == value => true,
+            Some(Some(_)) => {
+                if let Some(effect) = std::sync::Arc::make_mut(effects).get_mut(name) {
+                    effect.parameters[index] = value;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A post effect's parameter.
+    pub fn post_effect_parameter(&self, name: &str, index: usize) -> Option<[f32; 4]> {
+        self.post_effect(name)?.parameters.get(index).copied()
+    }
+
+    /// Turns a post effect on or off; `false` where there is none by that name.
+    pub fn set_post_effect_enabled(&mut self, name: &str, enabled: bool) -> bool {
+        let effects = &mut self.assets.settings.post_effects.effects;
+        match effects.get(name).map(|e| e.enabled) {
+            Some(current) if current == enabled => true,
+            Some(_) => {
+                if let Some(effect) = std::sync::Arc::make_mut(effects).get_mut(name) {
+                    effect.enabled = enabled;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The lights with a [`crate::LensFlare`] that are not hidden, in entity order.
+    fn extract_flares(&self, world: &World, alpha: f32) -> Vec<crate::flares::FlareSource> {
+        let mut flares: Vec<(u64, crate::flares::FlareSource)> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &crate::flares::LensFlare,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .filter_map(|(e, t, g, i, flare)| {
+                let transform = render_transform(t, g, i, alpha);
+                let forward = transform.forward();
+                let (directional, color, spot) =
+                    if let Some(light) = world.get::<DirectionalLight>(e) {
+                        let fade = if light.sun || light.moon {
+                            crate::horizon_fade(forward)
+                        } else {
+                            1.0
+                        };
+                        let on = light.intensity > 0.0 && fade > 0.0;
+                        (true, light.color.map(|c| c * fade * f32::from(u8::from(on))), None)
+                    } else if let Some(light) = world.get::<PointLight>(e) {
+                        let on = f32::from(u8::from(light.intensity > 0.0));
+                        (false, light.color.map(|c| c * on), None)
+                    } else if let Some(light) = world.get::<SpotLight>(e) {
+                        let on = f32::from(u8::from(light.intensity > 0.0));
+                        (
+                            false,
+                            light.color.map(|c| c * on),
+                            Some((forward, light.inner_angle, light.outer_angle)),
+                        )
+                    } else {
+                        return None;
+                    };
+                let place = crate::flares::place_of(directional, transform.translation, forward)?;
+                Some((
+                    e.to_bits(),
+                    crate::flares::FlareSource {
+                        place,
+                        color,
+                        flare: flare.clone(),
+                        spot,
+                    },
+                ))
+            })
+            .collect();
+        flares.sort_by_key(|(e, _)| *e);
+        flares.into_iter().map(|(_, f)| f).collect()
     }
 
     /// Draw counts from the last rendered frame.
@@ -12388,7 +12546,9 @@ impl RenderFrame {
             depth_reuse,
             scalability,
             texture_feedback,
+            post_effects,
         } = settings;
+        self.post_effect_list = post_effects;
         self.texture_feedback_frame = texture_feedback.filter(|_| self.texture_feedback.is_some());
         if dlss != self.dlss_enabled {
             // What `Renderer::set_dlss` does as it sets the switch.
@@ -13166,6 +13326,7 @@ impl Renderer {
             .map(|movers| movers.0.clone())
             .unwrap_or_default();
         let sky_events = world.resource::<crate::sky_events::SkyEvents>().copied();
+        let flares = self.extract_flares(world, alpha);
         let mut content = FrameContent {
             appearances: self.assets.appearances.clone(),
             meshes,
@@ -13239,6 +13400,7 @@ impl Renderer {
             water,
             water_movers,
             sky_events,
+            flares,
             ui,
             ui_images,
             ui_fonts,
@@ -16493,6 +16655,65 @@ impl RenderFrame {
             self.width as f32 / self.height.max(1) as f32,
         );
         let sky_events_drawn = self.sky_events.active();
+        // Lens flares (Phase 63a), read against the depth pyramid where one is built.
+        let flare_pyramid = occlusion && self.meshlets.is_some();
+        self.flares.prepare(
+            &self.device,
+            &self.queue,
+            &content.flares,
+            (&draw_view_proj, camera_position),
+            self.width as f32 / self.height.max(1) as f32,
+            (
+                self.post.settings.exposure.is_metered(),
+                self.post
+                    .settings
+                    .exposure
+                    .multiplier(self.frame_camera_physical.as_ref()),
+            ),
+            self.clouds.frame_params(),
+            flare_pyramid,
+        );
+        let flares_drawn = self.flares.active();
+        // A game's post effects (Phase 63c): pipelines for new ones, parameters, scratch.
+        let post_effect_list = self.post_effect_list.clone();
+        self.post_effect_seconds += self.frame_delta;
+        self.post_effects_gpu.prepare(
+            &self.device,
+            &self.queue,
+            &post_effect_list,
+            self.post.output_format(),
+            (self.width, self.height),
+            (
+                self.post.settings.exposure.is_metered(),
+                self.post
+                    .settings
+                    .exposure
+                    .multiplier(self.frame_camera_physical.as_ref()),
+            ),
+            self.post_effect_seconds,
+        );
+        let effect_names = |stage| -> Vec<String> {
+            post_effect_list
+                .at(stage)
+                .into_iter()
+                .map(|(name, _)| name.to_owned())
+                .collect()
+        };
+        let scene_effects = effect_names(crate::post_effects::PostStage::BeforeTonemap);
+        let tonemapped_effects = effect_names(crate::post_effects::PostStage::AfterTonemap);
+        let ui_effects = effect_names(crate::post_effects::PostStage::BeforeUi);
+        if !scene_effects.is_empty() {
+            let source = self.post.source_view().texture().clone();
+            self.post_effects_gpu.ensure_hdr(&self.device, &source);
+        }
+        if !tonemapped_effects.is_empty() || !ui_effects.is_empty() {
+            self.post_effects_gpu.ensure_display(
+                &self.device,
+                (self.output_width, self.output_height),
+                self.post.output_format(),
+            );
+        }
+        let post_effects_drawn = post_effect_list.any();
         let trail_batches: Vec<(OverlayTexture, bool, std::ops::Range<u32>)> = content
             .trails
             .batches
@@ -16883,7 +17104,11 @@ impl RenderFrame {
             width: self.width,
             height: self.height,
             format: DEPTH_FORMAT,
-            usage: match fog_beams_drawn || !content.water.is_empty() {
+            usage: match fog_beams_drawn
+                || !content.water.is_empty()
+                || flares_drawn
+                || post_effects_drawn
+            {
                 true => {
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
                 }
@@ -16976,6 +17201,8 @@ impl RenderFrame {
             ref precipitation,
             ref mut water,
             ref mut sky_events,
+            ref flares,
+            ref post_effects_gpu,
             ref clouds,
             ref mut gpu_timer,
             ref environment,
@@ -18549,6 +18776,27 @@ impl RenderFrame {
         // the hair strands did to the opaque scene. Here, before the subsurface blur and the
         // lens: those change opaque pixels too, and a mask made after them would call every
         // blurred pixel reactive.
+        // Lens flares over the finished scene (flares.rs, Phase 63a): before the temporal
+        // filter and the bloom, which take them as light like any other.
+        if flares_drawn {
+            let pyramid = meshlets
+                .as_ref()
+                .filter(|_| flare_pyramid)
+                .map(MeshletRenderer::pyramid_or_empty);
+            let metered = &post.exposure.result_view;
+            graph.add_pass("lens flares", &[hdr, depth], &[hdr], move |ctx| {
+                flares.draw(
+                    device,
+                    ctx.encoder,
+                    ctx.view(hdr),
+                    crate::flares::FlareInputs {
+                        depth: ctx.view(depth),
+                        pyramid,
+                        metered,
+                    },
+                );
+            });
+        }
         let render_size = (self.width, self.height);
         graph.begin_group(RecordingGroup::pool("record post"));
         if let (Some((opaque, reactive, transparency, _)), Some((scene_depth, ..))) =
@@ -18926,16 +19174,90 @@ impl RenderFrame {
                 }
             });
         }
+        // A game's post effects (post_effects.rs, Phase 63c): what it supplies to run before
+        // tonemapping, on the picture the chain is about to read, each one's result copied
+        // back into it.
+        let effect_motion = motion_targets
+            .is_some()
+            .then(|| screen_space.velocity_view());
+        let metered = &post.exposure.result_view;
+        for name in &scene_effects {
+            graph.add_pass(
+                "post effect before tonemapping",
+                &[post_source, depth],
+                &[post_source],
+                move |ctx| {
+                    let inputs = crate::post_effects::PostEffectInputs {
+                        depth: ctx.view(depth),
+                        motion: effect_motion,
+                        metered,
+                    };
+                    post_effects_gpu.run_hdr(
+                        device,
+                        ctx.encoder,
+                        name,
+                        ctx.view(post_source),
+                        &inputs,
+                    );
+                },
+            );
+        }
         graph.begin_group(RecordingGroup::pool("record output"));
-        graph.add_pass("post-processing", &[post_source], &[output], |ctx| {
-            let target = ctx.view(output);
+        // The display stages draw through two scratch pictures, the composite into the first
+        // and each effect into the other, and the last of them into the output.
+        let display_scratch = post_effects_gpu
+            .display_views()
+            .filter(|_| !tonemapped_effects.is_empty() || !ui_effects.is_empty())
+            .map(|[a, b]| {
+                [
+                    graph.import("post effect picture a", a),
+                    graph.import("post effect picture b", b),
+                ]
+            });
+        let mut holder = display_scratch.map_or(output, |[a, _]| a);
+        let mut spare = display_scratch.map_or(output, |[_, b]| b);
+        graph.add_pass("post-processing", &[post_source], &[holder], move |ctx| {
+            let target = ctx.view(holder);
             post.run(device, queue, ctx.encoder, target, delta);
         });
-        if debug_lines.has_lines() && native_scale {
-            graph.add_pass("debug lines", &[depth], &[output], |ctx| {
-                let (target, depth) = (ctx.view(output), ctx.view(depth));
-                debug_lines.draw(ctx.encoder, target, depth);
+        // The effects after tonemapping, then the debug lines, then the effects before the UI.
+        let mut effects_left = tonemapped_effects.len() + ui_effects.len();
+        let steps = tonemapped_effects
+            .iter()
+            .map(Some)
+            .chain(std::iter::once(None))
+            .chain(ui_effects.iter().map(Some));
+        for step in steps {
+            let Some(name) = step else {
+                if debug_lines.has_lines() && native_scale {
+                    let target = holder;
+                    graph.add_pass("debug lines", &[depth], &[target], move |ctx| {
+                        let (target, depth) = (ctx.view(target), ctx.view(depth));
+                        debug_lines.draw(ctx.encoder, target, depth);
+                    });
+                }
+                continue;
+            };
+            effects_left -= 1;
+            let target = if effects_left == 0 { output } else { spare };
+            let source = holder;
+            graph.add_pass("post effect", &[source, depth], &[target], move |ctx| {
+                let inputs = crate::post_effects::PostEffectInputs {
+                    depth: ctx.view(depth),
+                    motion: effect_motion,
+                    metered,
+                };
+                post_effects_gpu.run(
+                    device,
+                    ctx.encoder,
+                    name,
+                    ctx.view(source),
+                    ctx.view(target),
+                    &inputs,
+                );
             });
+            spare = source;
+            holder = target;
         }
         match (generation_frame, generation_targets) {
             // A generating frame: the UI goes into its own layer, cleared to transparent, with
@@ -20402,6 +20724,7 @@ struct BuiltShaders {
     water: String,
     /// Rainbows, cirrus, the horizon band and lens drops (Phase 53g).
     sky_events: String,
+    flares: String,
     water_refracts: bool,
     precipitation_debug: String,
     /// The clouds: the noise volumes, the deck (whichever of the two entry points the tier
@@ -20584,6 +20907,7 @@ impl BuiltShaders {
             debug_lines: sources.build("debug_lines.wgsl", defines)?,
             sky: sources.build("sky.wgsl", defines)?,
             sky_events: sources.build("sky_events.wgsl", defines)?,
+            flares: sources.build("flares.wgsl", defines)?,
             motion: sources.build("motion.wgsl", defines)?,
             ao: sources.build("ao.wgsl", defines)?,
             ssr: sources.build("ssr.wgsl", defines)?,

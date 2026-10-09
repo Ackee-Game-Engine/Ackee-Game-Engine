@@ -239,6 +239,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(local_players());
     natives.extend(staying_connected());
     natives.extend(destruction());
+    natives.extend(render_extras());
     natives
 }
 
@@ -6736,6 +6737,227 @@ fn staying_connected() -> Vec<Native> {
             },
         )
         .at("Networking", &["net_reconnecting"]),
+    ]
+}
+
+/// A crowd member from a node's six member inputs.
+fn crowd_member(args: &[PropertyValue]) -> ackee_script_api::AckeeVatMember {
+    ackee_script_api::AckeeVatMember {
+        position: v3(&args[0]),
+        yaw: float(&args[1]),
+        scale: float(&args[2]),
+        clip: unsigned(&args[3]),
+        time: float(&args[4]),
+        speed: float(&args[5]),
+    }
+}
+
+/// ABI 1.44 (Phase 63): crowds drawn from vertex animation textures and the game's post
+/// effects.
+fn render_extras() -> Vec<Native> {
+    let member_inputs = [
+        ("position", TypeDesc::Vec3),
+        ("yaw", TypeDesc::F32),
+        ("scale", TypeDesc::F32),
+        ("clip", TypeDesc::U32),
+        ("time", TypeDesc::F32),
+        ("speed", TypeDesc::F32),
+    ];
+    let mut set_inputs = vec![entity(), ("member", TypeDesc::U32)];
+    set_inputs.extend(member_inputs);
+    let mut add_inputs = vec![entity()];
+    add_inputs.extend(member_inputs);
+    vec![
+        context(
+            "crowd_member_count",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.vat_member_count)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Rendering|Crowds", &["vat_member_count"]),
+        context(
+            "crowd_member",
+            PURE,
+            &[entity(), ("member", TypeDesc::U32)],
+            Some(crate::natives::outputs_struct(
+                "crowd_member",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("position", TypeDesc::Vec3),
+                    ("yaw", TypeDesc::F32),
+                    ("scale", TypeDesc::F32),
+                    ("clip", TypeDesc::I32),
+                    ("time", TypeDesc::F32),
+                    ("speed", TypeDesc::F32),
+                ],
+            )),
+            |host, me, args| {
+                let mut out = ackee_script_api::AckeeVatMember::default();
+                // SAFETY: `out` is writable.
+                let found = unsafe {
+                    (HOST_API.vat_member)(host, target(me, &args[0]), unsigned(&args[1]), &mut out)
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    (
+                        "position",
+                        PropertyValue::Vec3([out.position.x, out.position.y, out.position.z]),
+                    ),
+                    ("yaw", PropertyValue::F32(out.yaw)),
+                    ("scale", PropertyValue::F32(out.scale)),
+                    ("clip", PropertyValue::I32(out.clip as i32)),
+                    ("time", PropertyValue::F32(out.time)),
+                    ("speed", PropertyValue::F32(out.speed)),
+                ])))
+            },
+        )
+        .at("Rendering|Crowds", &["vat_member"]),
+        context(
+            "set_crowd_member",
+            IMPURE,
+            &set_inputs,
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let member = crowd_member(&args[2..]);
+                // SAFETY: `member` is readable for the call.
+                let set = unsafe {
+                    (HOST_API.vat_set_member)(host, target(me, &args[0]), unsigned(&args[1]), &member)
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Rendering|Crowds", &["vat_set_member"]),
+        context(
+            "add_crowd_member",
+            IMPURE,
+            &add_inputs,
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                let member = crowd_member(&args[1..]);
+                // SAFETY: `member` is readable for the call.
+                let index =
+                    unsafe { (HOST_API.vat_add_member)(host, target(me, &args[0]), &member) };
+                Ok(Some(PropertyValue::I32(if index == ackee_script_api::ACKEE_NO_MEMBER {
+                    -1
+                } else {
+                    index as i32
+                })))
+            },
+        )
+        .at("Rendering|Crowds", &["vat_add_member"]),
+        context(
+            "play_crowd_clip",
+            IMPURE,
+            &[
+                entity(),
+                ("member", TypeDesc::U32),
+                ("clip", TypeDesc::String),
+                ("time", TypeDesc::F32),
+                ("speed", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let clip = text(&args[2]);
+                // SAFETY: the clip's name is readable for the call.
+                let played = unsafe {
+                    (HOST_API.vat_play)(
+                        host,
+                        target(me, &args[0]),
+                        unsigned(&args[1]),
+                        clip.as_ptr().cast(),
+                        clip.len(),
+                        float(&args[3]),
+                        float(&args[4]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(played)))
+            },
+        )
+        .at("Rendering|Crowds", &["vat_play"]),
+        context(
+            "set_post_effect_parameter",
+            IMPURE,
+            &[
+                ("effect", TypeDesc::String),
+                ("parameter", TypeDesc::String),
+                ("value", TypeDesc::Vec4),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (effect, parameter) = (text(&args[0]), text(&args[1]));
+                let [x, y, z, w] = vec(&args[2]);
+                // SAFETY: the names are readable for the call.
+                let set = unsafe {
+                    (HOST_API.post_effect_set)(
+                        host,
+                        effect.as_ptr().cast(),
+                        effect.len(),
+                        parameter.as_ptr().cast(),
+                        parameter.len(),
+                        x,
+                        y,
+                        z,
+                        w,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Rendering|Post Effects", &["post_effect_set"]),
+        context(
+            "post_effect_parameter",
+            PURE,
+            &[("effect", TypeDesc::String), ("parameter", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "post_effect_parameter",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::Vec4)],
+            )),
+            |host, _, args| {
+                let (effect, parameter) = (text(&args[0]), text(&args[1]));
+                let mut value = [0.0f32; 4];
+                // SAFETY: the names are readable and the four floats writable.
+                let found = unsafe {
+                    (HOST_API.post_effect_get)(
+                        host,
+                        effect.as_ptr().cast(),
+                        effect.len(),
+                        parameter.as_ptr().cast(),
+                        parameter.len(),
+                        value.as_mut_ptr(),
+                    )
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("value", PropertyValue::Vec4(value)),
+                ])))
+            },
+        )
+        .at("Rendering|Post Effects", &["post_effect_get"]),
+        context(
+            "enable_post_effect",
+            IMPURE,
+            &[("effect", TypeDesc::String), ("enabled", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let effect = text(&args[0]);
+                // SAFETY: the name is readable for the call.
+                let done = unsafe {
+                    (HOST_API.post_effect_enable)(
+                        host,
+                        effect.as_ptr().cast(),
+                        effect.len(),
+                        boolean(&args[1]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Rendering|Post Effects", &["post_effect_enable"]),
     ]
 }
 

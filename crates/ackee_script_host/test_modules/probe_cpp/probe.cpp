@@ -963,6 +963,46 @@ public:
 };
 ACKEE_REGISTER(CppLifeline);
 
+// Every ABI 1.44 call from gameplay code, like `Crowded` in the Rust probe.
+class CppCrowded : public ackee::Component {
+    ACKEE_COMPONENT(CppCrowded)
+public:
+    ACKEE_PROPERTY(std::int32_t, members) = 0;
+    ACKEE_PROPERTY(std::int32_t, clip) = 0;
+    ACKEE_PROPERTY(float, speed) = 0.0f;
+    ACKEE_PROPERTY(bool, placed) = false;
+    ACKEE_PROPERTY(std::int32_t, added) = 0;
+    ACKEE_PROPERTY(bool, played) = false;
+    ACKEE_PROPERTY(float, strength) = 0.0f;
+    ACKEE_PROPERTY(bool, tuned) = false;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, disabled) = false;
+
+    void play(ackee::Entity crowd) {
+        members = static_cast<std::int32_t>(crowd_member_count(crowd));
+        const ackee::CrowdMember member = crowd_member(crowd, 4).value_or(ackee::CrowdMember{});
+        clip = static_cast<std::int32_t>(member.clip);
+        speed = member.speed;
+        ackee::CrowdMember walker = member;
+        walker.clip = 2;
+        walker.speed = 0.5f;
+        placed = set_crowd_member(crowd, 3, walker);
+        ackee::CrowdMember newcomer = walker;
+        newcomer.position = ackee::Vec3{4.0f, 0.0f, 0.0f};
+        const auto index = add_crowd_member(crowd, newcomer);
+        added = index ? static_cast<std::int32_t>(*index) : -1;
+        played = play_crowd_clip(crowd, 5, "wave", 0.5f, 2.0f);
+        const auto value = post_effect_parameter("vignette", "strength");
+        strength = value ? (*value)[0] : -1.0f;
+        tuned = set_post_effect_parameter("vignette", "strength", {0.7f, 0.0f, 0.0f, 1.0f});
+        missing = !post_effect_parameter("grain", "amount");
+        disabled = enable_post_effect("vignette", false);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("crowd")))
+};
+ACKEE_REGISTER(CppCrowded);
+
 // Every ABI 1.43 call from gameplay code, like `Rubble` in the Rust probe.
 class CppRubble : public ackee::Component {
     ACKEE_COMPONENT(CppRubble)

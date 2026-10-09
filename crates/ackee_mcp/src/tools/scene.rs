@@ -107,6 +107,8 @@ pub const SECTIONS: &[&str] = &[
     "world_canvas",
     "destructible",
     "soft_body",
+    "lens_flare",
+    "vat_crowd",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[

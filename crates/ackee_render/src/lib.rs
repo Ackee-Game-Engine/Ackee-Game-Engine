@@ -35,6 +35,7 @@ mod environment;
 mod error;
 pub mod exposure;
 pub mod faces;
+pub mod flares;
 pub mod fog;
 pub mod foliage;
 mod frame_generation;
@@ -56,6 +57,7 @@ mod parameters;
 pub mod particles;
 mod pipeline_cache;
 mod post;
+pub mod post_effects;
 pub mod precipitation;
 mod presence;
 mod present_timing;
@@ -195,6 +197,8 @@ pub use terrain::{
 };
 pub use toon::{OutlineSettings, ToonSettings};
 pub use trails::{Trail, TrailPoint, TrailRenderer};
+pub use flares::LensFlare;
+pub use post_effects::{PostEffect, PostStage};
 pub use vat::{GpuVat, VatInstance, VatRenderer};
 pub use virtual_geometry::{
     PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,

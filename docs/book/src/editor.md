@@ -609,6 +609,16 @@ while playing. Pause, Step and Stop apply to every world; Stop closes the client
 
 See [Networking](networking.md) for what the worlds exchange.
 
+## Checking lighting against ground truth
+
+**Show ▸ Path Traced Reference** replaces the view with the light baker's path tracer, seen from
+the editor's camera. The image sharpens as samples accumulate while nothing moves (the count
+is in the corner). Moving the camera or editing the scene starts it again. It traces what the
+baker sees: geometry, base colours, emission, the lights and the sky. That is the indirect and
+direct diffuse light that the probes, shadows and ambient terms should reproduce, so a corner
+that is darker in the rendered view than here is light the renderer is missing. The view needs a
+GPU of the Full tier.
+
 ## Prefabs
 
 Right-click a prefab in the Content panel for two commands:

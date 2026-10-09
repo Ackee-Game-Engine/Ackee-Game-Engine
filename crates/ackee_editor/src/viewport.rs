@@ -39,6 +39,8 @@ pub struct ShowFlags {
     pub axes: bool,
     /// The scene as the game draws it, with none of the above (G).
     pub game_view: bool,
+    /// The baker's path tracer accumulating over the view, for checking lighting (Phase 48b).
+    pub path_traced: bool,
 }
 
 impl Default for ShowFlags {
@@ -52,6 +54,7 @@ impl Default for ShowFlags {
             stats: false,
             axes: true,
             game_view: false,
+            path_traced: false,
         }
     }
 }
@@ -357,6 +360,11 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         let show = &mut state.show;
         ui.checkbox(&mut show.game_view, "Game View (G)")
             .on_hover_text("The scene as the game draws it: nothing of the editor's over it");
+        ui.checkbox(&mut show.path_traced, "Path Traced Reference")
+            .on_hover_text(
+                "The light baker's path tracer, converging while nothing moves: ground truth \
+                 to check the lighting against",
+            );
         ui.separator();
         ui.add_enabled_ui(!show.game_view, |ui| {
             ui.checkbox(&mut show.grid, "Grid");
@@ -645,6 +653,11 @@ fn scene_pane(
     }
     let show = state.show;
     let overlays = !show.game_view;
+    if main && show.path_traced {
+        draw_path_traced(ui, &painter, editor, rect);
+    } else if main {
+        editor.close_reference_view();
+    }
     if overlays && show.grid {
         draw_grid(&painter, &editor.camera, rect, show.grid_size);
     }
@@ -1589,6 +1602,55 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
 /// The day's arc over the scene: drawn while the Weather card is on screen, and whenever a
 /// light the weather turns is selected, which are the two moments someone is asking where the
 /// sun goes.
+/// The Path Traced view over the scene (Phase 48b): a sample a pixel more each frame.
+fn draw_path_traced(ui: &egui::Ui, painter: &egui::Painter, editor: &mut Editor, rect: Rect) {
+    let id = egui::Id::new("path traced view");
+    match editor.reference_view(rect.width() as u32, rect.height() as u32) {
+        Ok(image) => {
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [image.width as usize, image.height as usize],
+                &image.rgba8,
+            );
+            let mut texture: Option<egui::TextureHandle> = ui.data(|d| d.get_temp(id));
+            match &mut texture {
+                Some(handle) => handle.set(color, egui::TextureOptions::LINEAR),
+                None => {
+                    texture = Some(ui.ctx().load_texture(
+                        "path traced view",
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            let handle = texture.expect("made above");
+            painter.image(
+                handle.id(),
+                rect,
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+            ui.data_mut(|d| d.insert_temp(id, handle));
+            painter.text(
+                rect.left_bottom() + egui::vec2(8.0, -8.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("Path traced: {} samples", image.samples),
+                egui::FontId::proportional(12.0),
+                theme::TEXT,
+            );
+            ui.ctx().request_repaint();
+        }
+        Err(error) => {
+            painter.text(
+                rect.left_bottom() + egui::vec2(8.0, -8.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("Path traced view unavailable: {error}"),
+                egui::FontId::proportional(12.0),
+                theme::STOP,
+            );
+        }
+    }
+}
+
 /// The lines editor extensions' gizmos draw for the selection (Phase 47e).
 fn draw_extension_gizmos(painter: &egui::Painter, editor: &mut Editor, rect: Rect) {
     for line in editor.extension_gizmos() {

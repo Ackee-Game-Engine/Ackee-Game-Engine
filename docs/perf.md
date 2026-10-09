@@ -3433,3 +3433,29 @@ the fastest of seven runs, on the CI container (x86-64, glibc's allocator), coun
   rather not can build its own player without the tracking allocator.
 - With counting on, each allocation also updates three atomic counters on its tag. That is
   the profiling cost, paid only while the Profiler records or `--profile` runs.
+
+## Cheaper shadows: what to measure (Phase 48a)
+
+Not yet measured: the numbers need the reference machine (RTX 4070, Ryzen 5 7600, Windows 11,
+Vulkan), and the phase was built where the only GPU is llvmpipe. ADR 0086 records the decision
+once they are in. The plan, so the run is the same whoever makes it:
+
+- **Views.** The Veilwood's ring under the giants and the Heartwood's balcony (the two whose
+  cascades cost the most in *Ultra's shadows and Max*), and the villa's courtyard at noon and
+  at six in the evening. Same method as *Veilwood's frame*: 4K window, Ultra, DLSS Quality,
+  720 frames with the first 360 left out.
+- **What to record.** For each candidate: the median frame, the GPU time of the shadow work
+  (`GPU shadow cascades`, or the candidate's own pass), the renderer's video memory for the
+  shadows, and how far the image is from the cascades' image (`compare_frames`, mean and 99th
+  percentile difference). Both a still camera and a slow pan, since caching wins only when
+  little moves.
+- **Candidates.**
+  1. **The cascades as built**, at Ultra (2048 over 120 m) and Max (4096 over 160 m).
+  2. **Ray-traced sun shadows** from the ray scene. A screen pass traces from the depth
+     buffer's positions towards the sun and writes a mask that the forward pass reads in place
+     of the cascades. Full tier with ray queries only.
+  3. **Virtual shadow maps.** A 16K virtual map in 128² pages, the pages marked by what the
+     view samples, cached, and redrawn only where a moving caster's bounds or the sun's change
+     of direction invalidates them.
+- **The rule.** Build what beats the cascades by more than its cost elsewhere: memory, and the
+  image's differences. The Downlevel tier keeps cascades whatever wins.

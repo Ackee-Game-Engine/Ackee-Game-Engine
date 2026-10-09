@@ -27,6 +27,7 @@
 
 pub mod bvh;
 pub mod gpu;
+pub mod reference;
 pub mod scene;
 pub mod sky_exposure;
 pub mod tracer;

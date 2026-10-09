@@ -675,6 +675,8 @@ pub struct Editor {
     pub(crate) prefab_edit: Option<crate::prefab_edit::PrefabEdit>,
     /// Loaded editor extensions (Phase 47e).
     pub(crate) extensions: crate::extensions::Extensions,
+    /// The Path Traced view's GPU and image (Phase 48b).
+    pub(crate) reference: crate::reference_view::ReferenceState,
     /// The level new top-level entities go to.
     pub(crate) active_level: u32,
     /// Models loaded for their skeletons (ragdoll tools), by path; `None` for failures.
@@ -789,6 +791,7 @@ impl Editor {
             sub_level_files: Vec::new(),
             prefab_edit: None,
             extensions: Default::default(),
+            reference: Default::default(),
             active_level: 0,
             bounds: MeshBounds::default(),
             audio: options.audio,

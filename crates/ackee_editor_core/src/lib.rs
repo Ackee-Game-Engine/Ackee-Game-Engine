@@ -39,6 +39,7 @@ pub mod prefab;
 pub mod extensions;
 pub mod prefab_edit;
 pub mod ragdoll;
+pub mod reference_view;
 pub mod rooms;
 mod sandbox;
 pub mod sequencer;

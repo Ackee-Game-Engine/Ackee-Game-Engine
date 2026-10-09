@@ -19,11 +19,11 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "water.create",
         title: "Create water",
         summary: "Adds a body of water to the scene from a preset and a shape.",
-        details: "Writes `water/<name>.water.ron` and places it. The presets: calm_lake, \\
-                  harbour, open_ocean and mountain_stream. The shape: `ocean` (everywhere), \\
-                  `lake` (`points` as [x, z], a closed outline), `river` (`points` as \\
-                  [x, level, z] along it, with `width`) or `custom` (`points` as two corners). \\
-                  `text` writes a whole `*.water.ron` instead. One undo step for the file, one \\
+        details: "Writes `water/<name>.water.ron` and places it. The presets: calm_lake, \
+                  harbour, open_ocean and mountain_stream. The shape: `ocean` (everywhere), \
+                  `lake` (`points` as [x, z], a closed outline), `river` (`points` as \
+                  [x, level, z] along it, with `width`) or `custom` (`points` as two corners). \
+                  `text` writes a whole `*.water.ron` instead. One undo step for the file, one \
                   for the entity.",
         permission: Permission::Edit,
         params: &[
@@ -52,7 +52,7 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "water.set",
         title: "Change water",
         summary: "Changes a body of water's level, depth, waves or colours.",
-        details: "Each given value replaces the file's; `text` replaces the whole file. One undo \\
+        details: "Each given value replaces the file's; `text` replaces the whole file. One undo \
                   step; what floats on it and what is drawn follow.",
         permission: Permission::Edit,
         params: &[

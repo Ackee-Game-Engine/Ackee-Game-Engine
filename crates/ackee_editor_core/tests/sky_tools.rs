@@ -83,10 +83,15 @@ fn an_hdri_becomes_the_sky_and_the_sun_follows_it() {
         forward.dot(-sun) > 0.999,
         "the light shines along {forward}"
     );
+    // The 20 klx are what the whole sky puts on an upward surface; a light's intensity is on a
+    // surface facing it. The sun's share of the 20 is its intensity times the sine of its
+    // elevation, which is part of the whole -- the intensity itself can be more than 20 (this
+    // sun, 30 degrees up, gives about 20.5).
     let intensity = light.directional_light.as_ref().unwrap().intensity;
+    let on_the_ground = intensity * sun.y;
     assert!(
-        intensity > 0.0 && intensity <= 20.0,
-        "{intensity} klx of a 20 klx sky"
+        on_the_ground > 0.0 && on_the_ground < 20.0,
+        "{on_the_ground} klx of a 20 klx sky ({intensity} klx facing the sun)"
     );
 
     // Undo takes the sky and the light back together.

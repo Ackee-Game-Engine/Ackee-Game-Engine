@@ -480,7 +480,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| room \| portal | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| room \| portal | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -750,6 +750,229 @@ Permission: `edit`
 
 Returns: the path read and the terrain it went into.
 
+### `terrain.layers`
+
+Lists or changes a terrain's layer stack.
+
+A terrain's tiles are its stack evaluated bottom to top: painted layers, generator graphs, splines, painting rules and scatters. `list` reads it; `show`, `hide`, `remove`, `move` (to `to`), `set` (opacity, blend) and `select` (the paint layer sculpting writes into) change one `layer`; `start` gives a terrain without a stack a base layer of its tiles; `collapse` flattens the stack into one. Each change rebuilds the tiles it touches as one undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The terrain entity's scene id |
+| `action` | list \| show \| hide \| remove \| move \| set \| select \| start \| collapse | required | What to do |
+| `layer` | int | optional | The layer's index, bottom first |
+| `to` | int | optional | `move`: the new index |
+| `opacity` | number | optional | `set`: 0 to 1 |
+| `blend` | add \| subtract \| max \| min \| alpha | optional | `set`: how its heights combine with those below |
+
+Returns: the stack (each layer's name, kind, file, visibility, opacity and blend), the selected layer and the tiles a change rebuilt.
+
+### `terrain.generate`
+
+Evaluates a `*.terraingen.ron` generator graph into a terrain.
+
+The graph becomes a layer of the terrain's stack (the whole stack, for a terrain without one) and the tiles are rebuilt. `text` writes the graph first; `seed` changes the seed it was written with. Its nodes: Fbm, Ridged, Billow, Worley, DomainWarp, Constant; IslandFalloff, Mountain, Crater, Plateau, Stamp; Add, Subtract, Multiply, Max, Min, Lerp, Mask, Scale; Terrace, Curve, Blur, Clamp, Level; HydraulicErosion, ThermalErosion, DropletErosion, Wear, Deposition; FlowAccumulation, RiverCarve; Slope, Height, Curvature; Biomes.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The terrain entity's scene id |
+| `graph` | path | required | The graph, under the asset root beside or below the terrain |
+| `text` | string | optional | The graph's RON, to write first |
+| `seed` | int | optional | A seed to write into the graph |
+
+Returns: the stack and the tiles rebuilt.
+
+### `terrain.rules`
+
+Paints a terrain's splat layers from slope, height, curvature, flow and biome.
+
+The `*.rules.ron` becomes a layer of the stack, painting over the layers below it; hand painting can go on a layer above. `text` writes it first: `(rules: [(layer: 3, slope: Some((45.0, 90.0)), blend: 2.0), ...])`.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The terrain entity's scene id |
+| `rules` | path | required | The rules file, under the asset root |
+| `text` | string | optional | The rules' RON, to write first |
+
+Returns: the stack and the tiles rebuilt.
+
+### `terrain.scatter`
+
+Scatters trees, rocks and props over a terrain by rule.
+
+The `*.scatter.ron` becomes a layer of the stack: Poisson-disk points per cell, kept where each layer's slope, height, biome and splat conditions hold. Trees are written into the tiles (and block the navmesh); with `place_props`, props are added to the scene under one group entity.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The terrain entity's scene id |
+| `scatter` | path | required | The scatter file, under the asset root |
+| `text` | string | optional | The scatter's RON, to write first |
+| `place_props` | bool | optional | Add the props to the scene |
+
+Returns: the stack, the tiles rebuilt, the number of trees and props, and the group entity's scene id when props were placed.
+
+## `water`
+
+### `water.create`
+
+Adds a body of water to the scene from a preset and a shape.
+
+Writes `water/<name>.water.ron` and places it. The presets: calm_lake, harbour, open_ocean and mountain_stream. The shape: `ocean` (everywhere), `lake` (`points` as [x, z], a closed outline), `river` (`points` as [x, level, z] along it, with `width`) or `custom` (`points` as two corners). `text` writes a whole `*.water.ron` instead. One undo step for the file, one for the entity.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The body's name, without a path |
+| `preset` | calm_lake \| harbour \| open_ocean \| mountain_stream | optional | What kind of water |
+| `shape` | ocean \| lake \| river \| custom | optional | Its shape |
+| `points` | array<array<number>> | optional | The shape's points, in the body's space |
+| `width` | number | optional | A river's width, metres |
+| `level` | number | optional | The rest level, metres |
+| `at` | array<number> | optional | Where the entity stands, [x, y, z] |
+| `text` | string | optional | A whole `*.water.ron` to use instead |
+
+Returns: the entity's scene id and the file written.
+
+### `water.set`
+
+Changes a body of water's level, depth, waves or colours.
+
+Each given value replaces the file's; `text` replaces the whole file. One undo step; what floats on it and what is drawn follow.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The water entity's scene id |
+| `level` | number | optional | The rest level, metres |
+| `depth` | number | optional | How deep it carves, metres |
+| `wind_speed` | number | optional | The wind making its waves, m/s (0: still) |
+| `wind_direction` | number | optional | Degrees from +X towards +Z the waves travel |
+| `choppiness` | number | optional | 0 (sine waves) to 1 (sharp crests) |
+| `flow_speed` | number | optional | A river's flow, m/s |
+| `text` | string | optional | A whole `*.water.ron` to use instead |
+
+Returns: the body as it now is.
+
+## `weather`
+
+### `weather.map`
+
+Samples the weather over a square of the scene: temperature, what falls, wind and cloud.
+
+A grid of `cells` × `cells` samples over `extent` metres centred on `center` ([x, z]) at height `height`: the scene's weather with its volumes, its storm cells (at full strength) and its climate. Also lists the volumes and storms.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `center` | array<number> | optional | The square's centre, [x, z] |
+| `extent` | number | optional | Its width, metres (default 2000) |
+| `cells` | int | optional | Samples along a side, 1 to 32 (default 8) |
+| `height` | number | optional | The height sampled at (default 0) |
+
+Returns: rows of samples (north first) and the volumes and storms.
+
+### `weather.volume`
+
+Places a box or sphere in which the weather is different: colder, wetter, windier.
+
+Each given value overrides the weather inside; leave one out and the weather outside holds there. `kind` is what falls (`auto` follows the temperature). One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The entity's name |
+| `at` | array<number> | optional | Where it stands, [x, y, z] |
+| `shape` | box \| sphere | optional | Its shape |
+| `size` | array<number> | optional | A box's half extents, [x, y, z] |
+| `radius` | number | optional | A sphere's radius, metres |
+| `falloff` | number | optional | Metres it fades over outside |
+| `priority` | int | optional | Higher volumes win where they overlap |
+| `temperature` | number | optional | Degrees Celsius |
+| `precipitation` | number | optional | How hard it falls, 0 to 1 |
+| `kind` | auto \| rain \| snow \| sleet \| hail \| dust \| ash | optional | What falls |
+| `cloud_cover` | number | optional | 0 to 1 |
+| `wind_speed` | number | optional | Metres a second |
+| `wind_direction` | number | optional | Degrees from north it blows to |
+| `fog_density` | number | optional | The fog it adds |
+
+Returns: the entity's scene id.
+
+### `weather.storm`
+
+Places a storm cell that drifts with the wind, builds, holds and dies away.
+
+Rain, lightning, wind and a chill strongest at its centre over `radius` metres; it lives `seconds` (a sixth building, half holding, a third dying). One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The entity's name |
+| `at` | array<number> | required | Where it starts, [x, z] |
+| `radius` | number | optional | Metres (default 600) |
+| `precipitation` | number | optional | Rain at its heart, 0 to 1 |
+| `lightning_rate` | number | optional | Strikes a minute at its heart |
+| `wind` | number | optional | Metres a second it adds |
+| `seconds` | number | optional | How long it lives (default 420) |
+
+Returns: the entity's scene id.
+
+## `gameplay`
+
+### `gameplay.tags`
+
+The tags the project declares in tags.ron, with their descriptions.
+
+Every declared tag (a tag's parents are declared with it) and its description. Empty when the project has no tags.ron, in which case every tag is allowed.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: tags: [{tag, description}], and whether the project has a tags.ron.
+
+### `gameplay.table`
+
+A *.table.ron's columns and rows, or the same as CSV.
+
+`path` is under the asset directory. With `csv`, the table as CSV: a header of `key` and the columns, a line a row, lossless.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The table, e.g. tables/weapons.table.ron |
+| `csv` | bool | optional | Answer CSV instead of rows |
+
+Returns: columns and rows, or csv.
+
+### `gameplay.table_import`
+
+Replaces a *.table.ron's rows with CSV, checked cell by cell.
+
+The CSV's header names the columns (any order, `key` first); each cell must fit its column's type, and an error names the line and the column. The table's columns stay as they are.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The table, e.g. tables/weapons.table.ron |
+| `csv` | string | required | The rows as CSV |
+
+Returns: how many rows it now has.
+
 ## `nav`
 
 ### `nav.bake`
@@ -972,13 +1195,13 @@ Returns: the component types and the engine functions, each with what it takes a
 
 Lists the project's graph files and which one is open.
 
-Two kinds of file live in a project. A component graph (`*.graph.ron`) is in a graph module and defines a component type; an animation graph (`*.animgraph.ron`) is one of a character's assets and lives under the asset root, so it has no module. Both are listed by default.
+Three kinds of file live in a project. A component graph (`*.graph.ron`) is in a graph module and defines a component type; an animation graph (`*.animgraph.ron`) is one of a character's assets and a behaviour graph (`*.behaviour.ron`) one of an agent's, and both live under the asset root, so they have no module. All are listed by default.
 
 Permission: `read`
 
 | Argument | Type | | Description |
 |---|---|---|---|
-| `kind` | component \| animation | optional | List only graphs of this kind; both otherwise |
+| `kind` | component \| animation \| behaviour | optional | List only graphs of this kind; all of them otherwise |
 
 Returns: one entry per graph with its path, its kind, its graph module (component graphs only) and whether it is open and unsaved.
 
@@ -1005,7 +1228,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `path` | path | required | Where to write it |
-| `kind` | component \| function_library \| macro_library \| types \| animation | optional | What it holds; a component by default |
+| `kind` | component \| function_library \| macro_library \| types \| animation \| behaviour | optional | What it holds; a component by default |
 
 Returns: the graph as `graph.describe` reports it.
 
@@ -1884,6 +2107,21 @@ Permission: `build`. Streams progress and can be cancelled
 | `output` | bool | optional | Also return every line |
 
 Returns: how many tests passed and failed, the names that failed, and the output when it was asked for.
+
+### `test.game`
+
+Runs the tests the project's modules contain (`ackee test`) and summarizes them.
+
+A test is a component (`#[ackee::test]` in Rust, `ACKEE_TEST` in C++) that loads a scene headless, plays it for a number of frames (replaying an input recording if it names one) and checks the world. Each runs in a process of its own, with save slots of its own. A failure names its frame and message.
+
+Permission: `build`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `filter` | string | optional | Only tests whose name contains this |
+| `output` | bool | optional | Also return every line |
+
+Returns: how many tests passed and failed, and each failure's test, frame and message.
 
 ## `build`
 

@@ -1625,6 +1625,7 @@ fn environment_fields() -> Vec<String> {
         volumetric_clouds: Some(ackee_engine::scene::format::VolumetricCloudsDesc::default()),
         parameters: std::collections::BTreeMap::from([("probe".to_owned(), [1.0; 4])]),
         navigation: Some(ackee_engine::scene::navigation::NavigationDesc::default()),
+        floating_origin: Some(ackee_engine::scene::format::FloatingOriginDesc::default()),
         seed: 1,
     };
     serde_json::to_value(&probe)

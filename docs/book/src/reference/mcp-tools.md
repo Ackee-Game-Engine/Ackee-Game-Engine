@@ -480,7 +480,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| room \| portal | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -928,6 +928,51 @@ Permission: `edit`
 | `seconds` | number | optional | How long it lives (default 420) |
 
 Returns: the entity's scene id.
+
+## `tilemap`
+
+### `tilemap.read`
+
+The tiles of a layer of an entity's tilemap, row by row, in a rectangle.
+
+`from` and `to` are inclusive cell corners (x right, y down); without them, \
+                  the layer's own bounds. An empty cell is -1.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The entity's scene id |
+| `layer` | string | required | The layer's name |
+| `from` | array<int> | optional | [x, y]: the rectangle's first corner |
+| `to` | array<int> | optional | [x, y]: the rectangle's last corner |
+
+Returns: from, to and rows: [[tile, ...], ...].
+
+### `tilemap.paint`
+
+Paints a layer of an entity's tilemap: brush, rect, fill, terrain or erase.
+
+`brush` sets `cells` to `tile`; `rect` sets `from`..`to` to `tile`; `fill` \
+                  floods the region joined to `from` that holds what it holds with `tile`; \
+                  `terrain` paints `cells` with the tile set's terrain `terrain`, retiling \
+                  their neighbours by its rule; `erase` empties `cells` and retiles their \
+                  terrain neighbours. One undoable edit.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The entity's scene id |
+| `layer` | string | required | The layer's name |
+| `mode` | brush \| rect \| fill \| terrain \| erase | required | What to paint |
+| `tile` | int | optional | The tile, for brush, rect and fill |
+| `terrain` | string | optional | The terrain's name, for terrain |
+| `cells` | array<any> | optional | [[x, y], ...], for brush, terrain and erase |
+| `from` | array<int> | optional | [x, y]: rect's first corner, or fill's start |
+| `to` | array<int> | optional | [x, y]: rect's last corner |
+
+Returns: how many cells the stroke touched, and the map's hash.
 
 ## `gameplay`
 

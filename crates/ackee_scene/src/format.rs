@@ -946,6 +946,11 @@ pub struct WeatherDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seasons: Option<crate::weather_map::SeasonsDesc>,
+    /// Rainbows, cirrus, the horizon band, lens drops, storm towers and varied thunder (Phase
+    /// 53g). Without it the sky is the sky it was.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sky_events: Option<crate::weather_map::SkyEventsDesc>,
 }
 
 impl Default for WeatherDesc {
@@ -977,6 +982,7 @@ impl Default for WeatherDesc {
             climate: None,
             forecast: None,
             seasons: None,
+            sky_events: None,
         }
     }
 }

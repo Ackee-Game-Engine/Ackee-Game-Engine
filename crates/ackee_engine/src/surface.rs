@@ -97,6 +97,11 @@ pub struct SurfaceSettings {
     pub settle_fade_degrees: f32,
     /// Seconds of full snowfall that fill a track of depth 1 back in.
     pub track_refill_seconds: f32,
+    /// How fast a puddle fills under full rain on open ground, per second (Phase 53f).
+    pub puddle_fill_rate: f32,
+    /// How fast a puddle evaporates at 0 °C in still air under a noon sun, per second; warmth,
+    /// wind and shade change it as they change drying.
+    pub puddle_evaporation: f32,
 }
 
 impl Default for SurfaceSettings {
@@ -113,6 +118,8 @@ impl Default for SurfaceSettings {
             settle_slope_degrees: 50.0,
             settle_fade_degrees: 10.0,
             track_refill_seconds: 30.0,
+            puddle_fill_rate: 0.02,
+            puddle_evaporation: 0.002,
         }
     }
 }
@@ -137,6 +144,11 @@ pub struct Precipitation {
     /// The weather's own snow cover, 0 to 1, which new cells start at (times
     /// [`MAX_SNOW_DEPTH`]).
     pub global_snow: f32,
+    /// Whether puddles fill and evaporate on their own (Phase 53f) rather than following the
+    /// wetness: on where the weather has a climate.
+    pub dynamic: bool,
+    /// How high the sun is, 0 (set) to 1 (overhead): what evaporates a puddle.
+    pub sun: f32,
 }
 
 impl Precipitation {
@@ -153,6 +165,8 @@ impl Precipitation {
             wind: weather.wind_speed(),
             global_wetness: weather.wetness().clamp(0.0, 1.0),
             global_snow: weather.snow_cover().clamp(0.0, 1.0),
+            dynamic: weather.has_climate(),
+            sun: weather.sun_direction().y.max(0.0),
         }
     }
 }
@@ -219,6 +233,11 @@ pub struct SurfaceGrid {
     puddle: Vec<f32>,
     up: Vec<f32>,
     water: Vec<f32>,
+    /// How full each cell's puddle is, 0 to 1, where puddles fill on their own (Phase 53f).
+    fill: Vec<f32>,
+    /// Whether puddles have filled on their own here: the fill is in the hash only then, so a
+    /// grid that never had a climate hashes as it always did.
+    dynamic: bool,
     /// The band of rows the next tick re-reads from the terrain.
     band: u32,
     /// Whether the ground has been read at all yet. The first step reads the whole window
@@ -254,6 +273,8 @@ impl SurfaceGrid {
             puddle: vec![0.0; count],
             up: vec![1.0; count],
             water: vec![0.0; count],
+            fill: vec![0.0; count],
+            dynamic: false,
             band: 0,
             warmed: false,
             settings,
@@ -341,6 +362,7 @@ impl SurfaceGrid {
         let mut puddle = vec![0.0; count];
         let mut up = vec![1.0; count];
         let mut water = vec![0.0; count];
+        let mut fill = vec![0.0; count];
         for z in 0..cells {
             for x in 0..cells {
                 let index = (z * cells + x) as usize;
@@ -354,6 +376,7 @@ impl SurfaceGrid {
                     puddle[index] = self.puddle[old];
                     up[index] = self.up[old];
                     water[index] = self.water[old];
+                    fill[index] = self.fill[old];
                 } else {
                     // Newly entered: the global state, and its ground read at once rather than
                     // waiting for its band to come round.
@@ -377,6 +400,7 @@ impl SurfaceGrid {
         self.puddle = puddle;
         self.up = up;
         self.water = water;
+        self.fill = fill;
     }
 
     /// Re-reads one band of rows from the world, so tiles that streamed in and maps that
@@ -427,8 +451,19 @@ impl SurfaceGrid {
             .max(0.0)
             .to_radians()
             .cos();
+        self.dynamic |= weather.dynamic;
+        let puddle_fill = s.puddle_fill_rate * weather.rain.clamp(0.0, 1.0);
+        let evaporation = s.puddle_evaporation
+            * (1.0 + warmth * s.drying_per_degree + weather.wind.max(0.0) * s.drying_per_wind);
         for index in 0..self.wetness.len() {
             let sky = self.sky[index];
+            if weather.dynamic && self.puddle[index] > 0.0 {
+                // Rain fills a hollow where it reaches; the sun, warmth and wind take it away,
+                // slower in the shade.
+                let sun = s.shade_drying + (1.0 - s.shade_drying) * sky * weather.sun.max(0.25);
+                let next = self.fill[index] + (puddle_fill * sky - evaporation * sun) * step;
+                self.fill[index] = next.clamp(0.0, 1.0);
+            }
             let wet = self.wetness[index];
             // Rain only reaches ground that can see the sky; drying is slower in the shade.
             let dry = drying * (s.shade_drying + (1.0 - s.shade_drying) * sky);
@@ -528,6 +563,23 @@ impl SurfaceGrid {
         self.sample(&self.puddle, x, z)
     }
 
+    /// How full the puddle at a point is, 0 to 1 (Phase 53f): 0 where puddles do not fill on
+    /// their own.
+    pub fn puddle_fill_at(&self, x: f32, z: f32) -> f32 {
+        self.sample(&self.fill, x, z)
+    }
+
+    /// The puddle as the shader reads it: the baked mask, or where puddles fill on their own the
+    /// mask shifted so the water spreads from the deepest part of the hollow (mask 1) to its edge
+    /// as the puddle fills, whatever the wetness says.
+    fn puddle_level_at(&self, x: f32, z: f32) -> f32 {
+        let mask = self.puddle_at(x, z);
+        if !self.dynamic || mask <= 0.0 {
+            return mask;
+        }
+        (mask + self.puddle_fill_at(x, z) - self.wetness_at(x, z)).clamp(0.0, 1.0)
+    }
+
     /// The mean wetness of a square of ground `half_extent` metres each way from `centre`,
     /// over a fixed four-by-four pattern of samples. What a terrain tile's friction is scaled
     /// by: one number for the tile, cheap enough to ask for every tile every tick.
@@ -560,7 +612,7 @@ impl SurfaceGrid {
                 rgba.push(byte(self.wetness_at(px, pz)));
                 rgba.push(byte(self.snow_depth_at(px, pz) / MAX_SNOW_DEPTH));
                 rgba.push(byte(self.track_at(px, pz)));
-                rgba.push(byte(self.puddle_at(px, pz)));
+                rgba.push(byte(self.puddle_level_at(px, pz)));
             }
         }
         SurfaceImage {
@@ -605,6 +657,11 @@ impl SurfaceGrid {
         bytes.extend_from_slice(&self.cell_size.to_le_bytes());
         for plane in [&self.wetness, &self.snow, &self.track] {
             for value in plane {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        if self.dynamic {
+            for value in &self.fill {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
         }
@@ -1043,6 +1100,61 @@ mod tests {
             },
             SurfaceSettings::default(),
         )
+    }
+
+    /// Phase 53f: under a climate a puddle fills from rain and then empties at the rate its
+    /// temperature and wind give, whatever the wetness does; without one it follows the
+    /// wetness, and the hash is the hash it always was.
+    #[test]
+    fn a_puddle_fills_and_empties_at_its_rate() {
+        let hollow = |_x: f32, _z: f32| Ground {
+            puddle: 1.0,
+            ..Ground::default()
+        };
+        let settings = SurfaceSettings::default();
+        let mut grid = SurfaceGrid::new(&Precipitation::default(), settings);
+        let downpour = Precipitation {
+            dynamic: true,
+            sun: 1.0,
+            ..rain()
+        };
+        // Fifty seconds of rain fills it at 0.02 a second, less what evaporates meanwhile.
+        for _ in 0..3000 {
+            grid.advance(&downpour, STEP, Vec3::ZERO, &hollow);
+        }
+        let full = grid.puddle_fill_at(0.0, 0.0);
+        assert!(full > 0.85, "{full}");
+        // Then dry and warm: it loses exactly evaporation × (1 + warmth + wind) a second.
+        let dry = Precipitation {
+            rain: 0.0,
+            temperature: 20.0,
+            wind: 5.0,
+            dynamic: true,
+            sun: 1.0,
+            ..Default::default()
+        };
+        let before = grid.puddle_fill_at(0.0, 0.0);
+        for _ in 0..600 {
+            grid.advance(&dry, STEP, Vec3::ZERO, &hollow);
+        }
+        let after = grid.puddle_fill_at(0.0, 0.0);
+        let rate = settings.puddle_evaporation
+            * (1.0 + 20.0 * settings.drying_per_degree + 5.0 * settings.drying_per_wind);
+        assert!(
+            ((before - after) - rate * 10.0).abs() < 1e-3,
+            "{before} → {after}, expected {}",
+            rate * 10.0
+        );
+
+        // Without a climate nothing fills and the hash leaves the fill out.
+        let mut plain = SurfaceGrid::new(&Precipitation::default(), settings);
+        let mut same = SurfaceGrid::new(&Precipitation::default(), settings);
+        for _ in 0..60 {
+            plain.advance(&rain(), STEP, Vec3::ZERO, &hollow);
+            same.advance(&rain(), STEP, Vec3::ZERO, &hollow);
+        }
+        assert_eq!(plain.puddle_fill_at(0.0, 0.0), 0.0);
+        assert_eq!(plain.hash(), same.hash());
     }
 
     #[test]

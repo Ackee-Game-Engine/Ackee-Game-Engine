@@ -333,6 +333,86 @@ pub struct SeasonsDesc {
     pub particles: Vec<(String, [f32; 4])>,
 }
 
+/// The sky's events and the storm's variety (Phase 53g), in the weather section. Without it
+/// the sky is the sky it was.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkyEventsDesc {
+    /// Rainbows where it rains with the sun low behind the viewer.
+    pub rainbows: bool,
+    /// How much high cirrus there is in fair weather, 0 to 1.
+    pub cirrus: f32,
+    /// How strong the band of distant cloud along the horizon is under a deck, 0 to 1.
+    pub horizon_band: f32,
+    /// Rain drops on the camera's lens while it is out in the rain.
+    pub lens_drops: bool,
+    /// The top of a cumulonimbus tower, metres; the deck rises to it as the cloud type does.
+    pub cumulonimbus_top: f32,
+    /// Thunder within `far_distance` metres and beyond it: one of each list, chosen by the
+    /// bolt's seed. Empty lists fall back on the weather's `thunder`.
+    pub thunder_near: Vec<String>,
+    pub thunder_far: Vec<String>,
+    pub far_distance: f32,
+}
+
+impl Default for SkyEventsDesc {
+    fn default() -> Self {
+        Self {
+            rainbows: true,
+            cirrus: 0.0,
+            horizon_band: 0.0,
+            lens_drops: false,
+            cumulonimbus_top: 11_000.0,
+            thunder_near: Vec::new(),
+            thunder_far: Vec::new(),
+            far_distance: 1_500.0,
+        }
+    }
+}
+
+impl SkyEventsDesc {
+    /// The thunder a bolt `distance` metres off with seed `seed` plays, from the lists.
+    pub fn thunder(&self, distance: f32, seed: u64) -> Option<&str> {
+        let list = if distance < self.far_distance {
+            &self.thunder_near
+        } else {
+            &self.thunder_far
+        };
+        let list = if list.is_empty() {
+            if self.thunder_near.is_empty() {
+                &self.thunder_far
+            } else {
+                &self.thunder_near
+            }
+        } else {
+            list
+        };
+        (!list.is_empty()).then(|| list[(seed % list.len() as u64) as usize].as_str())
+    }
+}
+
+/// The deck a cloud type makes of the scene's (Phase 53g): `(bottom, top, detail)` for a deck
+/// from `bottom` to `top` at its `detail`, blended by `cloud_type` (0 stratus, 1 cumulus, 2
+/// cumulonimbus). Stratus is a low, smooth third of the deck; cumulus is the deck as written;
+/// cumulonimbus towers to `cumulonimbus_top`.
+pub fn deck_for_type(
+    bottom: f32,
+    top: f32,
+    detail: f32,
+    cloud_type: f32,
+    cumulonimbus_top: f32,
+) -> (f32, f32, f32) {
+    let t = cloud_type.clamp(0.0, 2.0);
+    if t <= 1.0 {
+        let stratus_top = bottom + (top - bottom) * 0.35;
+        let k = 1.0 - t;
+        (bottom, top + (stratus_top - top) * k, detail * (1.0 - 0.5 * k))
+    } else {
+        let k = t - 1.0;
+        (bottom, top + (cumulonimbus_top.max(top) - top) * k, detail)
+    }
+}
+
 /// What kind of wind a motor makes (Phase 53d).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum WindMotorKindDesc {
@@ -460,5 +540,22 @@ mod tests {
         let between = tint.at(1.5);
         assert!(between[0] > 0.4 && between[0] < 1.0);
         assert_eq!(tint.at(3.5)[1], (tint.winter[1] + tint.spring[1]) / 2.0);
+    }
+
+    #[test]
+    fn cumulonimbus_reaches_its_stated_top_and_thunder_varies() {
+        assert_eq!(deck_for_type(1500.0, 3000.0, 1.0, 1.0, 11_000.0), (1500.0, 3000.0, 1.0));
+        assert_eq!(deck_for_type(1500.0, 3000.0, 1.0, 2.0, 11_000.0).1, 11_000.0);
+        let stratus = deck_for_type(1500.0, 3000.0, 1.0, 0.0, 11_000.0);
+        assert!((stratus.1 - 2025.0).abs() < 1e-3 && stratus.2 == 0.5);
+        let sky = SkyEventsDesc {
+            thunder_near: vec!["crack_a.wav".into(), "crack_b.wav".into()],
+            thunder_far: vec!["rumble.wav".into()],
+            ..Default::default()
+        };
+        assert_eq!(sky.thunder(300.0, 4), Some("crack_a.wav"));
+        assert_eq!(sky.thunder(300.0, 5), Some("crack_b.wav"));
+        assert_eq!(sky.thunder(4000.0, 5), Some("rumble.wav"));
+        assert_eq!(SkyEventsDesc::default().thunder(10.0, 1), None);
     }
 }

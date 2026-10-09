@@ -421,6 +421,8 @@ pub struct Weather {
     forecast: Option<String>,
     /// What follows the year (Phase 53e).
     seasons: Option<ackee_scene::weather_map::SeasonsDesc>,
+    /// The sky's events and the storm's variety (Phase 53g).
+    sky_events: Option<ackee_scene::weather_map::SkyEventsDesc>,
 }
 
 impl Default for Weather {
@@ -477,6 +479,7 @@ impl Weather {
             climate: desc.climate,
             forecast: desc.forecast.clone(),
             seasons: desc.seasons.clone(),
+            sky_events: desc.sky_events.clone(),
         };
         // A save writes down what it caught in flight, so a storm that was still rolling in
         // goes on rolling in rather than arriving on load.
@@ -528,6 +531,7 @@ impl Weather {
             climate: self.climate,
             forecast: self.forecast.clone(),
             seasons: self.seasons.clone(),
+            sky_events: self.sky_events.clone(),
         }
     }
 
@@ -616,6 +620,27 @@ impl Weather {
     pub fn snap(&mut self, field: WeatherField, value: f32) {
         self.fields[index(field)].snap(value);
         self.changed();
+    }
+
+    /// Whether the scene has a climate (Phase 53): temperature that follows the clock, the
+    /// season and the height, and puddles that fill on their own.
+    pub fn has_climate(&self) -> bool {
+        self.climate.is_some()
+    }
+
+    /// The sky's events, if the scene asks for them (Phase 53g).
+    pub fn sky_events(&self) -> Option<&ackee_scene::weather_map::SkyEventsDesc> {
+        self.sky_events.as_ref()
+    }
+
+    /// The thunder a bolt `distance` metres off with `seed` plays: one of the sky events'
+    /// lists, chosen by the seed, or the weather's one sound.
+    pub fn thunder_for(&self, distance: f32, seed: u64) -> Option<String> {
+        self.sky_events
+            .as_ref()
+            .and_then(|sky| sky.thunder(distance, seed))
+            .map(str::to_owned)
+            .or_else(|| self.thunder.clone())
     }
 
     /// What follows the year, if the scene says (Phase 53e).

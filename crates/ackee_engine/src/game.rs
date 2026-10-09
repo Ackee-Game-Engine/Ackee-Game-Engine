@@ -914,6 +914,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .after(SUN_AND_MOON)
             .resource_mut::<Renderer>(),
     );
+    // Rainbows, cirrus, the horizon band and lens drops (Phase 53g).
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::weather_map::feed_sky_events).after(SUN_AND_MOON),
+    );
     schedule.add_system(
         Stage::PostUpdate,
         system(crate::probe_keyframes::update_probe_keyframes)

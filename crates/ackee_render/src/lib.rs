@@ -94,6 +94,7 @@ pub mod voxel;
 mod vulkan_device;
 #[cfg(windows)]
 mod vulkan_raw;
+pub mod sky_events;
 pub mod water;
 
 /// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).

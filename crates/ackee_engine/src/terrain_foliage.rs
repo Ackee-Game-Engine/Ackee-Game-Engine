@@ -279,12 +279,24 @@ pub fn feed_clouds(world: &mut World, camera: Vec3) {
         .resource::<crate::weather::Weather>()
         .and_then(|weather| {
             let coverage = weather.cloud_cover();
+            // The cloud type (Phase 53g) shapes the deck where the weather map sets one; a
+            // scene whose weather is the same everywhere keeps its deck as written.
+            let (bottom, top, detail) = match weather.local() {
+                Some(local) => ackee_scene::weather_map::deck_for_type(
+                    desc.bottom,
+                    desc.top,
+                    desc.detail,
+                    local.cloud_type,
+                    weather.sky_events().map_or(11_000.0, |s| s.cumulonimbus_top),
+                ),
+                None => (desc.bottom, desc.top, desc.detail),
+            };
             (coverage > 0.0).then(|| ackee_render::CloudsFrame {
                 settings: ackee_render::CloudSettings {
-                    bottom: desc.bottom,
-                    top: desc.top,
+                    bottom,
+                    top,
                     density: desc.density,
-                    detail: desc.detail,
+                    detail,
                     wind_scale: desc.wind_scale,
                     shadow: desc.shadow,
                 },

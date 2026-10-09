@@ -693,6 +693,61 @@ pub fn update_seasons(world: &mut World) {
     world.insert_resource(rates);
 }
 
+/// How strong the sky's events are this frame (Phase 53g), into the
+/// [`ackee_render::sky_events::SkyEvents`] resource the renderer reads; removed where the scene
+/// asks for none. A system after the sun and moon are placed, once a frame.
+pub fn feed_sky_events(world: &mut World) {
+    let Some(weather) = world.resource::<Weather>() else {
+        world.remove_resource::<ackee_render::sky_events::SkyEvents>();
+        return;
+    };
+    let Some(sky) = weather.sky_events().cloned() else {
+        world.remove_resource::<ackee_render::sky_events::SkyEvents>();
+        return;
+    };
+    let sun = weather.sun_direction();
+    let elevation = sun.y.clamp(-1.0, 1.0).asin().to_degrees();
+    let (wet, _) = weather.falling_kind().wet_and_settle();
+    let rain = weather.precipitation_intensity() * wet;
+    let cover = weather.cloud_cover();
+    // Warmer and dimmer as the sun nears the horizon.
+    let low = (1.0 - (elevation / 30.0).clamp(0.0, 1.0)).powi(2);
+    let sun_color = [1.0, 0.95 - 0.25 * low, 0.88 - 0.45 * low];
+    let camera = world
+        .query_ref::<(&Transform, &ackee_render::Camera)>()
+        .find(|(_, camera)| camera.active)
+        .map(|(t, _)| *t);
+    // Drops land on a lens out in the open, the more the more it faces up into the rain.
+    let open = camera.map_or(1.0, |t| {
+        world
+            .resource::<crate::surface::SurfaceGrid>()
+            .map_or(1.0, |grid| grid.sky_at(t.translation.x, t.translation.z))
+    });
+    let facing = camera.map_or(0.5, |t| {
+        let forward = t.rotation * Vec3::NEG_Z;
+        (0.5 + 0.5 * forward.y).clamp(0.0, 1.0)
+    });
+    let events = ackee_render::sky_events::SkyEvents {
+        rainbow: if sky.rainbows {
+            ackee_render::sky_events::rainbow_strength(rain, elevation, cover)
+        } else {
+            0.0
+        },
+        cirrus: sky.cirrus * (1.0 - cover).clamp(0.0, 1.0) * f32::from(u8::from(elevation > -6.0)),
+        horizon_band: sky.horizon_band * cover,
+        lens_drops: if sky.lens_drops {
+            (rain * open * (0.4 + 0.6 * facing)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        sun_direction: sun,
+        sun_color,
+        seconds: weather.tick() as f32 * ackee_render::precipitation::TICK_SECONDS as f32,
+        wind: weather.wind_vector(),
+    };
+    world.insert_resource(events);
+}
+
 /// A per-season number at a point of the year, blended as the tints are.
 pub fn seasonal_scale(by_season: [f32; 4], position: f32) -> f32 {
     let t = position.rem_euclid(4.0);

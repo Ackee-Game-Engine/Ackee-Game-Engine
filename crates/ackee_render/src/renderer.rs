@@ -1978,6 +1978,8 @@ pub(crate) struct FrameContent {
     water: Vec<crate::water::WaterDraw>,
     /// What moves in the water and makes ripples (Phase 52e).
     water_movers: Vec<crate::water::RippleMover>,
+    /// How strong the sky events are (Phase 53g).
+    sky_events: Option<crate::sky_events::SkyEvents>,
     /// The UI's commands, copied before the canvas is cleared for the next frame.
     ui: Option<ackee_scene::ui::UiCanvas>,
     /// The images the UI names, resolved to their views while the texture pool was at hand.
@@ -4339,6 +4341,8 @@ pub(crate) struct RenderFrame {
     precipitation: crate::precipitation::Precipitation,
     /// Water surfaces (Phase 52c).
     water: crate::water::WaterRenderer,
+    /// Rainbows, cirrus, the horizon band and lens drops (Phase 53g).
+    sky_events: crate::sky_events::SkyEventsRenderer,
     /// The cloud deck overhead, and the shadow it throws on the ground.
     clouds: crate::clouds::Clouds,
     /// Timestamp queries per graph pass, where the device supports them.
@@ -5187,16 +5191,17 @@ impl Renderer {
                 frame_layout,
                 cache,
             );
+            let sky_events = crate::sky_events::SkyEventsRenderer::new(&device, &shaders.sky_events);
             (
                 overlay,
                 ui,
                 debug_lines,
                 particle_compute,
                 precipitation,
-                water,
+                (water, sky_events),
             )
         };
-        let (scene, (overlay, ui, debug_lines, particle_compute, precipitation, water)) =
+        let (scene, (overlay, ui, debug_lines, particle_compute, precipitation, (water, sky_events))) =
             build_both(build_scene, build_overlays);
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
@@ -5718,6 +5723,7 @@ impl Renderer {
                 particle_compute,
                 precipitation,
                 water,
+                sky_events,
                 clouds,
                 gpu_timer,
                 pipeline_cache,
@@ -12999,6 +13005,7 @@ impl Renderer {
             .resource::<crate::water::WaterMovers>()
             .map(|movers| movers.0.clone())
             .unwrap_or_default();
+        let sky_events = world.resource::<crate::sky_events::SkyEvents>().copied();
         let content = FrameContent {
             appearances: self.assets.appearances.clone(),
             meshes,
@@ -13068,6 +13075,7 @@ impl Renderer {
             trails,
             water,
             water_movers,
+            sky_events,
             ui,
             ui_images,
             ui_fonts,
@@ -16216,6 +16224,15 @@ impl RenderFrame {
             draw_view_proj,
         );
         let water_drawn = !content.water.is_empty();
+        // Sky events (Phase 53g): the rainbow, cirrus, the horizon band and the lens drops.
+        self.sky_events.prepare(
+            &self.queue,
+            content.sky_events,
+            camera_position,
+            draw_view_proj,
+            self.width as f32 / self.height.max(1) as f32,
+        );
+        let sky_events_drawn = self.sky_events.active();
         let trail_batches: Vec<(OverlayTexture, bool, std::ops::Range<u32>)> = content
             .trails
             .batches
@@ -16698,6 +16715,7 @@ impl RenderFrame {
             ref particle_compute,
             ref precipitation,
             ref mut water,
+            ref mut sky_events,
             ref clouds,
             ref mut gpu_timer,
             ref environment,
@@ -18097,6 +18115,13 @@ impl RenderFrame {
         // Water over the lit frame (water.rs, Phase 52c): after the opaque scene, the ink and
         // what blends, which it refracts from a copy, and before the fog's beams, the rain and
         // the temporal filter, which take it as the surface it is.
+        // Sky events over the lit frame (sky_events.rs, Phase 53g): the sky's over what was not
+        // drawn, the lens drops over everything, before the water so the water refracts them.
+        if sky_events_drawn && let Some(scene) = post.hdr_texture.as_ref() {
+            graph.add_pass("sky events", &[hdr, depth], &[hdr], move |ctx| {
+                sky_events.draw(device, ctx.encoder, scene, ctx.view(hdr), ctx.view(depth));
+            });
+        }
         if water_drawn {
             let scene = post.hdr_texture.as_ref();
             graph.add_pass("water", &[hdr, depth], &[hdr], move |ctx| {
@@ -20085,6 +20110,8 @@ struct BuiltShaders {
     precipitation: Option<String>,
     /// The water surfaces, with `WATER_REFRACTION` on the Full tier.
     water: String,
+    /// Rainbows, cirrus, the horizon band and lens drops (Phase 53g).
+    sky_events: String,
     water_refracts: bool,
     precipitation_debug: String,
     /// The clouds: the noise volumes, the deck (whichever of the two entry points the tier
@@ -20263,6 +20290,7 @@ impl BuiltShaders {
             ui: sources.build("ui.wgsl", defines)?,
             debug_lines: sources.build("debug_lines.wgsl", defines)?,
             sky: sources.build("sky.wgsl", defines)?,
+            sky_events: sources.build("sky_events.wgsl", defines)?,
             motion: sources.build("motion.wgsl", defines)?,
             ao: sources.build("ao.wgsl", defines)?,
             ssr: sources.build("ssr.wgsl", defines)?,

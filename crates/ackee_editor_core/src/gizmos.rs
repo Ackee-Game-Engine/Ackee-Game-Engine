@@ -95,6 +95,10 @@ pub enum GizmoShape {
     Portal,
     /// A shut `portal`: its opening crossed out.
     PortalShut,
+    /// A water body's outline at its level: a lake's shore, a river's banks, a pool's edge.
+    WaterOutline,
+    /// A cross at each of a water body's points: what its outline is edited by.
+    WaterHandle,
 }
 
 /// A world-space line.
@@ -1168,6 +1172,9 @@ impl Editor {
             if let Some(portal) = &desc.portal {
                 lines.extend(portal_lines(&transform, portal));
             }
+        }
+        if let Some((_, body)) = self.water_body(entity) {
+            lines.extend(crate::water::water_lines(transform.translation, &body));
         }
         lines
     }

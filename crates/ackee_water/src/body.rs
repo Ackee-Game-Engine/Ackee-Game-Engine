@@ -58,12 +58,24 @@ pub struct WaterBody {
     /// The waves on it; none for still water.
     #[serde(default)]
     pub waves: Option<WaveSettings>,
+    /// A loop played on the ambience bus while the listener is near (Phase 52g): surf for a
+    /// shore, a babble for a river. Relative to the asset root. Louder as the waves rise or
+    /// the river runs faster.
+    #[serde(default)]
+    pub ambience: Option<String>,
     /// Per-metre absorption and scattering of red, green and blue light (Beer–Lambert), for
     /// the renderer.
     #[serde(default = "absorption")]
     pub absorption: [f32; 3],
     #[serde(default = "scattering")]
     pub scattering: [f32; 3],
+}
+
+/// How much higher waves made for `designed` m/s of wind are under `wind`: the square of the
+/// ratio, up to four.
+pub fn weather_scale(designed: f32, wind: f32) -> f32 {
+    let ratio = wind.max(0.0) / designed.max(0.1);
+    (ratio * ratio).min(4.0)
 }
 
 /// What a body is like at a point.
@@ -155,6 +167,24 @@ impl WaterBody {
             .unwrap_or_default()
     }
 
+    /// The waves on it under a weather whose steady wind is `wind` m/s: its own waves, swollen
+    /// or calmed by the wind when they follow the weather (see
+    /// [`WaveSettings::follow_weather`]).
+    pub fn wave_set_in(&self, wind: Option<f32>) -> Waves {
+        let waves = self.wave_set();
+        match (&self.waves, wind) {
+            (Some(settings), Some(wind)) if settings.follow_weather => {
+                waves.scaled(weather_scale(settings.wind_speed, wind))
+            }
+            _ => waves,
+        }
+    }
+
+    /// Whether its waves follow the weather.
+    pub fn follows_weather(&self) -> bool {
+        self.waves.as_ref().is_some_and(|w| w.follow_weather)
+    }
+
     /// The signed distance into the body from its edge at a point (positive inside), and its
     /// rest level there; `None` for an ocean, which has no edge.
     pub fn edge(&self, x: f32, z: f32) -> Option<(f32, f32)> {
@@ -179,6 +209,79 @@ impl WaterBody {
     /// Whether the point is over the water.
     pub fn contains(&self, x: f32, z: f32) -> bool {
         self.edge(x, z).is_none_or(|(d, _)| d >= 0.0)
+    }
+
+    /// The point of the water nearest `(x, z)`: the point itself in the water, otherwise the
+    /// nearest point of its edge.
+    pub fn nearest_water(&self, x: f32, z: f32) -> [f32; 2] {
+        if self.contains(x, z) {
+            return [x, z];
+        }
+        match &self.shape {
+            Shape::Ocean => [x, z],
+            Shape::Lake { shore } => {
+                let n = shore.len();
+                let mut best = ([x, z], f32::MAX);
+                for i in 0..n {
+                    let (a, b) = (shore[i], shore[(i + 1) % n]);
+                    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                    let length = dx * dx + dz * dz;
+                    let t = if length > 0.0 {
+                        (((x - a[0]) * dx + (z - a[1]) * dz) / length).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let p = [a[0] + dx * t, a[1] + dz * t];
+                    let d = (x - p[0]) * (x - p[0]) + (z - p[1]) * (z - p[1]);
+                    if d < best.1 {
+                        best = (p, d);
+                    }
+                }
+                best.0
+            }
+            Shape::River { points, width } => {
+                let Some((i, t, d2)) = nearest(points, x, z) else {
+                    return [x, z];
+                };
+                let (a, b) = (points[i], points[i + 1]);
+                let c = [a[0] + (b[0] - a[0]) * t, a[2] + (b[2] - a[2]) * t];
+                let d = libm::sqrtf(d2).max(1e-6);
+                let reach = (width * 0.5).min(d);
+                [c[0] + (x - c[0]) / d * reach, c[1] + (z - c[1]) / d * reach]
+            }
+            Shape::Custom { min, max } => [x.clamp(min[0], max[0]), z.clamp(min[1], max[1])],
+        }
+    }
+
+    /// How loud its ambience is at its loudest under `waves` (its own, or the weather's), 0 to
+    /// 1: a river by its flow (full at 3 m/s), anything else by the waves' significant height
+    /// (full at two metres). Never quite silent, so a millpond still laps.
+    pub fn ambience_level(&self, waves: &Waves) -> f32 {
+        let level = match self.shape {
+            Shape::River { .. } => self.flow_speed / 3.0,
+            _ => waves.significant_height() / 2.0,
+        };
+        level.clamp(0.15, 1.0)
+    }
+
+    /// Its extent in XZ, `(min, max)`; `None` for an ocean, which has none.
+    pub fn bounds(&self) -> Option<([f32; 2], [f32; 2])> {
+        let grow = |points: &mut dyn Iterator<Item = [f32; 2]>, by: f32| {
+            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for p in points {
+                lo = [lo[0].min(p[0] - by), lo[1].min(p[1] - by)];
+                hi = [hi[0].max(p[0] + by), hi[1].max(p[1] + by)];
+            }
+            (lo[0] <= hi[0]).then_some((lo, hi))
+        };
+        match &self.shape {
+            Shape::Ocean => None,
+            Shape::Lake { shore } => grow(&mut shore.iter().copied(), 0.0),
+            Shape::River { points, width } => {
+                grow(&mut points.iter().map(|p| [p[0], p[2]]), width * 0.5)
+            }
+            Shape::Custom { min, max } => Some((*min, *max)),
+        }
     }
 
     /// The rest level over a point (a river's slopes along it).

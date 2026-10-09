@@ -52,6 +52,13 @@ pub struct WaveSettings {
     pub count: u32,
     #[serde(default)]
     pub seed: u32,
+    /// Whether the scene's weather drives the waves: their heights scale with the square of
+    /// its steady wind over `wind_speed` (a fully developed sea's height goes as the wind's
+    /// square), from flat in a calm to four times as high. The waves keep their lengths,
+    /// directions and phases, so a rising wind swells the sea in place rather than making a
+    /// new one.
+    #[serde(default)]
+    pub follow_weather: bool,
 }
 
 impl Default for WaveSettings {
@@ -64,6 +71,7 @@ impl Default for WaveSettings {
             choppiness: default_choppiness(),
             count: default_count(),
             seed: 0,
+            follow_weather: false,
         }
     }
 }
@@ -162,6 +170,22 @@ impl Waves {
         for wave in &mut waves {
             wave.steepness = q;
         }
+        Self { waves }
+    }
+
+    /// The same waves `factor` times as high. Steepness falls as the heights rise past the
+    /// originals, so crests the settings kept from looping still do not loop.
+    pub fn scaled(&self, factor: f32) -> Self {
+        let factor = factor.max(0.0);
+        let waves = self
+            .waves
+            .iter()
+            .map(|wave| Wave {
+                amplitude: wave.amplitude * factor,
+                steepness: wave.steepness / factor.max(1.0),
+                ..*wave
+            })
+            .collect();
         Self { waves }
     }
 
@@ -332,5 +356,23 @@ mod tests {
         // Hours in, the phase still holds its precision.
         let late = a.height_at(10.0, 10.0, 36_000.0);
         assert!(late.is_finite() && late.abs() < 5.0);
+    }
+
+    #[test]
+    fn scaling_swells_the_same_sea() {
+        let waves = Waves::from_settings(&WaveSettings {
+            wind_speed: 8.0,
+            choppiness: 0.9,
+            ..Default::default()
+        });
+        let double = waves.scaled(2.0);
+        let hs = waves.significant_height();
+        assert!((double.significant_height() - 2.0 * hs).abs() < 1e-3 * hs);
+        // The crests still do not loop: the sum of Q k a stays the choppiness.
+        let fold: f32 = double.waves.iter().map(|w| w.steepness * w.k * w.amplitude).sum();
+        assert!(fold <= 0.9 + 1e-4, "{fold}");
+        // Calm is flat; the same waves at one are the same waves.
+        assert_eq!(waves.scaled(0.0).height_at(3.0, 4.0, 2.0), 0.0);
+        assert_eq!(waves.scaled(1.0), waves);
     }
 }

@@ -10,8 +10,67 @@ use ackee_engine::scene::water::WaterBodyDesc;
 use ackee_engine::water::WaterBodyComponent;
 use ackee_engine::water_core::WaterBody;
 
+use ackee_engine::water_core::Shape;
+
 use crate::editor::Editor;
+use crate::gizmos::{GizmoLine, GizmoShape};
 use crate::history::Edit;
+
+/// A water body's outline and point handles, placed at `origin` (Phase 52h). An ocean has no
+/// outline: it is everywhere.
+pub fn water_lines(origin: Vec3, body: &WaterBody) -> Vec<GizmoLine> {
+    let mut lines = Vec::new();
+    let mut segment = |a: Vec3, b: Vec3, shape: GizmoShape| {
+        lines.push(GizmoLine {
+            from: origin + a,
+            to: origin + b,
+            shape,
+        });
+    };
+    let mut handles = Vec::new();
+    match &body.shape {
+        Shape::Ocean => {}
+        Shape::Lake { shore } => {
+            let at = |p: [f32; 2]| Vec3::new(p[0], body.level, p[1]);
+            for i in 0..shore.len() {
+                segment(
+                    at(shore[i]),
+                    at(shore[(i + 1) % shore.len()]),
+                    GizmoShape::WaterOutline,
+                );
+                handles.push(at(shore[i]));
+            }
+        }
+        Shape::River { points, width } => {
+            for w in points.windows(2) {
+                let (a, b) = (Vec3::from_array(w[0]), Vec3::from_array(w[1]));
+                let along = Vec3::new(b.x - a.x, 0.0, b.z - a.z).normalize_or_zero();
+                let side = Vec3::new(-along.z, 0.0, along.x) * (width * 0.5);
+                segment(a + side, b + side, GizmoShape::WaterOutline);
+                segment(a - side, b - side, GizmoShape::WaterOutline);
+            }
+            handles.extend(points.iter().map(|p| Vec3::from_array(*p)));
+        }
+        Shape::Custom { min, max } => {
+            let corners = [
+                Vec3::new(min[0], body.level, min[1]),
+                Vec3::new(max[0], body.level, min[1]),
+                Vec3::new(max[0], body.level, max[1]),
+                Vec3::new(min[0], body.level, max[1]),
+            ];
+            for i in 0..4 {
+                segment(corners[i], corners[(i + 1) % 4], GizmoShape::WaterOutline);
+            }
+            handles.extend([corners[0], corners[2]]);
+        }
+    }
+    for h in handles {
+        for axis in [Vec3::X, Vec3::Z] {
+            segment(h - axis * 0.5, h + axis * 0.5, GizmoShape::WaterHandle);
+        }
+    }
+    lines
+}
 
 impl Editor {
     /// Writes `water/<name>.water.ron` and adds an entity placing it at `at`: one undo step.
@@ -61,8 +120,14 @@ impl Editor {
         Some((water.asset.clone(), water.body.clone()))
     }
 
-    /// Rewrites an entity's water file: one undo step, and the world follows.
-    pub fn set_water(&mut self, entity: Entity, body: &WaterBody) -> Result<(), String> {
+    /// Rewrites an entity's water file: one undo step, and the world follows. Changes with the
+    /// same `merge` key in a row (a drag in the inspector) make one step between them.
+    pub fn set_water(
+        &mut self,
+        entity: Entity,
+        body: &WaterBody,
+        merge: Option<String>,
+    ) -> Result<(), String> {
         self.require_editing()?;
         let (asset, _) = self
             .water_body(entity)
@@ -76,9 +141,11 @@ impl Editor {
                 after: Some(body.to_ron()),
             },
             "Change water",
-            None,
+            merge.clone(),
         )?;
-        self.history.seal();
+        if merge.is_none() {
+            self.history.seal();
+        }
         Ok(())
     }
 

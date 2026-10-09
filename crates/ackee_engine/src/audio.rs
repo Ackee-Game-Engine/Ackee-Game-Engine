@@ -1000,15 +1000,15 @@ impl Ambience {
 
 /// A bed starts once its level is over this. Above the floor, so that a trace of wind in an
 /// otherwise still scene does not start a loop nobody can hear.
-const AMBIENCE_START: f32 = 0.05;
+pub(crate) const AMBIENCE_START: f32 = 0.05;
 /// And stops once it is back under this. Lower than the start, so that a level hovering around
 /// the threshold does not start and stop the loop every tick.
-const AMBIENCE_STOP: f32 = 0.02;
+pub(crate) const AMBIENCE_STOP: f32 = 0.02;
 /// The smallest change worth a fade, for the same reason: a level that drifts by a thousandth
 /// a tick should not post a request a tick.
-const AMBIENCE_STEP: f32 = 0.05;
+pub(crate) const AMBIENCE_STEP: f32 = 0.05;
 /// How long a bed takes to reach a new level, and to fade out when it stops.
-const AMBIENCE_FADE: f32 = 1.5;
+pub(crate) const AMBIENCE_FADE: f32 = 1.5;
 
 /// Fixed update, after the delayed sounds: starts, fades and stops the ambience beds as their
 /// levels change.

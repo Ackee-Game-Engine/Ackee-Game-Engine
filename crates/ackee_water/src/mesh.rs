@@ -15,6 +15,8 @@ use crate::body::{Shape, WaterBody, inside};
 pub struct SurfaceMesh {
     pub positions: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
+    /// The water's flow at each vertex, m/s in XZ: what a river's ripples are carried along by.
+    pub flow: Vec<[f32; 2]>,
     /// Whether it follows the camera (an ocean).
     pub follows_camera: bool,
 }
@@ -28,7 +30,7 @@ const OCEAN_REACH: f32 = 20_000.0;
 /// The mesh for a body, its grid `spacing` metres apart.
 pub fn surface_mesh(body: &WaterBody, spacing: f32) -> SurfaceMesh {
     let spacing = spacing.max(0.1);
-    match &body.shape {
+    let mut mesh = match &body.shape {
         Shape::Ocean => ocean(),
         Shape::Lake { shore } => {
             let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
@@ -43,7 +45,13 @@ pub fn surface_mesh(body: &WaterBody, spacing: f32) -> SurfaceMesh {
         }
         Shape::Custom { min, max } => grid(*min, *max, spacing, body.level, |_, _| true),
         Shape::River { points, width } => river(points, *width + 2.0 * spacing, spacing),
-    }
+    };
+    mesh.flow = mesh
+        .positions
+        .iter()
+        .map(|p| body.flow(p[0], p[2]))
+        .collect();
+    mesh
 }
 
 fn ocean() -> SurfaceMesh {
@@ -196,7 +204,16 @@ mod tests {
         assert!(far > 19_000.0);
         let pool = surface_mesh(&body("Custom(min: (0.0, 0.0), max: (10.0, 4.0))"), 1.0);
         assert!(!pool.indices.is_empty());
+        // The river's middle flows along it; still water does not flow.
+        let middle = river
+            .positions
+            .iter()
+            .position(|p| (p[0] - 25.0).abs() < 0.6 && p[2].abs() < 0.6)
+            .unwrap();
+        assert!(river.flow[middle][0] > 0.5, "{:?}", river.flow[middle]);
+        assert!(lake.flow.iter().all(|f| *f == [0.0, 0.0]));
         for mesh in [&lake, &river, &ocean, &pool] {
+            assert_eq!(mesh.flow.len(), mesh.positions.len());
             assert!(
                 mesh.indices
                     .iter()

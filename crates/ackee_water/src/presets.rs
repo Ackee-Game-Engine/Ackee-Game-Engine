@@ -52,6 +52,7 @@ pub fn preset(name: &str, shape: Shape) -> Option<WaterBody> {
         shore,
         flow_speed,
         waves,
+        ambience: None,
         absorption,
         scattering,
     })

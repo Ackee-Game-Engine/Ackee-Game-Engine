@@ -243,7 +243,7 @@ fn set(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
         }
         body.waves = (waves.wind_speed > 0.0).then_some(waves);
     }
-    failed(editor.set_water(entity, &body))?;
+    failed(editor.set_water(entity, &body, None))?;
     editor.end_interaction();
     Ok(ToolOutput::json(
         json!({ "entity": id, "body": body.to_ron() }),

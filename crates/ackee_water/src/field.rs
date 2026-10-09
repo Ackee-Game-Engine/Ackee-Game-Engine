@@ -34,7 +34,13 @@ pub struct WaterField {
 
 impl WaterField {
     pub fn add(&mut self, origin: Vec3, body: WaterBody) {
-        let waves = body.wave_set();
+        self.add_in_wind(origin, body, None);
+    }
+
+    /// Adds a body under a weather whose steady wind is `wind` m/s (see
+    /// [`WaterBody::wave_set_in`]).
+    pub fn add_in_wind(&mut self, origin: Vec3, body: WaterBody, wind: Option<f32>) {
+        let waves = body.wave_set_in(wind);
         self.bodies.push(PlacedBody {
             origin,
             body,

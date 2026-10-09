@@ -387,6 +387,17 @@ impl History {
                     top_after.clone_from(after);
                     true
                 }
+                (
+                    Edit::File {
+                        path: top_path,
+                        after: top_after,
+                        ..
+                    },
+                    Edit::File { path, after, .. },
+                ) if top_path == path => {
+                    top_after.clone_from(after);
+                    true
+                }
                 // Several entities moved together (one gizmo drag over a multiple
                 // selection): the same entities in the same order.
                 (Edit::Batch(top_edits), Edit::Batch(edits))

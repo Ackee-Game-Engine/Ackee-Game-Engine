@@ -631,6 +631,10 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            system(crate::water::update_water_ambience).after(WATER),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             system(|world: &mut World| {
                 if world.resource::<Physics>().is_some() {
                     ackee_core::profile_scope!("physics");

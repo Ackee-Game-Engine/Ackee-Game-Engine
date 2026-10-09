@@ -39,6 +39,11 @@ struct WaterUniform {
     scattering: vec4<f32>,
     // x: how many waves
     counts: vec4<u32>,
+    // x: how hard rain is falling on it, 0 to 1; y: the rings' clock, seconds
+    rain: vec4<f32>,
+    // x: how strong the ripples over the waves are; y: the way the waves mostly run, radians
+    // from +X towards +Z; z: the waves' significant height, metres
+    detail: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     waves: array<WaterWave, 32>,
 }
@@ -99,16 +104,98 @@ fn water_height_at(p: vec2<f32>) -> f32 {
     return water_surface(rest).displaced.y;
 }
 
+// Four numbers in 0..1 for a cell of the rain-ring grid.
+fn ripple_hash(c: vec2<f32>) -> vec4<f32> {
+    let q = vec4<f32>(dot(c, vec2<f32>(127.1, 311.7)), dot(c, vec2<f32>(269.5, 183.3)), dot(c, vec2<f32>(419.2, 371.9)), dot(c, vec2<f32>(113.5, 271.9)));
+    return fract(sin(q) * 43758.5453);
+}
+
+// Rain rings (Phase 52g): the slope the rings that drops make add at rest position `p`. A
+// drop lands in a cell of the grid every so often, at a place the cell's hash gives; its ring
+// spreads and fades before the next. Lighter rain rings fewer of the cells.
+fn rain_ripples(p: vec2<f32>, t: f32, intensity: f32) -> vec2<f32> {
+    let cell = 0.6;
+    let base = floor(p / cell);
+    var slope = vec2<f32>(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let c = base + vec2<f32>(f32(i), f32(j));
+            let h = ripple_hash(c);
+            if h.w > intensity {
+                continue;
+            }
+            let centre = (c + 0.2 + 0.6 * h.xy) * cell;
+            let age = fract(t * (0.8 + 0.4 * h.z) + h.z);
+            let to = p - centre;
+            let r = length(to);
+            let x = (r - age * cell * 0.9) / 0.03;
+            let ring = sin(x * 3.14159) * exp(-x * x) * (1.0 - age);
+            slope += to / max(r, 1e-4) * ring;
+        }
+    }
+    return slope * 0.35;
+}
+
+// Ripples over the waves (Phase 52b): three bands of short waves, about six, two and half a
+// metre long, running roughly the way the sea does. Their slope only, for the normal: they are
+// drawn and never queried, so gameplay's water is the Gerstner surface alone.
+fn detail_slope(p: vec2<f32>, t: f32) -> vec2<f32> {
+    let lengths = array<f32, 3>(6.0, 1.7, 0.45);
+    let turns = array<f32, 3>(-0.45, 0.1, 0.5);
+    var slope = vec2<f32>(0.0);
+    for (var band = 0; band < 3; band++) {
+        let k = 6.2831853 / lengths[band];
+        let omega = sqrt(9.81 * k);
+        for (var j = 0; j < 3; j++) {
+            let angle = water.detail.y + turns[j] + f32(band) * 0.7;
+            let d = vec2<f32>(cos(angle), sin(angle));
+            let theta = k * dot(d, p) - omega * t + f32(band * 3 + j) * 1.618;
+            // Each band as steep as the others: amplitude times wavenumber is fixed.
+            slope += d * (0.05 * cos(theta));
+        }
+    }
+    return slope * water.detail.x;
+}
+
+// The ripples carried along by flowing water: two copies a half-cycle apart, each dragged
+// downstream and reset in turn, crossfaded so neither reset shows (two-phase advection).
+fn flowing_slope(p: vec2<f32>, flow: vec2<f32>, t: f32) -> vec2<f32> {
+    if dot(flow, flow) < 1e-4 {
+        return detail_slope(p, t);
+    }
+    let period = 2.0;
+    let a = fract(t / period);
+    let b = fract(t / period + 0.5);
+    let sa = detail_slope(p - flow * a * period, t);
+    let sb = detail_slope(p - flow * b * period + vec2<f32>(3.7, 1.3), t);
+    return mix(sa, sb, abs(1.0 - 2.0 * a));
+}
+
+// Caustics (Phase 52d, Full): the bright web light focused by the waves throws on what lies
+// under them, from a warped pattern that drifts with time.
+fn caustics(p: vec2<f32>, t: f32) -> f32 {
+    var q = p * 0.9;
+    var light = 0.0;
+    for (var i = 0; i < 3; i++) {
+        let fi = f32(i);
+        q += vec2<f32>(sin(q.y * 1.3 + t * 0.7 + fi), cos(q.x * 1.1 - t * 0.6 + fi * 2.1)) * 0.5;
+        light += pow(1.0 - abs(sin(q.x) * cos(q.y)), 6.0);
+    }
+    return light / 3.0;
+}
+
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     // The rest position relative to the origin, for the per-pixel normal
     @location(1) rest: vec2<f32>,
     @location(2) level: f32,
+    // The water's flow there, m/s
+    @location(3) flow: vec2<f32>,
 }
 
 @vertex
-fn vs_water(@location(0) position: vec3<f32>) -> VertexOut {
+fn vs_water(@location(0) position: vec3<f32>, @location(1) flow: vec2<f32>) -> VertexOut {
     var rest = position.xz;
     if water.origin.w > 0.5 {
         rest += water.snap.xy;
@@ -120,6 +207,7 @@ fn vs_water(@location(0) position: vec3<f32>) -> VertexOut {
     out.world = world;
     out.rest = rest;
     out.level = position.y;
+    out.flow = flow;
     return out;
 }
 
@@ -140,10 +228,36 @@ fn scene_position(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return world.xyz / world.w;
 }
 
+// Light through the thin tops of the crests (Phase 52c): the sun behind a wave shows through
+// it in the water's colour, the more the higher the crest stands.
+fn crest_glow(in: VertexOut, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+    let height = in.world.y - water.origin.y - in.level;
+    let crest = clamp(height / max(water.detail.z, 0.05), 0.0, 1.0);
+    let behind = pow(max(dot(-v, l), 0.0), 4.0);
+    let albedo = water.scattering.rgb / max(water.absorption.rgb + water.scattering.rgb, vec3<f32>(1e-4));
+    return albedo * frame.light_color.rgb * behind * crest * 0.5;
+}
+
 @fragment
 fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     let surface = water_surface(in.rest);
     var n = surface.normal;
+    let t = water.rain.y;
+    let range = distance(frame.camera_position.xyz, in.world);
+#ifdef WATER_REFRACTION
+    // The ripples, fading over the distance they would only shimmer at.
+    let fine = clamp(1.0 - range / 300.0, 0.0, 1.0);
+    if fine > 0.0 {
+        let ripple = flowing_slope(in.rest, in.flow, t) * fine;
+        n = normalize(n - vec3<f32>(ripple.x, 0.0, ripple.y));
+    }
+#endif
+    // Rain rings, likewise.
+    let near = clamp(1.0 - range / 40.0, 0.0, 1.0);
+    if water.rain.x > 0.0 && near > 0.0 {
+        let ripple = rain_ripples(in.rest, t, water.rain.x) * near;
+        n = normalize(n - vec3<f32>(ripple.x, 0.0, ripple.y));
+    }
     let v = normalize(frame.camera_position.xyz - in.world);
     // Seen from under the surface, it is lit from the other side.
     if dot(n, v) < 0.0 {
@@ -171,8 +285,16 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     }
     let thickness = clamp(distance(behind, in.world), 0.0, 1000.0);
     let transmittance = exp(-water.absorption.rgb * thickness);
-    let through = textureSampleLevel(water_scene, water_sampler, bent, 0.0).rgb;
-    let refracted = through * transmittance + inscatter(n) * (vec3<f32>(1.0) - transmittance);
+    var through = textureSampleLevel(water_scene, water_sampler, bent, 0.0).rgb;
+    // Caustics on what lies under the surface, fading with the water above it.
+    let under = in.world.y - behind.y;
+    if under > 0.0 {
+        let sun = max(-frame.light_direction.y, 0.0);
+        let fade = exp(-water.absorption.g * under) * sun;
+        through *= 1.0 + 1.5 * caustics(behind.xz, t) * fade;
+    }
+    let refracted = through * transmittance + inscatter(n) * (vec3<f32>(1.0) - transmittance)
+        + crest_glow(in, v, l);
     // Foam along the shore, where the water is shallow.
     let shore = clamp(1.0 - thickness / 0.6, 0.0, 1.0) * water.scattering.w;
     let foam = max(fold, shore);
@@ -186,7 +308,7 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     // One alpha cannot dim each channel by its own amount; the channel the water takes most
     // of decides it, and the in-scattered colour carries the tint.
     let opacity = 1.0 - min(transmittance.r, min(transmittance.g, transmittance.b));
-    let body = inscatter(n);
+    let body = inscatter(n) + crest_glow(in, v, l);
     let colour = mix(body, reflected, fresnel) + glint;
     let lit_foam = (frame.ambient_color.rgb + frame.light_color.rgb * max(l.y, 0.0)) * 0.8;
     let alpha = clamp(max(opacity, fresnel) + fold, 0.0, 1.0);
@@ -222,7 +344,11 @@ fn fs_underwater(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 #endif
     let extinction = water.absorption.rgb + water.scattering.rgb;
     let transmittance = exp(-extinction * distance);
-    let haze = inscatter(vec3<f32>(0.0, 1.0, 0.0));
+    // Light shafts: the haze brightens looking toward the sun, as the light the water scatters
+    // forward does.
+    let towards = normalize(scene_position(uv, 1e-4) - frame.camera_position.xyz);
+    let shaft = pow(max(dot(towards, -frame.light_direction.xyz), 0.0), 8.0);
+    let haze = inscatter(vec3<f32>(0.0, 1.0, 0.0)) * (1.0 + 2.0 * shaft);
     let opacity = 1.0 - (transmittance.r + transmittance.g + transmittance.b) / 3.0;
     return vec4<f32>(haze, opacity);
 }

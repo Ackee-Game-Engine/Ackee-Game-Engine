@@ -42,6 +42,7 @@ mod terrain;
 pub mod theme;
 mod thumbnails;
 mod viewport;
+mod water;
 pub mod widgets;
 mod window;
 

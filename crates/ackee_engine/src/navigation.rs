@@ -811,6 +811,10 @@ pub fn collect_input_in(
             area: id,
         });
     }
+    // Water bodies paint the scene's `water` area, when it has one (Phase 52a).
+    if let Some(id) = names.iter().position(|n| n == "water") {
+        volumes.extend(crate::water::nav_volumes(world, id as u8));
+    }
     // Later volumes paint over earlier ones, so their order matters: by position, then size.
     volumes.sort_by(|a, b| {
         let key = |v: &AreaVolume| {

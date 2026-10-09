@@ -27,6 +27,10 @@ pub struct WaterSurface {
     pub mesh: Arc<SurfaceMesh>,
     /// The waves' time, seconds: the physics' water clock, so what is drawn is what floats.
     pub time: f64,
+    /// The weather's wind the waves were made for, when they follow it.
+    pub wind: Option<f32>,
+    /// How hard rain is falling on it, 0 to 1: the rings drops make (Phase 52g).
+    pub rain: f32,
 }
 
 impl Component for WaterSurface {}
@@ -40,6 +44,8 @@ impl WaterSurface {
             waves: Arc::new(waves),
             mesh: Arc::new(mesh),
             time: 0.0,
+            wind: None,
+            rain: 0.0,
         }
     }
 }
@@ -60,6 +66,8 @@ pub(crate) struct WaterUniform {
     absorption: [f32; 4],
     scattering: [f32; 4],
     counts: [u32; 4],
+    rain: [f32; 4],
+    detail: [f32; 4],
     inv_view_proj: [[f32; 4]; 4],
     waves: [WaveGpu; MAX_WAVES],
 }
@@ -120,10 +128,44 @@ impl WaterUniform {
                 1.0,
             ],
             counts: [surface.waves.waves.len().min(MAX_WAVES) as u32, 0, 0, 0],
+            // The rings' clock repeats every ten minutes, reduced in f64 like the waves' phase.
+            rain: [
+                surface.rain.clamp(0.0, 1.0),
+                surface.time.rem_euclid(600.0) as f32,
+                0.0,
+                0.0,
+            ],
+            detail: detail_constants(&surface.waves),
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             waves,
         }
     }
+}
+
+/// The visual detail's constants (Phase 52b): how strong the ripples over the waves are, the
+/// way the waves mostly run, and their significant height, which the crests' glow is scaled
+/// by. Still water gets a faint ruffle and no glow.
+fn detail_constants(waves: &Waves) -> [f32; 4] {
+    let hs = waves.significant_height();
+    let (mut x, mut z) = (0.0f32, 0.0f32);
+    for wave in &waves.waves {
+        x += wave.direction[0] * wave.amplitude;
+        z += wave.direction[1] * wave.amplitude;
+    }
+    let direction = if x == 0.0 && z == 0.0 { 0.0 } else { z.atan2(x) };
+    [(0.15 + hs * 0.5).min(1.0), direction, hs, 0.0]
+}
+
+/// A body's vertices as the pipeline reads them: position, then flow.
+fn vertex_data(mesh: &SurfaceMesh) -> Vec<[f32; 5]> {
+    mesh.positions
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let f = mesh.flow.get(i).copied().unwrap_or_default();
+            [p[0], p[1], p[2], f[0], f[1]]
+        })
+        .collect()
 }
 
 /// A water body as the frame draws it.
@@ -232,9 +274,9 @@ impl WaterRenderer {
                 entry_point: Some("vs_water"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 12,
+                    array_stride: 20,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2],
                 })],
             },
             primitive: wgpu::PrimitiveState {
@@ -345,7 +387,7 @@ impl WaterRenderer {
                 let mesh = &draw.surface.mesh;
                 let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("ackee water vertices"),
-                    contents: bytemuck::cast_slice(&mesh.positions),
+                    contents: bytemuck::cast_slice(&vertex_data(mesh)),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
                 let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

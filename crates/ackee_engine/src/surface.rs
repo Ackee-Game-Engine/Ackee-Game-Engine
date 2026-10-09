@@ -170,6 +170,10 @@ pub struct Ground {
     pub sky: f32,
     /// The baked puddle mask, 0 to 1; 0 where no map covers the cell.
     pub puddle: f32,
+    /// What water there is (Phase 52d): 1 under a water body's surface, where the ground stays
+    /// soaked and snow does not settle; between 0 and 1 on a shore the waves reach, wetted the
+    /// more the lower it lies; 0 away from water.
+    pub water: f32,
 }
 
 impl Default for Ground {
@@ -178,6 +182,7 @@ impl Default for Ground {
             up: 1.0,
             sky: 1.0,
             puddle: 0.0,
+            water: 0.0,
         }
     }
 }
@@ -215,6 +220,7 @@ pub struct SurfaceGrid {
     sky: Vec<f32>,
     puddle: Vec<f32>,
     up: Vec<f32>,
+    water: Vec<f32>,
     /// The band of rows the next tick re-reads from the terrain.
     band: u32,
     /// Whether the ground has been read at all yet. The first step reads the whole window
@@ -249,6 +255,7 @@ impl SurfaceGrid {
             sky: vec![1.0; count],
             puddle: vec![0.0; count],
             up: vec![1.0; count],
+            water: vec![0.0; count],
             band: 0,
             warmed: false,
             settings,
@@ -335,6 +342,7 @@ impl SurfaceGrid {
         let mut sky = vec![1.0; count];
         let mut puddle = vec![0.0; count];
         let mut up = vec![1.0; count];
+        let mut water = vec![0.0; count];
         for z in 0..cells {
             for x in 0..cells {
                 let index = (z * cells + x) as usize;
@@ -347,6 +355,7 @@ impl SurfaceGrid {
                     sky[index] = self.sky[old];
                     puddle[index] = self.puddle[old];
                     up[index] = self.up[old];
+                    water[index] = self.water[old];
                 } else {
                     // Newly entered: the global state, and its ground read at once rather than
                     // waiting for its band to come round.
@@ -358,6 +367,7 @@ impl SurfaceGrid {
                     sky[index] = read.sky;
                     puddle[index] = read.puddle;
                     up[index] = read.up;
+                    water[index] = read.water;
                 }
             }
         }
@@ -368,6 +378,7 @@ impl SurfaceGrid {
         self.sky = sky;
         self.puddle = puddle;
         self.up = up;
+        self.water = water;
     }
 
     /// Re-reads one band of rows from the world, so tiles that streamed in and maps that
@@ -388,6 +399,7 @@ impl SurfaceGrid {
                 self.sky[index] = read.sky;
                 self.puddle[index] = read.puddle;
                 self.up[index] = read.up;
+                self.water[index] = read.water;
             }
         }
     }
@@ -432,6 +444,16 @@ impl SurfaceGrid {
 
             // Snowfall fills tracks back in; nothing else does.
             self.track[index] = (self.track[index] - refill * step).max(0.0);
+
+            // Under water the ground is soaked and holds no snow; the swash wets a shore.
+            let water = self.water[index];
+            if water >= 1.0 {
+                self.wetness[index] = 1.0;
+                self.snow[index] = 0.0;
+                self.track[index] = 0.0;
+            } else if water > 0.0 {
+                self.wetness[index] = self.wetness[index].max(water);
+            }
         }
     }
 
@@ -670,6 +692,7 @@ pub fn surface_access() -> SystemAccess {
         .reads::<TerrainStream>()
         .resource::<FixedTime>()
         .resource::<Weather>()
+        .resource::<ackee_physics::Physics>()
         .resource_mut::<SurfaceGrid>()
 }
 
@@ -708,6 +731,10 @@ pub fn update_surface(view: &mut (impl WorldView + Hierarchy)) {
     if let Some(grid) = view.resource_mut::<SurfaceGrid>() {
         grid.load_maps(&files);
     }
+    let water = view
+        .resource::<ackee_physics::Physics>()
+        .map(ackee_physics::Physics::water_shared)
+        .filter(|field| !field.bodies.is_empty());
 
     view.with_resource_mut::<SurfaceGrid, _>(|grid, view| {
         // Out of the grid for the length of the step, so the probe below can read the maps
@@ -732,6 +759,11 @@ pub fn update_surface(view: &mut (impl WorldView + Hierarchy)) {
                 let query = TerrainQuery::new(*stream.0.layout(), &stream.0);
                 if let Some(normal) = query.normal_at(x - origin.x, z - origin.z) {
                     ground.up = normal.y;
+                    if let (Some(water), Some(height)) =
+                        (&water, query.height_at(x - origin.x, z - origin.z))
+                    {
+                        ground.water = crate::water::ground_water(water, x, z, origin.y + height);
+                    }
                     break;
                 }
             }

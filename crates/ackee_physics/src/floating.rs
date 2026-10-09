@@ -62,6 +62,11 @@ impl Physics {
         &self.water.field
     }
 
+    /// The same, shared.
+    pub fn water_shared(&self) -> Arc<WaterField> {
+        self.water.field.clone()
+    }
+
     /// Seconds of simulation the water has run for: the time its waves are at.
     pub fn water_time(&self) -> f64 {
         self.water.time

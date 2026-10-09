@@ -478,6 +478,13 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                 });
             }
 
+            // A body of water: its file, edited here (Phase 52h).
+            if let Some((_, body)) = editor.water_body(entity) {
+                section(ui, "Water", editing, |ui| {
+                    crate::water::water_ui(ui, editor, state, entity, body)
+                });
+            }
+
             for component in editor.components(entity) {
                 gameplay_component(ui, editor, state, entity, &component);
             }

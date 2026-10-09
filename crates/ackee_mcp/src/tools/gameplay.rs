@@ -15,7 +15,7 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "gameplay.tags",
         title: "List the gameplay tags",
         summary: "The tags the project declares in tags.ron, with their descriptions.",
-        details: "Every declared tag (a tag's parents are declared with it) and its description. \\
+        details: "Every declared tag (a tag's parents are declared with it) and its description. \
                   Empty when the project has no tags.ron, in which case every tag is allowed.",
         permission: Permission::Read,
         params: &[],
@@ -27,7 +27,7 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "gameplay.table",
         title: "Read a data table",
         summary: "A *.table.ron's columns and rows, or the same as CSV.",
-        details: "`path` is under the asset directory. With `csv`, the table as CSV: a header \\
+        details: "`path` is under the asset directory. With `csv`, the table as CSV: a header \
                   of `key` and the columns, a line a row, lossless.",
         permission: Permission::Read,
         params: &[
@@ -46,8 +46,8 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "gameplay.table_import",
         title: "Write a data table from CSV",
         summary: "Replaces a *.table.ron's rows with CSV, checked cell by cell.",
-        details: "The CSV's header names the columns (any order, `key` first); each cell must \\
-                  fit its column's type, and an error names the line and the column. The \\
+        details: "The CSV's header names the columns (any order, `key` first); each cell must \
+                  fit its column's type, and an error names the line and the column. The \
                   table's columns stay as they are.",
         permission: Permission::Edit,
         params: &[

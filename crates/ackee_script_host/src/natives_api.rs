@@ -6764,7 +6764,7 @@ fn render_extras() -> Vec<Native> {
         ("speed", TypeDesc::F32),
     ];
     let mut set_inputs = vec![entity(), ("member", TypeDesc::U32)];
-    set_inputs.extend(member_inputs);
+    set_inputs.extend(member_inputs.clone());
     let mut add_inputs = vec![entity()];
     add_inputs.extend(member_inputs);
     vec![
@@ -6826,7 +6826,12 @@ fn render_extras() -> Vec<Native> {
                 let member = crowd_member(&args[2..]);
                 // SAFETY: `member` is readable for the call.
                 let set = unsafe {
-                    (HOST_API.vat_set_member)(host, target(me, &args[0]), unsigned(&args[1]), &member)
+                    (HOST_API.vat_set_member)(
+                        host,
+                        target(me, &args[0]),
+                        unsigned(&args[1]),
+                        &member,
+                    )
                 };
                 Ok(Some(PropertyValue::Bool(set)))
             },
@@ -6842,11 +6847,13 @@ fn render_extras() -> Vec<Native> {
                 // SAFETY: `member` is readable for the call.
                 let index =
                     unsafe { (HOST_API.vat_add_member)(host, target(me, &args[0]), &member) };
-                Ok(Some(PropertyValue::I32(if index == ackee_script_api::ACKEE_NO_MEMBER {
-                    -1
-                } else {
-                    index as i32
-                })))
+                Ok(Some(PropertyValue::I32(
+                    if index == ackee_script_api::ACKEE_NO_MEMBER {
+                        -1
+                    } else {
+                        index as i32
+                    },
+                )))
             },
         )
         .at("Rendering|Crowds", &["vat_add_member"]),
@@ -6912,7 +6919,10 @@ fn render_extras() -> Vec<Native> {
         context(
             "post_effect_parameter",
             PURE,
-            &[("effect", TypeDesc::String), ("parameter", TypeDesc::String)],
+            &[
+                ("effect", TypeDesc::String),
+                ("parameter", TypeDesc::String),
+            ],
             Some(crate::natives::outputs_struct(
                 "post_effect_parameter",
                 &[("found", TypeDesc::Bool), ("value", TypeDesc::Vec4)],

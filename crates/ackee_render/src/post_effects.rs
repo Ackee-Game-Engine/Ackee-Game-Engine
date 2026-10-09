@@ -618,8 +618,10 @@ mod tests {
             }",
         )
         .unwrap();
-        let error = validate_post_effect("fn effect(input: PostInput) -> vec4<f32> { return input.colour; }")
-            .unwrap_err();
+        let error = validate_post_effect(
+            "fn effect(input: PostInput) -> vec4<f32> { return input.colour; }",
+        )
+        .unwrap_err();
         assert!(error.contains("colour"), "{error}");
         assert!(validate_post_effect("fn not_an_effect() {}").is_err());
     }

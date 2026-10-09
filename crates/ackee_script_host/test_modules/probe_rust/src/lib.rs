@@ -3003,7 +3003,9 @@ impl Crowded {
             position: Vec3::new(4.0, 0.0, 0.0),
             ..walker
         };
-        self.added = ctx.add_crowd_member(crowd, newcomer).map_or(-1, |i| i as i32);
+        self.added = ctx
+            .add_crowd_member(crowd, newcomer)
+            .map_or(-1, |i| i as i32);
         self.played = ctx.play_crowd_clip(crowd, 5, "wave", 0.5, 2.0);
         self.strength = ctx
             .post_effect_parameter("vignette", "strength")

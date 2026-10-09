@@ -28,7 +28,6 @@ mod api_characters;
 mod api_connection;
 mod api_debug;
 mod api_destruction;
-mod api_render_extras;
 mod api_display;
 mod api_frameworks;
 mod api_gameplay;
@@ -43,6 +42,7 @@ mod api_players;
 mod api_privacy;
 mod api_ragdoll;
 mod api_reflect;
+mod api_render_extras;
 mod api_scenes;
 mod api_storefront;
 pub use api_storefront::TestState;
@@ -586,8 +586,13 @@ pub struct CrowdMember {
 pub trait RenderExtrasApi: Send + Sync + std::fmt::Debug {
     fn member_count(&self, world: &World, entity: Entity) -> u32;
     fn member(&self, world: &World, entity: Entity, member: u32) -> Option<CrowdMember>;
-    fn set_member(&self, world: &mut World, entity: Entity, member: u32, value: CrowdMember)
-    -> bool;
+    fn set_member(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        member: u32,
+        value: CrowdMember,
+    ) -> bool;
     /// The new member's index.
     fn add_member(&self, world: &mut World, entity: Entity, value: CrowdMember) -> Option<u32>;
     fn play(

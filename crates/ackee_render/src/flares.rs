@@ -105,7 +105,11 @@ struct FlareUniform {
 
 /// Lays out a frame's flares on the CPU: each source's elements on the line through the centre
 /// of the screen, seen with `view_proj` from `camera`.
-pub(crate) fn lay_out(sources: &[FlareSource], view_proj: &Mat4, camera: Vec3) -> Vec<FlareElement> {
+pub(crate) fn lay_out(
+    sources: &[FlareSource],
+    view_proj: &Mat4,
+    camera: Vec3,
+) -> Vec<FlareElement> {
     let mut elements = Vec::new();
     for source in sources {
         let facing = match (source.spot, source.place) {
@@ -495,7 +499,10 @@ mod tests {
         let light = [elements[0].shape[0], elements[0].shape[1]];
         assert!(light[0] > 0.0 && light[1] > 0.0);
         for (element, ghost) in elements[2..].iter().zip(&desc.ghosts) {
-            let expected = [light[0] * (1.0 - ghost.offset), light[1] * (1.0 - ghost.offset)];
+            let expected = [
+                light[0] * (1.0 - ghost.offset),
+                light[1] * (1.0 - ghost.offset),
+            ];
             assert!((element.shape[0] - expected[0]).abs() < 1e-5);
             assert!((element.shape[1] - expected[1]).abs() < 1e-5);
             // Every element knows where its light is, for the occlusion test.

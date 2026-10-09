@@ -101,14 +101,17 @@ fn the_playground_crowd_cheers_without_a_renderer() {
         support::simulate(
             &support::rust_module("ragdoll_playground_rust"),
             &assets,
-            ackee_engine::platform::InputRecording::load(&assets.join("replays/play.ron"))
-                .unwrap(),
+            ackee_engine::platform::InputRecording::load(&assets.join("replays/play.ron")).unwrap(),
             300,
             &support::scratch("render_extras", "playground"),
         )
     };
     let report = run();
-    assert_eq!(report.globals["crowd_members"], 12.0, "{:?}", report.globals);
+    assert_eq!(
+        report.globals["crowd_members"], 12.0,
+        "{:?}",
+        report.globals
+    );
     assert_eq!(report.globals["dusk"], 60.0, "{:?}", report.globals);
     assert!(report.crowds.contains_key("Crowd"));
     assert!(
@@ -151,9 +154,15 @@ fn a_crowd_bakes_and_plays_on_by_the_step() {
         after.hash()
     );
     // Gameplay's names reach the members.
-    assert!(ackee_engine::render_extras::play(&mut world, crowd, 2, "Wave", 0.25, 2.0));
-    assert!(!ackee_engine::render_extras::play(&mut world, crowd, 2, "Dance", 0.0, 1.0));
-    assert!(!ackee_engine::render_extras::play(&mut world, crowd, 9, "Wave", 0.0, 1.0));
+    assert!(ackee_engine::render_extras::play(
+        &mut world, crowd, 2, "Wave", 0.25, 2.0
+    ));
+    assert!(!ackee_engine::render_extras::play(
+        &mut world, crowd, 2, "Dance", 0.0, 1.0
+    ));
+    assert!(!ackee_engine::render_extras::play(
+        &mut world, crowd, 9, "Wave", 0.0, 1.0
+    ));
     let member = world.get::<VatCrowd>(crowd).unwrap().members[2];
     assert_eq!((member.time, member.speed), (0.25, 2.0));
 }
@@ -172,7 +181,9 @@ fn crowds_flares_and_effects_reach_the_renderer() {
     activate_vat_crowds(&mut world);
     draw_vat_crowds(&mut world);
     let sun = support::named(&world, "Sun");
-    let flare = world.get::<ackee_engine::render::LensFlare>(sun).expect("a flare");
+    let flare = world
+        .get::<ackee_engine::render::LensFlare>(sun)
+        .expect("a flare");
     assert_eq!(flare.intensity, 0.5);
     let mut renderer = world.remove_resource::<Renderer>().unwrap();
     let effect = renderer.post_effect("tint").expect("the scene's effect");
@@ -183,7 +194,12 @@ fn crowds_flares_and_effects_reach_the_renderer() {
     assert_eq!(stats.vat_draws, 1);
     assert_eq!(stats.vat_instances, 6);
     // A parameter by name, in the game's copy and the renderer's.
-    assert!(set_post_parameter(&mut world, "tint", "amount", [1.0, 0.0, 0.0, 0.0]));
+    assert!(set_post_parameter(
+        &mut world,
+        "tint",
+        "amount",
+        [1.0, 0.0, 0.0, 0.0]
+    ));
     assert!(!set_post_parameter(&mut world, "tint", "colour", [1.0; 4]));
     assert!(!set_post_parameter(&mut world, "shade", "amount", [1.0; 4]));
     assert_eq!(

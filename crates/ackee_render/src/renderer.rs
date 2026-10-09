@@ -5633,6 +5633,7 @@ impl Renderer {
             texture_feedback: None,
         };
         let photometric_view = photometric_profiles.view.clone();
+        let post_effects_gpu = crate::post_effects::PostEffectsGpu::new(&device, &queue);
         let mut renderer = Self {
             assets: RenderAssets {
                 frame_rate_limit: 0.0,
@@ -5818,7 +5819,7 @@ impl Renderer {
                 water,
                 sky_events,
                 flares,
-                post_effects_gpu: crate::post_effects::PostEffectsGpu::new(&device, &queue),
+                post_effects_gpu,
                 post_effect_list: Default::default(),
                 post_effect_seconds: 0.0,
                 clouds,
@@ -7863,19 +7864,22 @@ impl Renderer {
                             1.0
                         };
                         let on = light.intensity > 0.0 && fade > 0.0;
-                        (true, light.color.map(|c| c * fade * f32::from(u8::from(on))), None)
+                        (
+                            true,
+                            light.color.map(|c| c * fade * f32::from(u8::from(on))),
+                            None,
+                        )
                     } else if let Some(light) = world.get::<PointLight>(e) {
                         let on = f32::from(u8::from(light.intensity > 0.0));
                         (false, light.color.map(|c| c * on), None)
-                    } else if let Some(light) = world.get::<SpotLight>(e) {
+                    } else {
+                        let light = world.get::<SpotLight>(e)?;
                         let on = f32::from(u8::from(light.intensity > 0.0));
                         (
                             false,
                             light.color.map(|c| c * on),
                             Some((forward, light.inner_angle, light.outer_angle)),
                         )
-                    } else {
-                        return None;
                     };
                 let place = crate::flares::place_of(directional, transform.translation, forward)?;
                 Some((
@@ -18782,7 +18786,7 @@ impl RenderFrame {
             let pyramid = meshlets
                 .as_ref()
                 .filter(|_| flare_pyramid)
-                .map(MeshletRenderer::pyramid_or_empty);
+                .map(|m| m.pyramid_or_empty());
             let metered = &post.exposure.result_view;
             graph.add_pass("lens flares", &[hdr, depth], &[hdr], move |ctx| {
                 flares.draw(

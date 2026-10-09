@@ -86,7 +86,11 @@ impl Star {
 /// Helland's fit, good to a few percent from 1,000 to 40,000 K.
 fn blackbody(kelvin: f32) -> Vec3 {
     let t = kelvin.clamp(1000.0, 40000.0) / 100.0;
-    let red = if t <= 66.0 { 255.0 } else { 329.698_73 * (t - 60.0).powf(-0.133_204_76) };
+    let red = if t <= 66.0 {
+        255.0
+    } else {
+        329.698_73 * (t - 60.0).powf(-0.133_204_76)
+    };
     let green = if t <= 66.0 {
         99.470_8 * t.ln() - 161.119_57
     } else {
@@ -114,7 +118,8 @@ impl StarCatalogue {
     pub fn parse_bsc5(text: &str) -> Result<Self, String> {
         let mut stars = Vec::new();
         for (number, line) in text.lines().enumerate() {
-            let field = |from: usize, to: usize| line.get(from - 1..to).map(str::trim).unwrap_or("");
+            let field =
+                |from: usize, to: usize| line.get(from - 1..to).map(str::trim).unwrap_or("");
             let number = |s: &str, what: &str| -> Result<f32, String> {
                 s.parse::<f32>()
                     .map_err(|_| format!("line {}: {what} `{s}` is not a number", number + 1))
@@ -123,9 +128,10 @@ impl StarCatalogue {
             if h.is_empty() {
                 continue;
             }
-            let right_ascension =
-                (number(h, "RA hours")? + number(m, "RA minutes")? / 60.0 + number(s, "RA seconds")? / 3600.0)
-                    * 15f32.to_radians();
+            let right_ascension = (number(h, "RA hours")?
+                + number(m, "RA minutes")? / 60.0
+                + number(s, "RA seconds")? / 3600.0)
+                * 15f32.to_radians();
             let sign = if field(84, 84) == "-" { -1.0 } else { 1.0 };
             let declination = sign
                 * (number(field(85, 86), "Dec degrees")?
@@ -169,13 +175,21 @@ mod tests {
     fn polaris_stays_by_the_pole_all_night() {
         // At latitude 50 the celestial pole is 50 degrees up due north.
         let latitude = 50.0f32;
-        let pole = Vec3::new(0.0, latitude.to_radians().sin(), -latitude.to_radians().cos());
+        let pole = Vec3::new(
+            0.0,
+            latitude.to_radians().sin(),
+            -latitude.to_radians().cos(),
+        );
         let star = polaris();
         let mut farthest = 0.0f32;
         let mut seen = Vec::new();
         for step in 0..=48 {
             let hour = 18.0 + step as f32 * 0.25;
-            let (date, time) = if hour >= 24.0 { (101, hour - 24.0) } else { (100, hour) };
+            let (date, time) = if hour >= 24.0 {
+                (101, hour - 24.0)
+            } else {
+                (100, hour)
+            };
             let d = star_direction(star.right_ascension, star.declination, latitude, date, time);
             farthest = farthest.max(d.dot(pole).clamp(-1.0, 1.0).acos().to_degrees());
             seen.push(d);
@@ -205,7 +219,10 @@ mod tests {
             let elongation = sun.dot(moon).clamp(-1.0, 1.0).acos();
             let geometric = (1.0 - elongation.cos()) * 0.5;
             let dated = moon_lit_fraction(date, 21.0);
-            assert!((geometric - dated).abs() < 0.08, "day {date}: {geometric} against {dated}");
+            assert!(
+                (geometric - dated).abs() < 0.08,
+                "day {date}: {geometric} against {dated}"
+            );
         }
     }
 
@@ -225,7 +242,10 @@ mod tests {
         let star = catalogue.stars[0];
         assert!((star.declination.to_degrees() - 89.264).abs() < 1e-3);
         assert!((star.right_ascension.to_degrees() - 37.954).abs() < 1e-2);
-        assert!(star.colour().x > star.colour().z, "a yellow-white star is warmer than blue");
+        assert!(
+            star.colour().x > star.colour().z,
+            "a yellow-white star is warmer than blue"
+        );
         assert!(StarCatalogue::parse_bsc5("").is_err());
     }
 }

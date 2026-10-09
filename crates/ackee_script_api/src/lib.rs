@@ -3094,7 +3094,8 @@ pub struct AckeeApi {
     // The sky (Phase 50): an image or a `*.sky.ron` under the asset directory, swapped or
     // blended to at the end of the frame. A null path (or length 0) is no sky.
     /// Swaps the sky at once (ABI 1.33). Whether the request was taken.
-    pub sky_set: unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> bool,
+    pub sky_set:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> bool,
     /// Crossfades to another sky over `seconds` (at once for 0).
     pub sky_blend: unsafe extern "C" fn(
         host: *mut c_void,

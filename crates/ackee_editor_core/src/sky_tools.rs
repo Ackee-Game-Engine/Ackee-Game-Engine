@@ -54,7 +54,11 @@ impl Editor {
                     .clone();
                 let mut after = before.clone();
                 after.sky_atmosphere = Some(found.atmosphere);
-                steps.push(Edit::Entity { path, before, after });
+                steps.push(Edit::Entity {
+                    path,
+                    before,
+                    after,
+                });
             }
             None => steps.push(Edit::Insert {
                 path: vec![self.document().entities.len()],
@@ -141,7 +145,11 @@ impl Editor {
                     let mut after = before.clone();
                     after.transform.rotation = light_rotation(-sun.direction);
                     matched(after.directional_light.as_mut().expect("found as one"));
-                    steps.push(Edit::Entity { path, before, after });
+                    steps.push(Edit::Entity {
+                        path,
+                        before,
+                        after,
+                    });
                 }
                 None => {
                     let mut light = LightDesc {

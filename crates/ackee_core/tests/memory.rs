@@ -4,7 +4,10 @@
 //!
 //! One test, because the allocator and its counts are the whole process's.
 
-#![expect(unsafe_code, reason = "timing the allocator against the system's, called directly")]
+#![expect(
+    unsafe_code,
+    reason = "timing the allocator against the system's, called directly"
+)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -84,7 +87,11 @@ fn the_tracking_allocator_counts_by_tag() {
         let _physics = PHYSICS.enter();
         drop(block);
     }
-    assert_eq!(live("level"), before, "freed from the tag it was counted under");
+    assert_eq!(
+        live("level"),
+        before,
+        "freed from the tag it was counted under"
+    );
 
     // Growing a block keeps it under its tag.
     let mut grown = {

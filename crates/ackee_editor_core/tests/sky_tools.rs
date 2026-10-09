@@ -17,7 +17,11 @@ fn write_hdri(path: &Path, sun: Vec3) {
     let radius = 1.0f32.to_radians();
     let image = equirectangular(1024, 512, |d| {
         let sky = Vec3::new(0.5, 0.7, 1.0) * (0.3 + 0.7 * d.y.max(0.0));
-        if d.dot(sun) >= radius.cos() { sky + Vec3::new(4000.0, 3800.0, 3400.0) } else { sky }
+        if d.dot(sun) >= radius.cos() {
+            sky + Vec3::new(4000.0, 3800.0, 3400.0)
+        } else {
+            sky
+        }
     });
     let pixels: Vec<image::Rgb<f32>> = image.rgb.iter().map(|&p| image::Rgb(p)).collect();
     let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
@@ -49,7 +53,9 @@ fn an_hdri_becomes_the_sky_and_the_sun_follows_it() {
     .unwrap_or_else(|e| panic!("{e}"));
 
     // One step: a sky asset beside the image, calibrated, with its sun extracted.
-    let sky = editor.make_sky(&dir.join("skies/meadow.hdr"), 20_000.0).unwrap();
+    let sky = editor
+        .make_sky(&dir.join("skies/meadow.hdr"), 20_000.0)
+        .unwrap();
     assert_eq!(sky, dir.join("skies/meadow.sky.ron"));
     let asset = SkyAsset::parse(&std::fs::read_to_string(&sky).unwrap()).unwrap();
     assert_eq!(asset.exposure, SkyExposure::Lux(20_000.0));
@@ -57,18 +63,31 @@ fn an_hdri_becomes_the_sky_and_the_sun_follows_it() {
 
     // Using it: the scene's sky, and a sun light made to match the image's sun.
     let found = editor.use_sky(&sky).unwrap().expect("the image has a sun");
-    assert!(found.direction.dot(sun) > 0.999, "{} against {sun}", found.direction);
+    assert!(
+        found.direction.dot(sun) > 0.999,
+        "{} against {sun}",
+        found.direction
+    );
     let doc = editor.document();
-    assert_eq!(doc.environment.skybox.as_deref(), Some("skies/meadow.sky.ron"));
+    assert_eq!(
+        doc.environment.skybox.as_deref(),
+        Some("skies/meadow.sky.ron")
+    );
     let light = doc
         .entities
         .iter()
         .find(|e| e.directional_light.as_ref().is_some_and(|l| l.sun))
         .expect("a sun light");
     let forward = light.transform.to_transform().rotation * Vec3::NEG_Z;
-    assert!(forward.dot(-sun) > 0.999, "the light shines along {forward}");
+    assert!(
+        forward.dot(-sun) > 0.999,
+        "the light shines along {forward}"
+    );
     let intensity = light.directional_light.as_ref().unwrap().intensity;
-    assert!(intensity > 0.0 && intensity <= 20.0, "{intensity} klx of a 20 klx sky");
+    assert!(
+        intensity > 0.0 && intensity <= 20.0,
+        "{intensity} klx of a 20 klx sky"
+    );
 
     // Undo takes the sky and the light back together.
     editor.undo().unwrap();

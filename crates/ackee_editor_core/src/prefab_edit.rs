@@ -100,7 +100,11 @@ pub fn without(instance: &EntityDesc, item: &PrefabOverride) -> Result<EntityDes
 
 /// `prefab` with `instance`'s `item` written into it: a section replaced whole, a component's
 /// properties set over the prefab's (and the component added, if the prefab lacks it).
-pub fn with(prefab: &EntityDesc, instance: &EntityDesc, item: &PrefabOverride) -> Result<EntityDesc, String> {
+pub fn with(
+    prefab: &EntityDesc,
+    instance: &EntityDesc,
+    item: &PrefabOverride,
+) -> Result<EntityDesc, String> {
     match item {
         PrefabOverride::Section(name) => {
             let value = fields(instance)
@@ -117,7 +121,11 @@ pub fn with(prefab: &EntityDesc, instance: &EntityDesc, item: &PrefabOverride) -
                 .find(|c| &c.type_name == type_name)
                 .ok_or_else(|| format!("the instance does not override `{type_name}`"))?;
             let mut out = prefab.clone();
-            match out.components.iter_mut().find(|c| &c.type_name == type_name) {
+            match out
+                .components
+                .iter_mut()
+                .find(|c| &c.type_name == type_name)
+            {
                 Some(ours) => ours.properties.extend(theirs.properties.clone()),
                 None => out.components.push(theirs.clone()),
             }
@@ -137,10 +145,12 @@ impl Editor {
     /// its overrides -- and saving writes the prefab file. The scene open now is opened again
     /// by [`Editor::close_prefab`].
     pub fn open_prefab(&mut self, path: &Path) -> Result<(), String> {
-        let path = ackee_project::normalize(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        let path =
+            ackee_project::normalize(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
         ackee_project::relative_to(&path, self.asset_root())
             .ok_or_else(|| format!("`{}` is outside the asset directory", path.display()))?;
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("`{}`: {e}", path.display()))?;
         let entity: EntityDesc =
             ron::from_str(&text).map_err(|e| format!("`{}`: {e}", path.display()))?;
         let scene = match &self.prefab_edit {
@@ -206,10 +216,14 @@ impl Editor {
         let authored = history::entity_at(self.document(), &path)
             .ok_or("no such entity")?
             .clone();
-        let relative = authored.prefab.clone().ok_or("the entity is not a prefab instance")?;
+        let relative = authored
+            .prefab
+            .clone()
+            .ok_or("the entity is not a prefab instance")?;
         let file = self.asset_root().join(&relative);
         let before = std::fs::read_to_string(&file).map_err(|e| format!("`{relative}`: {e}"))?;
-        let prefab: EntityDesc = ron::from_str(&before).map_err(|e| format!("`{relative}`: {e}"))?;
+        let prefab: EntityDesc =
+            ron::from_str(&before).map_err(|e| format!("`{relative}`: {e}"))?;
         let applied = with(&prefab, &authored, item)?;
         let instance = without(&authored, item)?;
         self.perform(

@@ -1141,7 +1141,10 @@ impl EditorApp {
         self.poll_live_link();
         // Editor extensions reload when their library changes, as modules do (Phase 47e).
         let extension_lines = self.editor.poll_extensions();
-        for line in extension_lines.into_iter().chain(self.editor.take_extension_log()) {
+        for line in extension_lines
+            .into_iter()
+            .chain(self.editor.take_extension_log())
+        {
             ackee_engine::core::log::info!("{line}");
         }
         crate::library::finish_download(&mut self.editor, &mut self.ui);

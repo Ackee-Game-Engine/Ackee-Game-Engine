@@ -1595,7 +1595,11 @@ pub fn probe_abi_1_32() -> PathBuf {
 
 /// Every ABI 1.33 call through a probe's sky component (Phase 50): what it asks for reaches
 /// the engine's requests, in order, in both languages.
-pub fn check_sky(host: &mut ackee_script_host::ScriptHost, world: &mut ackee_ecs::World, type_name: &str) {
+pub fn check_sky(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
     use ackee_scene::{EngineRequests, SkyRequest};
     world.insert_resource(EngineRequests::default());
     let entity = world.spawn_bundle((ackee_scene::Transform::default(),));

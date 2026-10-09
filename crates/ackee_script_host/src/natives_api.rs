@@ -18,6 +18,7 @@ use ackee_script_api::{
     AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3, AckeeVehicleInput, AckeeVehicleState,
     AckeeVehicleWheel, AckeeWeatherSample, AckeeWindowMode,
 };
+use ackee_script_api::{ACKEE_MOVE2D_GROUNDED, ACKEE_MOVE2D_MOVED, ACKEE_NO_TILE};
 use ackee_script_api::{AckeeSmartSlot, AckeeTableCell, AckeeTableRef, AckeeWorldOrigin};
 
 use crate::api::HOST_API;
@@ -229,6 +230,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(weather_map());
     natives.extend(frameworks());
     natives.extend(world_origin());
+    natives.extend(two_d());
     natives
 }
 
@@ -5683,5 +5685,270 @@ fn world_origin() -> Vec<Native> {
             },
         )
         .at("World|Origin", &["world_origin_rebase"]),
+    ]
+}
+
+// ----- 2D (ABI 1.39) ----------------------------------------------------------------------------
+
+fn two_d() -> Vec<Native> {
+    vec![
+        context(
+            "body2d_velocity",
+            PURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "body2d_velocity",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("linear", TypeDesc::Vec2),
+                    ("angular", TypeDesc::F32),
+                ],
+            )),
+            |host, me, args| {
+                let mut out = AckeeVec3::default();
+                // SAFETY: `out` is writable.
+                let found =
+                    unsafe { (HOST_API.body2d_velocity)(host, target(me, &args[0]), &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("linear", out_v2(AckeeVec2 { x: out.x, y: out.y })),
+                    ("angular", PropertyValue::F32(out.z)),
+                ])))
+            },
+        )
+        .at("2D|Physics", &["body2d_velocity"]),
+        context(
+            "set_body2d_velocity",
+            IMPURE,
+            &[
+                entity(),
+                ("linear", TypeDesc::Vec2),
+                ("angular", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let [x, y, ..] = vec(&args[1]);
+                let velocity = AckeeVec3 {
+                    x,
+                    y,
+                    z: float(&args[2]),
+                };
+                // SAFETY: the vector is readable.
+                let set = unsafe {
+                    (HOST_API.body2d_set_velocity)(host, target(me, &args[0]), &velocity)
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("2D|Physics", &["body2d_set_velocity"]),
+        context(
+            "body2d_impulse",
+            IMPURE,
+            &[entity(), ("impulse", TypeDesc::Vec2)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let [x, y, ..] = vec(&args[1]);
+                // SAFETY: `host` is live.
+                let pushed = unsafe { (HOST_API.body2d_impulse)(host, target(me, &args[0]), x, y) };
+                Ok(Some(PropertyValue::Bool(pushed)))
+            },
+        )
+        .at("2D|Physics", &["body2d_impulse"]),
+        context(
+            "raycast_2d",
+            PURE,
+            &[
+                ("origin", TypeDesc::Vec2),
+                ("direction", TypeDesc::Vec2),
+                ("max_distance", TypeDesc::F32),
+                ("ignore", TypeDesc::Entity),
+            ],
+            Some(crate::natives::outputs_struct(
+                "raycast_2d",
+                &ray_hit_outputs(),
+            )),
+            |host, me, args| {
+                let ([ox, oy, ..], [dx, dy, ..]) = (vec(&args[0]), vec(&args[1]));
+                let mut out = AckeeRayHit::default();
+                // SAFETY: `out` is writable.
+                let hit = unsafe {
+                    (HOST_API.raycast_2d)(
+                        host,
+                        ox,
+                        oy,
+                        dx,
+                        dy,
+                        float(&args[2]),
+                        target(me, &args[3]),
+                        &mut out,
+                    )
+                };
+                Ok(Some(results(ray_hit(hit, &out))))
+            },
+        )
+        .at("2D|Physics", &["raycast_2d"]),
+        context(
+            "move_character_2d",
+            IMPURE,
+            &[entity(), ("translation", TypeDesc::Vec2)],
+            Some(crate::natives::outputs_struct(
+                "move_character_2d",
+                &[("moved", TypeDesc::Bool), ("grounded", TypeDesc::Bool)],
+            )),
+            |host, me, args| {
+                let [x, y, ..] = vec(&args[1]);
+                // SAFETY: `host` is live.
+                let answer =
+                    unsafe { (HOST_API.character2d_move)(host, target(me, &args[0]), x, y) };
+                Ok(Some(results(vec![
+                    (
+                        "moved",
+                        PropertyValue::Bool(answer & ACKEE_MOVE2D_MOVED != 0),
+                    ),
+                    (
+                        "grounded",
+                        PropertyValue::Bool(answer & ACKEE_MOVE2D_GROUNDED != 0),
+                    ),
+                ])))
+            },
+        )
+        .at("2D|Physics", &["character2d_move"]),
+        context(
+            "get_tile",
+            PURE,
+            &[
+                entity(),
+                ("layer", TypeDesc::String),
+                ("x", TypeDesc::I32),
+                ("y", TypeDesc::I32),
+            ],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                let layer = text(&args[1]);
+                // SAFETY: the name is valid for the call.
+                let tile = unsafe {
+                    (HOST_API.tile_get)(
+                        host,
+                        target(me, &args[0]),
+                        layer.as_ptr().cast(),
+                        layer.len(),
+                        int(&args[2]),
+                        int(&args[3]),
+                    )
+                };
+                // An empty cell is -1.
+                Ok(Some(PropertyValue::I32(if tile == ACKEE_NO_TILE {
+                    -1
+                } else {
+                    tile as i32
+                })))
+            },
+        )
+        .at("2D|Tiles", &["tile_get"]),
+        context(
+            "set_tile",
+            IMPURE,
+            &[
+                entity(),
+                ("layer", TypeDesc::String),
+                ("x", TypeDesc::I32),
+                ("y", TypeDesc::I32),
+                ("tile", TypeDesc::I32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let layer = text(&args[1]);
+                // A negative tile empties the cell.
+                let tile = u32::try_from(int(&args[4])).unwrap_or(ACKEE_NO_TILE);
+                // SAFETY: the name is valid for the call.
+                let set = unsafe {
+                    (HOST_API.tile_set)(
+                        host,
+                        target(me, &args[0]),
+                        layer.as_ptr().cast(),
+                        layer.len(),
+                        int(&args[2]),
+                        int(&args[3]),
+                        tile,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("2D|Tiles", &["tile_set"]),
+        context(
+            "paint_terrain",
+            IMPURE,
+            &[
+                entity(),
+                ("layer", TypeDesc::String),
+                ("terrain", TypeDesc::String),
+                ("x", TypeDesc::I32),
+                ("y", TypeDesc::I32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (layer, terrain) = (text(&args[1]), text(&args[2]));
+                // SAFETY: the names are valid for the call.
+                let painted = unsafe {
+                    (HOST_API.tile_paint_terrain)(
+                        host,
+                        target(me, &args[0]),
+                        layer.as_ptr().cast(),
+                        layer.len(),
+                        terrain.as_ptr().cast(),
+                        terrain.len(),
+                        int(&args[3]),
+                        int(&args[4]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(painted)))
+            },
+        )
+        .at("2D|Tiles", &["tile_paint_terrain"]),
+        context(
+            "play_skeleton_2d",
+            IMPURE,
+            &[entity(), ("clip", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let played = unsafe {
+                    entity_named(
+                        host,
+                        target(me, &args[0]),
+                        text(&args[1]),
+                        HOST_API.skeleton2d_play,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(played)))
+            },
+        )
+        .at("2D|Skeletons", &["skeleton2d_play"]),
+        context(
+            "set_light_2d",
+            IMPURE,
+            &[
+                entity(),
+                ("color", TypeDesc::Vec3),
+                ("intensity", TypeDesc::F32),
+                ("radius", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: the colour is readable.
+                let set = unsafe {
+                    (HOST_API.light2d_set)(
+                        host,
+                        target(me, &args[0]),
+                        &v3(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("2D|Lights", &["light2d_set"]),
     ]
 }

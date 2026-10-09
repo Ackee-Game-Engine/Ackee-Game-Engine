@@ -6865,6 +6865,12 @@ pub struct GameReport {
     /// it, so a run far from the origin reports what a run at it does and says how far it
     /// went. Left out of the JSON while the origin has not moved.
     pub world_origin: Option<[f64; 3]>,
+    /// A hash of the 2D simulation (Phase 58b): every 2D body's exact pose and velocities, in
+    /// entity order. Left out of the JSON in a scene without 2D physics.
+    pub physics_2d: Option<u64>,
+    /// A hash of every named tilemap's cells (Phase 58a), so tiles gameplay changed compare
+    /// too. Left out of the JSON when no entity has a tilemap.
+    pub tilemaps: std::collections::BTreeMap<String, u64>,
 }
 
 impl GameReport {
@@ -6947,6 +6953,13 @@ impl GameReport {
                 .resource::<crate::world_origin::WorldOrigin>()
                 .filter(|origin| origin.moved())
                 .map(|origin| origin.offset),
+            physics_2d: world
+                .resource::<crate::two_d::Physics2d>()
+                .map(crate::two_d::Physics2d::world_hash),
+            tilemaps: world
+                .query_ref::<(&Name, &crate::two_d::Tilemap2d)>()
+                .map(|(name, map)| (name.0.clone(), map.map.hash()))
+                .collect(),
         }
     }
 
@@ -7016,8 +7029,19 @@ impl GameReport {
         let world_origin = self.world_origin.map_or_else(String::new, |[x, y, z]| {
             format!(",\n  \"world_origin\": [{x}, {y}, {z}]")
         });
+        // And 2D (Phase 58), on the same terms.
+        let physics_2d = self
+            .physics_2d
+            .map_or_else(String::new, |hash| format!(",\n  \"physics_2d\": {hash}"));
+        let tilemaps = numbers(
+            "tilemaps",
+            self.tilemaps
+                .iter()
+                .map(|(k, v)| format!("    {k:?}: {v}"))
+                .collect(),
+        );
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7032,7 +7056,9 @@ impl GameReport {
             stats,
             leaderboards,
             vehicles,
-            world_origin
+            world_origin,
+            physics_2d,
+            tilemaps
         )
     }
 }

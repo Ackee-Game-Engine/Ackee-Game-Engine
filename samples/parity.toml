@@ -34,6 +34,13 @@ package = true
 static = true
 
 [[sample]]
+name = "platformer"
+frames = 540
+replay = "platformer_assets/replays/run.ron"
+simulate_frames = 600
+package = true
+
+[[sample]]
 name = "lights"
 frames = 180
 package = true

@@ -142,6 +142,8 @@ impl Default for CookOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CookKind {
+    /// A tile set (`*.tileset.ron`, Phase 58a), checked and stored as it is.
+    TileSet,
     Model,
     ConvexHull,
     VirtualGeometry,
@@ -201,6 +203,7 @@ pub enum CookKind {
 impl CookKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::TileSet => "tile set",
             Self::Model => "model",
             Self::ConvexHull => "convex hull",
             Self::VirtualGeometry => "virtual geometry",
@@ -680,6 +683,11 @@ fn cook_one(
             // Already parsed, and its model already checked, by `virtual_models`; stored so a
             // packaged game reads the same settings the cook did.
             (CookKind::ModelSettings, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_2d::tileset::TILESET_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_2d::tileset::TileSet::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::TileSet, bytes, true)
         }
         "ron" if name.ends_with(".physmat.ron") => {
             let text = utf8(name, &bytes)?;

@@ -146,7 +146,7 @@ struct JointRecord {
 /// A ray's first hit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RayHit2d {
-    /// The entity hit; `None` for a static chain (a tilemap's outline) without one.
+    /// The entity hit: for a static chain, the entity that owns it (a tilemap).
     pub entity: Option<Entity>,
     pub point: [f32; 2],
     pub normal: [f32; 2],
@@ -525,7 +525,10 @@ impl Physics2d {
 
     /// Replaces the fixed chains owned by `owner` (a tilemap's outline, in world units).
     pub fn set_static_chains(&mut self, owner: Entity, chains: &[Vec<[f32; 2]>]) {
-        if let Some((body, _)) = self.statics.remove(&owner) {
+        if let Some((body, colliders)) = self.statics.remove(&owner) {
+            for collider in colliders {
+                self.by_collider.remove(&collider);
+            }
             self.world.remove_body(body);
         }
         if chains.is_empty() {
@@ -533,7 +536,7 @@ impl Physics2d {
         }
         let body = self.world.insert_body(RigidBodyBuilder::fixed());
         let groups = layer_groups(&self.layers, "default");
-        let colliders = chains
+        let colliders: Vec<ColliderHandle> = chains
             .iter()
             .filter_map(|chain| chain_collider(chain, true))
             .map(|builder| {
@@ -541,6 +544,10 @@ impl Physics2d {
                     .insert_collider(builder.collision_groups(groups).build(), Some(body))
             })
             .collect();
+        // A ray or an overlap that meets the outline answers with its owner.
+        for &collider in &colliders {
+            self.by_collider.insert(collider, owner);
+        }
         self.statics.insert(owner, (body, colliders));
     }
 

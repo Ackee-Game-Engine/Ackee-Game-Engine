@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 38;
+pub const ACKEE_API_VERSION_MINOR: u32 = 39;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -163,6 +163,15 @@ pub const ACKEE_GAMEPLAY_MINOR: u32 = 37;
 /// The first minor version with [`AckeeApi::world_origin_get`] and
 /// [`AckeeApi::world_origin_rebase`]: a floating origin (Phase 55).
 pub const ACKEE_WORLD_ORIGIN_MINOR: u32 = 38;
+/// The first minor version with the 2D calls, [`AckeeApi::body2d_velocity`] to
+/// [`AckeeApi::light2d_set`] (Phase 58).
+pub const ACKEE_TWO_D_MINOR: u32 = 39;
+/// [`AckeeApi::tile_get`]'s answer for an empty cell, or a map or layer that isn't there.
+pub const ACKEE_NO_TILE: u32 = u32::MAX;
+/// [`AckeeApi::character2d_move`]'s answer: the entity is a 2D character and moved.
+pub const ACKEE_MOVE2D_MOVED: u32 = 1;
+/// [`AckeeApi::character2d_move`]'s answer: it stands on something after the move.
+pub const ACKEE_MOVE2D_GROUNDED: u32 = 2;
 
 /// [`AckeeTableCell::kind`]: there is no such cell.
 pub const ACKEE_CELL_NONE: u32 = 0;
@@ -3398,6 +3407,87 @@ pub struct AckeeApi {
     /// play, where the origin stays still.
     pub world_origin_rebase:
         unsafe extern "C" fn(host: *mut c_void, x: f64, y: f64, z: f64) -> bool,
+
+    // ----- ABI 1.39 -------------------------------------------------------------------------
+    // 2D (Phase 58): bodies in the plane, rays, characters, tiles, skeletons and lights.
+    /// A 2D body's velocity: `x` and `y` in metres a second and `z` its turn in radians a
+    /// second, counter-clockwise. False when the entity has no 2D body.
+    pub body2d_velocity:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, out: *mut AckeeVec3) -> bool,
+    /// Sets a 2D body's velocity, as [`AckeeApi::body2d_velocity`] reads it.
+    pub body2d_set_velocity: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        velocity: *const AckeeVec3,
+    ) -> bool,
+    /// Pushes a 2D body by an impulse in newton-seconds, through its centre.
+    pub body2d_impulse:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, x: f32, y: f32) -> bool,
+    /// The first 2D collider a ray in the plane hits within `max_distance`, skipping
+    /// `exclude`'s body; `z` of the point and normal is 0. A tilemap's outline answers with
+    /// the tilemap's entity.
+    pub raycast_2d: unsafe extern "C" fn(
+        host: *mut c_void,
+        origin_x: f32,
+        origin_y: f32,
+        direction_x: f32,
+        direction_y: f32,
+        max_distance: f32,
+        exclude: AckeeEntity,
+        out: *mut AckeeRayHit,
+    ) -> bool,
+    /// Moves a 2D character by this many metres against the world, sliding along what it
+    /// meets: [`ACKEE_MOVE2D_MOVED`] and [`ACKEE_MOVE2D_GROUNDED`] as they apply, 0 when the
+    /// entity is not a 2D character.
+    pub character2d_move:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, x: f32, y: f32) -> u32,
+    /// The tile at a cell of a layer of the entity's tilemap, or [`ACKEE_NO_TILE`].
+    pub tile_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        layer: *const c_char,
+        layer_length: usize,
+        x: i32,
+        y: i32,
+    ) -> u32,
+    /// Sets a cell; [`ACKEE_NO_TILE`] empties it and lets its terrain neighbours choose
+    /// their tiles again. The map's drawing, chains and occluders follow.
+    pub tile_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        layer: *const c_char,
+        layer_length: usize,
+        x: i32,
+        y: i32,
+        tile: u32,
+    ) -> bool,
+    /// Paints a cell with a terrain of the map's tile set, which retiles it and its
+    /// neighbours by the terrain's rule.
+    pub tile_paint_terrain: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        layer: *const c_char,
+        layer_length: usize,
+        terrain: *const c_char,
+        terrain_length: usize,
+        x: i32,
+        y: i32,
+    ) -> bool,
+    /// Plays a clip of the entity's 2D skeleton from its start.
+    pub skeleton2d_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        clip: *const c_char,
+        clip_length: usize,
+    ) -> bool,
+    /// Sets a 2D light's colour (linear RGB), intensity and radius.
+    pub light2d_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        color: *const AckeeVec3,
+        intensity: f32,
+        radius: f32,
+    ) -> bool,
 }
 
 /// Where the world's origin is (ABI 1.38).
@@ -3912,7 +4002,8 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, weather_at) == ACKEE_API_1_35_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, tag_add) == ACKEE_API_1_36_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, world_origin_get) == ACKEE_API_1_37_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_37_SIZE + 2 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, body2d_velocity) == ACKEE_API_1_38_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_38_SIZE + 10 * 8);
     assert!(size_of::<AckeeWorldOrigin>() == 32);
     assert!(size_of::<AckeeTableRef>() == 48);
     assert!(size_of::<AckeeTableCell>() == 24);
@@ -4010,6 +4101,10 @@ pub const ACKEE_API_1_36_SIZE: usize = 2368;
 /// The size of [`AckeeApi`] as ABI 1.37 laid it out, which is where the 1.38 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_37_SIZE: usize = 2536;
+
+/// The size of [`AckeeApi`] as ABI 1.38 laid it out, which is where the 1.39 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_38_SIZE: usize = 2552;
 
 #[cfg(test)]
 mod tests {

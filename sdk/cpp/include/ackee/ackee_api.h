@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 38
+#define ACKEE_API_VERSION_MINOR 39
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -128,6 +128,19 @@
 // The first minor version with [`AckeeApi::world_origin_get`] and
 // [`AckeeApi::world_origin_rebase`]: a floating origin (Phase 55).
 #define ACKEE_WORLD_ORIGIN_MINOR 38
+
+// The first minor version with the 2D calls, [`AckeeApi::body2d_velocity`] to
+// [`AckeeApi::light2d_set`] (Phase 58).
+#define ACKEE_TWO_D_MINOR 39
+
+// [`AckeeApi::tile_get`]'s answer for an empty cell, or a map or layer that isn't there.
+#define ACKEE_NO_TILE UINT32_MAX
+
+// [`AckeeApi::character2d_move`]'s answer: the entity is a 2D character and moved.
+#define ACKEE_MOVE2D_MOVED 1
+
+// [`AckeeApi::character2d_move`]'s answer: it stands on something after the move.
+#define ACKEE_MOVE2D_GROUNDED 2
 
 // [`AckeeTableCell::kind`]: there is no such cell.
 #define ACKEE_CELL_NONE 0
@@ -826,6 +839,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.37 laid it out, which is where the 1.38 entries begin.
 #define ACKEE_API_1_37_SIZE 2536
+
+// The size of [`AckeeApi`] as ABI 1.38 laid it out, which is where the 1.39 entries begin.
+#define ACKEE_API_1_38_SIZE 2552
 
 typedef int32_t AckeeStatus;
 
@@ -2921,6 +2937,62 @@ typedef struct {
     // (rounded to whole 4 m): before a teleport across a large world. False in networked
     // play, where the origin stays still.
     bool (*world_origin_rebase)(void *host, double x, double y, double z);
+    // A 2D body's velocity: `x` and `y` in metres a second and `z` its turn in radians a
+    // second, counter-clockwise. False when the entity has no 2D body.
+    bool (*body2d_velocity)(void *host, AckeeEntity entity, AckeeVec3 *out);
+    // Sets a 2D body's velocity, as [`AckeeApi::body2d_velocity`] reads it.
+    bool (*body2d_set_velocity)(void *host, AckeeEntity entity, const AckeeVec3 *velocity);
+    // Pushes a 2D body by an impulse in newton-seconds, through its centre.
+    bool (*body2d_impulse)(void *host, AckeeEntity entity, float x, float y);
+    // The first 2D collider a ray in the plane hits within `max_distance`, skipping
+    // `exclude`'s body; `z` of the point and normal is 0. A tilemap's outline answers with
+    // the tilemap's entity.
+    bool (*raycast_2d)(void *host,
+                       float origin_x,
+                       float origin_y,
+                       float direction_x,
+                       float direction_y,
+                       float max_distance,
+                       AckeeEntity exclude,
+                       AckeeRayHit *out);
+    // Moves a 2D character by this many metres against the world, sliding along what it
+    // meets: [`ACKEE_MOVE2D_MOVED`] and [`ACKEE_MOVE2D_GROUNDED`] as they apply, 0 when the
+    // entity is not a 2D character.
+    uint32_t (*character2d_move)(void *host, AckeeEntity entity, float x, float y);
+    // The tile at a cell of a layer of the entity's tilemap, or [`ACKEE_NO_TILE`].
+    uint32_t (*tile_get)(void *host,
+                         AckeeEntity entity,
+                         const char *layer,
+                         size_t layer_length,
+                         int32_t x,
+                         int32_t y);
+    // Sets a cell; [`ACKEE_NO_TILE`] empties it and lets its terrain neighbours choose
+    // their tiles again. The map's drawing, chains and occluders follow.
+    bool (*tile_set)(void *host,
+                     AckeeEntity entity,
+                     const char *layer,
+                     size_t layer_length,
+                     int32_t x,
+                     int32_t y,
+                     uint32_t tile);
+    // Paints a cell with a terrain of the map's tile set, which retiles it and its
+    // neighbours by the terrain's rule.
+    bool (*tile_paint_terrain)(void *host,
+                               AckeeEntity entity,
+                               const char *layer,
+                               size_t layer_length,
+                               const char *terrain,
+                               size_t terrain_length,
+                               int32_t x,
+                               int32_t y);
+    // Plays a clip of the entity's 2D skeleton from its start.
+    bool (*skeleton2d_play)(void *host, AckeeEntity entity, const char *clip, size_t clip_length);
+    // Sets a 2D light's colour (linear RGB), intensity and radius.
+    bool (*light2d_set)(void *host,
+                        AckeeEntity entity,
+                        const AckeeVec3 *color,
+                        float intensity,
+                        float radius);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

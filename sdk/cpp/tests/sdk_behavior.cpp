@@ -2164,6 +2164,67 @@ bool fake_env_query(void*, AckeeEntity, const char* path, std::size_t length, Ac
     return true;
 }
 
+// ABI 1.39: 2D.
+struct TwoDProbe : ackee::Component {
+    using ackee::Component::body2d_impulse;
+    using ackee::Component::body2d_velocity;
+    using ackee::Component::has_2d;
+    using ackee::Component::move_character_2d;
+    using ackee::Component::paint_terrain;
+    using ackee::Component::play_skeleton_2d;
+    using ackee::Component::raycast_2d;
+    using ackee::Component::set_body2d_velocity;
+    using ackee::Component::set_light_2d;
+    using ackee::Component::set_tile;
+    using ackee::Component::tile;
+};
+
+float g_impulse_x = 0.0f;
+std::uint32_t g_tile_set = 0;
+std::string g_terrain;
+std::string g_clip2d;
+float g_light_radius = 0.0f;
+float g_velocity_set = 0.0f;
+bool fake_body2d_velocity(void*, AckeeEntity, AckeeVec3* out) {
+    *out = AckeeVec3{1.5f, -2.0f, 0.25f};
+    return true;
+}
+bool fake_body2d_set_velocity(void*, AckeeEntity, const AckeeVec3* v) {
+    g_velocity_set = v->x;
+    return true;
+}
+bool fake_body2d_impulse(void*, AckeeEntity, float x, float) {
+    g_impulse_x = x;
+    return true;
+}
+bool fake_raycast_2d(void*, float, float, float, float, float, AckeeEntity, AckeeRayHit* out) {
+    *out = AckeeRayHit{AckeeEntity{9, 1}, 3.0f, AckeeVec3{4.0f, 0.0f, 0.0f}, AckeeVec3{0.0f, 1.0f, 0.0f}};
+    return true;
+}
+std::uint32_t fake_character2d_move(void*, AckeeEntity, float, float) {
+    return ACKEE_MOVE2D_MOVED | ACKEE_MOVE2D_GROUNDED;
+}
+std::uint32_t fake_tile_get(void*, AckeeEntity, const char*, std::size_t, std::int32_t x, std::int32_t) {
+    return x == 0 ? 46u : ACKEE_NO_TILE;
+}
+bool fake_tile_set(void*, AckeeEntity, const char*, std::size_t, std::int32_t, std::int32_t, std::uint32_t tile) {
+    g_tile_set = tile;
+    return true;
+}
+bool fake_tile_paint_terrain(void*, AckeeEntity, const char*, std::size_t, const char* terrain, std::size_t length,
+                             std::int32_t, std::int32_t) {
+    g_terrain.assign(terrain, length);
+    return true;
+}
+bool fake_skeleton2d_play(void*, AckeeEntity, const char* clip, std::size_t length) {
+    g_clip2d.assign(clip, length);
+    return true;
+}
+bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius) {
+    g_light_radius = radius;
+    return true;
+}
+
 // ABI 1.38: a floating origin.
 struct OriginProbe : ackee::Component {
     using ackee::Component::has_world_origin;
@@ -2808,6 +2869,16 @@ const AckeeApi g_api{
     fake_input_rebind_reset,
     fake_world_origin_get,
     fake_world_origin_rebase,
+    fake_body2d_velocity,
+    fake_body2d_set_velocity,
+    fake_body2d_impulse,
+    fake_raycast_2d,
+    fake_character2d_move,
+    fake_tile_get,
+    fake_tile_set,
+    fake_tile_paint_terrain,
+    fake_skeleton2d_play,
+    fake_light2d_set,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3624,6 +3695,38 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.39: 2D, here and on 1.38.
+    {
+        TwoDProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity me{AckeeEntity{7, 3}};
+        const auto velocity = probe.body2d_velocity(me);
+        check(probe.has_2d() && velocity && velocity->linear.x == 1.5f && velocity->angular == 0.25f, "a velocity");
+        check(probe.set_body2d_velocity(me, {3.0f, 0.0f}, 0.0f) && g_velocity_set == 3.0f, "a velocity set");
+        check(probe.body2d_impulse(me, {5.0f, 0.0f}) && g_impulse_x == 5.0f, "an impulse");
+        const auto hit = probe.raycast_2d({0.0f, 0.0f}, {1.0f, 0.0f}, 10.0f);
+        check(hit && hit->distance == 3.0f && hit->point.x == 4.0f && hit->normal.y == 1.0f, "a 2D ray");
+        const auto moved = probe.move_character_2d(me, {0.1f, 0.0f});
+        check(moved.moved && moved.grounded, "a 2D move");
+        check(probe.tile(me, "ground", 0, 0) == 46u && !probe.tile(me, "ground", 1, 0), "tiles read");
+        check(probe.set_tile(me, "ground", 0, 0, std::nullopt) && g_tile_set == ACKEE_NO_TILE, "a tile emptied");
+        check(probe.paint_terrain(me, "ground", "grass", 0, 0) && g_terrain == "grass", "terrain painted");
+        check(probe.play_skeleton_2d(me, "walk") && g_clip2d == "walk", "a clip played");
+        check(probe.set_light_2d(me, {1.0f, 1.0f, 1.0f}, 2.0f, 6.0f) && g_light_radius == 6.0f, "a light set");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_TWO_D_MINOR - 1;
+        old_api.body2d_velocity = nullptr;
+        old_api.tile_get = nullptr;
+        old_api.raycast_2d = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_2d() && !probe.body2d_velocity(me) && !probe.tile(me, "ground", 0, 0) &&
+                  !probe.raycast_2d({0.0f, 0.0f}, {1.0f, 0.0f}, 1.0f),
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

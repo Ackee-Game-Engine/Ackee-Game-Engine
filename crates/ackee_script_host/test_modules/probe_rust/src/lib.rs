@@ -1091,6 +1091,7 @@ ackee::module!(
         Forecaster,
         Ruler,
         Wayfarer,
+        Plateau,
         Diver,
         Shipper,
         Heard,
@@ -1138,6 +1139,7 @@ ackee::module!(
         Forecaster,
         Ruler,
         Wayfarer,
+        Plateau,
         Diver,
         Shipper,
         Heard,
@@ -2808,3 +2810,64 @@ impl Behaviour for SavesSecond {
         save_and_check(ctx, self.ticks, 2.0);
     }
 }
+
+/// Every ABI 1.39 call from gameplay code (Phase 58): a 2D body's velocity and impulse, a ray
+/// in the plane, a character move, tiles read, set and painted, a skeleton's clip and a 2D
+/// light. `CppPlateau` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Plateau {
+    #[property]
+    found: bool,
+    #[property]
+    speed: f32,
+    #[property]
+    pushed: bool,
+    #[property]
+    hit_distance: f32,
+    #[property]
+    hit_other: bool,
+    #[property]
+    moved: bool,
+    #[property]
+    tile: i32,
+    #[property]
+    empty: bool,
+    #[property]
+    tile_set: bool,
+    #[property]
+    terrain: i32,
+    #[property]
+    played: bool,
+    #[property]
+    lit: bool,
+}
+
+#[ackee::functions]
+impl Plateau {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.found = ctx.body2d_velocity(me).is_some();
+        ctx.set_body2d_velocity(me, ackee::Vec2::new(3.0, 0.0), 0.0);
+        self.speed = ctx.body2d_velocity(me).map_or(0.0, |(v, _)| v.x);
+        self.pushed = ctx.body2d_impulse(me, ackee::Vec2::new(0.0, 1.0));
+        let hit = ctx.raycast_2d(
+            ackee::Vec2::new(5.0, 10.0),
+            ackee::Vec2::new(0.0, -1.0),
+            50.0,
+            Some(me),
+        );
+        self.hit_distance = hit.map_or(-1.0, |h| h.distance);
+        self.hit_other = hit.is_some_and(|h| h.entity != me);
+        self.moved = ctx.move_character_2d(me, ackee::Vec2::new(1.0, 0.0)).moved;
+        self.tile = ctx.tile(me, "ground", 0, 0).map_or(-1, |t| t as i32);
+        self.empty = ctx.tile(me, "ground", 9, 9).is_none();
+        self.tile_set = ctx.set_tile(me, "ground", 1, 0, Some(2));
+        ctx.paint_terrain(me, "ground", "water", 5, 5);
+        self.terrain = ctx.tile(me, "ground", 5, 5).map_or(-1, |t| t as i32);
+        self.played = ctx.play_skeleton_2d(me, "walk");
+        self.lit = ctx.set_light_2d(me, ackee::Vec3::new(1.0, 0.5, 0.0), 2.0, 7.0);
+    }
+}
+
+impl Behaviour for Plateau {}

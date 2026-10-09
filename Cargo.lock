@@ -42,6 +42,7 @@ dependencies = [
 name = "ackee_2d"
 version = "0.1.0"
 dependencies = [
+ "image",
  "ron",
  "serde",
  "serde_json",
@@ -527,6 +528,7 @@ name = "ackee_script_host"
 version = "0.1.0"
 dependencies = [
  "ackee",
+ "ackee_2d",
  "ackee_asset",
  "ackee_audio",
  "ackee_core",
@@ -537,6 +539,7 @@ dependencies = [
  "ackee_nav",
  "ackee_net",
  "ackee_physics",
+ "ackee_physics2d",
  "ackee_platform",
  "ackee_platform_services",
  "ackee_ragdoll",
@@ -3940,6 +3943,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "platformer_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4101,6 +4111,10 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_37"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_38"
 version = "0.1.0"
 
 [[package]]

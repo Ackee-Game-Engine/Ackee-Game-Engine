@@ -719,6 +719,20 @@ struct WorldOrigin {
     bool floating = false;
 };
 
+/// What a 2D character's move did (ABI 1.39).
+struct Move2d {
+    /// The entity is a 2D character and moved.
+    bool moved = false;
+    /// It stands on something after the move.
+    bool grounded = false;
+};
+
+/// A 2D body's velocity (ABI 1.39): metres a second, and its turn in radians a second.
+struct Velocity2d {
+    Vec2 linear;
+    float angular = 0.0f;
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -2151,6 +2165,91 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.39: 2D ------------------------------------------------------------------------
+    //
+    // Bodies in the plane, rays and characters through the scene's 2D physics, tiles of a
+    // tilemap, 2D skeletons and 2D lights. x right, y up; a tilemap's rows grow downward.
+
+    /// Whether the host has the ABI 1.39 calls.
+    [[nodiscard]] bool has_2d() const { return api().abi_minor >= ACKEE_TWO_D_MINOR; }
+    /// A 2D body's velocity, or nothing when the entity has no 2D body.
+    [[nodiscard]] std::optional<Velocity2d> body2d_velocity(Entity entity) const {
+        if (!has_2d()) {
+            return std::nullopt;
+        }
+        AckeeVec3 out{};
+        if (!api().body2d_velocity(context().host, entity.raw(), &out)) {
+            return std::nullopt;
+        }
+        return Velocity2d{{out.x, out.y}, out.z};
+    }
+    /// Sets a 2D body's velocity.
+    bool set_body2d_velocity(Entity entity, Vec2 linear, float angular) {
+        const AckeeVec3 velocity{linear.x, linear.y, angular};
+        return has_2d() && api().body2d_set_velocity(context().host, entity.raw(), &velocity);
+    }
+    /// Pushes a 2D body by an impulse through its centre.
+    bool body2d_impulse(Entity entity, Vec2 impulse) {
+        return has_2d() && api().body2d_impulse(context().host, entity.raw(), impulse.x, impulse.y);
+    }
+    /// The first 2D collider a ray in the plane hits, skipping `exclude`'s body. A tilemap's
+    /// outline answers with the tilemap's entity.
+    [[nodiscard]] std::optional<RayHit> raycast_2d(Vec2 origin, Vec2 direction, float max_distance,
+                                                   std::optional<Entity> exclude = std::nullopt) const {
+        if (!has_2d()) {
+            return std::nullopt;
+        }
+        AckeeRayHit out{};
+        const AckeeEntity excluded = exclude ? exclude->raw() : AckeeEntity{};
+        if (!api().raycast_2d(context().host, origin.x, origin.y, direction.x, direction.y, max_distance, excluded,
+                              &out)) {
+            return std::nullopt;
+        }
+        return RayHit{Entity{out.entity}, out.distance, {out.point.x, out.point.y, 0.0f},
+                      {out.normal.x, out.normal.y, 0.0f}};
+    }
+    /// Moves a 2D character by this much against the world, sliding along what it meets.
+    Move2d move_character_2d(Entity entity, Vec2 translation) {
+        if (!has_2d()) {
+            return {};
+        }
+        const std::uint32_t answer = api().character2d_move(context().host, entity.raw(), translation.x, translation.y);
+        return Move2d{(answer & ACKEE_MOVE2D_MOVED) != 0, (answer & ACKEE_MOVE2D_GROUNDED) != 0};
+    }
+    /// The tile at a cell of a layer of the entity's tilemap; nothing when it is empty.
+    [[nodiscard]] std::optional<std::uint32_t> tile(Entity entity, std::string_view layer, std::int32_t x,
+                                                    std::int32_t y) const {
+        if (!has_2d()) {
+            return std::nullopt;
+        }
+        const std::uint32_t tile = api().tile_get(context().host, entity.raw(), layer.data(), layer.size(), x, y);
+        if (tile == ACKEE_NO_TILE) {
+            return std::nullopt;
+        }
+        return tile;
+    }
+    /// Sets a cell; nothing empties it and lets its terrain neighbours retile.
+    bool set_tile(Entity entity, std::string_view layer, std::int32_t x, std::int32_t y,
+                  std::optional<std::uint32_t> tile) {
+        return has_2d() && api().tile_set(context().host, entity.raw(), layer.data(), layer.size(), x, y,
+                                          tile ? *tile : ACKEE_NO_TILE);
+    }
+    /// Paints a cell with a terrain of the map's tile set, retiling it and its neighbours.
+    bool paint_terrain(Entity entity, std::string_view layer, std::string_view terrain, std::int32_t x,
+                       std::int32_t y) {
+        return has_2d() && api().tile_paint_terrain(context().host, entity.raw(), layer.data(), layer.size(),
+                                                    terrain.data(), terrain.size(), x, y);
+    }
+    /// Plays a clip of the entity's 2D skeleton from its start.
+    bool play_skeleton_2d(Entity entity, std::string_view clip) {
+        return has_2d() && api().skeleton2d_play(context().host, entity.raw(), clip.data(), clip.size());
+    }
+    /// Sets a 2D light's colour (linear RGB), intensity and radius.
+    bool set_light_2d(Entity entity, Vec3 color, float intensity, float radius) {
+        const AckeeVec3 c{color.x, color.y, color.z};
+        return has_2d() && api().light2d_set(context().host, entity.raw(), &c, intensity, radius);
     }
 
     // ----- ABI 1.38: a floating origin ---------------------------------------------------------

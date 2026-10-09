@@ -46,6 +46,7 @@ mod api_sky;
 mod api_terrain;
 mod api_terrain_gen;
 mod api_time;
+mod api_two_d;
 mod api_vehicles;
 mod api_water;
 mod api_weather;

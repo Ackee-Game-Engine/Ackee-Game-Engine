@@ -56,6 +56,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppNetter",
             "probe_cpp20.CppParallel",
             "probe_cpp20.CppPassesQuietly",
+            "probe_cpp20.CppPlateau",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
             "probe_cpp20.CppRig",
@@ -91,6 +92,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppNetter",
             "probe_cpp23.CppParallel",
             "probe_cpp23.CppPassesQuietly",
+            "probe_cpp23.CppPlateau",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
             "probe_cpp23.CppRig",
@@ -809,6 +811,21 @@ fn cpp_action_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_action(&mut host, &mut world, &format!("{target}.CppDirector"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.39: 2D from C++ gameplay code, through the same check the Rust probe runs
+/// (`two_d_from_gameplay_code`).
+#[test]
+fn cpp_two_d_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_two_d(&mut host, &mut world, &format!("{target}.CppPlateau"));
         host.unload_all(&mut world);
     }
 }

@@ -337,6 +337,16 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     input_rebind_reset: crate::api_frameworks::input_rebind_reset,
     world_origin_get: crate::api_world_origin::world_origin_get,
     world_origin_rebase: crate::api_world_origin::world_origin_rebase,
+    body2d_velocity: crate::api_two_d::body2d_velocity,
+    body2d_set_velocity: crate::api_two_d::body2d_set_velocity,
+    body2d_impulse: crate::api_two_d::body2d_impulse,
+    raycast_2d: crate::api_two_d::raycast_2d,
+    character2d_move: crate::api_two_d::character2d_move,
+    tile_get: crate::api_two_d::tile_get,
+    tile_set: crate::api_two_d::tile_set,
+    tile_paint_terrain: crate::api_two_d::tile_paint_terrain,
+    skeleton2d_play: crate::api_two_d::skeleton2d_play,
+    light2d_set: crate::api_two_d::light2d_set,
 };
 
 /// What a callback asked of the host that waits until it returns (ABI 1.25).

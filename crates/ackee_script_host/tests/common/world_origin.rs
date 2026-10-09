@@ -27,7 +27,11 @@ pub fn check_world_origin(host: &mut ScriptHost, world: &mut World, type_name: &
     assert_eq!(get("floating"), PropertyValue::Bool(true), "{type_name}");
     assert_eq!(get("origin_x"), PropertyValue::F64(30_720.0), "{type_name}");
     assert_eq!(get("epoch"), PropertyValue::I32(1), "{type_name}");
-    assert_eq!(get("absolute_x"), PropertyValue::F64(30_730.0), "{type_name}");
+    assert_eq!(
+        get("absolute_x"),
+        PropertyValue::F64(30_730.0),
+        "{type_name}"
+    );
     assert_eq!(get("asked"), PropertyValue::Bool(true), "{type_name}");
     assert_eq!(
         world.resource::<EngineRequests>().unwrap().world_origin,

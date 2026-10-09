@@ -1,0 +1,52 @@
+{
+    "frameRate": 24,
+    "name": "hero",
+    "version": "5.5",
+    "armature": [{
+        "type": "Armature",
+        "frameRate": 24,
+        "name": "hero",
+        "bone": [
+            {"name": "root"},
+            {"name": "body", "parent": "root", "transform": {"y": -10}},
+            {"name": "head", "parent": "body", "transform": {"y": -38}},
+            {"name": "arm", "parent": "body", "transform": {"x": 6, "y": -24}}
+        ],
+        "slot": [
+            {"name": "body", "parent": "body"},
+            {"name": "head", "parent": "head"},
+            {"name": "arm", "parent": "arm"}
+        ],
+        "skin": [{"slot": [
+            {"name": "body", "display": [{"name": "body", "transform": {"y": -15}}]},
+            {"name": "head", "display": [{"name": "head", "transform": {"y": -8}}]},
+            {"name": "arm", "display": [{"name": "arm", "transform": {"y": 9}}]}
+        ]}],
+        "animation": [
+            {"duration": 24, "playTimes": 0, "name": "idle", "bone": [
+                {"name": "body", "translateFrame": [
+                    {"duration": 12, "tweenEasing": 0, "y": 0},
+                    {"duration": 12, "tweenEasing": 0, "y": -2},
+                    {"duration": 0, "y": 0}
+                ]}
+            ]},
+            {"duration": 12, "playTimes": 0, "name": "walk", "bone": [
+                {"name": "arm", "rotateFrame": [
+                    {"duration": 6, "tweenEasing": 0, "rotate": -40},
+                    {"duration": 6, "tweenEasing": 0, "rotate": 40},
+                    {"duration": 0, "rotate": -40}
+                ]},
+                {"name": "body", "translateFrame": [
+                    {"duration": 3, "tweenEasing": 0, "y": 0},
+                    {"duration": 3, "tweenEasing": 0, "y": -3},
+                    {"duration": 3, "tweenEasing": 0, "y": 0},
+                    {"duration": 3, "tweenEasing": 0, "y": -3},
+                    {"duration": 0, "y": 0}
+                ]}
+            ]},
+            {"duration": 1, "playTimes": 0, "name": "jump", "bone": [
+                {"name": "arm", "rotateFrame": [{"duration": 1, "rotate": -150}]}
+            ]}
+        ]
+    }]
+}

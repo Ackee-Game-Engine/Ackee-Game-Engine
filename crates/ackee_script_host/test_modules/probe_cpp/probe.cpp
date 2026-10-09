@@ -860,6 +860,49 @@ public:
 };
 ACKEE_REGISTER(CppSkywatcher);
 
+// Every ABI 1.39 call from gameplay code, like `Plateau` in the Rust probe.
+class CppPlateau : public ackee::Component {
+    ACKEE_COMPONENT(CppPlateau)
+public:
+    ACKEE_PROPERTY(bool, found) = false;
+    ACKEE_PROPERTY(float, speed) = 0.0f;
+    ACKEE_PROPERTY(bool, pushed) = false;
+    ACKEE_PROPERTY(float, hit_distance) = 0.0f;
+    ACKEE_PROPERTY(bool, hit_other) = false;
+    ACKEE_PROPERTY(bool, moved) = false;
+    ACKEE_PROPERTY(std::int32_t, tile) = 0;
+    ACKEE_PROPERTY(bool, empty) = false;
+    ACKEE_PROPERTY(bool, tile_set) = false;
+    ACKEE_PROPERTY(std::int32_t, terrain) = 0;
+    ACKEE_PROPERTY(bool, played) = false;
+    ACKEE_PROPERTY(bool, lit) = false;
+
+    void play() {
+        const ackee::Entity me = entity();
+        found = body2d_velocity(me).has_value();
+        set_body2d_velocity(me, {3.0f, 0.0f}, 0.0f);
+        const auto velocity = body2d_velocity(me);
+        speed = velocity ? velocity->linear.x : 0.0f;
+        pushed = body2d_impulse(me, {0.0f, 1.0f});
+        const auto hit = raycast_2d({5.0f, 10.0f}, {0.0f, -1.0f}, 50.0f, me);
+        hit_distance = hit ? hit->distance : -1.0f;
+        hit_other = hit && hit->entity != me;
+        moved = move_character_2d(me, {1.0f, 0.0f}).moved;
+        const auto at = ackee::Component::tile(me, "ground", 0, 0);
+        tile = at ? static_cast<std::int32_t>(*at) : -1;
+        empty = !ackee::Component::tile(me, "ground", 9, 9).has_value();
+        tile_set = set_tile(me, "ground", 1, 0, 2u);
+        paint_terrain(me, "ground", "water", 5, 5);
+        const auto painted = ackee::Component::tile(me, "ground", 5, 5);
+        terrain = painted ? static_cast<std::int32_t>(*painted) : -1;
+        played = play_skeleton_2d(me, "walk");
+        lit = set_light_2d(me, {1.0f, 0.5f, 0.0f}, 2.0f, 7.0f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
+};
+ACKEE_REGISTER(CppPlateau);
+
 // Every ABI 1.38 call from gameplay code, like `Wayfarer` in the Rust probe.
 class CppWayfarer : public ackee::Component {
     ACKEE_COMPONENT(CppWayfarer)

@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_2d.workspace = true
 ackee_audio.workspace = true
 ackee_core.workspace = true
 ackee_ecs.workspace = true
@@ -18,6 +19,7 @@ ackee_nav.workspace = true
 ackee_net.workspace = true
 ackee_platform_services.workspace = true
 ackee_physics.workspace = true
+ackee_physics2d.workspace = true
 ackee_platform.workspace = true
 ackee_ragdoll.workspace = true
 ackee_reflect.workspace = true

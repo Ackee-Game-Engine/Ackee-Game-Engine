@@ -16,7 +16,10 @@ use std::path::{Path, PathBuf};
 
 use libloading::Library;
 
-use crate::{LeaderboardEntry, Lobby, OverlayPage, PlatformServices};
+use crate::{
+    Controller, ControllerInput, ControllerKind, LeaderboardEntry, Lobby, OverlayPage,
+    PlatformServices, TriggerFeel,
+};
 
 /// The shim interface this engine speaks; a shim reporting another is not used.
 pub const INTERFACE: u32 = 1;
@@ -88,9 +91,27 @@ struct Api {
     lobby_owner_id: unsafe extern "C" fn() -> u64,
 }
 
+/// Steam Input's entry points (Phase 60b): optional, since a shim built before them lacks them.
+struct InputApi {
+    run_frame: unsafe extern "C" fn(),
+    controllers: unsafe extern "C" fn(*mut u64, u32) -> u32,
+    kind: unsafe extern "C" fn(u64) -> i32,
+    action_set: unsafe extern "C" fn(u64, Text) -> i32,
+    digital: unsafe extern "C" fn(u64, Text) -> i32,
+    analog: unsafe extern "C" fn(u64, Text, *mut f32, *mut f32) -> i32,
+    glyph: unsafe extern "C" fn(u64, Text, *mut c_char, usize) -> usize,
+    on_deck: unsafe extern "C" fn() -> i32,
+    motion: unsafe extern "C" fn(u64, *mut f32) -> i32,
+    capabilities: unsafe extern "C" fn(u64) -> u32,
+    rumble: unsafe extern "C" fn(u64, f32, f32),
+    trigger: unsafe extern "C" fn(u64, i32, i32, f32, f32, f32, f32) -> i32,
+    haptic: unsafe extern "C" fn(u64, i32, f32, f32) -> i32,
+}
+
 /// The loaded shim, shared by the services and their relay.
 struct Shim {
     api: Api,
+    input: Option<InputApi>,
     /// Kept loaded for as long as `api`'s pointers are used.
     _library: Library,
 }
@@ -98,6 +119,8 @@ struct Shim {
 /// Steam, through the shim. See the module's documentation.
 pub struct SteamServices {
     shim: std::sync::Arc<Shim>,
+    /// Steam Input, when the shim has it and the game has it on.
+    input: Option<SteamInput>,
     /// The lobby data keys set or read, so [`PlatformServices::lobby`] can list them.
     lobby_keys: std::collections::BTreeSet<String>,
 }
@@ -206,11 +229,48 @@ impl SteamServices {
             self_id: symbol!("self_id"),
             lobby_owner_id: symbol!("lobby_owner_id"),
         };
+        // Steam Input: a shim from before Phase 60 lacks it, and a game with Steam Input off
+        // for it gets 0 from `input_init`; either way pads come through gilrs.
+        macro_rules! optional {
+            ($name:literal) => {
+                // SAFETY: the shim exports these with the types `ackee_steam.h` gives them.
+                unsafe { library.get(concat!("ackee_steam_", $name, "\0").as_bytes()) }
+                    .ok()
+                    .map(|symbol| *symbol)
+            };
+        }
+        let input_init: Option<unsafe extern "C" fn() -> i32> = optional!("input_init");
+        let input = (|| {
+            Some(InputApi {
+                run_frame: optional!("input_run_frame")?,
+                controllers: optional!("input_controllers")?,
+                kind: optional!("input_kind")?,
+                action_set: optional!("input_action_set")?,
+                digital: optional!("input_digital")?,
+                analog: optional!("input_analog")?,
+                glyph: optional!("input_glyph")?,
+                on_deck: optional!("input_on_deck")?,
+                motion: optional!("input_motion")?,
+                capabilities: optional!("input_capabilities")?,
+                rumble: optional!("input_rumble")?,
+                trigger: optional!("input_trigger")?,
+                haptic: optional!("input_haptic")?,
+            })
+        })()
+        // SAFETY: a plain call, after Steam started.
+        .filter(|_| input_init.is_some_and(|init| unsafe { init() } == 1));
+        let has_input = input.is_some();
+        let shim = std::sync::Arc::new(Shim {
+            api,
+            input,
+            _library: library,
+        });
         Ok(Self {
-            shim: std::sync::Arc::new(Shim {
-                api,
-                _library: library,
+            input: has_input.then(|| SteamInput {
+                shim: shim.clone(),
+                controllers: Vec::new(),
             }),
+            shim,
             lobby_keys: Default::default(),
         })
     }
@@ -220,6 +280,149 @@ impl Drop for SteamServices {
     fn drop(&mut self) {
         // SAFETY: Steam was started by `load`.
         unsafe { (self.shim.api.shutdown)() };
+    }
+}
+
+/// Steam Input through the shim (Phase 60b). See [`crate::controllers`].
+pub struct SteamInput {
+    shim: std::sync::Arc<Shim>,
+    controllers: Vec<Controller>,
+}
+
+impl std::fmt::Debug for SteamInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SteamInput")
+            .field("controllers", &self.controllers)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SteamInput {
+    fn api(&self) -> &InputApi {
+        self.shim
+            .input
+            .as_ref()
+            .expect("made only with Steam Input")
+    }
+}
+
+fn kind(code: i32) -> ControllerKind {
+    match code {
+        1 => ControllerKind::Xbox,
+        2 => ControllerKind::PlayStation,
+        3 => ControllerKind::Switch,
+        4 => ControllerKind::SteamController,
+        5 => ControllerKind::SteamDeck,
+        _ => ControllerKind::Other,
+    }
+}
+
+impl ControllerInput for SteamInput {
+    fn update(&mut self) {
+        let api = self.api();
+        let mut handles = [0u64; 16];
+        // SAFETY: plain calls; the buffer holds 16 handles.
+        let count = unsafe {
+            (api.run_frame)();
+            (api.controllers)(handles.as_mut_ptr(), handles.len() as u32)
+        } as usize;
+        self.controllers = handles[..count.min(handles.len())]
+            .iter()
+            .map(|&handle| Controller {
+                handle,
+                // SAFETY: a plain call.
+                kind: kind(unsafe { (api.kind)(handle) }),
+            })
+            .collect();
+    }
+
+    fn controllers(&self) -> Vec<Controller> {
+        self.controllers.clone()
+    }
+
+    fn activate_action_set(&mut self, controller: u64, set: &str) -> bool {
+        let set = c(set);
+        // SAFETY: the name is NUL-terminated.
+        unsafe { (self.api().action_set)(controller, set.as_ptr()) == 1 }
+    }
+
+    fn digital(&self, controller: u64, action: &str) -> bool {
+        let action = c(action);
+        // SAFETY: the name is NUL-terminated.
+        unsafe { (self.api().digital)(controller, action.as_ptr()) == 1 }
+    }
+
+    fn analog(&self, controller: u64, action: &str) -> [f32; 2] {
+        let action = c(action);
+        let (mut x, mut y) = (0.0, 0.0);
+        // SAFETY: the name is NUL-terminated and the outputs writable.
+        unsafe { (self.api().analog)(controller, action.as_ptr(), &mut x, &mut y) };
+        [x, y]
+    }
+
+    fn glyph(&self, controller: u64, action: &str) -> Option<String> {
+        let action = c(action);
+        let path = text(|out, len| {
+            // SAFETY: the name is NUL-terminated and the buffer writable for `len`.
+            unsafe { (self.api().glyph)(controller, action.as_ptr(), out, len) }
+        });
+        (!path.is_empty()).then_some(path)
+    }
+
+    fn on_deck(&self) -> bool {
+        // SAFETY: a plain call.
+        unsafe { (self.api().on_deck)() == 1 }
+    }
+
+    fn motion(&self, controller: u64) -> Option<([f32; 3], [f32; 3])> {
+        let mut out = [0.0f32; 6];
+        // SAFETY: the buffer holds six floats.
+        (unsafe { (self.api().motion)(controller, out.as_mut_ptr()) } == 1)
+            .then(|| ([out[0], out[1], out[2]], [out[3], out[4], out[5]]))
+    }
+
+    fn capabilities(&self, controller: u64) -> u32 {
+        // SAFETY: a plain call.
+        unsafe { (self.api().capabilities)(controller) }
+    }
+
+    fn rumble(&mut self, controller: u64, strong: f32, weak: f32) {
+        // SAFETY: a plain call.
+        unsafe { (self.api().rumble)(controller, strong, weak) };
+    }
+
+    fn trigger_effect(&mut self, controller: u64, right: bool, feel: TriggerFeel) {
+        let (mode, start, end, strength, frequency) = match feel {
+            TriggerFeel::Off => (0, 0.0, 0.0, 0.0, 0.0),
+            TriggerFeel::Feedback { start, strength } => (1, start, 0.0, strength, 0.0),
+            TriggerFeel::Weapon {
+                start,
+                end,
+                strength,
+            } => (2, start, end, strength, 0.0),
+            TriggerFeel::Vibration {
+                start,
+                strength,
+                frequency,
+            } => (3, start, 0.0, strength, frequency),
+        };
+        // SAFETY: a plain call.
+        unsafe {
+            (self.api().trigger)(
+                controller,
+                i32::from(right),
+                mode,
+                start,
+                end,
+                strength,
+                frequency,
+            )
+        };
+    }
+
+    fn haptic_pulse(&mut self, controller: u64, right: bool, strength: f32, seconds: f32) {
+        // SAFETY: a plain call.
+        unsafe { (self.api().haptic)(controller, i32::from(right), strength, seconds) };
     }
 }
 
@@ -266,6 +469,10 @@ impl crate::DatagramRelay for SteamRelay {
 }
 
 impl PlatformServices for SteamServices {
+    fn controller_input(&mut self) -> Option<&mut dyn ControllerInput> {
+        self.input.as_mut().map(|i| i as &mut dyn ControllerInput)
+    }
+
     fn backend(&self) -> &str {
         "steam"
     }

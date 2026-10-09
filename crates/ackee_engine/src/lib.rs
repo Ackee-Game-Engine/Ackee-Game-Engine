@@ -49,6 +49,7 @@ mod key_labels_windows;
 pub mod level_streaming;
 pub mod lightning;
 pub mod limits;
+pub mod local_players;
 pub mod memory_report;
 pub mod music;
 pub mod navigation;

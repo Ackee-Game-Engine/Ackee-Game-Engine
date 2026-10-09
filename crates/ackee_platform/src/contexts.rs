@@ -444,8 +444,9 @@ impl InputMap {
                         continue;
                     }
                     let bindings = self.action_bindings(Some(context), name);
-                    let raw_down = bindings.iter().any(|b| b.down(input));
-                    let raw_pressed = bindings.iter().any(|b| b.pressed(input));
+                    let (platform_down, platform_pressed) = input.platform_action(name);
+                    let raw_down = platform_down || bindings.iter().any(|b| b.down(input));
+                    let raw_pressed = platform_pressed || bindings.iter().any(|b| b.pressed(input));
                     let chord_down = match &action.trigger {
                         Trigger::Chord { with } => self.action_down(input, with),
                         _ => false,
@@ -483,9 +484,10 @@ impl InputMap {
     ) -> (bool, bool) {
         if action.trigger == Trigger::Down {
             let bindings = self.action_bindings(Some(context), name);
+            let (down, pressed) = input.platform_action(name);
             return (
-                bindings.iter().any(|b| b.down(input)),
-                bindings.iter().any(|b| b.pressed(input)),
+                down || bindings.iter().any(|b| b.down(input)),
+                pressed || bindings.iter().any(|b| b.pressed(input)),
             );
         }
         self.runtime
@@ -503,9 +505,10 @@ impl InputMap {
             Source::Blocked => (false, false),
             Source::Map => {
                 let bindings = self.action_bindings(None, name);
+                let (down, pressed) = input.platform_action(name);
                 (
-                    bindings.iter().any(|b| b.down(input)),
-                    bindings.iter().any(|b| b.pressed(input)),
+                    down || bindings.iter().any(|b| b.down(input)),
+                    pressed || bindings.iter().any(|b| b.pressed(input)),
                 )
             }
         }
@@ -513,6 +516,17 @@ impl InputMap {
 
     /// The axis, as the contexts and the map answer for it.
     pub(crate) fn resolve_axis(&self, input: &Input, name: &str) -> f32 {
+        // A platform's analog action of the axis's name adds to it (its x), as a stick does.
+        let platform = input.platform_analog(name).map_or(0.0, |[x, _]| x);
+        let value = self.resolve_axis_bindings(input, name);
+        if platform == 0.0 {
+            value
+        } else {
+            (value + platform).clamp(-1.0, 1.0)
+        }
+    }
+
+    fn resolve_axis_bindings(&self, input: &Input, name: &str) -> f32 {
         match self.source(|c| c.axes.contains_key(name)) {
             Source::Context(context, desc) => {
                 let Some(binding) = self.axis_binding(Some(context), name) else {
@@ -553,6 +567,10 @@ impl InputMap {
             .unwrap_or(&vector.y)
             .value(input);
         let mut v = Vec2::new(x, y);
+        // A platform's analog action of the vector's name adds to it.
+        if let Some([px, py]) = input.platform_analog(name) {
+            v += Vec2::new(px, py);
+        }
         for modifier in &vector.modifiers {
             v = modifier.apply(v);
         }

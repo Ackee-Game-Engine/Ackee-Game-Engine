@@ -18,10 +18,15 @@
 //! Every call is made on the main thread, once a frame or when gameplay asks; a backend that
 //! hears back later (Steam's callbacks) does so in [`PlatformServices::update`].
 
+pub mod controllers;
 pub mod steam;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
+
+pub use controllers::{
+    CapabilityBits, Controller, ControllerInput, ControllerKind, RecordingControllers, TriggerFeel,
+};
 
 /// One row of a leaderboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +162,11 @@ pub trait PlatformServices: Send + Sync + Debug {
     fn lobby_host_relay_id(&self) -> Option<u64> {
         None
     }
+
+    /// The platform's controller layer (Phase 60b), when it has one and it is on: Steam Input.
+    fn controller_input(&mut self) -> Option<&mut dyn ControllerInput> {
+        None
+    }
 }
 
 /// A store's datagram relay (Steam Datagram Relay): what `ackee_net::Relay` runs over, kept
@@ -239,6 +249,8 @@ pub struct RecordingServices {
     pub invites: Vec<u64>,
     /// The player's name.
     pub user: String,
+    /// A controller layer, when a test gives it one (Phase 60b).
+    pub controllers: Option<RecordingControllers>,
 }
 
 impl RecordingServices {
@@ -259,6 +271,12 @@ impl RecordingServices {
 }
 
 impl PlatformServices for RecordingServices {
+    fn controller_input(&mut self) -> Option<&mut dyn ControllerInput> {
+        self.controllers
+            .as_mut()
+            .map(|c| c as &mut dyn ControllerInput)
+    }
+
     fn backend(&self) -> &str {
         "recording"
     }

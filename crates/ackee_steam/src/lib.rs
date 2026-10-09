@@ -108,6 +108,20 @@ shim! {
     fn ackee_steam_relay_receive => ackee_steam_impl_relay_receive(from: *mut u64, out: *mut u8, len: usize) -> usize = 0;
     fn ackee_steam_self_id => ackee_steam_impl_self_id() -> u64 = 0;
     fn ackee_steam_lobby_owner_id => ackee_steam_impl_lobby_owner_id() -> u64 = 0;
+    fn ackee_steam_input_init => ackee_steam_impl_input_init() -> i32 = 0;
+    fn ackee_steam_input_run_frame => ackee_steam_impl_input_run_frame() = ();
+    fn ackee_steam_input_controllers => ackee_steam_impl_input_controllers(out: *mut u64, capacity: u32) -> u32 = 0;
+    fn ackee_steam_input_kind => ackee_steam_impl_input_kind(controller: u64) -> i32 = 0;
+    fn ackee_steam_input_action_set => ackee_steam_impl_input_action_set(controller: u64, set: *const c_char) -> i32 = 0;
+    fn ackee_steam_input_digital => ackee_steam_impl_input_digital(controller: u64, action: *const c_char) -> i32 = 0;
+    fn ackee_steam_input_analog => ackee_steam_impl_input_analog(controller: u64, action: *const c_char, x: *mut f32, y: *mut f32) -> i32 = 0;
+    fn ackee_steam_input_glyph => ackee_steam_impl_input_glyph(controller: u64, action: *const c_char, out: *mut c_char, len: usize) -> usize = 0;
+    fn ackee_steam_input_on_deck => ackee_steam_impl_input_on_deck() -> i32 = 0;
+    fn ackee_steam_input_motion => ackee_steam_impl_input_motion(controller: u64, out6: *mut f32) -> i32 = 0;
+    fn ackee_steam_input_capabilities => ackee_steam_impl_input_capabilities(controller: u64) -> u32 = 0;
+    fn ackee_steam_input_rumble => ackee_steam_impl_input_rumble(controller: u64, strong: f32, weak: f32) = ();
+    fn ackee_steam_input_trigger => ackee_steam_impl_input_trigger(controller: u64, right: i32, mode: i32, start: f32, end: f32, strength: f32, frequency: f32) -> i32 = 0;
+    fn ackee_steam_input_haptic => ackee_steam_impl_input_haptic(controller: u64, right: i32, strength: f32, seconds: f32) -> i32 = 0;
 }
 
 #[cfg(all(test, not(ackee_steam_sdk)))]

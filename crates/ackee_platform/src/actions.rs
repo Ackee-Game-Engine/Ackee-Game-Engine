@@ -338,7 +338,14 @@ pub enum PadInput {
         /// It can rumble.
         #[serde(default)]
         rumble: bool,
+        /// Which pad it is across a disconnect (Phase 60a), where the backend knew.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity: Option<u64>,
     },
+    /// What the pad has beyond buttons and sticks (Phase 60c), as `PadCapabilities::bits`.
+    Capabilities { bits: u32 },
+    /// Its motion sensors' readings (Phase 60c).
+    Motion { gyro: [f32; 3], accel: [f32; 3] },
     /// The pad in the slot went.
     Disconnected,
     /// A button went down or up. The triggers are recorded as their axes, not as buttons.
@@ -362,11 +369,28 @@ pub struct TextEvent {
     pub text: String,
 }
 
+/// What a platform's controller layer said of an action on a pad at a frame (format 5, Phase
+/// 60b): Steam Input's actions, recorded so a replay presses what it pressed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlatformEvent {
+    pub frame: u64,
+    pub pad: u8,
+    pub action: String,
+    pub value: PlatformValue,
+}
+
+/// A platform action's new state.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum PlatformValue {
+    Digital(bool),
+    Analog([f32; 2]),
+}
+
 /// The newest recording format; 2 added pads, 3 typed text and 4 the player's bindings. A
 /// file names its version only from 2 on, and only when it has what that version added in it
 /// (2 for pads, 3 for text, 4 for bindings), so that a recording without any is written exactly
 /// as version 1 wrote it, one with pads and no text exactly as version 2 did, and so on.
-pub const INPUT_RECORDING_VERSION: u32 = 4;
+pub const INPUT_RECORDING_VERSION: u32 = 5;
 
 /// What a recording file holds: the fields of [`InputRecording`] that are saved.
 #[derive(Default, Serialize, Deserialize)]
@@ -384,6 +408,8 @@ struct RecordingFile {
     text: Vec<TextEvent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bindings: Option<crate::contexts::InputOverrides>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    platform: Vec<PlatformEvent>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -393,7 +419,9 @@ fn is_zero(value: &u32) -> bool {
 impl From<InputRecording> for RecordingFile {
     fn from(recording: InputRecording) -> Self {
         Self {
-            version: if recording.bindings.is_some() {
+            version: if !recording.platform.is_empty() {
+                5
+            } else if recording.bindings.is_some() {
                 4
             } else if !recording.text.is_empty() {
                 3
@@ -407,6 +435,7 @@ impl From<InputRecording> for RecordingFile {
             pads: recording.pads,
             text: recording.text,
             bindings: recording.bindings,
+            platform: recording.platform,
         }
     }
 }
@@ -428,6 +457,7 @@ impl TryFrom<RecordingFile> for InputRecording {
             pads: file.pads,
             text: file.text,
             bindings: file.bindings,
+            platform: file.platform,
             ..Default::default()
         })
     }
@@ -451,6 +481,9 @@ pub struct InputRecording {
     /// The player's changed bindings when it was recorded (format 4), which a replay puts in
     /// force so that it presses what the player pressed.
     pub bindings: Option<crate::contexts::InputOverrides>,
+    /// What a platform's controller layer said of actions (format 5): left out of a file, there
+    /// was none.
+    pub platform: Vec<PlatformEvent>,
     /// Where the cursor was when it was last recorded, so that only its moves are. Public so
     /// that a recording can still be written as a literal with `..Default::default()`; it is
     /// not part of what a recording says, and is neither saved nor compared.
@@ -460,6 +493,9 @@ pub struct InputRecording {
     /// part of what the recording says.
     #[doc(hidden)]
     pub last_pads: [Option<RecordedPad>; crate::MAX_PADS],
+    /// What was last recorded of each pad's platform actions.
+    #[doc(hidden)]
+    pub last_platform: [Option<crate::gamepad::PlatformActions>; crate::MAX_PADS],
 }
 
 /// What a recording last said about a pad.
@@ -467,6 +503,9 @@ pub struct InputRecording {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RecordedPad {
     family: PadFamily,
+    identity: Option<u64>,
+    capabilities: u32,
+    motion: Option<crate::PadMotion>,
     axes: [f32; 6],
 }
 
@@ -479,6 +518,7 @@ impl PartialEq for InputRecording {
             && self.pads == other.pads
             && self.text == other.text
             && self.bindings == other.bindings
+            && self.platform == other.platform
     }
 }
 
@@ -493,6 +533,7 @@ impl InputRecording {
         recording.mouse.sort_by_key(|e| e.frame);
         recording.pads.sort_by_key(|e| e.frame);
         recording.text.sort_by_key(|e| e.frame);
+        recording.platform.sort_by_key(|e| e.frame);
         Ok(recording)
     }
 
@@ -531,7 +572,17 @@ impl InputRecording {
         for event in self.pads[start..].iter().take_while(|e| e.frame == frame) {
             let slot = usize::from(event.pad);
             match event.input {
-                PadInput::Connected { family, rumble } => input.connect_pad(slot, family, rumble),
+                PadInput::Connected {
+                    family,
+                    rumble,
+                    identity,
+                } => input.connect_pad_identified(slot, family, rumble, identity),
+                PadInput::Capabilities { bits } => {
+                    input.set_pad_capabilities(slot, crate::PadCapabilities::from_bits(bits));
+                }
+                PadInput::Motion { gyro, accel } => {
+                    input.set_pad_motion(slot, Some(crate::PadMotion { gyro, accel }));
+                }
                 PadInput::Disconnected => input.disconnect_pad(slot),
                 PadInput::Button { button, down } => input.set_pad_button(slot, button, down),
                 PadInput::Axis { axis, value } => input.set_pad_axis(slot, axis, value),
@@ -540,6 +591,23 @@ impl InputRecording {
         let start = self.text.partition_point(|e| e.frame < frame);
         for event in self.text[start..].iter().take_while(|e| e.frame == frame) {
             input.add_text(&event.text);
+        }
+        let start = self.platform.partition_point(|e| e.frame < frame);
+        for event in self.platform[start..]
+            .iter()
+            .take_while(|e| e.frame == frame)
+        {
+            let Some(actions) = input.platform_actions_mut(usize::from(event.pad)) else {
+                continue;
+            };
+            match event.value {
+                PlatformValue::Digital(down) => {
+                    actions.digital.insert(event.action.clone(), down);
+                }
+                PlatformValue::Analog(value) => {
+                    actions.analog.insert(event.action.clone(), value);
+                }
+            }
         }
     }
 
@@ -598,11 +666,52 @@ impl InputRecording {
         }
         self.last_cursor = cursor;
         self.record_pads(frame, input);
+        self.record_platform(frame, input);
         if !input.text().is_empty() {
             self.text.push(TextEvent {
                 frame,
                 text: input.text().to_owned(),
             });
+        }
+    }
+
+    /// Records the platform actions that changed this frame, pad by pad.
+    fn record_platform(&mut self, frame: u64, input: &Input) {
+        for slot in 0..crate::MAX_PADS {
+            let now = input.platform_actions(slot);
+            let last = self.last_platform[slot].get_or_insert_with(Default::default);
+            let Some(now) = now else {
+                continue;
+            };
+            let mut push = |action: &str, value| {
+                self.platform.push(PlatformEvent {
+                    frame,
+                    pad: slot as u8,
+                    action: action.to_owned(),
+                    value,
+                });
+            };
+            let names: std::collections::BTreeSet<&String> =
+                now.digital.keys().chain(last.digital.keys()).collect();
+            for action in names {
+                let was = last.digital.get(action).copied().unwrap_or(false);
+                let is = now.digital.get(action).copied().unwrap_or(false);
+                if was != is {
+                    push(action, PlatformValue::Digital(is));
+                }
+            }
+            for (action, value) in &now.analog {
+                if last.analog.get(action) != Some(value) {
+                    push(action, PlatformValue::Analog(*value));
+                }
+            }
+            for action in last.analog.keys() {
+                if !now.analog.contains_key(action) {
+                    push(action, PlatformValue::Analog([0.0; 2]));
+                }
+            }
+            last.digital = now.digital.clone();
+            last.analog = now.analog.clone();
         }
     }
 
@@ -629,18 +738,38 @@ impl InputRecording {
                 continue;
             }
             let recorded = match last {
-                Some(recorded) if recorded.family == pad.family() => recorded,
+                Some(recorded)
+                    if recorded.family == pad.family() && recorded.identity == pad.identity() =>
+                {
+                    recorded
+                }
                 _ => {
                     push(PadInput::Connected {
                         family: pad.family(),
                         rumble: pad.can_rumble(),
+                        identity: pad.identity(),
                     });
                     last.insert(RecordedPad {
                         family: pad.family(),
-                        axes: [0.0; 6],
+                        identity: pad.identity(),
+                        ..Default::default()
                     })
                 }
             };
+            let bits = pad.capabilities().bits();
+            if bits != recorded.capabilities {
+                recorded.capabilities = bits;
+                push(PadInput::Capabilities { bits });
+            }
+            if let Some(motion) = pad.motion()
+                && recorded.motion != Some(motion)
+            {
+                recorded.motion = Some(motion);
+                push(PadInput::Motion {
+                    gyro: motion.gyro,
+                    accel: motion.accel,
+                });
+            }
             // The axes before the buttons, so that a stick is where it was when a button was
             // pressed with it. The trigger buttons follow from the trigger axes.
             for axis in PadAxis::ALL {
@@ -963,6 +1092,7 @@ mod tests {
                     PadInput::Connected {
                         family: PadFamily::PlayStation,
                         rumble: true,
+                        identity: None,
                     },
                 ),
                 event(1, axis(PadAxis::LeftStickY, 0.8)),
@@ -1091,8 +1221,8 @@ mod tests {
         );
         assert!(ron::from_str::<InputRecording>("(version: 1, events: [])").is_ok());
         // A format from a newer engine is refused rather than half read.
-        let newer = ron::from_str::<InputRecording>("(version: 5, events: [])");
-        assert!(newer.unwrap_err().to_string().contains("version 5"));
+        let newer = ron::from_str::<InputRecording>("(version: 6, events: [])");
+        assert!(newer.unwrap_err().to_string().contains("version 6"));
         // Version 2 files, with pads, still load.
         let pads: InputRecording = ron::from_str(
             "(version: 2, events: [], pads: [(frame: 1, pad: 0, input: Connected(family: Xbox, rumble: true))])",

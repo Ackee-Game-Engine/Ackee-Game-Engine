@@ -75,6 +75,30 @@ size_t ackee_steam_relay_receive(uint64_t* from, uint8_t* out, size_t len);
 uint64_t ackee_steam_self_id(void);
 uint64_t ackee_steam_lobby_owner_id(void);
 
+/* Steam Input (Phase 60b and 60c). Optional: a shim built before them lacks them, and the engine
+ * reads pads through gilrs. `input_init` starts Steam Input and returns 0 where it is off for the
+ * game. Actions and action sets are named as in the game's Steam Input configuration, which uses
+ * the input map's names. `input_kind`: 0 other, 1 Xbox, 2 PlayStation, 3 Switch, 4 Steam
+ * Controller, 5 Steam Deck. `input_motion` writes the gyro in radians a second and then the
+ * accelerometer in metres a second squared. `input_capabilities`: motion 1, adaptive triggers 2,
+ * HD haptics 4. `input_trigger` modes: 0 off, 1 feedback, 2 weapon, 3 vibration, positions and
+ * strengths 0 to 1. */
+int32_t ackee_steam_input_init(void);
+void ackee_steam_input_run_frame(void);
+uint32_t ackee_steam_input_controllers(uint64_t* out, uint32_t capacity);
+int32_t ackee_steam_input_kind(uint64_t controller);
+int32_t ackee_steam_input_action_set(uint64_t controller, const char* set);
+int32_t ackee_steam_input_digital(uint64_t controller, const char* action);
+int32_t ackee_steam_input_analog(uint64_t controller, const char* action, float* x, float* y);
+size_t ackee_steam_input_glyph(uint64_t controller, const char* action, char* out, size_t len);
+int32_t ackee_steam_input_on_deck(void);
+int32_t ackee_steam_input_motion(uint64_t controller, float* out6);
+uint32_t ackee_steam_input_capabilities(uint64_t controller);
+void ackee_steam_input_rumble(uint64_t controller, float strong, float weak);
+int32_t ackee_steam_input_trigger(uint64_t controller, int32_t right, int32_t mode, float start, float end,
+                                  float strength, float frequency);
+int32_t ackee_steam_input_haptic(uint64_t controller, int32_t right, float strength, float seconds);
+
 #ifdef __cplusplus
 }
 #endif

@@ -345,8 +345,14 @@ impl ApplicationHandler for Runner {
                 // Pads are read at the start of the frame, as the window's own events arrive
                 // before it. A replay plays its own recorded pads; the ones on the desk are
                 // not read into it.
+                // While Steam Input has the controllers, gilrs would see them again (Phase 60b).
+                let platform_pads = self
+                    .app
+                    .world
+                    .resource::<crate::local_players::PlatformControllers>()
+                    .is_some_and(crate::local_players::PlatformControllers::active);
                 if let Some(input) = self.app.world.resource_mut::<Input>() {
-                    self.pads.poll(input, !replaying);
+                    self.pads.poll(input, !replaying && !platform_pads);
                 }
                 if let Err(e) = self.app.frame() {
                     return self.fail(event_loop, e);

@@ -151,6 +151,8 @@ impl Plugin for GamePlugin {
 pub mod labels {
     /// Pre-update: applies recorded input.
     pub const INPUT_REPLAY: &str = "input replay";
+    /// Pre-update: moves the input contexts' triggers on (after the replay).
+    pub const INPUT_CONTEXTS: &str = "input contexts";
     /// Pre-update: starts the physics frame (clears contact events).
     pub const PHYSICS_FRAME: &str = "physics frame";
     /// Pre-update: streams terrain tiles around the streaming sources and uploads a few.
@@ -403,7 +405,28 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::PreUpdate,
-            system(update_input_contexts).after(INPUT_REPLAY),
+            // Steam Input's controllers into pad slots, before a replay or anything reads them
+            // (Phase 60b).
+            system(crate::local_players::update_platform_controllers)
+                .after(PLATFORM_SERVICES)
+                .before(INPUT_REPLAY),
+        )
+        .add_system(
+            Stage::PreUpdate,
+            system(update_input_contexts)
+                .label(INPUT_CONTEXTS)
+                .after(INPUT_REPLAY),
+        )
+        .add_system(
+            Stage::PreUpdate,
+            // Local players join, lose and find their pads, and move their contexts (Phase 60a).
+            system(crate::local_players::update_local_players).after(INPUT_CONTEXTS),
+        )
+        .add_system(
+            Stage::PostUpdate,
+            // What gameplay asked of Steam Input's pads goes to it, before the runner hands
+            // the rest to gilrs.
+            system(crate::local_players::play_platform_controller_output),
         )
         .add_system(
             Stage::PreUpdate,
@@ -1528,6 +1551,15 @@ pub fn resolve_ui_icons(world: &mut World) {
         .map(|input| input.last_device())
         .unwrap_or_default();
     let glyph = |action: &str| -> Option<(String, String)> {
+        // A pad Steam Input reads has Steam's glyph for the action (Phase 60b).
+        if device == ackee_platform::InputDevice::Gamepad
+            && let Some(path) = world
+                .resource::<Input>()
+                .and_then(Input::active_platform_actions)
+                .and_then(|actions| actions.glyphs.get(action))
+        {
+            return Some((path.clone(), action.to_owned()));
+        }
         let map = world.resource::<InputMap>()?;
         let bindings = map.action_bindings(None, action);
         let on_device = |b: &&ackee_platform::Binding| match device {

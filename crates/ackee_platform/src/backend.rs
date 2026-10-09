@@ -152,7 +152,12 @@ impl GamepadBackend {
                         rumble = pad.is_ff_supported(),
                         "gamepad connected"
                     );
-                    input.connect_pad(slot, family(&pad), pad.is_ff_supported());
+                    input.connect_pad_identified(
+                        slot,
+                        family(&pad),
+                        pad.is_ff_supported(),
+                        Some(identity(&pad)),
+                    );
                 }
                 EventType::Disconnected => {
                     ackee_core::log::info!(slot, "gamepad disconnected");
@@ -168,7 +173,12 @@ impl GamepadBackend {
                     let down = matches!(event.event, EventType::ButtonPressed(..));
                     if !input.pad(slot).is_some_and(|p| p.connected()) {
                         let pad = gilrs.gamepad(event.id);
-                        input.connect_pad(slot, family(&pad), pad.is_ff_supported());
+                        input.connect_pad_identified(
+                            slot,
+                            family(&pad),
+                            pad.is_ff_supported(),
+                            Some(identity(&pad)),
+                        );
                     }
                     input.set_pad_button(slot, button_, down);
                     touched[slot] |= bit(button_);
@@ -188,7 +198,12 @@ impl GamepadBackend {
             present[slot] = true;
             let known = input.pad(slot).expect("slot is in range");
             if !known.connected() || known.family() != family(&pad) {
-                input.connect_pad(slot, family(&pad), pad.is_ff_supported());
+                input.connect_pad_identified(
+                    slot,
+                    family(&pad),
+                    pad.is_ff_supported(),
+                    Some(identity(&pad)),
+                );
             }
             if reading {
                 sync(input, slot, &pad, touched[slot]);
@@ -206,6 +221,10 @@ impl GamepadBackend {
     /// rumble, or a platform where gilrs has no force feedback, drops the request.
     pub fn play_rumble(&mut self, input: &mut Input) {
         for slot in 0..MAX_PADS {
+            // gilrs has no trigger effects or HD haptics, and says no pad has them; Steam Input
+            // plays them where it runs (Phase 60c).
+            input.take_trigger_effects(slot);
+            input.take_haptics(slot);
             let Some(rumble) = input.take_rumble(slot) else {
                 continue;
             };
@@ -305,6 +324,15 @@ fn effect(gilrs: &mut Gilrs, id: GamepadId, rumble: Rumble) -> Result<Effect, gi
         })
         .gamepads(&[id])
         .finish(gilrs)
+}
+
+/// Which pad this is across a disconnect (Phase 60a): its UUID, folded to 64 bits. Two of the
+/// same model may share one; the same slot then decides.
+fn identity(pad: &Gamepad<'_>) -> u64 {
+    let uuid = pad.uuid();
+    let (high, low) = uuid.split_at(8);
+    u64::from_le_bytes(high.try_into().expect("8 bytes"))
+        ^ u64::from_le_bytes(low.try_into().expect("8 bytes"))
 }
 
 #[cfg(test)]

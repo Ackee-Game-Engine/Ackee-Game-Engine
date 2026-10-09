@@ -12,7 +12,12 @@
 #include <thread>
 
 #include <steam/steam_api.h>
+#include <steam/isteamdualsense.h>
+#include <steam/isteaminput.h>
 #include <steam/isteamnetworkingmessages.h>
+
+#include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -369,6 +374,229 @@ uint64_t ackee_steam_impl_self_id(void) { return SteamUser()->GetSteamID().Conve
 uint64_t ackee_steam_impl_lobby_owner_id(void) {
     const uint64_t lobby = ackee_steam_impl_lobby_current();
     return lobby == 0 ? 0 : SteamMatchmaking()->GetLobbyOwner(CSteamID(lobby)).ConvertToUint64();
+}
+
+// ----- Steam Input (Phase 60b and 60c) ------------------------------------------------------
+
+namespace {
+
+// Handles looked up once by name: Steam Input's are stable for the run.
+std::map<std::string, InputActionSetHandle_t> g_sets;
+std::map<std::string, InputDigitalActionHandle_t> g_digital;
+std::map<std::string, InputAnalogActionHandle_t> g_analog;
+// The set each controller was last given, for its glyphs.
+std::map<InputHandle_t, InputActionSetHandle_t> g_active;
+
+InputActionSetHandle_t set_handle(const char* name) {
+    auto found = g_sets.find(name);
+    if (found == g_sets.end()) {
+        found = g_sets.emplace(name, SteamInput()->GetActionSetHandle(name)).first;
+    }
+    return found->second;
+}
+
+InputDigitalActionHandle_t digital_handle(const char* name) {
+    auto found = g_digital.find(name);
+    if (found == g_digital.end()) {
+        found = g_digital.emplace(name, SteamInput()->GetDigitalActionHandle(name)).first;
+    }
+    return found->second;
+}
+
+InputAnalogActionHandle_t analog_handle(const char* name) {
+    auto found = g_analog.find(name);
+    if (found == g_analog.end()) {
+        found = g_analog.emplace(name, SteamInput()->GetAnalogActionHandle(name)).first;
+    }
+    return found->second;
+}
+
+uint8 scaled(float value, int low, int high) {
+    const float clamped = std::clamp(value, 0.0f, 1.0f);
+    return static_cast<uint8>(low + std::lround(clamped * static_cast<float>(high - low)));
+}
+
+}  // namespace
+
+extern "C" {
+
+int32_t ackee_steam_impl_input_init(void) { return SteamInput() != nullptr && SteamInput()->Init(false) ? 1 : 0; }
+
+void ackee_steam_impl_input_run_frame(void) { SteamInput()->RunFrame(); }
+
+uint32_t ackee_steam_impl_input_controllers(uint64_t* out, uint32_t capacity) {
+    InputHandle_t handles[STEAM_INPUT_MAX_COUNT];
+    const int count = SteamInput()->GetConnectedControllers(handles);
+    uint32_t n = 0;
+    for (int i = 0; i < count && n < capacity; ++i) {
+        out[n++] = handles[i];
+    }
+    return n;
+}
+
+int32_t ackee_steam_impl_input_kind(uint64_t controller) {
+    switch (SteamInput()->GetInputTypeForHandle(controller)) {
+    case k_ESteamInputType_XBox360Controller:
+    case k_ESteamInputType_XBoxOneController:
+        return 1;
+    case k_ESteamInputType_PS3Controller:
+    case k_ESteamInputType_PS4Controller:
+    case k_ESteamInputType_PS5Controller:
+        return 2;
+    case k_ESteamInputType_SwitchProController:
+    case k_ESteamInputType_SwitchJoyConPair:
+    case k_ESteamInputType_SwitchJoyConSingle:
+        return 3;
+    case k_ESteamInputType_SteamController:
+        return 4;
+    case k_ESteamInputType_SteamDeckController:
+        return 5;
+    default:
+        return 0;
+    }
+}
+
+int32_t ackee_steam_impl_input_action_set(uint64_t controller, const char* set) {
+    const InputActionSetHandle_t handle = set_handle(set);
+    if (handle == 0) {
+        return 0;
+    }
+    SteamInput()->ActivateActionSet(controller, handle);
+    g_active[controller] = handle;
+    return 1;
+}
+
+int32_t ackee_steam_impl_input_digital(uint64_t controller, const char* action) {
+    const InputDigitalActionHandle_t handle = digital_handle(action);
+    if (handle == 0) {
+        return 0;
+    }
+    const InputDigitalActionData_t data = SteamInput()->GetDigitalActionData(controller, handle);
+    return data.bActive && data.bState ? 1 : 0;
+}
+
+int32_t ackee_steam_impl_input_analog(uint64_t controller, const char* action, float* x, float* y) {
+    const InputAnalogActionHandle_t handle = analog_handle(action);
+    if (handle == 0) {
+        return 0;
+    }
+    const InputAnalogActionData_t data = SteamInput()->GetAnalogActionData(controller, handle);
+    if (!data.bActive) {
+        return 0;
+    }
+    *x = data.x;
+    *y = data.y;
+    return 1;
+}
+
+size_t ackee_steam_impl_input_glyph(uint64_t controller, const char* action, char* out, size_t len) {
+    const auto active = g_active.find(controller);
+    const InputActionSetHandle_t set = active == g_active.end() ? 0 : active->second;
+    EInputActionOrigin origins[STEAM_INPUT_MAX_ORIGINS];
+    int count = 0;
+    if (const InputDigitalActionHandle_t digital = digital_handle(action); digital != 0) {
+        count = SteamInput()->GetDigitalActionOrigins(controller, set, digital, origins);
+    }
+    if (count == 0) {
+        if (const InputAnalogActionHandle_t analog = analog_handle(action); analog != 0) {
+            count = SteamInput()->GetAnalogActionOrigins(controller, set, analog, origins);
+        }
+    }
+    if (count == 0) {
+        return 0;
+    }
+    const char* path = SteamInput()->GetGlyphPNGForActionOrigin(origins[0], k_ESteamInputGlyphSize_Medium, 0);
+    return path == nullptr ? 0 : copy_out(path, out, len);
+}
+
+int32_t ackee_steam_impl_input_on_deck(void) { return SteamUtils()->IsSteamRunningOnSteamDeck() ? 1 : 0; }
+
+int32_t ackee_steam_impl_input_motion(uint64_t controller, float* out6) {
+    if ((ackee_steam_impl_input_capabilities(controller) & 1) == 0) {
+        return 0;
+    }
+    const InputMotionData_t motion = SteamInput()->GetMotionData(controller);
+    // Steam reports a full short's range: 2000 degrees a second for the gyro, 2 g for the
+    // accelerometer.
+    constexpr float kGyro = 2000.0f / 32767.0f * 3.14159265f / 180.0f;
+    constexpr float kAccel = 2.0f * 9.80665f / 32767.0f;
+    out6[0] = motion.rotVelX * kGyro;
+    out6[1] = motion.rotVelY * kGyro;
+    out6[2] = motion.rotVelZ * kGyro;
+    out6[3] = motion.posAccelX * kAccel;
+    out6[4] = motion.posAccelY * kAccel;
+    out6[5] = motion.posAccelZ * kAccel;
+    return 1;
+}
+
+uint32_t ackee_steam_impl_input_capabilities(uint64_t controller) {
+    switch (SteamInput()->GetInputTypeForHandle(controller)) {
+    case k_ESteamInputType_PS5Controller:
+        return 1 | 2 | 4;
+    case k_ESteamInputType_PS4Controller:
+        return 1;
+    case k_ESteamInputType_SwitchProController:
+    case k_ESteamInputType_SteamController:
+    case k_ESteamInputType_SteamDeckController:
+        return 1 | 4;
+    default:
+        return 0;
+    }
+}
+
+void ackee_steam_impl_input_rumble(uint64_t controller, float strong, float weak) {
+    const auto speed = [](float v) { return static_cast<unsigned short>(std::clamp(v, 0.0f, 1.0f) * 65535.0f); };
+    SteamInput()->TriggerVibration(controller, speed(strong), speed(weak));
+}
+
+int32_t ackee_steam_impl_input_trigger(uint64_t controller, int32_t right, int32_t mode, float start, float end,
+                                       float strength, float frequency) {
+    if ((ackee_steam_impl_input_capabilities(controller) & 2) == 0) {
+        return 0;
+    }
+    ScePadTriggerEffectParam param{};
+    param.triggerMask = right != 0 ? SCE_PAD_TRIGGER_EFFECT_TRIGGER_MASK_R2 : SCE_PAD_TRIGGER_EFFECT_TRIGGER_MASK_L2;
+    ScePadTriggerEffectCommand& command = param.command[right != 0 ? SCE_PAD_TRIGGER_EFFECT_PARAM_INDEX_FOR_R2
+                                                                   : SCE_PAD_TRIGGER_EFFECT_PARAM_INDEX_FOR_L2];
+    switch (mode) {
+    case 1:
+        command.mode = SCE_PAD_TRIGGER_EFFECT_MODE_FEEDBACK;
+        command.commandData.feedbackParam.position = scaled(start, 0, 9);
+        command.commandData.feedbackParam.strength = scaled(strength, 1, 8);
+        break;
+    case 2: {
+        command.mode = SCE_PAD_TRIGGER_EFFECT_MODE_WEAPON;
+        const uint8 from = scaled(start, 2, 7);
+        command.commandData.weaponParam.startPosition = from;
+        command.commandData.weaponParam.endPosition = std::max<uint8>(from + 1, scaled(end, 3, 8));
+        command.commandData.weaponParam.strength = scaled(strength, 0, 8);
+        break;
+    }
+    case 3:
+        command.mode = SCE_PAD_TRIGGER_EFFECT_MODE_VIBRATION;
+        command.commandData.vibrationParam.position = scaled(start, 0, 9);
+        command.commandData.vibrationParam.amplitude = scaled(strength, 0, 8);
+        command.commandData.vibrationParam.frequency = static_cast<uint8>(std::clamp(frequency, 0.0f, 255.0f));
+        break;
+    default:
+        command.mode = SCE_PAD_TRIGGER_EFFECT_MODE_OFF;
+        break;
+    }
+    SteamInput()->SetDualSenseTriggerEffect(controller, &param);
+    return 1;
+}
+
+int32_t ackee_steam_impl_input_haptic(uint64_t controller, int32_t right, float strength, float seconds) {
+    (void)seconds;  // Steam's simple haptic event has a fixed, short length.
+    if ((ackee_steam_impl_input_capabilities(controller) & 4) == 0) {
+        return 0;
+    }
+    const uint8 intensity = static_cast<uint8>(std::clamp(strength, 0.0f, 1.0f) * 255.0f);
+    SteamInput()->TriggerSimpleHapticEvent(controller,
+                                           right != 0 ? k_EControllerHapticLocation_Right
+                                                      : k_EControllerHapticLocation_Left,
+                                           intensity, 0, 0, 0);
+    return 1;
 }
 
 }  // extern "C"

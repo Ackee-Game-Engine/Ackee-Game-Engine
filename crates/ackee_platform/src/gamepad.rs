@@ -175,6 +175,8 @@ pub enum PadFamily {
     Xbox,
     PlayStation,
     Nintendo,
+    /// A Steam Controller, or the Steam Deck's own controls, through Steam Input (Phase 60b).
+    Steam,
 }
 
 impl PadFamily {
@@ -185,6 +187,7 @@ impl PadFamily {
             Self::Xbox => 2,
             Self::PlayStation => 3,
             Self::Nintendo => 4,
+            Self::Steam => 5,
         }
     }
 
@@ -312,6 +315,78 @@ pub struct PadState {
     /// `values` at the end of the last frame, so a stick pushed past a threshold is "pressed"
     /// on the frame it crosses it.
     previous: [f32; 6],
+    /// Which pad this is, as the backend knows it across a disconnect (Phase 60a): a hash of
+    /// gilrs's or Steam Input's id. `None` from a replay or a test that did not say.
+    identity: Option<u64>,
+    /// What else the pad has (Phase 60c): [`PadCapabilities`].
+    capabilities: PadCapabilities,
+    /// Its motion sensors this frame, where it has them.
+    motion: Option<PadMotion>,
+}
+
+/// What a pad can do beyond buttons, sticks and rumble (Phase 60c). The backend says; a pad
+/// it knows nothing about has none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct PadCapabilities {
+    /// A gyroscope and an accelerometer: [`PadState::motion`].
+    pub motion: bool,
+    /// Triggers that push back (DualSense): [`Input::set_trigger_effect`].
+    pub adaptive_triggers: bool,
+    /// Voice-coil haptics (DualSense, Switch Pro, Steam Deck): [`Input::haptic_pulse`].
+    pub hd_haptics: bool,
+}
+
+impl PadCapabilities {
+    /// As the ABI's `ACKEE_PAD_CAP_*` bits.
+    pub fn bits(self) -> u32 {
+        u32::from(self.motion)
+            | u32::from(self.adaptive_triggers) << 1
+            | u32::from(self.hd_haptics) << 2
+    }
+
+    pub fn from_bits(bits: u32) -> Self {
+        Self {
+            motion: bits & 1 != 0,
+            adaptive_triggers: bits & 2 != 0,
+            hd_haptics: bits & 4 != 0,
+        }
+    }
+}
+
+/// A pad's motion sensors (Phase 60c), in the pad's frame: x right, y up, z towards the player.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct PadMotion {
+    /// Turn rates in radians a second, about each axis.
+    pub gyro: [f32; 3],
+    /// Acceleration in metres a second squared, gravity included.
+    pub accel: [f32; 3],
+}
+
+/// How an adaptive trigger pushes back (Phase 60c). Positions and strengths run 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum TriggerEffect {
+    /// No effect: the trigger moves freely.
+    #[default]
+    Off,
+    /// Resists from `start` on with `strength`.
+    Feedback { start: f32, strength: f32 },
+    /// A weapon's trigger: resists between `start` and `end`, then gives.
+    Weapon { start: f32, end: f32, strength: f32 },
+    /// Buzzes from `start` on, `frequency` times a second.
+    Vibration {
+        start: f32,
+        strength: f32,
+        frequency: f32,
+    },
+}
+
+/// A short haptic pulse (Phase 60c): `strength` 0 to 1 for `seconds`, on the left or right
+/// actuator.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct HapticPulse {
+    pub right: bool,
+    pub strength: f32,
+    pub seconds: f32,
 }
 
 impl PadState {
@@ -324,6 +399,21 @@ impl PadState {
     }
 
     /// Whether the device can rumble, as far as its driver says.
+    /// Which pad this is across a disconnect, where the backend knows.
+    pub fn identity(&self) -> Option<u64> {
+        self.identity
+    }
+
+    /// What the pad has beyond buttons, sticks and rumble.
+    pub fn capabilities(&self) -> PadCapabilities {
+        self.capabilities
+    }
+
+    /// The pad's motion sensors this frame; `None` for a pad without them.
+    pub fn motion(&self) -> Option<PadMotion> {
+        self.motion.filter(|_| self.capabilities.motion)
+    }
+
     pub fn can_rumble(&self) -> bool {
         self.rumble
     }
@@ -436,6 +526,36 @@ pub(crate) struct Pads {
     pub(crate) settings: PadSettings,
     /// The last rumble asked of each pad, until the backend takes it.
     pub(crate) rumble: [Option<Rumble>; MAX_PADS],
+    /// Trigger effects asked of each pad, left and right, until the backend takes them.
+    pub(crate) triggers: [[Option<TriggerEffect>; 2]; MAX_PADS],
+    /// Haptic pulses asked of each pad this frame, until the backend takes them.
+    pub(crate) haptics: [Vec<HapticPulse>; MAX_PADS],
+    /// For a pad a platform's controller layer reads (Steam Input, Phase 60b): the actions it
+    /// answered, by the input map's names.
+    pub(crate) platform: [Option<PlatformActions>; MAX_PADS],
+}
+
+/// What a platform's controller layer said of one controller's actions this frame (Phase 60b).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlatformActions {
+    /// Digital actions held.
+    pub digital: std::collections::BTreeMap<String, bool>,
+    /// Analog actions' positions.
+    pub analog: std::collections::BTreeMap<String, [f32; 2]>,
+    /// Glyph images for actions, as paths.
+    pub glyphs: std::collections::BTreeMap<String, String>,
+    /// `digital` as the last frame ended, for presses.
+    previous: std::collections::BTreeMap<String, bool>,
+}
+
+impl PlatformActions {
+    pub fn down(&self, action: &str) -> bool {
+        self.digital.get(action).copied().unwrap_or(false)
+    }
+
+    pub fn pressed(&self, action: &str) -> bool {
+        self.down(action) && !self.previous.get(action).copied().unwrap_or(false)
+    }
 }
 
 impl Input {
@@ -526,6 +646,18 @@ impl Input {
     /// A pad arrived in a slot (the backend, a replay or a test). A pad arriving when none is
     /// the player's becomes the player's.
     pub fn connect_pad(&mut self, slot: usize, family: PadFamily, rumble: bool) {
+        self.connect_pad_identified(slot, family, rumble, None);
+    }
+
+    /// A pad arrived in a slot, and the backend knows which pad it is (Phase 60a): a local
+    /// player whose pad this was gets it back, whichever slot it lands in.
+    pub fn connect_pad_identified(
+        &mut self,
+        slot: usize,
+        family: PadFamily,
+        rumble: bool,
+        identity: Option<u64>,
+    ) {
         let Some(pad) = self.pads.slots.get_mut(slot) else {
             return;
         };
@@ -535,6 +667,7 @@ impl Input {
         pad.connected = true;
         pad.family = family;
         pad.rumble = rumble;
+        pad.identity = identity;
         if self.active_pad().is_none() {
             self.pads.active = Some(slot);
         }
@@ -551,7 +684,11 @@ impl Input {
         }
         self.release_pad(slot);
         self.pads.slots[slot].connected = false;
+        self.pads.slots[slot].motion = None;
         self.pads.rumble[slot] = None;
+        self.pads.triggers[slot] = [None; 2];
+        self.pads.haptics[slot].clear();
+        self.pads.platform[slot] = None;
         if self.pads.active == Some(slot) {
             self.pads.active = self.pads.slots.iter().position(|p| p.connected);
         }
@@ -664,11 +801,188 @@ impl Input {
         self.pads.rumble.get_mut(slot).and_then(Option::take)
     }
 
+    /// Makes the pad in `slot` the player's pad, as pressing a button on it would: for a pad a
+    /// platform reads, whose presses are actions rather than buttons.
+    pub fn use_pad(&mut self, slot: usize) {
+        if self.pads.slots.get(slot).is_some_and(|p| p.connected) {
+            self.pads.active = Some(slot);
+            self.pads.last_device = InputDevice::Gamepad;
+        }
+    }
+
+    /// What a pad has beyond buttons, sticks and rumble (the backend, a replay or a test).
+    pub fn set_pad_capabilities(&mut self, slot: usize, capabilities: PadCapabilities) {
+        if let Some(pad) = self.pads.slots.get_mut(slot) {
+            pad.capabilities = capabilities;
+        }
+    }
+
+    /// A pad's motion sensors this frame (the backend, a replay or a test).
+    pub fn set_pad_motion(&mut self, slot: usize, motion: Option<PadMotion>) {
+        if let Some(pad) = self.pads.slots.get_mut(slot) {
+            pad.motion = motion;
+        }
+    }
+
+    /// Asks a pad's left (`right` false) or right trigger to push back. False, and nothing
+    /// asked, for a pad without adaptive triggers: absent hardware changes nothing.
+    pub fn set_trigger_effect(&mut self, slot: usize, right: bool, effect: TriggerEffect) -> bool {
+        if !self
+            .pads
+            .slots
+            .get(slot)
+            .is_some_and(|p| p.connected && p.capabilities.adaptive_triggers)
+        {
+            return false;
+        }
+        let unit = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let effect = match effect {
+            TriggerEffect::Off => TriggerEffect::Off,
+            TriggerEffect::Feedback { start, strength } => TriggerEffect::Feedback {
+                start: unit(start),
+                strength: unit(strength),
+            },
+            TriggerEffect::Weapon {
+                start,
+                end,
+                strength,
+            } => TriggerEffect::Weapon {
+                start: unit(start),
+                end: unit(end).max(unit(start)),
+                strength: unit(strength),
+            },
+            TriggerEffect::Vibration {
+                start,
+                strength,
+                frequency,
+            } => TriggerEffect::Vibration {
+                start: unit(start),
+                strength: unit(strength),
+                frequency: if frequency.is_finite() {
+                    frequency.clamp(0.0, 255.0)
+                } else {
+                    0.0
+                },
+            },
+        };
+        self.pads.triggers[slot][usize::from(right)] = Some(effect);
+        true
+    }
+
+    /// Takes the trigger effects asked of a pad, left and right, to play them.
+    pub fn take_trigger_effects(&mut self, slot: usize) -> [Option<TriggerEffect>; 2] {
+        self.pads
+            .triggers
+            .get_mut(slot)
+            .map_or([None; 2], std::mem::take)
+    }
+
+    /// Asks a pad for a short haptic pulse. False, and nothing asked, for a pad without HD
+    /// haptics.
+    pub fn haptic_pulse(&mut self, slot: usize, pulse: HapticPulse) -> bool {
+        if !self
+            .pads
+            .slots
+            .get(slot)
+            .is_some_and(|p| p.connected && p.capabilities.hd_haptics)
+        {
+            return false;
+        }
+        let unit = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        self.pads.haptics[slot].push(HapticPulse {
+            right: pulse.right,
+            strength: unit(pulse.strength),
+            seconds: if pulse.seconds.is_finite() {
+                pulse.seconds.clamp(0.0, 2.0)
+            } else {
+                0.0
+            },
+        });
+        true
+    }
+
+    /// Takes the haptic pulses asked of a pad, to play them.
+    pub fn take_haptics(&mut self, slot: usize) -> Vec<HapticPulse> {
+        self.pads
+            .haptics
+            .get_mut(slot)
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// What a platform's controller layer said of the pad in `slot` this frame (Steam Input):
+    /// its digital actions held and its analog actions' positions, by the input map's names.
+    /// Actions it does not mention are up.
+    #[doc(hidden)]
+    pub fn platform_actions_mut(&mut self, slot: usize) -> Option<&mut PlatformActions> {
+        self.pads
+            .platform
+            .get_mut(slot)
+            .map(|entry| entry.get_or_insert_with(Default::default))
+    }
+
+    pub fn set_platform_actions(
+        &mut self,
+        slot: usize,
+        digital: std::collections::BTreeMap<String, bool>,
+        analog: std::collections::BTreeMap<String, [f32; 2]>,
+    ) {
+        let Some(entry) = self.pads.platform.get_mut(slot) else {
+            return;
+        };
+        let actions = entry.get_or_insert_with(Default::default);
+        actions.digital = digital;
+        actions.analog = analog;
+    }
+
+    /// A glyph image the platform draws for an action on the pad in `slot`.
+    pub fn set_platform_glyph(&mut self, slot: usize, action: &str, path: &str) {
+        if let Some(Some(actions)) = self.pads.platform.get_mut(slot) {
+            actions.glyphs.insert(action.to_owned(), path.to_owned());
+        }
+    }
+
+    /// The platform's actions for the pad in `slot`, if a platform reads it.
+    pub fn platform_actions(&self, slot: usize) -> Option<&PlatformActions> {
+        self.pads.platform.get(slot)?.as_ref()
+    }
+
+    /// The player's pad's platform actions, if a platform reads it.
+    pub fn active_platform_actions(&self) -> Option<&PlatformActions> {
+        self.platform_actions(self.active_pad()?)
+    }
+
+    /// A platform action on the player's pad: (down, pressed).
+    pub fn platform_action(&self, action: &str) -> (bool, bool) {
+        self.active_platform_actions()
+            .map_or((false, false), |a| (a.down(action), a.pressed(action)))
+    }
+
+    /// A platform analog action on the player's pad.
+    pub fn platform_analog(&self, action: &str) -> Option<[f32; 2]> {
+        self.active_platform_actions()?.analog.get(action).copied()
+    }
+
     pub(crate) fn end_pad_frame(&mut self) {
         for pad in &mut self.pads.slots {
             pad.pressed = 0;
             pad.released = 0;
             pad.previous = pad.values;
+        }
+        for actions in self.pads.platform.iter_mut().flatten() {
+            actions.previous = actions.digital.clone();
         }
     }
 }

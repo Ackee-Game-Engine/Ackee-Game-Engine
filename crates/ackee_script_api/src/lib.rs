@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 45;
+pub const ACKEE_API_VERSION_MINOR: u32 = 46;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -184,6 +184,9 @@ pub const ACKEE_RENDER_EXTRAS_MINOR: u32 = 44;
 /// The first minor version with synths, [`AckeeApi::synth_play`] to
 /// [`AckeeApi::synth_playing`] (Phase 64).
 pub const ACKEE_SYNTH_MINOR: u32 = 45;
+/// The first minor version with full-body IK, [`AckeeApi::fbik_set_effector`] to
+/// [`AckeeApi::fbik_effector_error`] (Phase 65).
+pub const ACKEE_FULL_BODY_MINOR: u32 = 46;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
 pub const ACKEE_NO_MEMBER: u32 = u32::MAX;
 /// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
@@ -3959,6 +3962,70 @@ pub struct AckeeApi {
     pub synth_stop: unsafe extern "C" fn(host: *mut c_void, synth: u32, seconds: f32) -> bool,
     /// Whether a synth is playing: started and not stopped.
     pub synth_playing: unsafe extern "C" fn(host: *mut c_void, synth: u32) -> bool,
+
+    // ----- ABI 1.46 -------------------------------------------------------------------------
+    // Full-body IK (Phase 65): a humanoid's whole body reaching for targets, solved on the fixed
+    // tick after the animation graph and after the rig's limb targets, look-ats and feet, so an
+    // effector's joint ends where it says. The effectors are `hips`, `head`, `left_hand`,
+    // `right_hand`, `left_foot` and `right_foot`; their positions and rotations are in world
+    // space and converted into the character's space every fixed tick, so a character walking
+    // past a handle keeps reaching for the handle.
+    /// Pulls an effector towards a world-space position, and towards a world-space rotation
+    /// when `rotation` is not null (null keeps the joint's rotation). `weight` is how much of
+    /// the way there it goes; zero releases it. False for an entity whose skeleton is not a
+    /// humanoid with a rig, an effector that is not one of the six, and a null `position`.
+    pub fbik_set_effector: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        effector: *const c_char,
+        effector_length: usize,
+        position: *const AckeeVec3,
+        rotation: *const AckeeQuat,
+        weight: f32,
+    ) -> bool,
+    /// Holds an effector's joint where the animation puts it, by `weight`, while the rest of the
+    /// body reaches.
+    pub fbik_pin_effector: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        effector: *const c_char,
+        effector_length: usize,
+        weight: f32,
+    ) -> bool,
+    /// Releases an effector, so the animation alone decides where its joint is again.
+    pub fbik_clear_effector: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        effector: *const c_char,
+        effector_length: usize,
+    ) -> bool,
+    /// How stiff a joint is, 0 to 1, and how far it may turn from the animation, in degrees
+    /// (180 is no limit). False for a joint the solver does not know.
+    pub fbik_set_joint: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        joint: *const c_char,
+        joint_length: usize,
+        stiffness: f32,
+        max_degrees: f32,
+    ) -> bool,
+    /// How much of the gap a hand cannot reach the body closes by moving the hips
+    /// (`body_pull`) and by leaning the spine (`lean`), each 0 to 1.
+    pub fbik_set_body: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        body_pull: f32,
+        lean: f32,
+    ) -> bool,
+    /// How far an effector ended from its target at the last solve, in metres. False when it
+    /// has not been solved.
+    pub fbik_effector_error: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        effector: *const c_char,
+        effector_length: usize,
+        out: *mut f32,
+    ) -> bool,
 }
 
 /// A member of a crowd (ABI 1.44).
@@ -4569,7 +4636,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, vat_member_count) == ACKEE_API_1_43_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, synth_play) == ACKEE_API_1_43_SIZE + 8 * 8);
     assert!(std::mem::offset_of!(AckeeApi, synth_play) == ACKEE_API_1_44_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_44_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, fbik_set_effector) == ACKEE_API_1_44_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, fbik_set_effector) == ACKEE_API_1_45_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_45_SIZE + 6 * 8);
     assert!(size_of::<AckeeVatMember>() == 32);
     assert!(size_of::<AckeeDestructibleState>() == 16);
     assert!(size_of::<AckeeConnectionEvent>() == 12);
@@ -4702,6 +4771,10 @@ pub const ACKEE_API_1_43_SIZE: usize = 3016;
 /// The size of [`AckeeApi`] as ABI 1.44 laid it out, which is where the 1.45 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_44_SIZE: usize = 3080;
+
+/// The size of [`AckeeApi`] as ABI 1.45 laid it out, which is where the 1.46 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_45_SIZE: usize = 3144;
 
 #[cfg(test)]
 mod tests {

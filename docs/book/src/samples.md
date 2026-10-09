@@ -20,7 +20,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Gallery (virtual geometry) | `samples/gallery_rust` | `samples/gallery_cpp` | Sixteen statues of a quarter of a million triangles each, streamed a page at a time and drawn at whatever detail the frame can resolve: a cluster DAG cut on the GPU, a visibility buffer shaded once a pixel, statues turning on their pedestals and a spot light sweeping the hall |
 | Villa (photoreal) | `samples/villa_rust` | `samples/villa_cpp` | A terrace at golden hour under a computed sky: volumetric shafts through a colonnade, soft and contact shadows from a four-degree sun, the glTF material extensions one prop at a time, a rect panel and an IES downlight indoors, a render volume that takes two stops off on the way in, and a physical camera pulling focus |
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
-| Portrait (digital humans) | `samples/portrait_rust` | `samples/portrait_cpp` | A character built in the creator and baked into the repository: a synthesised facial performance, a look-at that keeps her head and eyes on the lens, a wardrobe of material variants, a stroll onto a sloped lawn with foot IK and footstep notifies, strand hair simulated on the CPU, a cloth-painted dress and a ragdoll knockdown that ends in a get-up |
+| Portrait (digital humans) | `samples/portrait_rust` | `samples/portrait_cpp` | A character built in the creator and baked into the repository: a synthesised facial performance, a look-at that keeps her head and eyes on the lens, a wardrobe of material variants, a stroll onto a sloped lawn with foot IK and footstep notifies, strand hair simulated on the CPU, a cloth-painted dress and a ragdoll knockdown that ends in a get-up, and a reach carried by full-body IK |
 | Seasons (weather and time of day) | `samples/seasons_rust` | `samples/seasons_cpp` | A day on an island at sixty times: a scripted forecast of clear, rain, storm, clearing and snow through the `*.weather.ron` presets, a sun and a moon turned by the clock, keyframed light probes blended across the day, volumetric rain and snow, wet ground and settling snow, a wind field with a lee behind the hut that the hair and the skirt drop in, seeded bolts with thunder delayed by distance, looping ambience beds driven by the state, and footsteps chosen by what is underfoot |
 | Import gallery (asset import) | `samples/import_gallery_rust` | `samples/import_gallery_cpp` | A small gallery built from files other tools wrote and the import pipeline brought in: an FBX plinth in centimetres with Z up carrying a `UCX_` hull and a `_LOD1`, an OBJ with a PBR MTL, a meshopt-compressed glTF, and a Poly Haven texture set with a DirectX normal map made into a material; the sources and what the import wrote committed side by side |
 | Tower (navigation) | `samples/nav_tower_rust` | `samples/nav_tower_cpp` | Three kinds of agent chasing a target through a two-storey building: a walker that takes the stair and drops off the balcony, a brute too wide for the stair that rides a lift switched on while its car stands at a floor, a wisp that flies, a pond that costs more to wade, and a door that rebuilds the navigation when it opens |
@@ -533,8 +533,8 @@ cargo run --release -p ackee_engine --example make_portrait_assets
 
 writes the whole of `samples/portrait_assets` -- 16.67 MiB of it -- the same bytes every time.
 
-Six of the seven components are each one thing the phase added, and each leaves a number in the
-report; the seventh, `PortraitCamera`, swings the lens through a thirty-degree arc in front of
+Seven of the eight components are each one thing a phase added, and each leaves a number in the
+report; the eighth, `PortraitCamera`, swings the lens through a thirty-degree arc in front of
 her and follows her up the lawn:
 
 - **`Performance`** plays `hello.facecap.ron` through `play_face_performance`. The clip is
@@ -560,6 +560,11 @@ her and follows her up the lawn:
   the wind back to still air. That direction comes out of a sine and a cosine rather than a
   quaternion turning a vector -- the two SDKs disagree on that arithmetic by a bit, and this
   number reaches the cloth solver, whose hash is in the report.
+- **`Reach`** (Phase 65) has her reach her right hand out in front of her three seconds in and
+  back again, through [full-body IK](full-body-ik.md): `set_effector` on the right hand and
+  `pin_effector` on both feet, at a weight that eases in and out. Her hips and spine give what
+  the arm alone cannot. How far the hand ended from the point (`effector_error`) goes into the
+  report as `reach_miss`.
 
 The scene asks for `hair: Cpu` and `cloth: Cpu`, which is what makes the sample comparable at
 all. The strands and the skirt are stepped by `ackee_anim`'s XPBD on the fixed tick instead of

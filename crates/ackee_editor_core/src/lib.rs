@@ -40,6 +40,7 @@ pub mod prefab;
 pub mod prefab_edit;
 pub mod ragdoll;
 pub mod reference_view;
+pub mod rig_debugger;
 pub mod rooms;
 mod sandbox;
 pub mod sequencer;

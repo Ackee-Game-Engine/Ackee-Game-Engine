@@ -49,6 +49,7 @@ mod debug;
 mod destruction;
 mod render_extras;
 mod synth;
+mod full_body;
 mod display;
 pub mod ease;
 mod functions;

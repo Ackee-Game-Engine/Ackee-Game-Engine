@@ -39,6 +39,7 @@ pub mod env_query;
 mod error;
 pub mod faces;
 pub mod frame_pacing;
+pub mod full_body_api;
 pub mod game;
 /// Gameplay frameworks (Phase 54): the components, libraries and systems live in `ackee_scene`,
 /// where the script host reaches them too.

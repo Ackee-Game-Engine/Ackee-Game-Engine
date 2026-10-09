@@ -998,6 +998,41 @@ public:
 };
 ACKEE_REGISTER(CppSynthesist);
 
+// Every ABI 1.46 call from gameplay code, like `Reacher` in the Rust probe.
+class CppReacher : public ackee::Component {
+    ACKEE_COMPONENT(CppReacher)
+public:
+    ACKEE_PROPERTY(bool, reached) = false;
+    ACKEE_PROPERTY(bool, turned) = false;
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(bool, elsewhere) = false;
+    ACKEE_PROPERTY(bool, pinned) = false;
+    ACKEE_PROPERTY(bool, cleared) = false;
+    ACKEE_PROPERTY(bool, stiffened) = false;
+    ACKEE_PROPERTY(bool, no_joint) = false;
+    ACKEE_PROPERTY(bool, leaning) = false;
+    ACKEE_PROPERTY(float, error) = 0.0f;
+    ACKEE_PROPERTY(bool, unsolved) = false;
+
+    void play(ackee::Entity hero) {
+        const ackee::Vec3 ledge{0.5f, 1.5f, 0.0f};
+        reached = set_effector(hero, "left_hand", ledge, std::nullopt, 1.0f);
+        turned = set_effector(hero, "head", ackee::Vec3{0.0f, 1.75f, 0.0f}, ackee::Quat::identity(), 0.5f);
+        unknown = set_effector(hero, "tail", ackee::Vec3{}, std::nullopt, 1.0f);
+        elsewhere = set_effector(entity(), "left_hand", ledge, std::nullopt, 1.0f);
+        pinned = pin_effector(hero, "left_foot", 1.0f);
+        cleared = clear_effector(hero, "head");
+        stiffened = set_ik_joint(hero, "spine", 0.5f, 30.0f);
+        no_joint = set_ik_joint(hero, "tail", 0.5f, 30.0f);
+        leaning = set_ik_body(hero, 0.25f, 0.75f);
+        error = effector_error(hero, "left_hand").value_or(-1.0f);
+        unsolved = !effector_error(hero, "head");
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("hero")))
+};
+ACKEE_REGISTER(CppReacher);
+
 // Every ABI 1.44 call from gameplay code, like `Crowded` in the Rust probe.
 class CppCrowded : public ackee::Component {
     ACKEE_COMPONENT(CppCrowded)

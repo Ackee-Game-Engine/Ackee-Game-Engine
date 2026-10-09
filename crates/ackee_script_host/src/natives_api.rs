@@ -241,6 +241,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(destruction());
     natives.extend(render_extras());
     natives.extend(synths());
+    natives.extend(full_body());
     natives
 }
 
@@ -6873,6 +6874,196 @@ fn synths() -> Vec<Native> {
             },
         )
         .at("Audio|Synths", &["synth_playing"]),
+    ]
+}
+
+/// ABI 1.46 (Phase 65): full-body IK.
+fn full_body() -> Vec<Native> {
+    vec![
+        context(
+            "set_effector",
+            IMPURE,
+            &[
+                entity(),
+                ("effector", TypeDesc::String),
+                ("position", TypeDesc::Vec3),
+                ("weight", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                let at = v3(&args[2]);
+                // SAFETY: the name and the point are readable for the call; a null rotation
+                // keeps the joint's own.
+                let set = unsafe {
+                    (HOST_API.fbik_set_effector)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &at,
+                        std::ptr::null(),
+                        float(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_set_effector"]),
+        context(
+            "set_effector_rotated",
+            IMPURE,
+            &[
+                entity(),
+                ("effector", TypeDesc::String),
+                ("position", TypeDesc::Vec3),
+                ("rotation", TypeDesc::Quat),
+                ("weight", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                let at = v3(&args[2]);
+                let rotation = quat(&args[3]);
+                // SAFETY: the name, the point and the rotation are readable for the call.
+                let set = unsafe {
+                    (HOST_API.fbik_set_effector)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &at,
+                        &rotation,
+                        float(&args[4]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_set_effector"]),
+        context(
+            "pin_effector",
+            IMPURE,
+            &[
+                entity(),
+                ("effector", TypeDesc::String),
+                ("weight", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let pinned = unsafe {
+                    (HOST_API.fbik_pin_effector)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(pinned)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_pin_effector"]),
+        context(
+            "clear_effector",
+            IMPURE,
+            &[entity(), ("effector", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let cleared = unsafe {
+                    (HOST_API.fbik_clear_effector)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(cleared)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_clear_effector"]),
+        context(
+            "set_ik_joint",
+            IMPURE,
+            &[
+                entity(),
+                ("joint", TypeDesc::String),
+                ("stiffness", TypeDesc::F32),
+                ("max_degrees", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let set = unsafe {
+                    (HOST_API.fbik_set_joint)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[2]),
+                        float(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_set_joint"]),
+        context(
+            "set_ik_body",
+            IMPURE,
+            &[
+                entity(),
+                ("body_pull", TypeDesc::F32),
+                ("lean", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let set = unsafe {
+                    (HOST_API.fbik_set_body)(
+                        host,
+                        target(me, &args[0]),
+                        float(&args[1]),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_set_body"]),
+        context(
+            "effector_error",
+            PURE,
+            &[entity(), ("effector", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "effector_error",
+                &[("solved", TypeDesc::Bool), ("error", TypeDesc::F32)],
+            )),
+            |host, me, args| {
+                let name = text(&args[1]);
+                let mut error = 0.0f32;
+                // SAFETY: the name is readable and the float writable.
+                let solved = unsafe {
+                    (HOST_API.fbik_effector_error)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &mut error,
+                    )
+                };
+                Ok(Some(results(vec![
+                    ("solved", PropertyValue::Bool(solved)),
+                    ("error", PropertyValue::F32(error)),
+                ])))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_effector_error"]),
     ]
 }
 

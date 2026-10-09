@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use ackee_editor_core::Editor;
 use ackee_editor_core::gizmos::CharacterGizmos;
 use ackee_editor_core::model_inspector::{FacePreview, ModelInspection};
+use ackee_editor_core::rig_debugger::RigView;
 use egui::{Color32, RichText};
 
 use crate::app::UiState;
@@ -31,6 +32,17 @@ pub struct ModelPanel {
     pub face_file: String,
     /// The last refusal, shown under the section.
     pub message: Option<String>,
+    /// The rig debugger (Phase 65c): the entity being recorded, the step picked in its list
+    /// and which side of it the scene view draws.
+    pub rig_debug: Option<RigDebugView>,
+}
+
+/// What the rig debugger is showing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RigDebugView {
+    pub entity: ackee_engine::ecs::Entity,
+    pub step: usize,
+    pub view: RigView,
 }
 
 impl ModelPanel {
@@ -104,6 +116,7 @@ pub fn model_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, pat
     sockets(ui, &inspection);
     hair_and_cloth(ui, &inspection);
     face_preview(ui, editor, state, &inspection);
+    rig_debugger(ui, editor, state, &inspection);
 
     if let Some(message) = &state.model.message {
         ui.add_space(4.0);
@@ -463,6 +476,85 @@ fn face_preview(
                     .color(Color32::from_rgb(230, 190, 120)),
                 );
             }
+        });
+}
+
+/// The rig debugger: while it records, what each rig node of the selected character's graph
+/// and its full-body effectors did on the last tick, one row per step, with the step picked
+/// drawn over the scene before or after it.
+fn rig_debugger(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    inspection: &ModelInspection,
+) {
+    if inspection.joints.is_empty() {
+        return;
+    }
+    let Some(entity) = editor.selection() else {
+        return;
+    };
+    egui::CollapsingHeader::new("Rig debugger")
+        .id_salt("model_rig_debugger")
+        .show(ui, |ui| {
+            let recording = state
+                .model
+                .rig_debug
+                .is_some_and(|debug| debug.entity == entity);
+            let mut record = recording;
+            ui.checkbox(&mut record, "Record what the rig does");
+            if record != recording {
+                if let Some(previous) = state.model.rig_debug.take() {
+                    editor.record_rig(previous.entity, false);
+                }
+                if record {
+                    if editor.record_rig(entity, true) {
+                        state.model.rig_debug = Some(RigDebugView {
+                            entity,
+                            step: 0,
+                            view: RigView::After,
+                        });
+                    } else {
+                        state.model.message =
+                            Some("this entity has no animation graph or rig to record".into());
+                    }
+                }
+            }
+            let Some(mut debug) = state.model.rig_debug.filter(|d| d.entity == entity) else {
+                ui.label(
+                    RichText::new("Plays the scene to see the rig nodes and effectors at work.")
+                        .weak(),
+                );
+                return;
+            };
+            let steps = editor.rig_debug_summary(entity);
+            if steps.is_empty() {
+                ui.label(RichText::new("No rig node ran on the last tick.").weak());
+            }
+            for (index, step) in steps.iter().enumerate() {
+                let node = match step.node {
+                    0 => "gameplay".to_owned(),
+                    node => format!("node {node}"),
+                };
+                let text = format!(
+                    "{}  ·  {node}  ·  moved {:.3} m{}",
+                    step.kind,
+                    step.moved,
+                    if step.effectors > 0 {
+                        format!("  ·  missed by {:.3} m", step.worst_miss)
+                    } else {
+                        String::new()
+                    }
+                );
+                if ui.selectable_label(debug.step == index, text).clicked() {
+                    debug.step = index;
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut debug.view, RigView::Before, "Before");
+                ui.radio_value(&mut debug.view, RigView::After, "After");
+            });
+            state.model.rig_debug = Some(debug);
         });
 }
 

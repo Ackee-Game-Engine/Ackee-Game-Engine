@@ -2225,6 +2225,49 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.46: full-body IK.
+struct FullBodyProbe : ackee::Component {
+    using ackee::Component::clear_effector;
+    using ackee::Component::effector_error;
+    using ackee::Component::has_full_body;
+    using ackee::Component::pin_effector;
+    using ackee::Component::set_effector;
+    using ackee::Component::set_ik_body;
+    using ackee::Component::set_ik_joint;
+};
+
+std::string g_full_body_calls;
+bool fake_fbik_set_effector(void*, AckeeEntity e, const char* effector, std::size_t length, const AckeeVec3* position,
+                            const AckeeQuat* rotation, float weight) {
+    g_full_body_calls += std::format("set {} {} {} {};", std::string_view(effector, length), position->y,
+                                     rotation != nullptr, weight);
+    return e.index == 6 && std::string_view(effector, length) != "tail";
+}
+bool fake_fbik_pin_effector(void*, AckeeEntity e, const char* effector, std::size_t length, float weight) {
+    g_full_body_calls += std::format("pin {} {};", std::string_view(effector, length), weight);
+    return e.index == 6;
+}
+bool fake_fbik_clear_effector(void*, AckeeEntity e, const char* effector, std::size_t length) {
+    g_full_body_calls += std::format("clear {};", std::string_view(effector, length));
+    return e.index == 6;
+}
+bool fake_fbik_set_joint(void*, AckeeEntity e, const char* joint, std::size_t length, float stiffness,
+                         float max_degrees) {
+    g_full_body_calls += std::format("joint {} {} {};", std::string_view(joint, length), stiffness, max_degrees);
+    return e.index == 6 && std::string_view(joint, length) == "spine";
+}
+bool fake_fbik_set_body(void*, AckeeEntity e, float body_pull, float lean) {
+    g_full_body_calls += std::format("body {} {};", body_pull, lean);
+    return e.index == 6;
+}
+bool fake_fbik_effector_error(void*, AckeeEntity e, const char* effector, std::size_t length, float* out) {
+    if (e.index != 6 || std::string_view(effector, length) != "left_hand") {
+        return false;
+    }
+    *out = 0.125f;
+    return true;
+}
+
 // ABI 1.45: synths.
 struct SynthProbe : ackee::Component {
     using ackee::Component::fire_synth_trigger;
@@ -3298,6 +3341,12 @@ const AckeeApi g_api{
     fake_synth_set_position,
     fake_synth_stop,
     fake_synth_playing,
+    fake_fbik_set_effector,
+    fake_fbik_pin_effector,
+    fake_fbik_clear_effector,
+    fake_fbik_set_joint,
+    fake_fbik_set_body,
+    fake_fbik_effector_error,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -4115,6 +4164,43 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.46: full-body IK, here and on 1.45.
+    {
+        FullBodyProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_full_body_calls.clear();
+        const ackee::Entity hero = ackee::Entity(AckeeEntity{6, 1});
+        const ackee::Entity other = ackee::Entity(AckeeEntity{3, 1});
+        check(probe.has_full_body() &&
+                  probe.set_effector(hero, "left_hand", ackee::Vec3{0.5f, 1.5f, 0.0f}, std::nullopt, 1.0f) &&
+                  probe.set_effector(hero, "head", ackee::Vec3{0.0f, 1.75f, 0.0f}, ackee::Quat::identity(), 0.5f) &&
+                  !probe.set_effector(hero, "tail", ackee::Vec3{}, std::nullopt, 1.0f) &&
+                  !probe.set_effector(other, "left_hand", ackee::Vec3{}, std::nullopt, 1.0f),
+              "effectors set");
+        check(probe.pin_effector(hero, "left_foot", 1.0f) && probe.clear_effector(hero, "head") &&
+                  probe.set_ik_joint(hero, "spine", 0.5f, 30.0f) && !probe.set_ik_joint(hero, "tail", 0.5f, 30.0f) &&
+                  probe.set_ik_body(hero, 0.25f, 0.75f) && !probe.set_ik_body(other, 1.0f, 1.0f),
+              "pins, joints and the body");
+        check(probe.effector_error(hero, "left_hand") == 0.125f && !probe.effector_error(hero, "head") &&
+                  !probe.effector_error(other, "left_hand"),
+              "an effector's error");
+        check(g_full_body_calls == "set left_hand 1.5 false 1;set head 1.75 true 0.5;set tail 0 false 1;set left_hand 0 "
+                                   "false 1;pin left_foot 1;clear head;joint spine 0.5 30;joint tail 0.5 30;body 0.25 "
+                                   "0.75;body 1 1;",
+              std::format("the calls: {}", g_full_body_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_FULL_BODY_MINOR - 1;
+        old_api.fbik_set_effector = nullptr;
+        old_api.fbik_effector_error = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_full_body() && !probe.set_effector(hero, "left_hand", ackee::Vec3{}, std::nullopt, 1.0f) &&
+                  !probe.effector_error(hero, "left_hand"),
+              "an older host has no full body");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

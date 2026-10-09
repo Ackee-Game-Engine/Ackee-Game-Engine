@@ -64,6 +64,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppPlateau",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
+            "probe_cpp20.CppReacher",
             "probe_cpp20.CppRig",
             "probe_cpp20.CppRubble",
             "probe_cpp20.CppRuler",
@@ -107,6 +108,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppPlateau",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
+            "probe_cpp23.CppReacher",
             "probe_cpp23.CppRig",
             "probe_cpp23.CppRubble",
             "probe_cpp23.CppRuler",
@@ -840,6 +842,21 @@ fn cpp_players_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_players(&mut host, &mut world, &format!("{target}.CppCouch"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.46: full-body IK from C++ gameplay code, through the same check the Rust probe runs
+/// (`full_body_from_gameplay_code`).
+#[test]
+fn cpp_full_body_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_full_body(&mut host, &mut world, &format!("{target}.CppReacher"));
         host.unload_all(&mut world);
     }
 }

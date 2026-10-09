@@ -30,6 +30,7 @@ mod api_debug;
 mod api_destruction;
 mod api_render_extras;
 mod api_synth;
+mod api_full_body;
 mod api_display;
 mod api_frameworks;
 mod api_gameplay;
@@ -181,6 +182,7 @@ pub struct ScriptHost {
     destruction_api: Option<Box<dyn DestructionApi>>,
     render_extras_api: Option<Box<dyn RenderExtrasApi>>,
     synth_api: Option<Box<dyn SynthApi>>,
+    full_body_api: Option<Box<dyn FullBodyApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -583,6 +585,36 @@ pub trait SynthApi: Send + Sync + std::fmt::Debug {
     fn playing(&self, world: &World, synth: u32) -> bool;
 }
 
+/// What the engine answers the ABI 1.46 calls with (Phase 65): full-body IK on a humanoid's
+/// rig, which `ackee_engine` solves. Installed as [`ActionApi`] is; without one, every call
+/// answers as for an entity that is not a humanoid.
+pub trait FullBodyApi: Send + Sync + std::fmt::Debug {
+    /// Pulls an effector towards a world-space position, and a rotation where one is given.
+    fn set_effector(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        effector: &str,
+        position: Vec3,
+        rotation: Option<Quat>,
+        weight: f32,
+    ) -> bool;
+    /// Holds an effector's joint where the animation puts it.
+    fn pin_effector(&self, world: &mut World, entity: Entity, effector: &str, weight: f32) -> bool;
+    fn clear_effector(&self, world: &mut World, entity: Entity, effector: &str) -> bool;
+    fn set_joint(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        joint: &str,
+        stiffness: f32,
+        max_degrees: f32,
+    ) -> bool;
+    fn set_body(&self, world: &mut World, entity: Entity, body_pull: f32, lean: f32) -> bool;
+    /// How far the effector ended from its target at the last solve; `None` before one.
+    fn effector_error(&self, world: &World, entity: Entity, effector: &str) -> Option<f32>;
+}
+
 /// A crowd's member as the ABI 1.44 calls carry it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CrowdMember {
@@ -876,6 +908,7 @@ impl ScriptHost {
             destruction_api: None,
             render_extras_api: None,
             synth_api: None,
+            full_body_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -1011,6 +1044,16 @@ impl ScriptHost {
 
     pub fn synth_api(&self) -> Option<&dyn SynthApi> {
         self.synth_api.as_deref()
+    }
+
+    /// Answers the ABI 1.46 full-body IK calls through `api` (see [`FullBodyApi`]). `None`
+    /// makes them answer as for an entity that is not a humanoid.
+    pub fn set_full_body_api(&mut self, api: Option<Box<dyn FullBodyApi>>) {
+        self.full_body_api = api;
+    }
+
+    pub fn full_body_api(&self) -> Option<&dyn FullBodyApi> {
+        self.full_body_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

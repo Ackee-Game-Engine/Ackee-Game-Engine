@@ -1099,6 +1099,7 @@ ackee::module!(
         Rubble,
         Crowded,
         Synthesist,
+        Reacher,
         Diver,
         Shipper,
         Heard,
@@ -1154,6 +1155,7 @@ ackee::module!(
         Rubble,
         Crowded,
         Synthesist,
+        Reacher,
         Diver,
         Shipper,
         Heard,
@@ -3008,6 +3010,63 @@ impl Synthesist {
 }
 
 impl Behaviour for Synthesist {}
+
+/// Every ABI 1.46 call from gameplay code (Phase 65): full-body IK's effectors set, pinned and
+/// cleared, a joint and the body tuned, and an effector's error read. `CppReacher` in the C++
+/// probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Reacher {
+    #[property]
+    reached: bool,
+    #[property]
+    turned: bool,
+    #[property]
+    unknown: bool,
+    #[property]
+    elsewhere: bool,
+    #[property]
+    pinned: bool,
+    #[property]
+    cleared: bool,
+    #[property]
+    stiffened: bool,
+    #[property]
+    no_joint: bool,
+    #[property]
+    leaning: bool,
+    #[property]
+    error: f32,
+    #[property]
+    unsolved: bool,
+}
+
+#[ackee::functions]
+impl Reacher {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, hero: Entity) {
+        let ledge = Vec3::new(0.5, 1.5, 0.0);
+        self.reached = ctx.set_effector(hero, "left_hand", ledge, None, 1.0);
+        self.turned = ctx.set_effector(
+            hero,
+            "head",
+            Vec3::new(0.0, 1.75, 0.0),
+            Some(Quat::IDENTITY),
+            0.5,
+        );
+        self.unknown = ctx.set_effector(hero, "tail", Vec3::ZERO, None, 1.0);
+        let me = ctx.entity();
+        self.elsewhere = ctx.set_effector(me, "left_hand", ledge, None, 1.0);
+        self.pinned = ctx.pin_effector(hero, "left_foot", 1.0);
+        self.cleared = ctx.clear_effector(hero, "head");
+        self.stiffened = ctx.set_ik_joint(hero, "spine", 0.5, 30.0);
+        self.no_joint = ctx.set_ik_joint(hero, "tail", 0.5, 30.0);
+        self.leaning = ctx.set_ik_body(hero, 0.25, 0.75);
+        self.error = ctx.effector_error(hero, "left_hand").unwrap_or(-1.0);
+        self.unsolved = ctx.effector_error(hero, "head").is_none();
+    }
+}
+
+impl Behaviour for Reacher {}
 
 /// Every ABI 1.44 call from gameplay code (Phase 63): a crowd's members read, placed, added
 /// and played, and a post effect's parameter. `CppCrowded` in the C++ probe does the same.

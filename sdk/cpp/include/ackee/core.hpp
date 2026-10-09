@@ -2294,6 +2294,64 @@ protected:
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
     }
 
+    // ----- ABI 1.46: full-body IK -------------------------------------------------------------
+    //
+    // A humanoid with a rig can have its whole body reach for targets. The effectors are `hips`,
+    // `head`, `left_hand`, `right_hand`, `left_foot` and `right_foot`; their targets are in world
+    // space and converted into the character's space every fixed tick. The body is solved on the
+    // fixed tick after the animation graph and after the rig's limb targets, look-ats and feet, so
+    // an effector's joint ends where it says. On an older host no entity has a full body to solve:
+    // as the Rust SDK.
+
+    /// Whether the host has the ABI 1.46 calls.
+    [[nodiscard]] bool has_full_body() const { return api().abi_minor >= ACKEE_FULL_BODY_MINOR; }
+    /// Pulls an effector towards a world-space position, and towards a rotation where one is given
+    /// (none keeps the joint's own). `weight` is how much of the way there it goes; zero releases
+    /// it. False for an entity whose skeleton is not a humanoid with a rig and an effector that is
+    /// not one of the six.
+    bool set_effector(Entity e, std::string_view effector, Vec3 position, std::optional<Quat> rotation,
+                      float weight) {
+        if (!has_full_body()) {
+            return false;
+        }
+        const AckeeVec3 raw_position{position.x, position.y, position.z};
+        const AckeeQuat raw_rotation =
+            rotation ? AckeeQuat{rotation->x, rotation->y, rotation->z, rotation->w} : AckeeQuat{};
+        return api().fbik_set_effector(context().host, e.raw(), effector.data(), effector.size(), &raw_position,
+                                       rotation ? &raw_rotation : nullptr, weight);
+    }
+    /// Holds an effector's joint where the animation puts it, by `weight`, while the rest of the
+    /// body reaches.
+    bool pin_effector(Entity e, std::string_view effector, float weight) {
+        return has_full_body()
+            && api().fbik_pin_effector(context().host, e.raw(), effector.data(), effector.size(), weight);
+    }
+    /// Releases an effector, so the animation alone decides where its joint is again.
+    bool clear_effector(Entity e, std::string_view effector) {
+        return has_full_body() && api().fbik_clear_effector(context().host, e.raw(), effector.data(), effector.size());
+    }
+    /// How stiff a joint is, 0 to 1, and how far it may turn from the animation, in degrees (180 is
+    /// no limit). False for a joint the solver does not know.
+    bool set_ik_joint(Entity e, std::string_view joint, float stiffness, float max_degrees) {
+        return has_full_body()
+            && api().fbik_set_joint(context().host, e.raw(), joint.data(), joint.size(), stiffness, max_degrees);
+    }
+    /// How much of the gap a hand cannot reach the body closes by moving the hips (`body_pull`) and
+    /// by leaning the spine (`lean`), each 0 to 1.
+    bool set_ik_body(Entity e, float body_pull, float lean) {
+        return has_full_body() && api().fbik_set_body(context().host, e.raw(), body_pull, lean);
+    }
+    /// How far an effector ended from its target at the last solve, in metres; none before it has
+    /// been solved.
+    [[nodiscard]] std::optional<float> effector_error(Entity e, std::string_view effector) const {
+        float error = 0.0f;
+        if (!has_full_body()
+            || !api().fbik_effector_error(context().host, e.raw(), effector.data(), effector.size(), &error)) {
+            return std::nullopt;
+        }
+        return error;
+    }
+
     // ----- ABI 1.45: synths -------------------------------------------------------------------
     //
     // A synth is a `*.synth.ron` graph the engine plays on the audio thread, named by the

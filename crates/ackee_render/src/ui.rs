@@ -242,7 +242,9 @@ impl UiBuilder<'_> {
         let mut placed = UiMesh::default();
         for (texture, range) in &local.batches {
             let start = placed.vertices.len() as u32;
-            for triangle in local.vertices[range.start as usize..range.end as usize].chunks_exact(3)
+            for triangle in local.vertices[range.start as usize..range.end as usize]
+                .as_chunks::<3>()
+                .0
             {
                 let projected: Option<Vec<UiVertex>> = triangle
                     .iter()
@@ -1543,7 +1545,9 @@ mod tests {
     /// positive, as the fans are wound).
     fn area(mesh: &UiMesh) -> f32 {
         mesh.vertices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 let [a, b, c] = [pixels(&t[0]), pixels(&t[1]), pixels(&t[2])];
                 ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
@@ -1768,7 +1772,9 @@ mod tests {
         // Spans follow each other left to right.
         let xs: Vec<f32> = mesh
             .vertices
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .map(|q| pixels(&q[0])[0])
             .collect();
         assert!(xs.windows(2).all(|w| w[1] > w[0]), "{xs:?}");

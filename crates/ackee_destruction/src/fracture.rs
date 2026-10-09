@@ -187,7 +187,7 @@ fn soup(mesh: &MeshInput) -> Result<Vec<Tri>, String> {
         return Err("an index is past the mesh's vertices".into());
     }
     let mut tris = Vec::with_capacity(mesh.indices.len() / 3);
-    for t in mesh.indices.chunks_exact(3) {
+    for t in mesh.indices.as_chunks::<3>().0 {
         let p = |i: u32| math::to_f64(mesh.positions[i as usize]);
         let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
         let face = normalize(cross(sub(b, a), sub(c, a)));

@@ -93,7 +93,7 @@ fn cpu_mesh(world: &World, desc: Option<&MeshDesc>) -> Option<MeshData> {
 /// Smooth normals from the triangles each vertex is in.
 fn normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     let mut out = vec![Vec3::ZERO; positions.len()];
-    for t in indices.chunks_exact(3) {
+    for t in indices.as_chunks::<3>().0 {
         let (a, b, c) = (
             Vec3::from(positions[t[0] as usize]),
             Vec3::from(positions[t[1] as usize]),

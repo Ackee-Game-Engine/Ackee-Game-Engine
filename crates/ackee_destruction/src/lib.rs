@@ -1,6 +1,6 @@
 //! Destruction and soft bodies (Phase 62).
 //!
-//! - [`fracture`] breaks a closed mesh at cook time into a [`GeometryCollection`]: pieces, the
+//! - [`fracture()`] breaks a closed mesh at cook time into a [`GeometryCollection`]: pieces, the
 //!   faces the breaks made (drawn with an interior material), the connections between pieces
 //!   that touch, and the strain each holds. Voronoi, clustered and slice patterns, seeded and
 //!   deterministic.

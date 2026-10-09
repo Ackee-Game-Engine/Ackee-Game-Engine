@@ -70,7 +70,7 @@ impl EffectLibrary {
     pub fn get(&mut self, path: &str) -> Option<EffectDesc> {
         let root = self.root.clone();
         let entry = self.loaded.entry(path.to_owned()).or_insert_with(|| {
-            let result = ackee_vfs::read_to_string(&root.join(path))
+            let result = ackee_vfs::read_to_string(root.join(path))
                 .map_err(|e| e.to_string())
                 .and_then(|text| EffectDesc::parse(&text));
             if let Err(error) = &result {
@@ -102,7 +102,7 @@ impl TableLibrary {
         self.loaded
             .entry(path.to_owned())
             .or_insert_with(|| {
-                let result = ackee_vfs::read_to_string(&root.join(path))
+                let result = ackee_vfs::read_to_string(root.join(path))
                     .map_err(|e| e.to_string())
                     .and_then(|text| DataTable::parse(&text));
                 if let Err(error) = &result {
@@ -117,7 +117,7 @@ impl TableLibrary {
 
 /// Puts the libraries and the tag registry into a world whose assets are at `root`.
 pub fn install(world: &mut World, root: &Path) {
-    let registry = match ackee_vfs::read_to_string(&root.join(ackee_gameplay::tags::TAGS_FILE)) {
+    let registry = match ackee_vfs::read_to_string(root.join(ackee_gameplay::tags::TAGS_FILE)) {
         Ok(text) => match TagRegistry::parse(&text) {
             Ok(registry) => Some(registry),
             Err(error) => {

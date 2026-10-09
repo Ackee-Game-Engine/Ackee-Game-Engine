@@ -414,21 +414,16 @@ pub fn deck_for_type(
 }
 
 /// What kind of wind a motor makes (Phase 53d).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum WindMotorKindDesc {
     /// Along the entity's −Z (its forward), like a fan or a tunnel's draught.
+    #[default]
     Directional,
     /// Out from the entity (in, for a negative strength), like a blast or a drain.
     Omni,
     /// Round the entity's +Y, counter-clockwise seen from above, with `pull` drawing in toward
     /// the axis: a dust devil, a tornado.
     Vortex { pull: f32 },
-}
-
-impl Default for WindMotorKindDesc {
-    fn default() -> Self {
-        Self::Directional
-    }
 }
 
 /// A `wind_motor` entity section: a source of wind added to the field around it.

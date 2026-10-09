@@ -15,7 +15,7 @@ use crate::api::with_host;
 use crate::api_gameplay::abi_vec3;
 use crate::from_abi_entity;
 
-fn vehicle<'w>(world: &'w World, entity: AckeeEntity) -> Option<&'w Vehicle> {
+fn vehicle(world: &World, entity: AckeeEntity) -> Option<&Vehicle> {
     world.get::<Vehicle>(from_abi_entity(entity))
 }
 

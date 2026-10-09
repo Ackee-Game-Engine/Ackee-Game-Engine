@@ -232,7 +232,7 @@ impl Context<'_> {
         let mut out = AckeeSeason::default();
         // SAFETY: `out` is writable.
         let found = unsafe { (self.api().season_get)(self.raw.host, &mut out) };
-        found.then(|| SeasonInfo {
+        found.then_some(SeasonInfo {
             season: match out.season {
                 ACKEE_SEASON_SUMMER => Season::Summer,
                 ACKEE_SEASON_AUTUMN => Season::Autumn,

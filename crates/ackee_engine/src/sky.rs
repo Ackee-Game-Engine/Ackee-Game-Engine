@@ -105,7 +105,8 @@ pub fn sky_set(world: &mut World, path: Option<&str>) -> Result<(), String> {
 
 /// Crossfades to another sky over `seconds` (at once for 0).
 pub fn sky_blend(world: &mut World, path: Option<&str>, seconds: f32) -> Result<(), String> {
-    if !(seconds > 0.0) {
+    // Not more than nothing, NaN included: at once.
+    if seconds.is_nan() || seconds <= 0.0 {
         return sky_set(world, path);
     }
     let to = match path {

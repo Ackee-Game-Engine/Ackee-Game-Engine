@@ -458,12 +458,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if project.manifest.privacy.prompt == ackee_project::PrivacyPrompt::Game {
         command.arg("--game-asks-consent");
     }
-    if !project.manifest.physics.layers.is_empty()
-        || project.manifest.net != ackee_project::NetSection::default()
-        || project.manifest.project.dlss_project_id.is_some()
-    {
-        command.arg("--project").arg(project.manifest_path());
-    }
+    // Always: the player takes more than layers and [net] from it ([audio], [ui], [debug],
+    // [engine]), and a project with none of the old reasons would run without them.
+    command.arg("--project").arg(project.manifest_path());
     for option in ["--listen", "--connect"] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
@@ -653,6 +650,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     }
     graph_arguments(&mut command, &project);
     command.arg("--no-hot-reload").arg("--mute");
+    command.arg("--project").arg(project.manifest_path());
     if let Some(game) = &project.manifest.game {
         command.arg("--scene").arg(project.dir.join(&game.scene));
         if let Some(input) = &game.input {

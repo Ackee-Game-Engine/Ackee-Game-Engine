@@ -354,6 +354,7 @@ impl PhysicsLayersSection {
 /// snapshot_rate = 30  # snapshots per second sent to each client, at most tick_rate
 /// port = 7777         # the server's UDP port
 /// max_clients = 16
+/// rejoin_grace = 30   # seconds a dropped client's seat is kept for it to rejoin
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -362,6 +363,9 @@ pub struct NetSection {
     pub snapshot_rate: u32,
     pub port: u16,
     pub max_clients: u32,
+    /// Seconds a server keeps a dropped client's seat for it to rejoin (Phase 61a); 0 lets it
+    /// go at once.
+    pub rejoin_grace: u32,
 }
 
 impl Default for NetSection {
@@ -371,6 +375,7 @@ impl Default for NetSection {
             snapshot_rate: 30,
             port: 7777,
             max_clients: 16,
+            rejoin_grace: 30,
         }
     }
 }

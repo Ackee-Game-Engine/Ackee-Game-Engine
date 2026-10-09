@@ -763,6 +763,20 @@ impl NetClient {
         Self::with_protocol(transport, schema_hash, PROTOCOL_VERSION)
     }
 
+    /// As [`new`](Self::new), over a transport already boxed.
+    pub fn new_boxed(transport: Box<dyn Transport>, schema_hash: u64) -> Self {
+        Self {
+            transport,
+            schema_hash,
+            terrain_hash: 0,
+            protocol: PROTOCOL_VERSION,
+            state: ClientState::Connecting,
+            events: VecDeque::new(),
+            rejoin: None,
+            ticket: None,
+        }
+    }
+
     /// Like [`new`](Self::new), claiming another protocol version: for tests of the version
     /// check.
     pub fn with_protocol(

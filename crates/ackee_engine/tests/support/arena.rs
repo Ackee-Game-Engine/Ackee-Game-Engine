@@ -54,6 +54,7 @@ pub fn project_net() -> NetConfig {
         snapshot_rate: net.snapshot_rate,
         port: net.port,
         max_clients: net.max_clients,
+        rejoin_grace: std::time::Duration::from_secs(u64::from(net.rejoin_grace)),
     }
 }
 

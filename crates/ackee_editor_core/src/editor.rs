@@ -1345,6 +1345,7 @@ impl Editor {
             snapshot_rate: section.snapshot_rate,
             port: section.port,
             max_clients: section.max_clients,
+            rejoin_grace: std::time::Duration::from_secs(u64::from(section.rejoin_grace)),
         }
     }
 

@@ -48,7 +48,7 @@ use ackee_net::snapshot::{
 };
 use ackee_net::snapshot::{EntityValues, SnapshotUpdate};
 use ackee_net::{
-    Channel, NetClient, NetConfig, NetEntityMap, NetId, NetRole, NetServer, Owner, PeerId,
+    Channel, NetClient, NetConfig, NetEntityMap, NetId, NetRole, NetServer, Owner, PeerId, Rejoin,
     Replicated, ReplicationRegistry, SessionEvent, Transport, wire,
 };
 use ackee_net::{
@@ -359,6 +359,75 @@ pub struct ClientSession {
     rpcs: RpcSchema,
     pub rpc_stats: RpcStats,
     pub stats: SessionStats,
+    /// What the handshake says hello with, kept to say it again when rejoining.
+    schema_hash: u64,
+    terrain_hash: u64,
+    /// How to connect again when the server is lost (Phase 61a); `None`, the session ends.
+    pub reconnect: Option<Reconnect>,
+}
+
+/// Makes a new connection to the same server, for a client to rejoin with.
+pub type ConnectAgain = Box<dyn FnMut() -> Result<Box<dyn Transport>, String> + Send + Sync>;
+
+/// How a client finds its way back to a server it lost (Phase 61a): a new connection every
+/// `every`, with the ticket the server gave it, until it is back or `give_up` has passed.
+pub struct Reconnect {
+    connect: ConnectAgain,
+    /// Between attempts.
+    pub every: Duration,
+    /// How long to keep trying: the server's rejoin grace, by default.
+    pub give_up: Duration,
+    /// Lost this long, while trying.
+    lost_for: Option<Duration>,
+    since_attempt: Duration,
+    /// The connection being tried is a rejoin: the world is resynced when it joins.
+    rejoining: bool,
+    /// Rejoins that took, for diagnostics.
+    pub rejoins: u32,
+    /// The seat to ask for back.
+    ticket: Option<Rejoin>,
+}
+
+impl std::fmt::Debug for Reconnect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reconnect")
+            .field("every", &self.every)
+            .field("give_up", &self.give_up)
+            .field("lost_for", &self.lost_for)
+            .field("rejoins", &self.rejoins)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Reconnect {
+    pub fn new(connect: ConnectAgain) -> Self {
+        Self {
+            connect,
+            every: Duration::from_secs(1),
+            give_up: NetConfig::default().rejoin_grace,
+            lost_for: None,
+            since_attempt: Duration::ZERO,
+            rejoining: false,
+            rejoins: 0,
+            ticket: None,
+        }
+    }
+
+    /// Whether the client lost the server and is trying to get back.
+    pub fn trying(&self) -> bool {
+        self.lost_for.is_some()
+    }
+}
+
+/// What happened to clients' connections this frame, for gameplay to read (Phase 61a).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionEvents {
+    /// Clients whose connection dropped, kept for the rejoin grace (on a server).
+    pub away: Vec<u32>,
+    /// Clients that came back, as (old id, new id): on a server any, on a client itself.
+    pub rejoined: Vec<(u32, u32)>,
+    /// On a client: the server was lost and it is trying to get back.
+    pub lost: bool,
 }
 
 impl ClientSession {
@@ -604,9 +673,9 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         .map_or(Duration::from_secs_f64(1.0 / 60.0), NetConfig::tick_step);
     let rpcs = rpc::rpc_schema(world);
     let terrain_hash = crate::terrain_streaming::terrain_hash(world);
+    let hello_hash = schema_hash ^ schema.hash() ^ rpcs.hash();
     world.insert_resource(ClientSession {
-        session: NetClient::new(transport, schema_hash ^ schema.hash() ^ rpcs.hash())
-            .with_terrain_hash(terrain_hash),
+        session: NetClient::new(transport, hello_hash).with_terrain_hash(terrain_hash),
         snapshots: SnapshotClient::new(),
         server_tick: None,
         dynamic: HashSet::new(),
@@ -626,6 +695,9 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         rpcs,
         rpc_stats: RpcStats::default(),
         stats: SessionStats::default(),
+        schema_hash: hello_hash,
+        terrain_hash,
+        reconnect: None,
     });
     world.insert_resource(NetRole::Client);
     release_time(world);
@@ -634,6 +706,26 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
     // The server owns the weather from here: this machine goes on advancing the same
     // simulation between messages, but it stops drawing bolts of its own.
     set_weather_authority(world, false);
+    Ok(())
+}
+
+/// Connects as [`start_client`] does, and when the server is lost, connects again with
+/// `connect` to rejoin the seat it held (Phase 61a), for up to the `[net]` rejoin grace.
+pub fn start_client_rejoining(
+    world: &mut World,
+    transport: impl Transport + 'static,
+    connect: ConnectAgain,
+) -> Result<(), String> {
+    start_client(world, transport)?;
+    let grace = world
+        .resource::<NetConfig>()
+        .map_or(NetConfig::default().rejoin_grace, |c| c.rejoin_grace);
+    let session = world
+        .resource_mut::<ClientSession>()
+        .expect("started above");
+    let mut reconnect = Reconnect::new(connect);
+    reconnect.give_up = grace;
+    session.reconnect = Some(reconnect);
     Ok(())
 }
 
@@ -682,7 +774,13 @@ pub fn join_udp(world: &mut World, server: SocketAddr) -> Result<u64, String> {
     let id = random_client_id();
     let client = UdpClient::connect_insecure(server, PROTOCOL_ID, id, unix_now())
         .map_err(|e| format!("cannot connect to {server}: {e}"))?;
-    start_client(world, client)?;
+    // Lost, it dials the same server again under a new id, and asks for its seat back.
+    let connect: ConnectAgain = Box::new(move || {
+        UdpClient::connect_insecure(server, PROTOCOL_ID, random_client_id(), unix_now())
+            .map(|client| Box::new(client) as Box<dyn Transport>)
+            .map_err(|e| format!("cannot connect to {server}: {e}"))
+    });
+    start_client_rejoining(world, client, connect)?;
     Ok(id)
 }
 
@@ -910,12 +1008,39 @@ fn server_receive(world: &mut World) {
     });
     let mut joined = Vec::new();
     let mut left = Vec::new();
+    let mut events = ConnectionEvents::default();
+    // Clients that came back: sent the world like a new client, without gameplay being told
+    // anyone arrived.
+    let mut resync = Vec::new();
     while let Some(event) = session.session.poll_event() {
         match event {
             SessionEvent::Joined(peer) => {
                 session.snapshots.add_client(peer);
                 session.inputs.insert(peer, InputBuffer::new());
                 joined.push(peer);
+            }
+            SessionEvent::Away { peer, reason } => {
+                // The seat, its entities and their owner stay for the rejoin grace; nothing is
+                // sent to the client or read from it meanwhile.
+                ackee_core::log::info!(%peer, %reason, "client lost; keeping its seat");
+                session.snapshots.remove_client(peer);
+                session.inputs.remove(&peer);
+                session.rpc_limiters.remove(&peer);
+                session.strikes.remove(&peer);
+                events.away.push(peer.0 as u32);
+            }
+            SessionEvent::Rejoined { old, new } => {
+                ackee_core::log::info!(%old, %new, "client rejoined its seat");
+                session.snapshots.add_client(new);
+                session.inputs.insert(new, InputBuffer::new());
+                // What the client owned is the new connection's: the next send tells everyone.
+                for (_, replicated) in world.query::<(Entity, &mut Replicated)>() {
+                    if replicated.owner == Owner::Client(old) {
+                        replicated.owner = Owner::Client(new);
+                    }
+                }
+                resync.push(new);
+                events.rejoined.push((old.0 as u32, new.0 as u32));
             }
             SessionEvent::Left { peer, reason } => {
                 ackee_core::log::info!(%peer, %reason, "client left");
@@ -937,8 +1062,10 @@ fn server_receive(world: &mut World) {
             }
         }
     }
-    // A new client needs every dynamic entity that exists now.
-    if !joined.is_empty()
+    // A new client needs every dynamic entity that exists now, and so does one that came
+    // back.
+    let arrivals: Vec<PeerId> = joined.iter().chain(&resync).copied().collect();
+    if !arrivals.is_empty()
         && let Some(registry) = world.resource::<ReplicationRegistry>()
     {
         let tick = session.session.tick();
@@ -957,7 +1084,7 @@ fn server_receive(world: &mut World) {
                 values: gather_values(world, registry, dynamic.entity),
             };
             let bytes = spawn.encode(registry, world);
-            for &peer in &joined {
+            for &peer in &arrivals {
                 send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
                 session.stats.spawns += 1;
             }
@@ -971,18 +1098,19 @@ fn server_receive(world: &mut World) {
         owned.sort_by_key(|(id, _)| *id);
         for (id, owner) in owned {
             let bytes = Ownership { tick, id, owner }.encode();
-            for &peer in &joined {
+            for &peer in &arrivals {
                 send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
             }
         }
     }
     // And the weather, so a client that joins mid-storm is in the storm on its first frame
     // rather than at the next beat.
-    if !joined.is_empty() {
-        weather::send_to_joined(world, &mut session, &joined);
+    if !arrivals.is_empty() {
+        weather::send_to_joined(world, &mut session, &arrivals);
         // And the scenes added to the level, which it adds before anything else of them.
-        scenes::send_to_joined(world, &mut session, &joined);
+        scenes::send_to_joined(world, &mut session, &arrivals);
     }
+    world.insert_resource(events);
     let mut calls = Vec::new();
     'peers: for peer in session.session.clients() {
         // Reliable: RPCs, in the order the client made them.
@@ -1279,16 +1407,89 @@ fn server_send(world: &mut World) {
     world.insert_resource(session);
 }
 
+/// A client that lost its server tries a new connection now and then, asking for its seat.
+fn try_reconnect(session: &mut ClientSession, delta: Duration) {
+    let Some(reconnect) = session.reconnect.as_mut() else {
+        return;
+    };
+    let Some(lost_for) = reconnect.lost_for.as_mut() else {
+        return;
+    };
+    *lost_for += delta;
+    if *lost_for > reconnect.give_up {
+        ackee_core::log::warn!("could not get back to the server; giving up");
+        reconnect.lost_for = None;
+        reconnect.rejoining = false;
+        return;
+    }
+    reconnect.since_attempt += delta;
+    // One attempt at a time: the last must have ended first.
+    if reconnect.since_attempt < reconnect.every
+        || !matches!(session.session.state(), ClientState::Ended(_))
+    {
+        return;
+    }
+    reconnect.since_attempt = Duration::ZERO;
+    match (reconnect.connect)() {
+        Ok(transport) => {
+            let mut client = NetClient::new_boxed(transport, session.schema_hash)
+                .with_terrain_hash(session.terrain_hash);
+            if let Some(ticket) = reconnect.ticket {
+                client = client.with_rejoin(ticket);
+            }
+            session.session = client;
+            reconnect.rejoining = true;
+        }
+        Err(error) => ackee_core::log::debug!(%error, "cannot reach the server yet"),
+    }
+}
+
+/// A client back from a lost connection starts over from what the server sends: the dynamic
+/// entities, their values and its predictions are dropped, and the server's resync rebuilds
+/// them.
+fn resync_client_world(world: &mut World, session: &mut ClientSession) {
+    let mut ids: Vec<NetId> = session.dynamic.drain().collect();
+    ids.sort();
+    for id in ids {
+        despawn_dynamic(world, id);
+    }
+    session.snapshots = SnapshotClient::new();
+    session.server_tick = None;
+    session.sender = InputSender::new();
+    session.prediction = PredictionHistory::new();
+    session.replaying = None;
+    session.interpolation.clear();
+    for (entity, (_, ours)) in session.smoothing.drain() {
+        if ours {
+            world.remove::<GlobalTransform>(entity);
+        }
+    }
+}
+
 fn client_receive(world: &mut World) {
     let Some(mut session) = world.remove_resource::<ClientSession>() else {
         return;
     };
     let delta = frame_delta(world);
+    try_reconnect(&mut session, delta);
     session.session.update(delta);
+    let mut events = ConnectionEvents {
+        lost: session.reconnect.as_ref().is_some_and(Reconnect::trying),
+        ..Default::default()
+    };
     while let Some(event) = session.session.poll_event() {
         match event {
             SessionEvent::Joined(_) => {
                 ackee_core::log::info!("joined the server");
+                if let Some(reconnect) = session.reconnect.as_mut()
+                    && reconnect.rejoining
+                {
+                    reconnect.rejoining = false;
+                    reconnect.lost_for = None;
+                    reconnect.rejoins += 1;
+                    events.lost = false;
+                    resync_client_world(world, &mut session);
+                }
                 if let Some(id) = session.session.client_id() {
                     world.insert_resource(ackee_net::LocalClient(id));
                 }
@@ -1320,12 +1521,28 @@ fn client_receive(world: &mut World) {
             SessionEvent::Left { reason, .. } => {
                 ackee_core::log::info!(%reason, "left the server");
                 world.remove_resource::<ackee_net::LocalClient>();
+                // A lost connection, not one this side ended: try to get back to the seat.
+                if let Some(reconnect) = session.reconnect.as_mut()
+                    && reason != ackee_net::transport::DisconnectReason::Local
+                    && !reconnect.trying()
+                {
+                    reconnect.ticket = session.session.rejoin_ticket().or(reconnect.ticket);
+                    reconnect.lost_for = Some(Duration::ZERO);
+                    reconnect.since_attempt = reconnect.every;
+                    events.lost = true;
+                }
             }
             SessionEvent::Refused { refusal, .. } => {
                 ackee_core::log::warn!(%refusal, "the server refused us");
             }
+            SessionEvent::Rejoined { old, new } => {
+                ackee_core::log::info!(%old, %new, "back in our seat");
+                events.rejoined.push((old.0 as u32, new.0 as u32));
+            }
+            SessionEvent::Away { .. } => {}
         }
     }
+    world.insert_resource(events);
     if let Some(clock) = session.remote_clock.as_mut() {
         clock.advance(delta.as_secs_f32());
     }

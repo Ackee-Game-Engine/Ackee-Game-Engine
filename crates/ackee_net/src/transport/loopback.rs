@@ -55,6 +55,9 @@ enum LinkState {
     /// The server timed the client out. Nothing passes; the client notices by its own clock,
     /// as it would across a real cut.
     Silent,
+    /// The client timed the server out. Nothing passes; the server notices by its own clock,
+    /// as it would across a real cut, and the link goes when it does.
+    Abandoned,
 }
 
 #[derive(Debug)]
@@ -244,6 +247,13 @@ impl Transport for LoopbackServer {
                     self.core.server.remove_connection(id);
                     gone.push(id);
                 }
+                LinkState::Abandoned => {
+                    link.server_silence += delta;
+                    if timeout.is_none_or(|t| link.server_silence > t) {
+                        silent.push(id);
+                        gone.push(id);
+                    }
+                }
                 LinkState::ClosedByServer | LinkState::Silent => {}
             }
         }
@@ -328,7 +338,7 @@ impl Drop for LoopbackServer {
             }
             // A silent link stays silent: its client times out as before.
             LinkState::ClosedByServer | LinkState::Silent => true,
-            LinkState::ClosedByClient => false,
+            LinkState::ClosedByClient | LinkState::Abandoned => false,
         });
     }
 }
@@ -367,7 +377,7 @@ impl Transport for LoopbackClient {
             link.client_now += delta;
             let now = link.client_now;
             match link.state {
-                LinkState::Requested | LinkState::ClosedByClient => {}
+                LinkState::Requested | LinkState::ClosedByClient | LinkState::Abandoned => {}
                 LinkState::Accepted => {
                     self.core.client.set_connected();
                     let mut heard = false;
@@ -381,7 +391,7 @@ impl Transport for LoopbackClient {
                         link.client_silence + delta
                     };
                     if timeout.is_some_and(|t| link.client_silence > t) {
-                        link.state = LinkState::ClosedByClient;
+                        link.state = LinkState::Abandoned;
                         self.core.disconnect_due_to(DisconnectReason::TimedOut);
                     }
                 }
@@ -447,7 +457,7 @@ impl Transport for LoopbackClient {
         }
         let mut hub = self.hub.lock();
         if let Some(link) = hub.links.get_mut(&self.id)
-            && link.state != LinkState::ClosedByServer
+            && !matches!(link.state, LinkState::ClosedByServer | LinkState::Abandoned)
         {
             link.state = LinkState::ClosedByClient;
         }
@@ -469,7 +479,7 @@ impl Drop for LoopbackClient {
         };
         if no_server || link.state == LinkState::ClosedByServer {
             hub.links.remove(&self.id);
-        } else {
+        } else if link.state != LinkState::Abandoned {
             link.state = LinkState::ClosedByClient;
         }
     }

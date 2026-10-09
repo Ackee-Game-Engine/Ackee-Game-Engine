@@ -45,6 +45,7 @@ pub mod mix;
 pub mod music;
 pub mod reverb;
 pub mod spatial;
+pub mod stream;
 pub mod voices;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -559,6 +560,11 @@ fn number(value: f32) -> String {
 }
 
 enum Command {
+    /// A stream fed from the game (Phase 61c).
+    Stream {
+        bus: Bus,
+        stream: stream::PcmStream,
+    },
     Play {
         bus: Bus,
         path: PathBuf,
@@ -946,6 +952,18 @@ impl Audio {
             path,
             volume,
         });
+    }
+
+    /// Opens a stream on `bus` that the game feeds samples to, a player's voice (Phase 61c).
+    /// It is not part of the record: what players say is not part of the game. Without a
+    /// device it takes samples and plays nothing.
+    pub fn open_stream(&mut self, bus: Bus) -> stream::PcmStream {
+        let stream = stream::PcmStream::new();
+        self.send(Command::Stream {
+            bus,
+            stream: stream.clone(),
+        });
+        stream
     }
 
     /// Plays a sound at `position` on `bus` under an id taken from [`Audio::next_handle`],
@@ -2280,6 +2298,11 @@ fn audio_thread(
         // have to decode it again.
         let pinned: HashSet<PathBuf> = voices.values().map(|voice| voice.path.clone()).collect();
         match command {
+            Command::Stream { bus, stream } => {
+                if let Err(error) = mixer.play_data(bus, stream.data()) {
+                    ackee_core::log::warn!(%error, "cannot play a stream");
+                }
+            }
             Command::Play { bus, path, volume } => {
                 let Some(data) = source(&mut cache, &pinned, &path, stream_over) else {
                     continue;

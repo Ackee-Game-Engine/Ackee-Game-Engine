@@ -16,7 +16,9 @@ use ackee_engine::net::{
     LoopbackHub, LoopbackRelayHub, NetRole, NetworkConditions, Owner, PeerId, RelayClient,
     RelayServer, Replicated, Transport,
 };
-use ackee_engine::netplay::{ClientSession, ServerSession, start_client, start_server, stop};
+use ackee_engine::netplay::{
+    ClientSession, ServerSession, start_client, start_client_rejoining, start_server, stop,
+};
 use ackee_engine::physics::CollisionLayers;
 use ackee_engine::prelude::*;
 use ackee_engine::ragdoll::{Ragdoll, RagdollMode};
@@ -423,4 +425,106 @@ fn cpp_server_takes_rust_clients(mut hub: Links) {
         (after - before).length() > 3.0,
         "the Rust client's input moves its player on the C++ server: {before} -> {after}"
     );
+}
+
+/// Phase 61a: a client cut off for ten seconds, by the condition simulator, rejoins its seat
+/// with its score and its character. The server keeps them while it is away; the client tries
+/// again every second, and back in, takes the same character under its new id, sees the world
+/// again and plays on.
+#[test]
+fn a_client_cut_for_ten_seconds_rejoins_with_its_score_and_character() {
+    let module = support::rust_module("net_arena_rust");
+    let hub = LoopbackHub::with_seed(23);
+    // Quiet links time out, as UDP's do.
+    hub.set_timeout(Some(Duration::from_secs(3)));
+    let mut server = game(&module, "rejoin_server");
+    let mut a = game(&module, "rejoin_a");
+    let mut b = game(&module, "rejoin_b");
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(a.world_mut(), hub.client()).unwrap();
+    let again = hub.clone();
+    start_client_rejoining(
+        b.world_mut(),
+        hub.client(),
+        Box::new(move || Ok(Box::new(again.client()) as Box<dyn Transport>)),
+    )
+    .unwrap();
+    step(&mut [&mut server, &mut a, &mut b], 120);
+
+    // B scores: four shots at A, who stands still.
+    let b_on_b = player_of(b.world(), 2);
+    let a_on_b = player_of(b.world(), 1);
+    for _ in 0..4 {
+        step(&mut [&mut server, &mut a, &mut b], 12);
+        let at = position(b.world(), a_on_b) + Vec3::Y * 0.3;
+        fire_at(&mut b, b_on_b, at);
+    }
+    step(&mut [&mut server, &mut a, &mut b], 30);
+    let b_on_server = player_of(server.world(), 2);
+    assert_eq!(int(server.world(), b_on_server, "score"), 1);
+
+    // The cut: nothing passes either way for ten seconds, new connections included.
+    let cut = NetworkConditions {
+        loss: 1.0,
+        ..NetworkConditions::PERFECT
+    };
+    hub.set_conditions(PeerId(2), cut);
+    hub.set_default_conditions(cut);
+    step(&mut [&mut server, &mut a, &mut b], 600);
+    let session = server.world().resource::<ServerSession>().unwrap();
+    assert_eq!(
+        session.session.away_clients(),
+        vec![PeerId(2)],
+        "its seat is kept"
+    );
+    assert_eq!(players(server.world()).len(), 2, "and its character");
+    assert_eq!(int(server.world(), b_on_server, "score"), 1);
+    let reconnect = b
+        .world()
+        .resource::<ClientSession>()
+        .unwrap()
+        .reconnect
+        .as_ref()
+        .unwrap();
+    assert!(reconnect.trying(), "{reconnect:?}");
+
+    // The line comes back: B's next attempt takes its seat back.
+    hub.set_default_conditions(NetworkConditions::PERFECT);
+    step(&mut [&mut server, &mut a, &mut b], 180);
+    let session = b.world().resource::<ClientSession>().unwrap();
+    assert_eq!(session.reconnect.as_ref().unwrap().rejoins, 1);
+    let new = session.session.client_id().expect("joined again");
+    assert_ne!(new, PeerId(2), "a new connection, under a new id");
+    assert!(
+        server
+            .world()
+            .resource::<ServerSession>()
+            .unwrap()
+            .session
+            .away_clients()
+            .is_empty()
+    );
+    // The same character on the server, now the new connection's, with its score; and every
+    // machine sees it so.
+    assert_eq!(player_of(server.world(), new.0), b_on_server);
+    assert_eq!(int(server.world(), b_on_server, "score"), 1);
+    let b_again = player_of(b.world(), new.0);
+    assert_eq!(int(b.world(), b_again, "score"), 1);
+    assert_eq!(int(a.world(), player_of(a.world(), new.0), "score"), 1);
+    assert_eq!(players(b.world()).len(), 2, "B sees the world again, once");
+
+    // Its input works again: it strafes, the server moves it and B predicts it.
+    let from = position(server.world(), b_on_server);
+    key(&mut b, KeyCode::KeyA, true);
+    step(&mut [&mut server, &mut a, &mut b], 60);
+    key(&mut b, KeyCode::KeyA, false);
+    let moved = position(server.world(), b_on_server) - from;
+    assert!(moved.length() > 1.0, "{moved}");
+    let seen = position(b.world(), b_again) - position(server.world(), b_on_server);
+    assert!(seen.length() < 0.5, "{seen}");
 }

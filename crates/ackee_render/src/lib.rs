@@ -72,6 +72,7 @@ pub mod shader;
 pub mod shadows;
 mod shared_pool;
 mod skinning;
+pub mod sky_events;
 mod subsurface;
 pub mod surface_state;
 pub mod terrain;
@@ -94,7 +95,6 @@ pub mod voxel;
 mod vulkan_device;
 #[cfg(windows)]
 mod vulkan_raw;
-pub mod sky_events;
 pub mod water;
 
 /// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).

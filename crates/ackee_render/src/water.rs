@@ -155,7 +155,11 @@ fn detail_constants(waves: &Waves) -> [f32; 4] {
         x += wave.direction[0] * wave.amplitude;
         z += wave.direction[1] * wave.amplitude;
     }
-    let direction = if x == 0.0 && z == 0.0 { 0.0 } else { z.atan2(x) };
+    let direction = if x == 0.0 && z == 0.0 {
+        0.0
+    } else {
+        z.atan2(x)
+    };
     [(0.15 + hs * 0.5).min(1.0), direction, hs, 0.0]
 }
 
@@ -264,7 +268,10 @@ impl Ripples {
             mapped_at_creation: false,
         });
         Self {
-            textures: [texture("ackee water ripples a"), texture("ackee water ripples b")],
+            textures: [
+                texture("ackee water ripples a"),
+                texture("ackee water ripples b"),
+            ],
             current: 0,
             origin: None,
             pipeline,
@@ -289,12 +296,17 @@ impl Ripples {
             (camera.x / RIPPLE_CELL).floor() as i32 - half,
             (camera.z / RIPPLE_CELL).floor() as i32 - half,
         ];
-        let corner = [wanted[0] as f32 * RIPPLE_CELL, wanted[1] as f32 * RIPPLE_CELL];
+        let corner = [
+            wanted[0] as f32 * RIPPLE_CELL,
+            wanted[1] as f32 * RIPPLE_CELL,
+        ];
         let extent = RIPPLE_CELL * RIPPLE_CELLS as f32;
         let reach = extent * 0.5;
         let near: Vec<&RippleMover> = movers
             .iter()
-            .filter(|m| (m.position.x - camera.x).abs() < reach && (m.position.z - camera.z).abs() < reach)
+            .filter(|m| {
+                (m.position.x - camera.x).abs() < reach && (m.position.z - camera.z).abs() < reach
+            })
             .take(MAX_MOVERS)
             .collect();
         let was_quiet = self.quiet >= RIPPLE_QUIET_FRAMES;
@@ -325,7 +337,12 @@ impl Ripples {
                 // A mover pushes the harder the faster it goes, and a little when it only bobs.
                 let speed = Vec3::new(mover.velocity.x, 0.0, mover.velocity.z).length();
                 let strength = 0.3 + 0.8 * speed + 0.5 * mover.velocity.y.abs();
-                *slot = [mover.position.x, mover.position.z, mover.radius.max(0.2), strength];
+                *slot = [
+                    mover.position.x,
+                    mover.position.z,
+                    mover.radius.max(0.2),
+                    strength,
+                ];
             }
             queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&step));
             self.origin = Some(wanted);
@@ -606,7 +623,8 @@ impl WaterRenderer {
             .iter()
             .position(|draw| camera_underwater(draw, camera));
         for (i, draw) in draws.iter().enumerate() {
-            let uniform = WaterUniform::new(&draw.surface, draw.origin, camera, inverse, self.ripple);
+            let uniform =
+                WaterUniform::new(&draw.surface, draw.origin, camera, inverse, self.ripple);
             let current = self
                 .bodies
                 .get(i)
@@ -692,9 +710,16 @@ impl WaterRenderer {
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        let data = slice.get_mapped_range().expect("the ripples readback is mapped");
+        let data = slice
+            .get_mapped_range()
+            .expect("the ripples readback is mapped");
         let halves: &[u16] = bytemuck::cast_slice(&data);
-        Some(halves.chunks(4).map(|texel| half_to_f32(texel[0])).collect())
+        Some(
+            halves
+                .chunks(4)
+                .map(|texel| half_to_f32(texel[0]))
+                .collect(),
+        )
     }
 
     /// Copies the lit scene for refraction (Full), making the copy when the scene's size or

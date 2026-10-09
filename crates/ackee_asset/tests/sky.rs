@@ -14,7 +14,11 @@ use glam::{Quat, Vec3};
 /// towards +X.
 fn gradient(d: Vec3) -> Vec3 {
     let up = d.y * 0.5 + 0.5;
-    Vec3::new(0.4 + 0.6 * up + 0.5 * d.x.max(0.0), 0.5 + 0.5 * up, 0.6 + 0.3 * up + 0.4 * d.z.max(0.0))
+    Vec3::new(
+        0.4 + 0.6 * up + 0.5 * d.x.max(0.0),
+        0.5 + 0.5 * up,
+        0.6 + 0.3 * up + 0.4 * d.z.max(0.0),
+    )
 }
 
 /// Small lighting, so the tests cook in moments.
@@ -51,7 +55,11 @@ fn a_large_skys_backdrop_matches_the_image() {
     let cooked = cook(&sky, &SkySource::Equirectangular(image.clone()));
     let worst = directions()
         .into_iter()
-        .map(|d| (cooked.environment.skybox.sample(d) - gradient(d)).abs().max_element())
+        .map(|d| {
+            (cooked.environment.skybox.sample(d) - gradient(d))
+                .abs()
+                .max_element()
+        })
         .fold(0.0f32, f32::max);
     assert!(worst < 0.01, "the backdrop is {worst} from the image");
     // A plain sky (an image and nothing else) cooks as `skybox: "x.hdr"` always did.
@@ -92,7 +100,10 @@ fn rotating_by_ninety_degrees_is_the_image_turned() {
     assert!(worst < 0.02, "{worst}");
     // And it really turned: towards +X now shows what -Z did.
     let east = rotated.environment.skybox.sample(Vec3::X);
-    assert!((east - gradient(Vec3::NEG_Z)).abs().max_element() < 0.02, "{east}");
+    assert!(
+        (east - gradient(Vec3::NEG_Z)).abs().max_element() < 0.02,
+        "{east}"
+    );
 }
 
 #[test]
@@ -106,7 +117,10 @@ fn exposure_in_lux_lights_alike_whatever_the_images_scale() {
     // A grey sphere: its irradiance in every direction.
     for d in directions() {
         let (ia, ib) = (a.environment.irradiance(d), b.environment.irradiance(d));
-        assert!((ia - ib).abs().max_element() <= ia.max_element() * 1e-3, "{ia} against {ib}");
+        assert!(
+            (ia - ib).abs().max_element() <= ia.max_element() * 1e-3,
+            "{ia} against {ib}"
+        );
     }
     // And the illuminance is what was asked, in the renderer's kilolux: irradiance / pi times
     // pi, facing up.
@@ -115,7 +129,14 @@ fn exposure_in_lux_lights_alike_whatever_the_images_scale() {
     assert!((kilolux / 20.0 - 1.0).abs() < 0.03, "{kilolux} klx");
     // EV is a plain scale.
     sky.exposure = SkyExposure::Ev(2.0);
-    assert_eq!(cook(&sky, &SkySource::Equirectangular(equirectangular(64, 32, gradient))).scale, 4.0);
+    assert_eq!(
+        cook(
+            &sky,
+            &SkySource::Equirectangular(equirectangular(64, 32, gradient))
+        )
+        .scale,
+        4.0
+    );
 }
 
 /// A sky with a sun: a disk of 0.5 degrees radius towards `sun`, carrying `lux` on a surface
@@ -144,9 +165,18 @@ fn the_sun_is_found_where_the_image_has_it_and_counted_once() {
     sky.sun = SunMode::Extract;
     let cooked = cook(&sky, &SkySource::Equirectangular(image.clone()));
     let found = cooked.sun.expect("a sun");
-    let angle = found.direction.dot(sun).clamp(-1.0, 1.0).acos().to_degrees();
+    let angle = found
+        .direction
+        .dot(sun)
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees();
     assert!(angle < 0.5, "the sun is {angle} degrees off");
-    assert!((found.illuminance / lux - 1.0).abs() < 0.05, "{} lux", found.illuminance);
+    assert!(
+        (found.illuminance / lux - 1.0).abs() < 0.05,
+        "{} lux",
+        found.illuminance
+    );
     assert!(found.color.x > found.color.z, "a warm sun: {}", found.color);
 
     // The clamped lighting plus the sun light give what the whole image gave, facing up: the
@@ -156,8 +186,14 @@ fn the_sun_is_found_where_the_image_has_it_and_counted_once() {
     SkySource::Equirectangular(image).texels(|d, c, w| alone += c.dot(luma) * d.y.max(0.0) * w);
     let together = illuminance(&cooked.environment.skybox, Vec3::Y).dot(luma)
         + found.illuminance * found.direction.y;
-    assert!((together / alone - 1.0).abs() < 0.05, "{together} against {alone}");
+    assert!(
+        (together / alone - 1.0).abs() < 0.05,
+        "{together} against {alone}"
+    );
     // Without a sun in it, a sky has none to give.
-    let plain = cook(&sky, &SkySource::Equirectangular(equirectangular(256, 128, gradient)));
+    let plain = cook(
+        &sky,
+        &SkySource::Equirectangular(equirectangular(256, 128, gradient)),
+    );
     assert!(plain.sun.is_none());
 }

@@ -742,11 +742,13 @@ impl Weather {
 
     /// Degrees clockwise from north of where the wind blows *towards*, wrapped to 0..360.
     pub fn wind_direction(&self) -> f32 {
-        self.local.as_ref().map_or_else(
-            || self.field(WeatherField::WindDirection),
-            |l| l.wind_direction,
-        )
-        .rem_euclid(360.0)
+        self.local
+            .as_ref()
+            .map_or_else(
+                || self.field(WeatherField::WindDirection),
+                |l| l.wind_direction,
+            )
+            .rem_euclid(360.0)
     }
 
     /// The steady wind, in metres a second, before the gust.
@@ -1713,7 +1715,18 @@ impl ackee_script_host::WeatherApi for EngineWeather {
         let sample = crate::weather_map::weather_at(world, Vec3::from_array(at))?;
         let v = sample.values();
         Some(ackee_script_host::WeatherSampleValues {
-            values: [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], sample.visibility()],
+            values: [
+                v[0],
+                v[1],
+                v[2],
+                v[3],
+                v[4],
+                v[5],
+                v[6],
+                v[7],
+                v[8],
+                sample.visibility(),
+            ],
             kind: u32::from(sample.falling().index()),
         })
     }

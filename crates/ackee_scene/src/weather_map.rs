@@ -406,7 +406,11 @@ pub fn deck_for_type(
     if t <= 1.0 {
         let stratus_top = bottom + (top - bottom) * 0.35;
         let k = 1.0 - t;
-        (bottom, top + (stratus_top - top) * k, detail * (1.0 - 0.5 * k))
+        (
+            bottom,
+            top + (stratus_top - top) * k,
+            detail * (1.0 - 0.5 * k),
+        )
     } else {
         let k = t - 1.0;
         (bottom, top + (cumulonimbus_top.max(top) - top) * k, detail)
@@ -539,8 +543,14 @@ mod tests {
 
     #[test]
     fn cumulonimbus_reaches_its_stated_top_and_thunder_varies() {
-        assert_eq!(deck_for_type(1500.0, 3000.0, 1.0, 1.0, 11_000.0), (1500.0, 3000.0, 1.0));
-        assert_eq!(deck_for_type(1500.0, 3000.0, 1.0, 2.0, 11_000.0).1, 11_000.0);
+        assert_eq!(
+            deck_for_type(1500.0, 3000.0, 1.0, 1.0, 11_000.0),
+            (1500.0, 3000.0, 1.0)
+        );
+        assert_eq!(
+            deck_for_type(1500.0, 3000.0, 1.0, 2.0, 11_000.0).1,
+            11_000.0
+        );
         let stratus = deck_for_type(1500.0, 3000.0, 1.0, 0.0, 11_000.0);
         assert!((stratus.1 - 2025.0).abs() < 1e-3 && stratus.2 == 0.5);
         let sky = SkyEventsDesc {

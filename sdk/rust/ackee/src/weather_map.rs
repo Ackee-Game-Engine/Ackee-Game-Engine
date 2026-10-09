@@ -198,8 +198,7 @@ impl Context<'_> {
             return Vec::new();
         }
         // SAFETY: a null output with no room only counts.
-        let count =
-            unsafe { (self.api().weather_storms)(self.raw.host, std::ptr::null_mut(), 0) };
+        let count = unsafe { (self.api().weather_storms)(self.raw.host, std::ptr::null_mut(), 0) };
         let mut out = vec![AckeeStorm::default(); count as usize];
         // SAFETY: `out` has room for `count`.
         let written =

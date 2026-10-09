@@ -323,15 +323,46 @@ pub fn check_weather_map(host: &mut ScriptHost, world: &mut World, type_name: &s
     };
     let inside = weather_at(world, Vec3::new(0.0, 10.0, 0.0)).unwrap();
     let outside = weather_at(world, Vec3::new(500.0, 10.0, 0.0)).unwrap();
-    assert_eq!(get("inside_temperature"), PropertyValue::F32(inside.temperature), "{type_name}");
-    assert_eq!(get("inside_kind"), PropertyValue::I32(1), "{type_name}: snow at -5");
-    assert_eq!(get("visibility"), PropertyValue::F32(inside.visibility()), "{type_name}");
-    assert_eq!(get("outside_temperature"), PropertyValue::F32(outside.temperature), "{type_name}");
-    assert!(outside.temperature > 10.0, "the climate warms a June evening: {outside:?}");
+    assert_eq!(
+        get("inside_temperature"),
+        PropertyValue::F32(inside.temperature),
+        "{type_name}"
+    );
+    assert_eq!(
+        get("inside_kind"),
+        PropertyValue::I32(1),
+        "{type_name}: snow at -5"
+    );
+    assert_eq!(
+        get("visibility"),
+        PropertyValue::F32(inside.visibility()),
+        "{type_name}"
+    );
+    assert_eq!(
+        get("outside_temperature"),
+        PropertyValue::F32(outside.temperature),
+        "{type_name}"
+    );
+    assert!(
+        outside.temperature > 10.0,
+        "the climate warms a June evening: {outside:?}"
+    );
     assert_eq!(get("storm_id"), PropertyValue::I32(1), "{type_name}");
     assert_eq!(get("storms"), PropertyValue::I32(1), "{type_name}");
     assert_eq!(get("storm_x"), PropertyValue::F32(-200.0), "{type_name}");
-    assert_eq!(get("forecast_stopped"), PropertyValue::Bool(true), "{type_name}");
-    assert_eq!(get("forecast_missing"), PropertyValue::Bool(true), "{type_name}");
-    assert_eq!(get("season"), PropertyValue::I32(1), "{type_name}: midsummer");
+    assert_eq!(
+        get("forecast_stopped"),
+        PropertyValue::Bool(true),
+        "{type_name}"
+    );
+    assert_eq!(
+        get("forecast_missing"),
+        PropertyValue::Bool(true),
+        "{type_name}"
+    );
+    assert_eq!(
+        get("season"),
+        PropertyValue::I32(1),
+        "{type_name}: midsummer"
+    );
 }

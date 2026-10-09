@@ -473,14 +473,22 @@ pub fn season(date: u32, latitude: f32) -> (u32, f32) {
     let date = date.clamp(1, 366);
     let (index, start, end) = if date >= STARTS[3] || date < STARTS[0] {
         let start = STARTS[3];
-        let into = if date >= start { date - start } else { date + 366 - start };
+        let into = if date >= start {
+            date - start
+        } else {
+            date + 366 - start
+        };
         let length = STARTS[0] + 366 - start;
         (3u32, into, length)
     } else {
         let i = STARTS.iter().rposition(|s| date >= *s).unwrap_or(0);
         (i as u32, date - STARTS[i], STARTS[i + 1] - STARTS[i])
     };
-    let index = if latitude < 0.0 { (index + 2) % 4 } else { index };
+    let index = if latitude < 0.0 {
+        (index + 2) % 4
+    } else {
+        index
+    };
     (index, start as f32 / end.max(1) as f32)
 }
 
@@ -815,7 +823,10 @@ mod tests {
         let weather = weather();
         let map = WeatherMap::new(None);
         assert!(!map.varies());
-        assert_eq!(map.sample(&weather, Vec3::new(500.0, 30.0, -200.0)), weather.base_sample());
+        assert_eq!(
+            map.sample(&weather, Vec3::new(500.0, 30.0, -200.0)),
+            weather.base_sample()
+        );
     }
 
     #[test]
@@ -868,7 +879,11 @@ mod tests {
         }
         // Five seconds east at 10 m/s.
         let storm = map.storms[0];
-        assert!((storm.position[0] - 50.0).abs() < 0.1, "{:?}", storm.position);
+        assert!(
+            (storm.position[0] - 50.0).abs() < 0.1,
+            "{:?}",
+            storm.position
+        );
         let under = map.sample(&weather, Vec3::new(50.0, 0.0, 0.0));
         assert!(under.precipitation > 0.85 && under.lightning_rate > 3.0);
         for _ in 0..400 {
@@ -885,7 +900,11 @@ mod tests {
             .collect();
         assert_eq!(
             kinds,
-            [PrecipitationKind::Rain, PrecipitationKind::Sleet, PrecipitationKind::Snow]
+            [
+                PrecipitationKind::Rain,
+                PrecipitationKind::Sleet,
+                PrecipitationKind::Snow
+            ]
         );
     }
 

@@ -129,10 +129,17 @@ fn new_rust_project_builds_a_module() {
         .expect("the editor loads the module");
     // By name: CARGO_TARGET_DIR can put the build elsewhere.
     let built_name = Path::new(built.trim()).file_name().unwrap();
-    assert_eq!(Path::new(&module).file_name().unwrap(), built_name, "{module}");
+    assert_eq!(
+        Path::new(&module).file_name().unwrap(),
+        built_name,
+        "{module}"
+    );
     let exe = std::env::consts::EXE_SUFFIX;
     let program = configs[1]["program"].as_str().unwrap();
-    assert!(program.ends_with(&format!("/ackee_player{exe}")), "{program}");
+    assert!(
+        program.ends_with(&format!("/ackee_player{exe}")),
+        "{program}"
+    );
     for file in [".vscode/tasks.json", ".vs/launch.vs.json"] {
         let text = std::fs::read_to_string(dir.join("hello_rust").join(file)).unwrap();
         serde_json::from_str::<serde_json::Value>(&text).expect(file);

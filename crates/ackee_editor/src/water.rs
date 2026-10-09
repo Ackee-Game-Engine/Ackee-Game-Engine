@@ -78,7 +78,11 @@ fn points_ui(ui: &mut Ui, shape: &mut Shape) {
                 ui.horizontal(|ui| {
                     ui.label(format!("{i}"));
                     for (value, axis) in p.iter_mut().zip(["X", "Y", "Z"]) {
-                        ui.add(egui::DragValue::new(value).speed(0.1).prefix(format!("{axis} ")));
+                        ui.add(
+                            egui::DragValue::new(value)
+                                .speed(0.1)
+                                .prefix(format!("{axis} ")),
+                        );
                     }
                     if ui.small_button("✕").clicked() {
                         remove = Some(i);
@@ -146,10 +150,8 @@ fn waves_ui(ui: &mut Ui, waves: &mut Option<WaveSettings>) {
 fn preview(ui: &mut Ui, settings: &WaveSettings) {
     let waves = Waves::from_settings(settings);
     let time = ui.input(|i| i.time);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 70.0),
-        egui::Sense::hover(),
-    );
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 70.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, Color32::from_rgb(14, 30, 46));
     let hs = waves.significant_height().max(0.05);
@@ -173,7 +175,10 @@ fn preview(ui: &mut Ui, settings: &WaveSettings) {
     painter.text(
         rect.left_top() + egui::vec2(6.0, 4.0),
         egui::Align2::LEFT_TOP,
-        format!("Significant height {:.2} m · 100 m", waves.significant_height()),
+        format!(
+            "Significant height {:.2} m · 100 m",
+            waves.significant_height()
+        ),
         egui::FontId::proportional(10.5),
         theme::TEXT_SECONDARY,
     );
@@ -181,7 +186,13 @@ fn preview(ui: &mut Ui, settings: &WaveSettings) {
 }
 
 /// The inspector's Water section for an entity placing `body`.
-pub fn water_ui(ui: &mut Ui, editor: &mut Editor, state: &mut UiState, entity: Entity, body: WaterBody) {
+pub fn water_ui(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    entity: Entity,
+    body: WaterBody,
+) {
     let mut edited = body.clone();
     ui.horizontal(|ui| {
         ui.label("Preset");

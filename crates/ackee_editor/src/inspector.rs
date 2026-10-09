@@ -3071,7 +3071,11 @@ fn prefab_overrides(ui: &mut Ui, editor: &mut Editor, state: &mut UiState, entit
     let Ok(overrides) = editor.prefab_overrides(entity) else {
         return;
     };
-    if overrides.is_empty() || editor.description(entity).is_none_or(|d| d.prefab.is_none()) {
+    if overrides.is_empty()
+        || editor
+            .description(entity)
+            .is_none_or(|d| d.prefab.is_none())
+    {
         return;
     }
     egui::CollapsingHeader::new(format!("Overrides ({})", overrides.len()))

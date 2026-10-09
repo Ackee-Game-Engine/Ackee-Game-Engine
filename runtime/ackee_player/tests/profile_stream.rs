@@ -16,14 +16,20 @@ fn repo() -> PathBuf {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join("ackee_player_profile_stream").join(name);
+    let dir = std::env::temp_dir()
+        .join("ackee_player_profile_stream")
+        .join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 /// A packaged game's `game.toml` for the demo, with the switch on or off.
@@ -158,10 +164,16 @@ fn the_streams_scopes_are_the_trace_files() {
             )
         })
         .collect();
-    assert!(frame_count >= frames as usize - 1, "{frame_count} frames streamed");
+    assert!(
+        frame_count >= frames as usize - 1,
+        "{frame_count} frames streamed"
+    );
     assert_eq!(frame_count, trace_frames, "the same frames");
     streamed.sort();
     traced.sort();
     assert_eq!(streamed.len(), traced.len());
-    assert!(streamed == traced, "the stream's scopes differ from the trace's");
+    assert!(
+        streamed == traced,
+        "the stream's scopes differ from the trace's"
+    );
 }

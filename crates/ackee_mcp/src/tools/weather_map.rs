@@ -31,9 +31,21 @@ pub const TOOLS: &[ToolDesc] = &[
         permission: Permission::Read,
         params: &[
             Param::optional("center", POINT, "The square's centre, [x, z]"),
-            Param::optional("extent", ParamType::Number, "Its width, metres (default 2000)"),
-            Param::optional("cells", ParamType::INT, "Samples along a side, 1 to 32 (default 8)"),
-            Param::optional("height", ParamType::Number, "The height sampled at (default 0)"),
+            Param::optional(
+                "extent",
+                ParamType::Number,
+                "Its width, metres (default 2000)",
+            ),
+            Param::optional(
+                "cells",
+                ParamType::INT,
+                "Samples along a side, 1 to 32 (default 8)",
+            ),
+            Param::optional(
+                "height",
+                ParamType::Number,
+                "The height sampled at (default 0)",
+            ),
         ],
         result: "rows of samples (north first) and the volumes and storms.",
         read_only: true,
@@ -54,13 +66,25 @@ pub const TOOLS: &[ToolDesc] = &[
             Param::optional("size", POINT, "A box's half extents, [x, y, z]"),
             Param::optional("radius", ParamType::Number, "A sphere's radius, metres"),
             Param::optional("falloff", ParamType::Number, "Metres it fades over outside"),
-            Param::optional("priority", ParamType::INT, "Higher volumes win where they overlap"),
+            Param::optional(
+                "priority",
+                ParamType::INT,
+                "Higher volumes win where they overlap",
+            ),
             Param::optional("temperature", ParamType::Number, "Degrees Celsius"),
-            Param::optional("precipitation", ParamType::Number, "How hard it falls, 0 to 1"),
+            Param::optional(
+                "precipitation",
+                ParamType::Number,
+                "How hard it falls, 0 to 1",
+            ),
             Param::optional("kind", ParamType::Enum(&KINDS), "What falls"),
             Param::optional("cloud_cover", ParamType::Number, "0 to 1"),
             Param::optional("wind_speed", ParamType::Number, "Metres a second"),
-            Param::optional("wind_direction", ParamType::Number, "Degrees from north it blows to"),
+            Param::optional(
+                "wind_direction",
+                ParamType::Number,
+                "Degrees from north it blows to",
+            ),
             Param::optional("fog_density", ParamType::Number, "The fog it adds"),
         ],
         result: "the entity's scene id.",
@@ -79,10 +103,22 @@ pub const TOOLS: &[ToolDesc] = &[
             Param::required("name", ParamType::Text, "The entity's name"),
             Param::required("at", POINT, "Where it starts, [x, z]"),
             Param::optional("radius", ParamType::Number, "Metres (default 600)"),
-            Param::optional("precipitation", ParamType::Number, "Rain at its heart, 0 to 1"),
-            Param::optional("lightning_rate", ParamType::Number, "Strikes a minute at its heart"),
+            Param::optional(
+                "precipitation",
+                ParamType::Number,
+                "Rain at its heart, 0 to 1",
+            ),
+            Param::optional(
+                "lightning_rate",
+                ParamType::Number,
+                "Strikes a minute at its heart",
+            ),
             Param::optional("wind", ParamType::Number, "Metres a second it adds"),
-            Param::optional("seconds", ParamType::Number, "How long it lives (default 420)"),
+            Param::optional(
+                "seconds",
+                ParamType::Number,
+                "How long it lives (default 420)",
+            ),
         ],
         result: "the entity's scene id.",
         read_only: false,
@@ -227,7 +263,12 @@ fn map(session: &Session, args: &Args) -> Result<ToolOutput, ToolError> {
     })))
 }
 
-fn place(session: &mut Session, name: &str, desc: EntityDesc, label: &str) -> Result<ToolOutput, ToolError> {
+fn place(
+    session: &mut Session,
+    name: &str,
+    desc: EntityDesc,
+    label: &str,
+) -> Result<ToolOutput, ToolError> {
     let editor = session.editor_mut();
     let entity = failed(editor.create(desc, label))?;
     editor.end_interaction();
@@ -292,7 +333,9 @@ fn storm(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
     let life = args.opt_number("seconds")?.unwrap_or(420.0).max(1.0) as f32;
     let defaults = StormCellDesc::default();
     let cell = StormCellDesc {
-        radius: args.opt_number("radius")?.map_or(defaults.radius, |v| v as f32),
+        radius: args
+            .opt_number("radius")?
+            .map_or(defaults.radius, |v| v as f32),
         precipitation: args
             .opt_number("precipitation")?
             .map_or(defaults.precipitation, |v| v as f32),

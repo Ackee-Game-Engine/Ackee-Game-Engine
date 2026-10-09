@@ -103,7 +103,9 @@ impl Behaviour for Walker {
 impl Walker {
     /// The biome underfoot and the ferns within reach, into the globals the report records.
     fn look_around(&mut self, ctx: &mut Context<'_>, at: Vec3) {
-        let biome = ctx.terrain_biome_at(at).map_or(-1.0, |b| f64::from(b.index));
+        let biome = ctx
+            .terrain_biome_at(at)
+            .map_or(-1.0, |b| f64::from(b.index));
         ctx.set_global("biome", biome);
         let ferns = ctx.terrain_scatter_near("ferns", at, FERN_REACH).len();
         ctx.set_global("ferns", ferns as f64);

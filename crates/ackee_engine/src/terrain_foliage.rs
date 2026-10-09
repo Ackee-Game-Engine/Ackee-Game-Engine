@@ -287,7 +287,9 @@ pub fn feed_clouds(world: &mut World, camera: Vec3) {
                     desc.top,
                     desc.detail,
                     local.cloud_type,
-                    weather.sky_events().map_or(11_000.0, |s| s.cumulonimbus_top),
+                    weather
+                        .sky_events()
+                        .map_or(11_000.0, |s| s.cumulonimbus_top),
                 ),
                 None => (desc.bottom, desc.top, desc.detail),
             };

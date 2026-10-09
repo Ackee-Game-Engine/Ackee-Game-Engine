@@ -14,9 +14,9 @@ use ackee_script_api::{
     ACKEE_ASSET_FAILED, ACKEE_ASSET_READY, ACKEE_OK, AckeeCharacterMove, AckeeColor,
     AckeeDisplayMode, AckeeEntity, AckeeFootState, AckeeMonitor, AckeeNavHit, AckeeNavPoint,
     AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeRayHit, AckeeRect, AckeeScatterPoint,
-    AckeeShape, AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2,
-    AckeeSeason, AckeeStormCell, AckeeVec3, AckeeVehicleInput, AckeeVehicleState, AckeeVehicleWheel,
-    AckeeWeatherSample, AckeeWindowMode,
+    AckeeSeason, AckeeShape, AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStormCell,
+    AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3, AckeeVehicleInput, AckeeVehicleState,
+    AckeeVehicleWheel, AckeeWeatherSample, AckeeWindowMode,
 };
 
 use crate::api::HOST_API;
@@ -4828,7 +4828,15 @@ fn weather_map() -> Vec<Native> {
                 let mut out = AckeeWeatherSample::default();
                 // SAFETY: `out` is writable.
                 let found = unsafe {
-                    (HOST_API.weather_at)(host, AckeeVec3 { x: p.x, y: p.y, z: p.z }, &mut out)
+                    (HOST_API.weather_at)(
+                        host,
+                        AckeeVec3 {
+                            x: p.x,
+                            y: p.y,
+                            z: p.z,
+                        },
+                        &mut out,
+                    )
                 };
                 Ok(Some(results(vec![
                     ("found", PropertyValue::Bool(found)),

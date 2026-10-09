@@ -54,7 +54,6 @@ impl SkyEvents {
     }
 }
 
-
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
 struct SkyEventsUniform {
@@ -173,7 +172,12 @@ impl SkyEventsRenderer {
             alpha: wgpu::BlendComponent::OVER,
         };
         let sky = pipeline("ackee sky events", "fs_sky", true, additive);
-        let drops = pipeline("ackee lens drops", "fs_drops", false, wgpu::BlendState::ALPHA_BLENDING);
+        let drops = pipeline(
+            "ackee lens drops",
+            "fs_drops",
+            false,
+            wgpu::BlendState::ALPHA_BLENDING,
+        );
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee sky events uniform"),
             size: size_of::<SkyEventsUniform>() as u64,
@@ -225,7 +229,12 @@ impl SkyEventsRenderer {
                 e.sun_direction.z,
                 e.rainbow.clamp(0.0, 1.0),
             ],
-            sun_color: [e.sun_color[0], e.sun_color[1], e.sun_color[2], e.cirrus.clamp(0.0, 1.0)],
+            sun_color: [
+                e.sun_color[0],
+                e.sun_color[1],
+                e.sun_color[2],
+                e.cirrus.clamp(0.0, 1.0),
+            ],
             params: [
                 e.horizon_band.clamp(0.0, 1.0),
                 e.lens_drops.clamp(0.0, 1.0),
@@ -270,7 +279,11 @@ impl SkyEventsRenderer {
         }
         let (copy, copy_view) = self.scene_copy.as_ref().expect("made above");
         if events.lens_drops > 0.0 {
-            encoder.copy_texture_to_texture(scene.as_image_copy(), copy.as_image_copy(), scene.size());
+            encoder.copy_texture_to_texture(
+                scene.as_image_copy(),
+                copy.as_image_copy(),
+                scene.size(),
+            );
         }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee sky events group"),

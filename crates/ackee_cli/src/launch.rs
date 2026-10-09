@@ -175,11 +175,18 @@ pub fn visual_studio_launch(target: &LaunchTarget<'_>, os: TargetOs, bin_dir: &P
 }
 
 /// The files, by path relative to the project.
-pub fn files(target: &LaunchTarget<'_>, os: TargetOs, bin_dir: &Path) -> Vec<(&'static str, String)> {
+pub fn files(
+    target: &LaunchTarget<'_>,
+    os: TargetOs,
+    bin_dir: &Path,
+) -> Vec<(&'static str, String)> {
     vec![
         (".vscode/launch.json", vscode_launch(target, os, bin_dir)),
         (".vscode/tasks.json", vscode_tasks(bin_dir, os)),
-        (".vs/launch.vs.json", visual_studio_launch(target, os, bin_dir)),
+        (
+            ".vs/launch.vs.json",
+            visual_studio_launch(target, os, bin_dir),
+        ),
     ]
 }
 
@@ -208,7 +215,8 @@ pub fn write_missing(project: &Project, bin_dir: &Path) -> Result<Vec<PathBuf>, 
         }
         std::fs::create_dir_all(path.parent().expect("has a parent"))
             .map_err(|e| format!("cannot create `{}`: {e}", path.display()))?;
-        std::fs::write(&path, text).map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
+        std::fs::write(&path, text)
+            .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
         written.push(path);
     }
     Ok(written)
@@ -236,8 +244,16 @@ mod tests {
     fn launch_files_parse_and_name_the_right_executables() {
         let bin = Path::new("/opt/ackee/bin");
         for (os, editor, player) in [
-            (TargetOs::Windows, "/opt/ackee/bin/ackee_editor.exe", "/opt/ackee/bin/ackee_player.exe"),
-            (TargetOs::Linux, "/opt/ackee/bin/ackee_editor", "/opt/ackee/bin/ackee_player"),
+            (
+                TargetOs::Windows,
+                "/opt/ackee/bin/ackee_editor.exe",
+                "/opt/ackee/bin/ackee_player.exe",
+            ),
+            (
+                TargetOs::Linux,
+                "/opt/ackee/bin/ackee_editor",
+                "/opt/ackee/bin/ackee_player",
+            ),
         ] {
             for language in [Language::Rust, Language::Cpp] {
                 let target = target(language);
@@ -253,7 +269,10 @@ mod tests {
                         .iter()
                         .map(|a| a.as_str().unwrap())
                         .collect();
-                    assert!(args.windows(2).any(|w| w == ["--module", module.as_str()]), "{args:?}");
+                    assert!(
+                        args.windows(2).any(|w| w == ["--module", module.as_str()]),
+                        "{args:?}"
+                    );
                     assert_eq!(config["preLaunchTask"], "ackee: build");
                 }
                 let debugger = configs[0]["type"].as_str().unwrap();
@@ -272,18 +291,33 @@ mod tests {
                 assert_eq!(vs_configs[0]["project"], editor);
                 assert_eq!(vs_configs[1]["project"], player);
                 let tasks: Value = serde_json::from_str(&vscode_tasks(bin, os)).unwrap();
-                assert!(tasks["tasks"][0]["command"].as_str().unwrap().contains("ackee"));
+                assert!(
+                    tasks["tasks"][0]["command"]
+                        .as_str()
+                        .unwrap()
+                        .contains("ackee")
+                );
             }
         }
         // The module's file is the one each toolchain makes on each platform.
         let rust = target(Language::Rust);
-        assert_eq!(module_path(&rust, TargetOs::Windows).unwrap(), "target/debug/crates_game.dll");
-        assert_eq!(module_path(&rust, TargetOs::Linux).unwrap(), "target/debug/libcrates_game.so");
+        assert_eq!(
+            module_path(&rust, TargetOs::Windows).unwrap(),
+            "target/debug/crates_game.dll"
+        );
+        assert_eq!(
+            module_path(&rust, TargetOs::Linux).unwrap(),
+            "target/debug/libcrates_game.so"
+        );
         let cpp = target(Language::Cpp);
-        assert_eq!(module_path(&cpp, TargetOs::Linux).unwrap(), "build/bin/crates_game.so");
+        assert_eq!(
+            module_path(&cpp, TargetOs::Linux).unwrap(),
+            "build/bin/crates_game.so"
+        );
         // A graph project has no module to build or step through.
         let graph = target(Language::Graph);
-        let launch: Value = serde_json::from_str(&vscode_launch(&graph, TargetOs::Linux, bin)).unwrap();
+        let launch: Value =
+            serde_json::from_str(&vscode_launch(&graph, TargetOs::Linux, bin)).unwrap();
         assert!(launch["configurations"][0].get("preLaunchTask").is_none());
     }
 }

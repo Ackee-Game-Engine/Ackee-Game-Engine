@@ -243,7 +243,9 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Result<WeatherState, DecodeError>> 
                 *value = reader.read_f32()?;
             }
             if v.iter().any(|x| !x.is_finite()) {
-                return Err(DecodeError::Invalid("a storm with a number that is not finite"));
+                return Err(DecodeError::Invalid(
+                    "a storm with a number that is not finite",
+                ));
             }
             storms.push(crate::weather_map::StormCell {
                 id,

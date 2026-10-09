@@ -386,7 +386,13 @@ pub fn storm_cell_lines(
 ) -> Vec<GizmoLine> {
     let center = transform.translation;
     let mut lines = circle(center, Vec3::X, Vec3::Z, cell.radius, GizmoShape::StormCell);
-    lines.extend(circle(center, Vec3::X, Vec3::Z, cell.radius * 0.5, GizmoShape::StormCell));
+    lines.extend(circle(
+        center,
+        Vec3::X,
+        Vec3::Z,
+        cell.radius * 0.5,
+        GizmoShape::StormCell,
+    ));
     for axis in [Vec3::X, Vec3::Z] {
         lines.push(GizmoLine {
             from: center - axis * cell.radius * 0.1,
@@ -404,7 +410,13 @@ pub fn wind_motor_lines(
 ) -> Vec<GizmoLine> {
     use ackee_engine::scene::weather_map::WindMotorKindDesc;
     let center = transform.translation;
-    let mut lines = circle(center, Vec3::X, Vec3::Z, motor.radius, GizmoShape::WindMotor);
+    let mut lines = circle(
+        center,
+        Vec3::X,
+        Vec3::Z,
+        motor.radius,
+        GizmoShape::WindMotor,
+    );
     if let WindMotorKindDesc::Directional = motor.kind {
         let forward = transform.rotation * Vec3::NEG_Z;
         let tip = center + forward * motor.radius;
@@ -418,7 +430,13 @@ pub fn wind_motor_lines(
             });
         }
     } else {
-        lines.extend(circle(center, Vec3::X, Vec3::Y, motor.radius, GizmoShape::WindMotor));
+        lines.extend(circle(
+            center,
+            Vec3::X,
+            Vec3::Y,
+            motor.radius,
+            GizmoShape::WindMotor,
+        ));
     }
     lines
 }

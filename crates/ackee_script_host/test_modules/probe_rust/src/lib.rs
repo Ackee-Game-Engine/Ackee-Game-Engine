@@ -2546,7 +2546,9 @@ impl Diver {
         self.height = ctx.water_height_at(at).unwrap_or(-1.0);
         self.depth = ctx.water_depth_at(at).unwrap_or(-1.0);
         self.flow_x = ctx.water_flow_at(at).map_or(-1.0, |f| f.x);
-        self.dry_found = ctx.water_height_at(ackee::Vec3::new(500.0, 0.0, 500.0)).is_some();
+        self.dry_found = ctx
+            .water_height_at(ackee::Vec3::new(500.0, 0.0, 500.0))
+            .is_some();
         let me = ctx.entity();
         self.buoyed = ctx.set_buoyancy(me, 1025.0, 0.8, 0.3);
         self.wet = ctx.in_water(me);

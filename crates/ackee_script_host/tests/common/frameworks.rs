@@ -46,8 +46,10 @@ pub fn check_frameworks(host: &mut ScriptHost, world: &mut World, type_name: &st
     }
     gameplay::install(world, &root);
     world.insert_resource(ron::from_str::<InputMap>(CONTEXTS).unwrap());
+    // D held from an earlier frame (steering), J pressed on this one (the new jump key).
     let mut input = Input::default();
     input.set_key(KeyCode::KeyD, true);
+    input.end_frame();
     input.set_key(KeyCode::KeyJ, true);
     world.insert_resource(input);
 

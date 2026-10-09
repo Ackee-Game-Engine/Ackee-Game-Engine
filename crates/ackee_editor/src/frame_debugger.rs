@@ -2,8 +2,8 @@
 //! times, a texture a pass read or wrote as that pass left it, and a RenderDoc capture.
 
 use ackee_engine::core::profile;
-use ackee_engine::render::graph::PassInspect;
 use ackee_engine::render::Renderer;
+use ackee_engine::render::graph::PassInspect;
 use egui::RichText;
 
 use crate::app::UiState;
@@ -22,7 +22,12 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
     let id = egui::Id::new("frame debugger");
     let mut shown: Shown = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     let Some(renderer) = editor.world_mut().resource_mut::<Renderer>() else {
-        widgets::empty_state(ui, Icon::Chart, "No renderer", "The frame debugger reads the viewport's renderer.");
+        widgets::empty_state(
+            ui,
+            Icon::Chart,
+            "No renderer",
+            "The frame debugger reads the viewport's renderer.",
+        );
         return;
     };
 
@@ -34,8 +39,15 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
                     [capture.image.width as usize, capture.image.height as usize],
                     &capture.image.rgba8,
                 );
-                let texture = ui.ctx().load_texture("frame debugger capture", image, egui::TextureOptions::NEAREST);
-                let format = format!("{:?}, {}×{}", capture.format, capture.image.width, capture.image.height);
+                let texture = ui.ctx().load_texture(
+                    "frame debugger capture",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                );
+                let format = format!(
+                    "{:?}, {}×{}",
+                    capture.format, capture.image.width, capture.image.height
+                );
                 shown.image = Some((capture.inspect, texture, format));
                 shown.error = None;
             }
@@ -46,7 +58,12 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
     ui.horizontal(|ui| {
         let loaded = Renderer::renderdoc_loaded();
         let button = ui.add_enabled_ui(loaded, |ui| {
-            widgets::button(ui, Some(Icon::Chart), "Capture in RenderDoc", ButtonKind::Normal)
+            widgets::button(
+                ui,
+                Some(Icon::Chart),
+                "Capture in RenderDoc",
+                ButtonKind::Normal,
+            )
         });
         let button = button.inner.on_disabled_hover_text(
             "Start the editor from RenderDoc (Launch Application) to capture frames",
@@ -63,7 +80,12 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
 
     let passes = renderer.frame_passes();
     if passes.is_empty() {
-        widgets::empty_state(ui, Icon::Chart, "No frame drawn yet", "The passes appear once the viewport has drawn a frame.");
+        widgets::empty_state(
+            ui,
+            Icon::Chart,
+            "No frame drawn yet",
+            "The passes appear once the viewport has drawn a frame.",
+        );
         ui.data_mut(|d| d.insert_temp(id, shown));
         return;
     }
@@ -87,50 +109,57 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
         egui::ScrollArea::vertical()
             .id_salt("frame debugger passes")
             .show(&mut columns[0], |ui| {
-                egui::Grid::new("frame debugger grid").striped(true).num_columns(3).show(ui, |ui| {
-                    ui.label(RichText::new("Pass").strong());
-                    ui.label(RichText::new("GPU").strong());
-                    ui.label(RichText::new("Textures").strong());
-                    ui.end_row();
-                    let mut group = "";
-                    for pass in &passes {
-                        if pass.group != group {
-                            group = pass.group;
-                            ui.label(RichText::new(group).weak().small());
+                egui::Grid::new("frame debugger grid")
+                    .striped(true)
+                    .num_columns(3)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Pass").strong());
+                        ui.label(RichText::new("GPU").strong());
+                        ui.label(RichText::new("Textures").strong());
+                        ui.end_row();
+                        let mut group = "";
+                        for pass in &passes {
+                            if pass.group != group {
+                                group = pass.group;
+                                ui.label(RichText::new(group).weak().small());
+                                ui.end_row();
+                            }
+                            ui.label(pass.name);
+                            match times.iter().find(|(name, _)| name == pass.name) {
+                                Some((_, ms)) => ui.label(format!("{ms:.3} ms")),
+                                None => ui.label("–"),
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                for (texture, written) in pass
+                                    .reads
+                                    .iter()
+                                    .map(|t| (t, false))
+                                    .chain(pass.writes.iter().map(|t| (t, true)))
+                                {
+                                    let text = format!(
+                                        "{}{}",
+                                        if written { "→ " } else { "" },
+                                        texture.name
+                                    );
+                                    let inspect = PassInspect {
+                                        pass: pass.name.to_owned(),
+                                        texture: texture.name.to_owned(),
+                                    };
+                                    let selected = shown.inspect.as_ref() == Some(&inspect);
+                                    if texture.inspectable {
+                                        if ui.selectable_label(selected, text).clicked() {
+                                            asked = Some(inspect);
+                                        }
+                                    } else {
+                                        ui.label(RichText::new(text).weak()).on_hover_text(
+                                            "Imported, or not a texture: the graph can't copy it",
+                                        );
+                                    }
+                                }
+                            });
                             ui.end_row();
                         }
-                        ui.label(pass.name);
-                        match times.iter().find(|(name, _)| name == pass.name) {
-                            Some((_, ms)) => ui.label(format!("{ms:.3} ms")),
-                            None => ui.label("–"),
-                        };
-                        ui.horizontal_wrapped(|ui| {
-                            for (texture, written) in pass
-                                .reads
-                                .iter()
-                                .map(|t| (t, false))
-                                .chain(pass.writes.iter().map(|t| (t, true)))
-                            {
-                                let text = format!("{}{}", if written { "→ " } else { "" }, texture.name);
-                                let inspect = PassInspect {
-                                    pass: pass.name.to_owned(),
-                                    texture: texture.name.to_owned(),
-                                };
-                                let selected = shown.inspect.as_ref() == Some(&inspect);
-                                if texture.inspectable {
-                                    if ui.selectable_label(selected, text).clicked() {
-                                        asked = Some(inspect);
-                                    }
-                                } else {
-                                    ui.label(RichText::new(text).weak()).on_hover_text(
-                                        "Imported, or not a texture: the graph can't copy it",
-                                    );
-                                }
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
+                    });
             });
         let ui = &mut columns[1];
         if let Some(error) = &shown.error {
@@ -138,7 +167,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
         }
         match &shown.image {
             Some((inspect, texture, format)) => {
-                ui.label(format!("{} after {} ({format})", inspect.texture, inspect.pass));
+                ui.label(format!(
+                    "{} after {} ({format})",
+                    inspect.texture, inspect.pass
+                ));
                 let size = texture.size_vec2();
                 let scale = (ui.available_width() / size.x).min(1.0);
                 ui.image((texture.id(), size * scale));

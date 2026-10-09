@@ -509,6 +509,7 @@ dependencies = [
  "libloading",
  "pollster",
  "probe_rust",
+ "ron",
 ]
 
 [[package]]
@@ -4022,6 +4023,10 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_35"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_36"
 version = "0.1.0"
 
 [[package]]

@@ -1,0 +1,8 @@
+// Breachline's gameplay tags (Phase 54a).
+(
+    tags: ["Team.Crew", "Team.Machine", "Status.Shielded"],
+    descriptions: {
+        "Team.Crew": "The player.",
+        "Status.Shielded": "The shield is up.",
+    },
+)

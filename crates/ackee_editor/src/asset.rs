@@ -92,6 +92,8 @@ pub struct AssetPanel {
     scan: Option<Receiver<Vec<AssetProblem>>>,
     scanned: Option<Instant>,
     pub message: Option<String>,
+    /// The data table open in the inspector (Phase 54c), edited as a grid.
+    pub table: Option<crate::gameplay::TableEditor>,
 }
 
 impl std::fmt::Debug for AssetPanel {
@@ -327,6 +329,25 @@ pub fn inspector(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, pa
                     if widgets::button(ui, Some(Icon::Sphere), "Edit", ButtonKind::Accent).clicked()
                     {
                         state.pending = Some(PendingAction::OpenMaterial(path.to_path_buf()));
+                    }
+                }
+                _ if path
+                    .to_string_lossy()
+                    .ends_with(ackee_engine::gameplay::rules::tables::TABLE_SUFFIX) =>
+                {
+                    actions(ui, editor, state, path, None);
+                    let open = state.asset.table.as_ref().and_then(|t| t.path.as_deref());
+                    if open != Some(path) {
+                        match crate::gameplay::TableEditor::open(path) {
+                            Ok(table) => state.asset.table = Some(table),
+                            Err(error) => {
+                                state.asset.table = None;
+                                ui.label(RichText::new(error).color(theme::ERROR));
+                            }
+                        }
+                    }
+                    if let Some(table) = state.asset.table.as_mut() {
+                        crate::gameplay::table_ui(ui, table);
                     }
                 }
                 _ => {

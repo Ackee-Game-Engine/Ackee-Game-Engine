@@ -104,6 +104,12 @@ pub fn engine_registry() -> ReplicationRegistry {
     );
     registry.register("Face", FaceSource::fields(), FaceSource);
     registry.register("Blackboard", BlackboardSource::fields(), BlackboardSource);
+    registry.register("GameplayTags", TagsSource::fields(), TagsSource);
+    registry.register(
+        "GameplayAttributes",
+        AttributesSource::fields(),
+        AttributesSource,
+    );
     registry
 }
 
@@ -333,6 +339,148 @@ impl ReplicationSource for BlackboardSource {
                 _ => continue,
             };
             board.set(name, value);
+        }
+        Ok(())
+    }
+}
+
+/// An entity's own gameplay tags (Phase 54a): one field, `tags`, the whole set in order. A
+/// tag an effect grants is not sent: effects are the server's, and what they do reaches a
+/// client through the attributes.
+#[derive(Debug)]
+struct TagsSource;
+
+impl TagsSource {
+    fn fields() -> Vec<FieldDesc> {
+        vec![field(
+            "tags",
+            TypeDesc::Array(Box::new(TypeDesc::String)),
+            None,
+        )]
+    }
+}
+
+impl ReplicationSource for TagsSource {
+    fn has(&self, world: &World, entity: Entity) -> bool {
+        world.get::<crate::gameplay::GameplayTags>(entity).is_some()
+    }
+
+    fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
+        let tags = world.get::<crate::gameplay::GameplayTags>(entity)?;
+        Some(vec![PropertyValue::Array(
+            tags.0
+                .iter()
+                .map(|t| PropertyValue::String(t.to_owned()))
+                .collect(),
+        )])
+    }
+
+    fn write(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        _field: usize,
+        value: &PropertyValue,
+    ) -> Result<(), String> {
+        let PropertyValue::Array(items) = value else {
+            return Err("expected an array".into());
+        };
+        let tags = ackee_gameplay::tags::TagSet::of(items.iter().filter_map(|v| match v {
+            PropertyValue::String(s) => Some(s.clone()),
+            _ => None,
+        }));
+        let _ = world.insert(entity, crate::gameplay::GameplayTags(tags));
+        Ok(())
+    }
+}
+
+/// An entity's attributes (Phase 54b): `bases` and `values`, each one number an attribute in
+/// name order (both ends have the same attributes, from the same scene section). A client sets
+/// the bases and, where the server's modifiers make the value differ from the base, holds the
+/// server's value as an override of its own; a prediction of its own changes bases, which the
+/// server's next word corrects.
+#[derive(Debug)]
+struct AttributesSource;
+
+/// The source a client's copy of the server's values is held under.
+const REPLICATED_VALUES: u64 = u64::MAX;
+
+impl AttributesSource {
+    fn fields() -> Vec<FieldDesc> {
+        vec![
+            field("bases", TypeDesc::Array(Box::new(TypeDesc::F32)), None),
+            field("values", TypeDesc::Array(Box::new(TypeDesc::F32)), None),
+        ]
+    }
+}
+
+impl ReplicationSource for AttributesSource {
+    fn has(&self, world: &World, entity: Entity) -> bool {
+        world
+            .get::<crate::gameplay::GameplayAttributes>(entity)
+            .is_some()
+    }
+
+    fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
+        let state = world.get::<crate::gameplay::GameplayAttributes>(entity)?;
+        let attributes = &state.attributes;
+        let bases = attributes
+            .bases()
+            .values()
+            .map(|b| PropertyValue::F32(*b))
+            .collect();
+        let values = attributes
+            .names()
+            .map(|n| PropertyValue::F32(attributes.value(n).unwrap_or(0.0)))
+            .collect();
+        Some(vec![
+            PropertyValue::Array(bases),
+            PropertyValue::Array(values),
+        ])
+    }
+
+    fn write(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        field: usize,
+        value: &PropertyValue,
+    ) -> Result<(), String> {
+        let PropertyValue::Array(items) = value else {
+            return Err("expected an array".into());
+        };
+        let state = world
+            .get_mut::<crate::gameplay::GameplayAttributes>(entity)
+            .ok_or("no GameplayAttributes")?;
+        let attributes = &mut state.attributes;
+        let names: Vec<String> = attributes.names().map(str::to_owned).collect();
+        let numbers = items.iter().map(|v| match v {
+            PropertyValue::F32(v) => *v,
+            _ => 0.0,
+        });
+        match field {
+            0 => {
+                for (name, base) in names.iter().zip(numbers) {
+                    attributes.set_base(name, base);
+                }
+            }
+            1 => {
+                attributes.remove_source(REPLICATED_VALUES);
+                for (name, value) in names.iter().zip(numbers) {
+                    if attributes.base(name) != Some(value) {
+                        attributes.apply(
+                            REPLICATED_VALUES,
+                            &[ackee_gameplay::attributes::Modifier {
+                                attribute: name.clone(),
+                                op: ackee_gameplay::attributes::ModOp::Override,
+                                value,
+                                priority: i32::MAX,
+                            }],
+                        );
+                    }
+                }
+            }
+            _ => return Err("GameplayAttributes has two fields".into()),
         }
         Ok(())
     }
@@ -859,5 +1007,96 @@ impl ReplicationSource for ScriptSource {
             host.set_property(world, entity, type_name, name, value.clone())
                 .map_err(|e| e.to_string())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use ackee_gameplay::attributes::{AttributeDesc, Attributes, ModOp, Modifier};
+    use ackee_gameplay::tags::TagSet;
+
+    use super::*;
+    use crate::gameplay::{GameplayAttributes, GameplayTags};
+
+    fn health() -> GameplayAttributes {
+        let mut descs = BTreeMap::new();
+        descs.insert(
+            "health".to_owned(),
+            AttributeDesc {
+                base: 100.0,
+                min: 0.0,
+                max: 100.0,
+            },
+        );
+        descs.insert(
+            "speed".to_owned(),
+            AttributeDesc {
+                base: 5.0,
+                ..Default::default()
+            },
+        );
+        GameplayAttributes {
+            attributes: Attributes::new(descs),
+            effects: Default::default(),
+        }
+    }
+
+    /// Reads every field of `source` on the server's entity and writes it into the client's.
+    fn send(
+        source: &dyn ReplicationSource,
+        server: &World,
+        from: Entity,
+        client: &mut World,
+        to: Entity,
+    ) {
+        let fields = source.read(server, from).unwrap();
+        for (i, value) in fields.iter().enumerate() {
+            source.write(client, to, i, value).unwrap();
+        }
+    }
+
+    #[test]
+    fn tags_and_attributes_survive_a_replication_round_trip() {
+        let mut server = World::new();
+        let mut state = health();
+        state.attributes.set_base("health", 60.0);
+        state.attributes.apply(
+            7,
+            &[Modifier {
+                attribute: "speed".into(),
+                op: ModOp::Multiply,
+                value: 1.5,
+                priority: 0,
+            }],
+        );
+        let from = server.spawn_bundle((
+            GameplayTags(TagSet::of(["Status.Burning", "Team.Red"])),
+            state,
+        ));
+        let mut client = World::new();
+        let to = client.spawn_bundle((health(),));
+        send(&TagsSource, &server, from, &mut client, to);
+        send(&AttributesSource, &server, from, &mut client, to);
+        assert!(crate::gameplay::has_tag(&client, to, "Status"));
+        assert!(crate::gameplay::has_tag(&client, to, "Team.Red"));
+        assert_eq!(
+            crate::gameplay::attribute(&client, to, "health"),
+            Some(60.0)
+        );
+        assert_eq!(
+            crate::gameplay::attribute(&client, to, "speed"),
+            Some(7.5),
+            "the server's modifier"
+        );
+        // The modifier lifted on the server, the client's value follows.
+        server
+            .get_mut::<GameplayAttributes>(from)
+            .unwrap()
+            .attributes
+            .remove_source(7);
+        send(&AttributesSource, &server, from, &mut client, to);
+        assert_eq!(crate::gameplay::attribute(&client, to, "speed"), Some(5.0));
     }
 }

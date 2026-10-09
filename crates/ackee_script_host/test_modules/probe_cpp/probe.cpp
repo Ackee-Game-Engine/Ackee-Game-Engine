@@ -941,12 +941,13 @@ public:
         cell.radius = 300.0f;
         const auto id = spawn_storm(ackee::Vec3{-200.0f, 0.0f, 0.0f}, cell);
         storm_id = id ? static_cast<std::int32_t>(*id) : -1;
-        const auto all = storms();
+        // The properties `storms` and `season` hide the calls of those names.
+        const auto all = ackee::Component::storms();
         storms = static_cast<std::int32_t>(all.size());
         storm_x = all.empty() ? 0.0f : all.front().position.x;
         forecast_stopped = set_forecast("");
         forecast_missing = !set_forecast("weather/none.forecast.ron");
-        const auto now = season();
+        const auto now = ackee::Component::season();
         season = now ? static_cast<std::int32_t>(now->season) : -1;
     }
 

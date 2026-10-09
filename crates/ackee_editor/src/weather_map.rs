@@ -56,7 +56,10 @@ fn overrides_ui(ui: &mut Ui, o: &mut WeatherOverrideDesc) {
             ui.checkbox(&mut kind, "What falls");
             if kind {
                 let current = o.kind.unwrap_or(PrecipitationKindDesc::Auto);
-                let name = KINDS.iter().find(|(k, _)| *k == current).map_or("?", |(_, n)| n);
+                let name = KINDS
+                    .iter()
+                    .find(|(k, _)| *k == current)
+                    .map_or("?", |(_, n)| n);
                 egui::ComboBox::from_id_salt("weather kind")
                     .selected_text(name)
                     .show_ui(ui, |ui| {
@@ -83,7 +86,10 @@ fn overrides_ui(ui: &mut Ui, o: &mut WeatherOverrideDesc) {
                             CloudTypeDesc::Cumulus,
                             CloudTypeDesc::Cumulonimbus,
                         ] {
-                            if ui.selectable_label(current == t, format!("{t:?}")).clicked() {
+                            if ui
+                                .selectable_label(current == t, format!("{t:?}"))
+                                .clicked()
+                            {
                                 o.cloud_type = Some(t);
                             }
                         }
@@ -159,7 +165,11 @@ pub fn volume_ui(ui: &mut Ui, volume: &mut WeatherVolumeDesc) {
                     ui.label("Half extents (m)");
                     ui.horizontal(|ui| {
                         for (v, axis) in half_extents.iter_mut().zip(["X", "Y", "Z"]) {
-                            ui.add(egui::DragValue::new(v).speed(1.0).prefix(format!("{axis} ")));
+                            ui.add(
+                                egui::DragValue::new(v)
+                                    .speed(1.0)
+                                    .prefix(format!("{axis} ")),
+                            );
                         }
                     });
                     ui.end_row();
@@ -192,7 +202,8 @@ pub fn storm_ui(ui: &mut Ui, cell: &mut StormCellDesc) {
             drag(ui, "Chill (°C)", &mut cell.chill, 0.1);
         });
     // The life of it, as a curve.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover());
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, Color32::from_gray(24));
     let life = cell.lifetime().max(1.0);
@@ -205,7 +216,10 @@ pub fn storm_ui(ui: &mut Ui, cell: &mut StormCellDesc) {
             )
         })
         .collect();
-    painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, Color32::from_rgb(150, 160, 200))));
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.5, Color32::from_rgb(150, 160, 200)),
+    ));
 }
 
 /// A `wind_motor` section.

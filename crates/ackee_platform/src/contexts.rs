@@ -701,8 +701,9 @@ impl AxisBinding {
     }
 }
 
-/// The first key, mouse button or pad button pressed this frame, for a rebinding screen's
-/// "press the new key". Keys first, then mouse buttons, then pad buttons.
+/// A key, mouse button or pad button pressed this frame, for a rebinding screen's "press the
+/// new key": keys first, then mouse buttons, then pad buttons, and of two pressed on one frame
+/// the first in the input's stable order, so a replay picks the same.
 pub fn first_pressed_binding(input: &Input) -> Option<Binding> {
     if let Some(key) = input.pressed_keys().into_iter().next() {
         return Some(Binding::Key(key));

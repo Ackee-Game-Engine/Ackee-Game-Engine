@@ -16,6 +16,7 @@ mod curve_widget;
 mod debugger;
 mod extension_ui;
 mod frame_debugger;
+mod gameplay;
 mod gpu;
 mod graph;
 mod graph_find;

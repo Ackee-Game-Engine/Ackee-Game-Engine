@@ -6,6 +6,7 @@
 pub mod assets;
 pub mod characters;
 pub mod code;
+pub mod gameplay;
 pub mod graph;
 pub mod live;
 pub mod nav;
@@ -37,6 +38,7 @@ pub fn add_all(
         .add(Box::new(terrain::TerrainTools::new(session.clone())))
         .add(Box::new(water::WaterTools::new(session.clone())))
         .add(Box::new(weather_map::WeatherMapTools::new(session.clone())))
+        .add(Box::new(gameplay::GameplayTools::new(session.clone())))
         .add(Box::new(nav::NavTools::new(session.clone())))
         .add(Box::new(rooms::RoomTools::new(session.clone())))
         .add(Box::new(code::CodeTools::new(session.clone())))
@@ -62,6 +64,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(terrain::TOOLS)
         .chain(water::TOOLS)
         .chain(weather_map::TOOLS)
+        .chain(gameplay::TOOLS)
         .chain(nav::TOOLS)
         .chain(rooms::TOOLS)
         .chain(code::TOOLS)

@@ -372,6 +372,7 @@ impl Game {
         self.running = true;
         self.health = MAX_HEALTH;
         self.shield = MAX_SHIELD;
+        self.push_vitals(ctx);
         self.score = 0;
         self.kills = 0;
         self.shots = 0;
@@ -482,6 +483,7 @@ impl Game {
         self.sector = (g(ctx, "sector") as usize).min(SECTORS.len() - 1);
         self.health = g(ctx, "health") as f32;
         self.shield = g(ctx, "shield") as f32;
+        self.push_vitals(ctx);
         self.score = g(ctx, "score") as u32;
         self.kills = g(ctx, "kills") as u32;
         self.shots = g(ctx, "shots") as u32;
@@ -602,6 +604,7 @@ impl Game {
         }
         self.time += dt;
         self.sector_time += dt;
+        self.pull_vitals(ctx);
         self.look_and_move(ctx, dt);
         self.run_weapon(ctx, dt);
         self.run_world(ctx, dt);
@@ -617,6 +620,33 @@ impl Game {
             self.health = 0.0;
             self.sound(ctx, "lose", 0.8);
             self.open_menu(ctx, Screen::Dead);
+        }
+        self.push_vitals(ctx);
+    }
+
+    /// Health and shield are the player's attributes (Phase 54b), declared on the Player in the
+    /// level: the engine holds them, saves their bases and replicates them. The fields are
+    /// what a frame works on, read from the attributes as it starts and written back as it
+    /// ends; damage writes through at once (`hurt_player`).
+    pub(crate) fn pull_vitals(&mut self, ctx: &Context<'_>) {
+        let me = ctx.entity();
+        if let Some(health) = ctx.attribute(me, "health") {
+            self.health = health;
+        }
+        if let Some(shield) = ctx.attribute(me, "shield") {
+            self.shield = shield;
+        }
+    }
+
+    pub(crate) fn push_vitals(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        ctx.set_attribute_base(me, "health", self.health);
+        ctx.set_attribute_base(me, "shield", self.shield);
+        // A shield that is up is a tag other code can ask about.
+        if self.shield > 0.0 {
+            ctx.add_tag(me, "Status.Shielded");
+        } else {
+            ctx.remove_tag(me, "Status.Shielded");
         }
     }
 

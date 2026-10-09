@@ -2319,12 +2319,21 @@ These are what Unreal and Unity ship for the game's own rules, and what both of 
   - Replicated, saved, and usable as graph pins and scatter, behaviour and weather filters.
 
   Tests: `Status` matches `Status.Burning`; tags survive a save and a replication round trip.
+
+  *As built (2026-10-09, [ADR 0091](adr/0091-gameplay-frameworks.md)).* `ackee_gameplay::tags`: dotted tags where a parent matches what is under it (`TagSet`, `TagQuery` with all/any/none, written as text `"A, ?B, !C"` for the SDKs); `tags.ron` declares a project's tags (parents with them) and an undeclared tag is logged where it is used, not refused. `tags` scene sections become `GameplayTags` (`ackee_scene::gameplay`), saved by `capture_scene` and replicated (`GameplayTags`: the set, in order); an entity also carries the tags its effects grant. The cook checks `tags.ron`. Tested: `Status` matches `Status.Burning`; tags survive a save and a replication round trip. **Not built:** tags as scatter, behaviour-condition and weather filters (the query type is ready; the filters still take their own forms).
+
 - [ ] **54b — Attributes and effects.** Typed attributes (health, stamina, speed) with modifiers: add, multiply and override, timed or permanent, stacking by rule. Effects are assets that apply modifiers and tags, with the networking model's prediction and rollback so a client's predicted damage is corrected like movement. These are building blocks, not a whole ability system; abilities stay in game code. Tests: the order of applying modifiers is fixed and identical in both languages; a predicted effect that the server rejects is rolled back.
+
+  *As built (2026-10-09).* `ackee_gameplay::attributes`: a value is `(base + Σ adds) × Π multiplies` unless an override applies (highest priority, latest of equals), clamped to the attribute's bounds, sums and products in the order modifiers landed. `*.effect.ron`: `Instant`, `Timed` or `Permanent`, a `period` for damage over time, `Independent`, `Refresh` or `Stack(max)`, and tags granted while it lasts. A predicted effect keeps what it did to bases and `reject` undoes it, latest first. `attributes` sections, effects run down on the fixed step in entity order, bases saved, bases and values replicated (a client holds the server's value as an override where its modifiers make it differ). Tested: an add then a multiply gives the same as the other way round, overrides by priority, bounds hold; instant, timed, periodic and stacking effects; a rejected prediction (instant and periodic) is rolled back; the same numbers from a Rust and a C++ module through `common::check_frameworks`. Breachline's health and shield are the Player's attributes, and damage writes through them. **Deviation:** a rejected prediction is undone, not re-simulated over the ticks between.
+
 - [ ] **54c — Data tables.**
   - Typed tables whose rows are a reflected struct (weapons, enemies, loot), edited in the editor as a grid, imported from and exported to CSV, validated in the cook, and read from every gameplay language.
   - This is a typed, cooked asset rather than the run-time `asset_read` the Bevy review set aside.
 
   Tests: a CSV round trip is lossless; a row with a wrong type fails the cook with its line.
+
+  *As built (2026-10-09).* `*.table.ron`: typed columns (`Int`, `Float`, `Bool`, `Text`, `Asset`) and keyed rows, `row_type` naming the reflected struct; CSV out and in, lossless (shortest round-tripping floats, quoting where needed, multi-line cells); the cook checks every cell's type and every asset cell, naming the line and column. The inspector edits a selected table as a grid with Save, Export CSV and Import CSV; MCP `gameplay.table` and `gameplay.table_import`; read from both SDKs and graphs (`table_get`, `table_text`, `table_rows`, `table_row_key`). Tested: a CSV round trip is lossless; a wrong cell fails the cook with its line (`tests/gameplay_frameworks.rs`).
+
 - [ ] **54d — Input contexts.**
   - Contexts that stack by priority (on foot, in a vehicle, in a menu).
   - Modifiers: dead zone, invert, swizzle and response curves.
@@ -2332,8 +2341,16 @@ These are what Unreal and Unity ship for the game's own rules, and what both of 
   - Rebinding at run time with a per-player override file. This is the "later, when a game asks" of Phase 31, brought forward because Phase 46's vehicles and local co-op both need it.
 
   Tests: a hold trigger fires at its duration in a replay; a rebinding survives a restart and replays with the recording.
+
+  *As built (2026-10-09).* `InputMap::contexts`: priority, `blocks_lower`, `active` at start; actions with triggers `Down`, `Hold`, `Tap`, `DoubleTap`, `Chord` and `Combo`; axes and two-axis `vectors` with modifiers `DeadZone` (radial for a vector), `Invert`, `InvertX`, `InvertY`, `Swizzle`, `Scale` and `Curve`. The existing `action_down`, `action_pressed` and `axis` answer through the contexts; a map without them reads as before. Triggers keep real frame time, updated once a frame after the replay is applied. A player's overrides (`InputOverrides`, keyed `action` or `context/action`) load from `bindings.ron` beside the settings and save when they change; `first_pressed_binding` serves a rebinding screen; a recording carries the overrides in force (format 4) and a replay puts them in force. Tested: a hold fires at its duration in a replayed recording; taps, double taps, chords and combos; priority, blocking and modifiers; a rebinding survives a restart and replays with the recording. **Not built:** a file per player for local co-op beyond player 0 (the name is chosen, `bindings.1.ron`; the map serves one player), and Breachline's own options-menu bindings, which still live in its settings (its saved format predates contexts).
+
 - [ ] **54e — Smart objects.** World objects (a chair, a door, a cover point) that advertise interactions with slots, tags and an animation or task, which Phase 45's behaviour graphs and the player's interaction code can find and claim. Tests: two agents never claim one slot; a claimed slot is freed when its user despawns.
+
+  *As built (2026-10-09).* `smart_object` sections: the object's tags and slots (offset, facing, tags, an animation or a task); `find_slots` by tag query near a point, nearest first with where the user stands and which way they face; claims by entity, freed on the fixed step when the user is gone. Inspector sections; graph nodes; both SDKs. Tested: two agents never claim one slot; a claimed slot is freed when its user despawns (`ackee_gameplay` and in a world).
+
 - [ ] **54f — ABI 1.36 and both SDKs**, with probe modules, a frozen 1.35 probe and graph nodes.
+
+  *As built (2026-10-09).* **ABI 1.37** (Phase 53 took 1.36): `tag_add`, `tag_remove`, `tag_has`, `attribute_get`, `attribute_base`, `attribute_set_base`, `effect_apply`, `effect_remove`, `effect_settle`, `table_get` (`AckeeTableRef`, `AckeeTableCell`, `ACKEE_CELL_*`), `table_text`, `table_rows`, `table_row_key`, `smart_object_find` (`AckeeSmartSlot`), `smart_object_claim`, `smart_object_release`, `input_context_push`, `input_context_pop`, `input_vector`, `input_rebind`, `input_rebind_reset`; natives under Gameplay|Tags, |Attributes, |Effects, |Tables, |Smart Objects and Input|Contexts; both SDKs, `sdk_behavior.cpp`, `Ruler`/`CppRuler` through `common::check_frameworks`, and a frozen `probe_abi_1_36`. The gameplay layer lives in `ackee_scene::gameplay` so the script host reaches it directly.
 
 **Done when:** each item's tests pass; Breachline's health, damage and rebinding move onto 54a–54d and its parity with itself is unchanged.
 

@@ -417,6 +417,8 @@ impl Game {
         } else {
             self.shield_flash = self.shield_flash.max(0.2);
         }
+        // Damage lands on the attributes at once, not at the end of the frame.
+        self.push_vitals(ctx);
         let to = from - ctx.transform().translation;
         let bearing = to.x.atan2(-to.z);
         self.damage_from.push((wrap(bearing + self.yaw), 1.2));

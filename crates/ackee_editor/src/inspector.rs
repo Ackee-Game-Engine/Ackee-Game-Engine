@@ -489,6 +489,28 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.wind_motor.is_some()),
                     |ui, motor| crate::weather_map::motor_ui(ui, motor),
                 );
+                let root = editor.asset_root().to_owned();
+                optional(
+                    ui,
+                    "Gameplay Tags",
+                    &mut desc.tags,
+                    !inherited(|t| t.tags.is_some()),
+                    |ui, tags| crate::gameplay::tags_ui(ui, tags, &root),
+                );
+                optional(
+                    ui,
+                    "Attributes",
+                    &mut desc.attributes,
+                    !inherited(|t| t.attributes.is_some()),
+                    |ui, attributes| crate::gameplay::attributes_ui(ui, attributes),
+                );
+                optional(
+                    ui,
+                    "Smart Object",
+                    &mut desc.smart_object,
+                    !inherited(|t| t.smart_object.is_some()),
+                    |ui, object| crate::gameplay::smart_object_ui(ui, object, &root),
+                );
             });
 
             // Everything about what the entity draws: the import report, the skeleton, the
@@ -2885,7 +2907,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 38] = [
+        let engine: [(&str, bool, AddComponent); 41] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2973,6 +2995,15 @@ fn add_component_menu(
             }),
             ("Storm Cell", desc.storm_cell.is_some(), |d| {
                 d.storm_cell = Some(Default::default())
+            }),
+            ("Gameplay Tags", desc.tags.is_some(), |d| {
+                d.tags = Some(Vec::new())
+            }),
+            ("Attributes", desc.attributes.is_some(), |d| {
+                d.attributes = Some(Default::default())
+            }),
+            ("Smart Object", desc.smart_object.is_some(), |d| {
+                d.smart_object = Some(Default::default())
             }),
             ("Reverb Zone", desc.reverb_zone.is_some(), |d| {
                 d.reverb_zone = Some(ReverbZoneDesc::default())
@@ -3071,7 +3102,11 @@ fn prefab_overrides(ui: &mut Ui, editor: &mut Editor, state: &mut UiState, entit
     let Ok(overrides) = editor.prefab_overrides(entity) else {
         return;
     };
-    if overrides.is_empty() || editor.description(entity).is_none_or(|d| d.prefab.is_none()) {
+    if overrides.is_empty()
+        || editor
+            .description(entity)
+            .is_none_or(|d| d.prefab.is_none())
+    {
         return;
     }
     egui::CollapsingHeader::new(format!("Overrides ({})", overrides.len()))

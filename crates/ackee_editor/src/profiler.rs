@@ -258,7 +258,9 @@ fn attach(ui: &mut egui::Ui, state: &mut UiState) -> Option<Frames> {
     use ackee_engine::profile_stream::ProfileClient;
     let mut client = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
     let port_id = egui::Id::new("profile stream port");
-    let mut port: String = ui.data(|d| d.get_temp(port_id)).unwrap_or_else(|| "7878".to_owned());
+    let mut port: String = ui
+        .data(|d| d.get_temp(port_id))
+        .unwrap_or_else(|| "7878".to_owned());
     ui.horizontal(|ui| match client.as_ref() {
         Some(attached) => {
             let status = match attached.connected() {

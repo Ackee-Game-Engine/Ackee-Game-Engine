@@ -181,6 +181,12 @@ pub enum CookKind {
     Lut,
     InputMap,
     Font,
+    /// A project's gameplay tags (`tags.ron`, Phase 54a).
+    Tags,
+    /// An effect (`*.effect.ron`, Phase 54b).
+    Effect,
+    /// A data table (`*.table.ron`, Phase 54c), checked cell by cell.
+    DataTable,
     Data,
 }
 
@@ -221,6 +227,9 @@ impl CookKind {
             Self::OpacityMicromap => "opacity micromap",
             Self::InputMap => "input map",
             Self::Font => "font",
+            Self::Tags => "gameplay tags",
+            Self::Effect => "effect",
+            Self::DataTable => "data table",
             Self::Data => "data",
         }
     }
@@ -629,6 +638,26 @@ fn cook_one(
         "ron" if Some(name) == context.input_name.as_deref() => {
             ackee_platform::InputMap::load(path)?;
             (CookKind::InputMap, bytes, true)
+        }
+        "ron" if name == ackee_gameplay::tags::TAGS_FILE => {
+            let text = utf8(name, &bytes)?;
+            ackee_gameplay::tags::TagRegistry::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Tags, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_gameplay::effects::EFFECT_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_gameplay::effects::EffectDesc::parse(text)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Effect, bytes, true)
+        }
+        // Every cell of the right type for its column, an error naming the line; and every
+        // asset cell an asset there is.
+        "ron" if name.ends_with(ackee_gameplay::tables::TABLE_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            let table = ackee_gameplay::tables::DataTable::parse(text)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            context.check_references(name, table_assets(&table))?;
+            (CookKind::DataTable, bytes, true)
         }
         "ron" if name.ends_with(ackee_scene::format::MODEL_SETTINGS_SUFFIX) => {
             // Already parsed, and its model already checked, by `virtual_models`; stored so a
@@ -1826,6 +1855,27 @@ fn pack_name(root: &Path, path: &Path) -> Result<String, String> {
 
 fn utf8<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, String> {
     std::str::from_utf8(bytes).map_err(|_| format!("`{name}` is not UTF-8 text"))
+}
+
+/// The asset paths a table's `Asset` columns name.
+fn table_assets(table: &ackee_gameplay::tables::DataTable) -> Vec<Cow<'_, str>> {
+    use ackee_gameplay::tables::{Cell, ColumnType};
+    let columns: Vec<usize> = table
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.ty == ColumnType::Asset)
+        .map(|(i, _)| i)
+        .collect();
+    table
+        .rows
+        .iter()
+        .flat_map(|(_, cells)| columns.iter().filter_map(move |&i| cells.get(i)))
+        .filter_map(|cell| match cell {
+            Cell::Text(path) if !path.is_empty() => Some(Cow::Borrowed(path.as_str())),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

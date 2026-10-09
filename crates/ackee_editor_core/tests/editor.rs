@@ -925,7 +925,8 @@ fn inspector_shows_the_same_properties_for_cpp_and_rust() {
             "vertical_velocity",
             "grounded",
             "spawn_point",
-            "initialized"
+            "initialized",
+            "player"
         ]
     );
     let Some(cpp) = cpp_module() else { return };

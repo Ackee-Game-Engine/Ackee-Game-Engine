@@ -64,6 +64,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.Rubble",
             "probe_rust.Ruler",
             "probe_rust.SavesFirst",
             "probe_rust.SavesSecond",
@@ -1199,6 +1200,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.Rubble",
             "probe_rust.Ruler",
             "probe_rust.SavesFirst",
             "probe_rust.SavesSecond",
@@ -1470,6 +1472,47 @@ fn connection_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_connection(&mut host, &mut world, "probe_rust.Lifeline");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.43: destruction and soft bodies from Rust gameplay code. The C++ half is
+/// `cpp_destruction_from_gameplay_code`; both go through `common::check_destruction`.
+#[test]
+fn destruction_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_destruction(&mut host, &mut world, "probe_rust.Rubble");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.42 (Phase 61's voice and connections) loads on a newer host and
+/// finds `net_reconnecting` where 1.42 put it (Phase 62).
+#[test]
+fn frozen_abi_1_42_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_42())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_42");
+    let ty = "probe_abi_1_42.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_42"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("players"), Some(PropertyValue::I32(0)));
+    assert_eq!(
+        get("reconnecting"),
+        Some(PropertyValue::Bool(false)),
+        "not networked"
+    );
     host.unload_all(&mut world);
 }
 

@@ -51,6 +51,8 @@ pub fn install(host: &mut ScriptHost) {
     crate::agent_api::install(host);
     // And voice chat's and the connection's events (ABI 1.42).
     crate::connection_api::install(host);
+    // And destruction's and soft bodies' (ABI 1.43).
+    crate::destruction_api::install(host);
 }
 
 /// Makes sure `world` has a [`ScriptHost`] and that the host can reach the character systems.

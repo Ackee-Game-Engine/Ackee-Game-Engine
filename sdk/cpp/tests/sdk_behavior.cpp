@@ -2225,6 +2225,47 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.43: destruction and soft bodies.
+struct DestructionProbe : ackee::Component {
+    using ackee::Component::destructible_damage;
+    using ackee::Component::destructible_hash;
+    using ackee::Component::destructible_shatter;
+    using ackee::Component::destructible_state;
+    using ackee::Component::destruction_damage_at;
+    using ackee::Component::has_destruction;
+    using ackee::Component::soft_body_impulse;
+    using ackee::Component::soft_body_set_compliance;
+    using ackee::Component::soft_body_volume;
+};
+
+std::string g_destruction_calls;
+std::uint32_t fake_destruction_damage_at(void*, AckeeVec3 point, float radius, float amount) {
+    g_destruction_calls += std::format("area {} {} {};", point.y, radius, amount);
+    return 3;
+}
+std::uint32_t fake_destructible_damage(void*, AckeeEntity e, AckeeVec3, float, float amount) {
+    g_destruction_calls += std::format("hit {} {};", e.index, amount);
+    return e.index == 7 ? 2 : 0;
+}
+std::uint32_t fake_destructible_shatter(void*, AckeeEntity e) { return e.index == 7 ? 40 : 0; }
+bool fake_destructible_state(void*, AckeeEntity e, AckeeDestructibleState* out) {
+    if (e.index != 7) {
+        return false;
+    }
+    *out = AckeeDestructibleState{16, 5, 40, 12};
+    return true;
+}
+std::uint64_t fake_destructible_hash(void*, AckeeEntity e) { return e.index == 7 ? 0x1234'5678'9abc'def0ULL : 0; }
+bool fake_soft_body_impulse(void*, AckeeEntity e, AckeeVec3, float, AckeeVec3 impulse) {
+    g_destruction_calls += std::format("push {} {};", e.index, impulse.y);
+    return e.index == 8;
+}
+float fake_soft_body_volume(void*, AckeeEntity e) { return e.index == 8 ? 0.97f : -1.0f; }
+bool fake_soft_body_set_compliance(void*, AckeeEntity e, float edge, float) {
+    g_destruction_calls += std::format("soft {} {};", e.index, edge);
+    return e.index == 8;
+}
+
 // ABI 1.42: staying connected.
 struct ConnectionProbe : ackee::Component {
     using ackee::Component::connection_events;
@@ -3130,6 +3171,14 @@ const AckeeApi g_api{
     fake_voice_sending,
     fake_net_connection_events,
     fake_net_reconnecting,
+    fake_destruction_damage_at,
+    fake_destructible_damage,
+    fake_destructible_shatter,
+    fake_destructible_state,
+    fake_destructible_hash,
+    fake_soft_body_impulse,
+    fake_soft_body_volume,
+    fake_soft_body_set_compliance,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3947,6 +3996,40 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.43: destruction and soft bodies, here and on 1.42.
+    {
+        DestructionProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_destruction_calls.clear();
+        const ackee::Entity wall = ackee::Entity(AckeeEntity{7, 1});
+        const ackee::Entity jelly = ackee::Entity(AckeeEntity{8, 1});
+        check(probe.has_destruction() && probe.destruction_damage_at(ackee::Vec3{0.0f, 2.0f, 0.0f}, 1.5f, 400.0f) == 3 &&
+                  probe.destructible_damage(wall, ackee::Vec3{}, 1.0f, 50.0f) == 2 &&
+                  probe.destructible_shatter(wall) == 40,
+              "blows");
+        check(probe.destructible_state(wall) == ackee::DestructibleState{16, 5, 40, 12} &&
+                  !probe.destructible_state(jelly) && probe.destructible_hash(wall) == 0x1234'5678'9abc'def0ULL,
+              "a destructible's state and hash");
+        check(probe.soft_body_impulse(jelly, ackee::Vec3{}, 0.5f, ackee::Vec3{0.0f, 9.0f, 0.0f}) &&
+                  probe.soft_body_volume(jelly) == 0.97f && !probe.soft_body_volume(wall) &&
+                  probe.soft_body_set_compliance(jelly, 0.01f, 0.0f),
+              "a soft body");
+        check(g_destruction_calls == "area 2 1.5 400;hit 7 50;push 8 9;soft 8 0.01;",
+              std::format("the calls: {}", g_destruction_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_DESTRUCTION_MINOR - 1;
+        old_api.destruction_damage_at = nullptr;
+        old_api.destructible_state = nullptr;
+        old_api.soft_body_volume = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_destruction() && probe.destruction_damage_at(ackee::Vec3{}, 1.0f, 1.0f) == 0 &&
+                  !probe.destructible_state(wall) && !probe.soft_body_volume(jelly),
+              "an older host breaks nothing");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

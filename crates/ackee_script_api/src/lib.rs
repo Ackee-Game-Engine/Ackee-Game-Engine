@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 42;
+pub const ACKEE_API_VERSION_MINOR: u32 = 43;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -175,6 +175,9 @@ pub const ACKEE_LOCAL_PLAYERS_MINOR: u32 = 41;
 /// The first minor version with voice chat and the connection's events,
 /// [`AckeeApi::voice_set_mode`] to [`AckeeApi::net_reconnecting`] (Phase 61).
 pub const ACKEE_STAYING_CONNECTED_MINOR: u32 = 42;
+/// The first minor version with destruction and soft bodies, [`AckeeApi::destruction_damage_at`]
+/// to [`AckeeApi::soft_body_set_compliance`] (Phase 62).
+pub const ACKEE_DESTRUCTION_MINOR: u32 = 43;
 /// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
 /// threshold, and a moment after.
 pub const ACKEE_TALK_VOICE_ACTIVITY: u32 = 0;
@@ -3781,6 +3784,64 @@ pub struct AckeeApi {
     /// On a client: whether it lost the server and is trying to get back, to it or to the
     /// client taking over from a host that left.
     pub net_reconnecting: unsafe extern "C" fn(host: *mut c_void) -> bool,
+
+    // ----- ABI 1.43 -------------------------------------------------------------------------
+    // Destruction and soft bodies (Phase 62): blows that break destructibles, their state, and
+    // pushes and stiffness for soft bodies. A destructible is named by any of its entities: the
+    // original, a piece or a body broken off it. A networked client's blows break nothing: the
+    // server decides, and its breaks reach the clients.
+    /// Damages every destructible within `radius` metres of `point` by up to `amount`, less
+    /// with distance (an explosion). Returns how many connections broke.
+    pub destruction_damage_at:
+        unsafe extern "C" fn(host: *mut c_void, point: AckeeVec3, radius: f32, amount: f32) -> u32,
+    /// The same, for one destructible.
+    pub destructible_damage: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        point: AckeeVec3,
+        radius: f32,
+        amount: f32,
+    ) -> u32,
+    /// Breaks every connection still holding. Returns how many broke.
+    pub destructible_shatter: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// How broken a destructible is. False for an entity that is not one.
+    pub destructible_state: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeDestructibleState,
+    ) -> bool,
+    /// The hash of its pieces and connections, to the bit: the same seed gives the same on
+    /// every machine. 0 for an entity that is not one.
+    pub destructible_hash: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u64,
+    /// Pushes a soft body: the particles within `radius` of `point` share `impulse`
+    /// (newton-seconds). False for an entity that is not one.
+    pub soft_body_impulse: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        point: AckeeVec3,
+        radius: f32,
+        impulse: AckeeVec3,
+    ) -> bool,
+    /// A soft body's volume now over its volume at rest; -1 for an entity that is not one.
+    pub soft_body_volume: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> f32,
+    /// How much a soft body's edges and volume give (XPBD compliance; 0 is rigid).
+    pub soft_body_set_compliance: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        edge: f32,
+        volume: f32,
+    ) -> bool,
+}
+
+/// How broken a destructible is (ABI 1.43).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeDestructibleState {
+    pub pieces: u32,
+    /// Pieces no longer on the original body.
+    pub pieces_off: u32,
+    pub connections: u32,
+    pub broken: u32,
 }
 
 /// Something that happened to a connection this frame (ABI 1.42).
@@ -4357,7 +4418,10 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, players_set_joining) == ACKEE_API_1_40_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, voice_set_mode) == ACKEE_API_1_40_SIZE + 18 * 8);
     assert!(std::mem::offset_of!(AckeeApi, voice_set_mode) == ACKEE_API_1_41_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_41_SIZE + 10 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, destruction_damage_at) == ACKEE_API_1_41_SIZE + 10 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, destruction_damage_at) == ACKEE_API_1_42_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_42_SIZE + 8 * 8);
+    assert!(size_of::<AckeeDestructibleState>() == 16);
     assert!(size_of::<AckeeConnectionEvent>() == 12);
     assert!(size_of::<AckeePlayerInfo>() == 12);
     assert!(size_of::<AckeePlayerEvent>() == 8);
@@ -4476,6 +4540,10 @@ pub const ACKEE_API_1_40_SIZE: usize = 2728;
 /// The size of [`AckeeApi`] as ABI 1.41 laid it out, which is where the 1.42 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_41_SIZE: usize = 2872;
+
+/// The size of [`AckeeApi`] as ABI 1.42 laid it out, which is where the 1.43 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_42_SIZE: usize = 2952;
 
 #[cfg(test)]
 mod tests {

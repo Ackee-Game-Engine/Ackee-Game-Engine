@@ -517,6 +517,16 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.character_resize` | `entity`: entity, `half_height`: f32 | `Result`: bool | `character_resize` |
 | `native.move_character` | `entity`: entity, `desired`: vec3, `delta_seconds`: f32 | `Result`: bool | `move_character` |
 
+## Physics / Destruction
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.destructible_damage` | `entity`: entity, `point`: vec3, `radius`: f32, `amount`: f32 | `Result`: i32 | `destructible_damage` |
+| `native.destructible_hash` (pure) | `entity`: entity | `Result`: i64 | `destructible_hash` |
+| `native.destructible_shatter` | `entity`: entity | `Result`: i32 | `destructible_shatter` |
+| `native.destructible_state` (pure) | `entity`: entity | `found`: bool, `pieces`: i32, `pieces_off`: i32, `connections`: i32, `broken`: i32 | `destructible_state` |
+| `native.destruction_damage_at` | `point`: vec3, `radius`: f32, `amount`: f32 | `Result`: i32 | `destruction_damage_at` |
+
 ## Physics / Forces
 
 | Node | Inputs | Outputs | ABI calls |
@@ -561,6 +571,14 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.ragdoll_state` (pure) | `entity`: entity | `mode`: i32, `bone_count`: i32, `blend`: f32, `getting_up`: bool | `ragdoll_get_state` |
 | `native.set_ragdoll_mode` | `entity`: entity, `mode`: i32, `root_bone`: string, `blend_seconds`: f32 |  | `ragdoll_set_mode` |
 | `native.set_ragdoll_strength` | `entity`: entity, `strength`: f32, `balance`: f32 |  | `ragdoll_set_strength` |
+
+## Physics / Soft Bodies
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.soft_body_impulse` | `entity`: entity, `point`: vec3, `radius`: f32, `impulse`: vec3 | `Result`: bool | `soft_body_impulse` |
+| `native.soft_body_set_compliance` | `entity`: entity, `edge`: f32, `volume`: f32 | `Result`: bool | `soft_body_set_compliance` |
+| `native.soft_body_volume` (pure) | `entity`: entity | `Result`: f32 | `soft_body_volume` |
 
 ## Physics / Vehicles
 

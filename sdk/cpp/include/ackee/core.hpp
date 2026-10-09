@@ -851,6 +851,16 @@ struct Spatial {
     friend bool operator==(const Spatial&, const Spatial&) = default;
 };
 
+/// How broken a destructible is (ABI 1.43).
+struct DestructibleState {
+    std::uint32_t pieces = 0;
+    /// Pieces no longer on the original body.
+    std::uint32_t pieces_off = 0;
+    std::uint32_t connections = 0;
+    std::uint32_t broken = 0;
+    friend bool operator==(const DestructibleState&, const DestructibleState&) = default;
+};
+
 /// When the microphone sends (ABI 1.42).
 enum class TalkMode : std::uint32_t {
     /// While the voice is louder than a threshold, and a moment after.
@@ -2259,6 +2269,71 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.43: destruction and soft bodies ---------------------------------------------
+    //
+    // A destructible stands as one body until blows break the connections between the pieces
+    // its fracture asset made; the pieces still joined then fall away, thrown from the blow,
+    // while an anchored wall keeps its bottom. Name one by any of its entities. A networked
+    // client's blows break nothing: the server decides. A soft body squashes and springs back.
+    // On an older host nothing breaks and nothing is soft: as the Rust SDK.
+
+    /// Whether the host has the ABI 1.43 calls.
+    [[nodiscard]] bool has_destruction() const { return api().abi_minor >= ACKEE_DESTRUCTION_MINOR; }
+    /// Damages every destructible within `radius` metres of `point` by up to `amount`, less with
+    /// distance: an explosion. Returns how many connections broke.
+    std::uint32_t destruction_damage_at(Vec3 point, float radius, float amount) {
+        return has_destruction() ? api().destruction_damage_at(context().host, AckeeVec3{point.x, point.y, point.z},
+                                                                radius, amount)
+                                 : 0;
+    }
+    /// The same, for one destructible.
+    std::uint32_t destructible_damage(Entity e, Vec3 point, float radius, float amount) {
+        return has_destruction() ? api().destructible_damage(context().host, e.raw(),
+                                                              AckeeVec3{point.x, point.y, point.z}, radius, amount)
+                                 : 0;
+    }
+    /// Breaks every connection still holding.
+    std::uint32_t destructible_shatter(Entity e) {
+        return has_destruction() ? api().destructible_shatter(context().host, e.raw()) : 0;
+    }
+    /// How broken a destructible is.
+    [[nodiscard]] std::optional<DestructibleState> destructible_state(Entity e) const {
+        if (!has_destruction()) {
+            return std::nullopt;
+        }
+        AckeeDestructibleState out{};
+        if (!api().destructible_state(context().host, e.raw(), &out)) {
+            return std::nullopt;
+        }
+        return DestructibleState{out.pieces, out.pieces_off, out.connections, out.broken};
+    }
+    /// The hash of a destructible's pieces and connections, to the bit; 0 for an entity that is
+    /// not one.
+    [[nodiscard]] std::uint64_t destructible_hash(Entity e) const {
+        return has_destruction() ? api().destructible_hash(context().host, e.raw()) : 0;
+    }
+    /// Pushes a soft body: the particles within `radius` of `point` share `impulse`.
+    bool soft_body_impulse(Entity e, Vec3 point, float radius, Vec3 impulse) {
+        return has_destruction() && api().soft_body_impulse(context().host, e.raw(),
+                                                           AckeeVec3{point.x, point.y, point.z}, radius,
+                                                           AckeeVec3{impulse.x, impulse.y, impulse.z});
+    }
+    /// A soft body's volume now over its volume at rest.
+    [[nodiscard]] std::optional<float> soft_body_volume(Entity e) const {
+        if (!has_destruction()) {
+            return std::nullopt;
+        }
+        const float ratio = api().soft_body_volume(context().host, e.raw());
+        if (ratio < 0.0f) {
+            return std::nullopt;
+        }
+        return ratio;
+    }
+    /// How much a soft body's edges and volume give (0 is rigid).
+    bool soft_body_set_compliance(Entity e, float edge, float volume) {
+        return has_destruction() && api().soft_body_set_compliance(context().host, e.raw(), edge, volume);
     }
 
     // ----- ABI 1.42: staying connected ------------------------------------------------------

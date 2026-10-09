@@ -346,10 +346,7 @@ pub fn shatter(world: &mut World, entity: Entity) -> u32 {
 }
 
 /// The piece meshes, uploaded the first time a collection is used.
-fn piece_meshes(
-    renderer: &mut Renderer,
-    collection: &GeometryCollection,
-) -> Vec<PieceMeshes> {
+fn piece_meshes(renderer: &mut Renderer, collection: &GeometryCollection) -> Vec<PieceMeshes> {
     collection
         .pieces
         .iter()

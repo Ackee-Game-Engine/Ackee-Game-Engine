@@ -27,6 +27,7 @@ mod api_audio;
 mod api_characters;
 mod api_connection;
 mod api_debug;
+mod api_destruction;
 mod api_display;
 mod api_frameworks;
 mod api_gameplay;
@@ -175,6 +176,7 @@ pub struct ScriptHost {
     action_api: Option<Box<dyn ActionApi>>,
     agent_api: Option<Box<dyn AgentApi>>,
     connection_api: Option<Box<dyn ConnectionApi>>,
+    destruction_api: Option<Box<dyn DestructionApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -529,6 +531,41 @@ pub trait ConnectionApi: Send + Sync + std::fmt::Debug {
     fn reconnecting(&self, world: &World) -> bool;
 }
 
+/// What the engine answers the ABI 1.43 calls with (Phase 62): destruction and soft bodies,
+/// whose systems live in `ackee_engine`. Installed as [`ActionApi`] is; without one, every
+/// call answers as for an entity that is neither.
+pub trait DestructionApi: Send + Sync + std::fmt::Debug {
+    /// Blows at a point, on one destructible (`Some`) or all. Connections broken.
+    fn damage(
+        &self,
+        world: &mut World,
+        entity: Option<Entity>,
+        point: [f32; 3],
+        radius: f32,
+        amount: f32,
+    ) -> u32;
+    fn shatter(&self, world: &mut World, entity: Entity) -> u32;
+    /// (pieces, pieces off, connections, broken).
+    fn state(&self, world: &World, entity: Entity) -> Option<[u32; 4]>;
+    fn hash(&self, world: &World, entity: Entity) -> u64;
+    fn soft_impulse(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        point: [f32; 3],
+        radius: f32,
+        impulse: [f32; 3],
+    ) -> bool;
+    fn soft_volume(&self, world: &World, entity: Entity) -> Option<f32>;
+    fn soft_set_compliance(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        edge: f32,
+        volume: f32,
+    ) -> bool;
+}
+
 /// What the engine answers the ABI 1.31 calls with (Phase 45): blackboards, behaviour trees,
 /// perception and environment queries, whose systems live in `ackee_engine`. Installed as
 /// [`ActionApi`] is; without one, every call answers as for an entity with none of them.
@@ -783,6 +820,7 @@ impl ScriptHost {
             action_api: None,
             agent_api: None,
             connection_api: None,
+            destruction_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -887,6 +925,16 @@ impl ScriptHost {
 
     pub fn connection_api(&self) -> Option<&dyn ConnectionApi> {
         self.connection_api.as_deref()
+    }
+
+    /// Answers the ABI 1.43 destruction and soft body calls through `api` (see
+    /// [`DestructionApi`]). `None` makes them answer as for entities that are neither.
+    pub fn set_destruction_api(&mut self, api: Option<Box<dyn DestructionApi>>) {
+        self.destruction_api = api;
+    }
+
+    pub fn destruction_api(&self) -> Option<&dyn DestructionApi> {
+        self.destruction_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

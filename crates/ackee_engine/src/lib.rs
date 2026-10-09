@@ -30,6 +30,7 @@ pub mod cloth;
 pub mod connection_api;
 pub mod cook;
 pub mod destruction;
+pub mod destruction_api;
 mod display;
 #[cfg(windows)]
 mod display_windows;

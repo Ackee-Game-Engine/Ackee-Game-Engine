@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 42
+#define ACKEE_API_VERSION_MINOR 43
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -144,6 +144,10 @@
 // The first minor version with voice chat and the connection's events,
 // [`AckeeApi::voice_set_mode`] to [`AckeeApi::net_reconnecting`] (Phase 61).
 #define ACKEE_STAYING_CONNECTED_MINOR 42
+
+// The first minor version with destruction and soft bodies, [`AckeeApi::destruction_damage_at`]
+// to [`AckeeApi::soft_body_set_compliance`] (Phase 62).
+#define ACKEE_DESTRUCTION_MINOR 43
 
 // [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
 // threshold, and a moment after.
@@ -932,6 +936,9 @@
 // The size of [`AckeeApi`] as ABI 1.41 laid it out, which is where the 1.42 entries begin.
 #define ACKEE_API_1_41_SIZE 2872
 
+// The size of [`AckeeApi`] as ABI 1.42 laid it out, which is where the 1.43 entries begin.
+#define ACKEE_API_1_42_SIZE 2952
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1439,6 +1446,15 @@ typedef struct {
     // For a rejoin, the client's new id; otherwise 0.
     uint32_t new_client;
 } AckeeConnectionEvent;
+
+// How broken a destructible is (ABI 1.43).
+typedef struct {
+    uint32_t pieces;
+    // Pieces no longer on the original body.
+    uint32_t pieces_off;
+    uint32_t connections;
+    uint32_t broken;
+} AckeeDestructibleState;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -3279,6 +3295,33 @@ typedef struct {
     // On a client: whether it lost the server and is trying to get back, to it or to the
     // client taking over from a host that left.
     bool (*net_reconnecting)(void *host);
+    // Damages every destructible within `radius` metres of `point` by up to `amount`, less
+    // with distance (an explosion). Returns how many connections broke.
+    uint32_t (*destruction_damage_at)(void *host, AckeeVec3 point, float radius, float amount);
+    // The same, for one destructible.
+    uint32_t (*destructible_damage)(void *host,
+                                    AckeeEntity entity,
+                                    AckeeVec3 point,
+                                    float radius,
+                                    float amount);
+    // Breaks every connection still holding. Returns how many broke.
+    uint32_t (*destructible_shatter)(void *host, AckeeEntity entity);
+    // How broken a destructible is. False for an entity that is not one.
+    bool (*destructible_state)(void *host, AckeeEntity entity, AckeeDestructibleState *out);
+    // The hash of its pieces and connections, to the bit: the same seed gives the same on
+    // every machine. 0 for an entity that is not one.
+    uint64_t (*destructible_hash)(void *host, AckeeEntity entity);
+    // Pushes a soft body: the particles within `radius` of `point` share `impulse`
+    // (newton-seconds). False for an entity that is not one.
+    bool (*soft_body_impulse)(void *host,
+                              AckeeEntity entity,
+                              AckeeVec3 point,
+                              float radius,
+                              AckeeVec3 impulse);
+    // A soft body's volume now over its volume at rest; -1 for an entity that is not one.
+    float (*soft_body_volume)(void *host, AckeeEntity entity);
+    // How much a soft body's edges and volume give (XPBD compliance; 0 is rigid).
+    bool (*soft_body_set_compliance)(void *host, AckeeEntity entity, float edge, float volume);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

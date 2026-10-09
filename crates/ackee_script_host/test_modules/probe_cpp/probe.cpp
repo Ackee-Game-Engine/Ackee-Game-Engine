@@ -963,6 +963,35 @@ public:
 };
 ACKEE_REGISTER(CppLifeline);
 
+// Every ABI 1.43 call from gameplay code, like `Rubble` in the Rust probe.
+class CppRubble : public ackee::Component {
+    ACKEE_COMPONENT(CppRubble)
+public:
+    ACKEE_PROPERTY(std::int32_t, area) = 0;
+    ACKEE_PROPERTY(std::int32_t, hit) = 0;
+    ACKEE_PROPERTY(std::int32_t, shattered) = 0;
+    ACKEE_PROPERTY(std::int32_t, pieces_off) = 0;
+    ACKEE_PROPERTY(std::int32_t, hash_low) = 0;
+    ACKEE_PROPERTY(bool, pushed) = false;
+    ACKEE_PROPERTY(float, volume) = 0.0f;
+    ACKEE_PROPERTY(bool, softened) = false;
+
+    void play(ackee::Entity wall, ackee::Entity jelly) {
+        area = static_cast<std::int32_t>(destruction_damage_at(ackee::Vec3{0.0f, 2.0f, 0.0f}, 1.5f, 400.0f));
+        hit = static_cast<std::int32_t>(destructible_damage(wall, ackee::Vec3{}, 1.0f, 50.0f));
+        shattered = static_cast<std::int32_t>(destructible_shatter(wall));
+        const auto state = destructible_state(wall);
+        pieces_off = state ? static_cast<std::int32_t>(state->pieces_off) : -1;
+        hash_low = static_cast<std::int32_t>(static_cast<std::uint32_t>(destructible_hash(wall)));
+        pushed = soft_body_impulse(jelly, ackee::Vec3{}, 0.5f, ackee::Vec3{0.0f, 9.0f, 0.0f});
+        volume = soft_body_volume(jelly).value_or(-1.0f);
+        softened = soft_body_set_compliance(jelly, 0.01f, 0.0f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("wall", "jelly")))
+};
+ACKEE_REGISTER(CppRubble);
+
 // The widget kit through a scripted run, like `Menus` in the Rust probe: the log and the
 // draws must match.
 class CppMenus : public ackee::Component {

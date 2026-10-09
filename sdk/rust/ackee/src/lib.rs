@@ -46,6 +46,7 @@ mod characters;
 mod connection;
 mod context;
 mod debug;
+mod destruction;
 mod display;
 pub mod ease;
 mod functions;
@@ -93,6 +94,7 @@ pub use characters::{
 };
 pub use connection::{ConnectionEvent, TalkMode};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
+pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
 pub use functions::OwnedValue;

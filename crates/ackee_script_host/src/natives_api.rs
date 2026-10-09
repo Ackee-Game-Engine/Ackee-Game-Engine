@@ -238,6 +238,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(ui_and_accessibility());
     natives.extend(local_players());
     natives.extend(staying_connected());
+    natives.extend(destruction());
     natives
 }
 
@@ -6735,5 +6736,168 @@ fn staying_connected() -> Vec<Native> {
             },
         )
         .at("Networking", &["net_reconnecting"]),
+    ]
+}
+
+/// ABI 1.43 (Phase 62): blows, how broken a destructible is, and soft bodies.
+fn destruction() -> Vec<Native> {
+    vec![
+        context(
+            "destruction_damage_at",
+            IMPURE,
+            &[
+                ("point", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("amount", TypeDesc::F32),
+            ],
+            Some(TypeDesc::I32),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let broke = unsafe {
+                    (HOST_API.destruction_damage_at)(
+                        host,
+                        v3(&args[0]),
+                        float(&args[1]),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::I32(broke as i32)))
+            },
+        )
+        .at("Physics|Destruction", &["destruction_damage_at"]),
+        context(
+            "destructible_damage",
+            IMPURE,
+            &[
+                entity(),
+                ("point", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("amount", TypeDesc::F32),
+            ],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let broke = unsafe {
+                    (HOST_API.destructible_damage)(
+                        host,
+                        target(me, &args[0]),
+                        v3(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::I32(broke as i32)))
+            },
+        )
+        .at("Physics|Destruction", &["destructible_damage"]),
+        context(
+            "destructible_shatter",
+            IMPURE,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let broke = unsafe { (HOST_API.destructible_shatter)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(broke as i32)))
+            },
+        )
+        .at("Physics|Destruction", &["destructible_shatter"]),
+        context(
+            "destructible_state",
+            PURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "destructible_state",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("pieces", TypeDesc::I32),
+                    ("pieces_off", TypeDesc::I32),
+                    ("connections", TypeDesc::I32),
+                    ("broken", TypeDesc::I32),
+                ],
+            )),
+            |host, me, args| {
+                let mut out = ackee_script_api::AckeeDestructibleState::default();
+                // SAFETY: `out` is writable.
+                let found =
+                    unsafe { (HOST_API.destructible_state)(host, target(me, &args[0]), &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("pieces", PropertyValue::I32(out.pieces as i32)),
+                    ("pieces_off", PropertyValue::I32(out.pieces_off as i32)),
+                    ("connections", PropertyValue::I32(out.connections as i32)),
+                    ("broken", PropertyValue::I32(out.broken as i32)),
+                ])))
+            },
+        )
+        .at("Physics|Destruction", &["destructible_state"]),
+        context(
+            "destructible_hash",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::I64),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let hash = unsafe { (HOST_API.destructible_hash)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I64(hash as i64)))
+            },
+        )
+        .at("Physics|Destruction", &["destructible_hash"]),
+        context(
+            "soft_body_impulse",
+            IMPURE,
+            &[
+                entity(),
+                ("point", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("impulse", TypeDesc::Vec3),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let pushed = unsafe {
+                    (HOST_API.soft_body_impulse)(
+                        host,
+                        target(me, &args[0]),
+                        v3(&args[1]),
+                        float(&args[2]),
+                        v3(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(pushed)))
+            },
+        )
+        .at("Physics|Soft Bodies", &["soft_body_impulse"]),
+        context(
+            "soft_body_volume",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::F32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let ratio = unsafe { (HOST_API.soft_body_volume)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::F32(ratio)))
+            },
+        )
+        .at("Physics|Soft Bodies", &["soft_body_volume"]),
+        context(
+            "soft_body_set_compliance",
+            IMPURE,
+            &[entity(), ("edge", TypeDesc::F32), ("volume", TypeDesc::F32)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let set = unsafe {
+                    (HOST_API.soft_body_set_compliance)(
+                        host,
+                        target(me, &args[0]),
+                        float(&args[1]),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Physics|Soft Bodies", &["soft_body_set_compliance"]),
     ]
 }

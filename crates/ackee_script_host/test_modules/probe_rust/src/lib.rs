@@ -1096,6 +1096,7 @@ ackee::module!(
         Menus,
         Couch,
         Lifeline,
+        Rubble,
         Diver,
         Shipper,
         Heard,
@@ -1148,6 +1149,7 @@ ackee::module!(
         Menus,
         Couch,
         Lifeline,
+        Rubble,
         Diver,
         Shipper,
         Heard,
@@ -2954,6 +2956,47 @@ impl Lifeline {
 }
 
 impl Behaviour for Lifeline {}
+
+/// Every ABI 1.43 call from gameplay code (Phase 62): blows, a destructible's state and hash,
+/// and soft bodies. `CppRubble` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Rubble {
+    #[property]
+    area: i32,
+    #[property]
+    hit: i32,
+    #[property]
+    shattered: i32,
+    #[property]
+    pieces_off: i32,
+    #[property]
+    hash_low: i32,
+    #[property]
+    pushed: bool,
+    #[property]
+    volume: f32,
+    #[property]
+    softened: bool,
+}
+
+#[ackee::functions]
+impl Rubble {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, wall: Entity, jelly: Entity) {
+        self.area = ctx.destruction_damage_at(Vec3::new(0.0, 2.0, 0.0), 1.5, 400.0) as i32;
+        self.hit = ctx.destructible_damage(wall, Vec3::ZERO, 1.0, 50.0) as i32;
+        self.shattered = ctx.destructible_shatter(wall) as i32;
+        self.pieces_off = ctx
+            .destructible_state(wall)
+            .map_or(-1, |s| s.pieces_off as i32);
+        self.hash_low = ctx.destructible_hash(wall) as u32 as i32;
+        self.pushed = ctx.soft_body_impulse(jelly, Vec3::ZERO, 0.5, Vec3::new(0.0, 9.0, 0.0));
+        self.volume = ctx.soft_body_volume(jelly).unwrap_or(-1.0);
+        self.softened = ctx.soft_body_set_compliance(jelly, 0.01, 0.0);
+    }
+}
+
+impl Behaviour for Rubble {}
 
 /// The widget kit (Phase 59f) through a scripted run: every widget, driven by the same 18
 /// frames of input, logging what each did. `CppMenus` in the C++ probe runs the same script;

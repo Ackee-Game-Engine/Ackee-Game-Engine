@@ -2225,6 +2225,50 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.42: staying connected.
+struct ConnectionProbe : ackee::Component {
+    using ackee::Component::connection_events;
+    using ackee::Component::has_staying_connected;
+    using ackee::Component::net_reconnecting;
+    using ackee::Component::voice_mute_player;
+    using ackee::Component::voice_sending;
+    using ackee::Component::voice_set_mode;
+    using ackee::Component::voice_set_muted;
+    using ackee::Component::voice_set_push_to_talk;
+    using ackee::Component::voice_set_range;
+    using ackee::Component::voice_set_volume;
+    using ackee::Component::voice_talking;
+};
+
+std::string g_voice_calls;
+bool fake_voice_set_mode(void*, std::uint32_t mode) {
+    g_voice_calls += std::format("mode {};", mode);
+    return mode <= ACKEE_TALK_OFF;
+}
+void fake_voice_set_push_to_talk(void*, bool held) { g_voice_calls += std::format("ptt {};", held); }
+void fake_voice_set_muted(void*, bool muted) { g_voice_calls += std::format("muted {};", muted); }
+void fake_voice_mute_player(void*, std::uint32_t client, bool muted) {
+    g_voice_calls += std::format("mute {} {};", client, muted);
+}
+void fake_voice_set_volume(void*, std::uint32_t client, float volume) {
+    g_voice_calls += std::format("volume {} {};", client, volume);
+}
+void fake_voice_set_range(void*, float metres) { g_voice_calls += std::format("range {};", metres); }
+bool fake_voice_talking(void*, std::uint32_t client) { return client == 2; }
+bool fake_voice_sending(void*) { return true; }
+std::uint32_t fake_net_connection_events(void*, AckeeConnectionEvent* out, std::uint32_t capacity) {
+    const std::array<AckeeConnectionEvent, 3> events{{
+        {ACKEE_CONNECTION_REJOINED, 2, 5},
+        {ACKEE_CONNECTION_HOST_LEFT, 1, 0},
+        {99, 0, 0},
+    }};
+    for (std::uint32_t i = 0; i < capacity && i < events.size(); ++i) {
+        out[i] = events[i];
+    }
+    return static_cast<std::uint32_t>(events.size());
+}
+bool fake_net_reconnecting(void*) { return true; }
+
 // ABI 1.41: local players and the pads' extras.
 struct PlayersProbe : ackee::Component {
     using ackee::Component::haptic_pulse;
@@ -3076,6 +3120,16 @@ const AckeeApi g_api{
     fake_pad_trigger_effect,
     fake_pad_haptic,
     fake_steam_deck,
+    fake_voice_set_mode,
+    fake_voice_set_push_to_talk,
+    fake_voice_set_muted,
+    fake_voice_mute_player,
+    fake_voice_set_volume,
+    fake_voice_set_range,
+    fake_voice_talking,
+    fake_voice_sending,
+    fake_net_connection_events,
+    fake_net_reconnecting,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3893,6 +3947,45 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.42: staying connected, here and on 1.41.
+    {
+        ConnectionProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_voice_calls.clear();
+        probe.voice_set_mode(ackee::TalkMode::PushToTalk);
+        probe.voice_set_push_to_talk(true);
+        probe.voice_set_muted(false);
+        probe.voice_mute_player(3, true);
+        probe.voice_set_volume(2, 1.5f);
+        probe.voice_set_range(20.0f);
+        probe.voice_set_range(std::nullopt);
+        check(g_voice_calls == "mode 1;ptt true;muted false;mute 3 true;volume 2 1.5;range 20;range 0;",
+              std::format("the voice calls: {}", g_voice_calls));
+        check(probe.has_staying_connected() && probe.voice_talking(2) && !probe.voice_talking(3) &&
+                  probe.voice_sending() && probe.net_reconnecting(),
+              "who talks, and the line");
+        const auto events = probe.connection_events();
+        check(events.size() == 2 &&
+                  events[0] == ackee::ConnectionEvent{ackee::ConnectionEvent::Kind::Rejoined, 2, 5} &&
+                  events[1].kind == ackee::ConnectionEvent::Kind::HostLeft && events[1].client == 1,
+              "the connection's events, an unknown kind skipped");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_STAYING_CONNECTED_MINOR - 1;
+        old_api.voice_set_mode = nullptr;
+        old_api.voice_talking = nullptr;
+        old_api.net_connection_events = nullptr;
+        old_api.net_reconnecting = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        g_voice_calls.clear();
+        probe.voice_set_mode(ackee::TalkMode::Off);
+        check(!probe.has_staying_connected() && !probe.voice_talking(2) && probe.connection_events().empty() &&
+                  !probe.net_reconnecting() && g_voice_calls.empty(),
+              "an older host has no voice and no events");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

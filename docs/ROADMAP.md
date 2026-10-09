@@ -2533,10 +2533,48 @@ Split-screen stays rejected while there is one camera (the Bevy review), so this
   *As built (2026-10-09).* **ABI 1.41** (Phase 59 took 1.40): `players_set_joining`, `player_count`, `player_info`, `player_remove`, `player_events`, `player_action_down`, `player_action_pressed`, `player_axis`, `player_vector`, `player_context_push`, `player_context_pop`, `player_rebind`, `player_rumble`, `pad_capabilities`, `pad_motion`, `pad_trigger_effect`, `pad_haptic`, `steam_deck`, `ACKEE_PAD_FAMILY_STEAM`; graph nodes under Input|Players and Input|Gamepad (`player_events` excluded: a graph reads the count and each player's info); both SDKs, `sdk_behavior.cpp`, `Couch`/`CppCouch` through `common::check_players`, and a frozen `probe_abi_1_40`. The demo's couch: the second player to join gets a robot of their own (`prefabs/robot_two.ron`) and the first robot then answers to player 0 alone; `replays/couch.ron` plays it, `two_pads_play_two_robots` checks it in both languages, and the `demo_couch` parity row compares them. The demo's other replays are unchanged.
 
 ## Phase 61: Staying connected. Milestone: "Still Here" *(planned, waits for a networked game's playtests)*
-- [ ] **61a — Reconnecting.** A client that drops rejoins its slot within a grace period, gets a full snapshot and its owned entities back, and its predicted input resumes. Tests: a client cut for 10 s under the condition simulator rejoins with its score and its character.
-- [ ] **61b — Host migration** for listen servers. Clients keep the last acknowledged full state. When the host leaves, a successor chosen by a rule known to all peers (lowest client id) promotes itself from that state and the others reconnect to it, through 44c's relay where needed. Tests: in the net arena, the host quits mid-round, the round continues, and the score is kept.
-- [ ] **61c — Voice chat.** Opus (BSD-licensed) over an unreliable channel, with push-to-talk and voice activity, per-player mute and volume, proximity voice through 31a's positional audio, and platform voice through 44b where present. It is outside reports and replays, since voices are not deterministic. Tests: a loopback round trip within the latency stated; mute stops sending, not only playing.
-- [ ] **61d — ABI 1.41 and both SDKs.**
+- [x] **61a — Reconnecting.** A client that drops rejoins its slot within a grace period, gets a full snapshot and its owned entities back, and its predicted input resumes. Tests: a client cut for 10 s under the condition simulator rejoins with its score and its character.
+  *As built (2026-10-09, [ADR 0096](adr/0096-staying-connected.md)).*
+  - **Seats.** `NetServer` keeps a seat for each client, keyed by the hash of a rejoin token from an unguessable stream. A timed-out link leaves its seat away for `[net] rejoin_grace` (30 s; 0 lets it go), and the seat counts against `max_clients`. A client that left, or that the server dropped, loses it.
+  - **Rejoining.** The welcome carries the token (session protocol 5). `NetClient::with_rejoin` asks for the seat back, and the server answers `Rejoined { old, new }`. `start_client_rejoining` reconnects every second with the ticket until it is back in or the grace has passed.
+  - **Engine.** Away clients' per-peer state is dropped. On a rejoin, `Client(old)`'s entities become `Client(new)`'s and the spawns, owners, weather and scenes are sent as to a new client; the client drops its dynamic entities and predictions and rebuilds from them. `ConnectionEvents` (away, rejoined, lost) is a resource for gameplay.
+  - **Loopback.** A link that times out now goes quiet on the side that gave up (`Silent`, `Abandoned`) instead of closing, as a real cut does, so each side notices by its own clock.
+  - Tested: in the net arena, a client cut for ten seconds (loss 1.0 both ways, new connections included) keeps its seat and character on the server, comes back under a new id with its score of 1 on every machine, and strafes again, predicted. A seat taken with the right ticket, refused to a forged one, and let go after the grace are tested in `ackee_net`.
+- [x] **61b — Host migration** for listen servers. Clients keep the last acknowledged full state. When the host leaves, a successor chosen by a rule known to all peers (lowest client id) promotes itself from that state and the others reconnect to it, through 44c's relay where needed. Tests: in the net arena, the host quits mid-round, the round continues, and the score is kept.
+  *As built (2026-10-09).*
+  - **The plan.** A listen server sends every client each client's id and token hash (`wire::MIGRATION`) whenever they change.
+  - **Promotion.** When the host's transport says it left (`Remote`), the lowest id promotes itself through `HostMigration::host`, a transport the game opens, such as a relay server it tells its lobby about. It works from the world it holds:
+    - the old host's entities go to the stand-in client `OLD_HOST`, whose departure gameplay hears through `on_client_disconnected` (the net arena despawns its player as for anyone who leaves), and what remains returns to the server;
+    - its own entities become the server's;
+    - the others' seats are adopted by hash, held by stand-in peers until claimed;
+    - the entities it was sent become its dynamic entities.
+  - **The others** reconnect through `HostMigration::join` (the lobby's new host) with the old host's tickets. `start_client_migrating` sets a client up for it. `ConnectionEvents` gains `host_left` and `became_host`.
+  - **Limits.** A host that only timed out is rejoined rather than migrated from, because a client cannot tell it from its own cut line. Values that are not replicated start again from the new host's.
+  - Tested: in the net arena over the loopback relay, the host quits after B has scored. A takes over, and B rejoins it under a new id with its character and its score of 1. The host's player is gone, two remain, and both the new host and B walk.
+- [x] **61c — Voice chat.** Opus (BSD-licensed) over an unreliable channel, with push-to-talk and voice activity, per-player mute and volume, proximity voice through 31a's positional audio, and platform voice through 44b where present. It is outside reports and replays, since voices are not deterministic. Tests: a loopback round trip within the latency stated; mute stops sending, not only playing.
+  *As built (2026-10-09).*
+  - **`ackee_voice`** (the `opus` crate, libopus built from source, BSD-3-Clause):
+    - 48 kHz mono, 20 ms frames, with voice activity (threshold and hangover), push-to-talk or off.
+    - The encoder uses in-band FEC, and packets are numbered.
+    - The decoder has a two-frame jitter buffer, sequence wrap, FEC or concealment for a lost frame, and drops late ones.
+    - `VoiceRouter` sends a voice not to the speaker, not to a listener who muted them, and within a range.
+  - **Engine.** `voice_chat::VoiceChat` (a resource) encodes the microphone and sends to the server (`wire::VOICE`). The server routes each packet (`VOICE_FROM`), and mutes go to it reliably (`VOICE_MUTE`).
+    - Listeners decode into an `ackee_audio::stream::PcmStream` on the `voice` bus. With a range set, the stream's gain and pan come from the speaker's character through `spatial::mix`.
+    - The microphone is cpal's default input on its own thread, resampled to 48 kHz. It opens only with `[net] voice_chat = true`.
+    - Voice is off in standalone play and replays, and the server drops a client's packets past eight a frame.
+  - **Not wired:** platform voice (Steam's ISteamUser voice); the engine's own voice runs everywhere instead.
+  - Tested:
+    - a loopback round trip arrives within `LOOPBACK_LATENCY` (`ackee_voice`);
+    - in the net arena, a second of A's voice reaches B and is played with at most two frames lost, and does not come back to A;
+    - after B mutes A the server forwards nothing more to B;
+    - a range smaller than the players' distance holds A back, and clearing it lets A through.
+- [x] **61d — ABI 1.41 and both SDKs.**
+  *As built (2026-10-09): ABI 1.42, since 1.41 went to Phase 60.*
+  - Ten calls: `voice_set_mode` (`ACKEE_TALK_*`), `voice_set_push_to_talk`, `voice_set_muted`, `voice_mute_player`, `voice_set_volume`, `voice_set_range`, `voice_talking`, `voice_sending`, `net_connection_events` (`AckeeConnectionEvent`, `ACKEE_CONNECTION_*`) and `net_reconnecting`.
+  - The engine answers through `ConnectionApi`.
+  - The SDKs add `TalkMode` and `ConnectionEvent`.
+  - Every call is a graph node under Networking except the events.
+  - Probes `Lifeline` and `CppLifeline` check both SDKs against a recording bridge, and a frozen `probe_abi_1_41` reads 1.41's `player_count`.
 
 ## Phase 62: Destruction and soft bodies. Milestone: "Breaking Point" *(planned, waits for a game that breaks things)*
 - [ ] **62a — Fracture at cook time.** A fracture tool in the editor and the cook: Voronoi, clustered and slice patterns, seeded and deterministic, with interior faces given their own material, writing a geometry collection (pieces, a connectivity graph with strain limits, and cluster levels). Tests: a seed gives the same pieces on every run and in both languages; pieces' volumes sum to the mesh's.

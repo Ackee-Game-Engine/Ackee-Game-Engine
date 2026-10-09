@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 41;
+pub const ACKEE_API_VERSION_MINOR: u32 = 42;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -172,6 +172,29 @@ pub const ACKEE_UI_MINOR: u32 = 40;
 /// The first minor version with local players and the pads' extras, [`AckeeApi::players_set_joining`]
 /// to [`AckeeApi::steam_deck`] (Phase 60).
 pub const ACKEE_LOCAL_PLAYERS_MINOR: u32 = 41;
+/// The first minor version with voice chat and the connection's events,
+/// [`AckeeApi::voice_set_mode`] to [`AckeeApi::net_reconnecting`] (Phase 61).
+pub const ACKEE_STAYING_CONNECTED_MINOR: u32 = 42;
+/// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
+/// threshold, and a moment after.
+pub const ACKEE_TALK_VOICE_ACTIVITY: u32 = 0;
+/// It sends while push-to-talk is held ([`AckeeApi::voice_set_push_to_talk`]).
+pub const ACKEE_TALK_PUSH_TO_TALK: u32 = 1;
+/// It never sends.
+pub const ACKEE_TALK_OFF: u32 = 2;
+/// [`AckeeConnectionEvent::kind`], on a server: a client's connection dropped and its seat is
+/// kept for it to rejoin.
+pub const ACKEE_CONNECTION_AWAY: u32 = 1;
+/// A client came back to its seat under a new id: `client` was its id, `new_client` is. On a
+/// client, this machine did.
+pub const ACKEE_CONNECTION_REJOINED: u32 = 2;
+/// On a client: the server was lost, and it is trying to get back.
+pub const ACKEE_CONNECTION_LOST: u32 = 3;
+/// On a client: the listen server's host left, and it is going to the client taking over
+/// (`client`).
+pub const ACKEE_CONNECTION_HOST_LEFT: u32 = 4;
+/// The listen server's host left and this machine took over as the host.
+pub const ACKEE_CONNECTION_BECAME_HOST: u32 = 5;
 /// The most local players at once.
 pub const ACKEE_MAX_LOCAL_PLAYERS: u32 = 4;
 /// [`AckeePlayerEvent::kind`]: a player joined with a device.
@@ -3725,6 +3748,52 @@ pub struct AckeeApi {
     ) -> bool,
     /// Whether the game runs on a Steam Deck.
     pub steam_deck: unsafe extern "C" fn(host: *mut c_void) -> bool,
+
+    // ----- ABI 1.42 -------------------------------------------------------------------------
+    // Staying connected (Phase 61): voice chat in networked play, and what happened to the
+    // connections this frame (clients dropping and rejoining, a host that left). Players are
+    // named by client id, the listen server's own player by `ACKEE_NET_SERVER`.
+    /// When this machine's microphone sends (`ACKEE_TALK_*`). False for a mode there isn't.
+    pub voice_set_mode: unsafe extern "C" fn(host: *mut c_void, mode: u32) -> bool,
+    /// Holds or lets go of push-to-talk.
+    pub voice_set_push_to_talk: unsafe extern "C" fn(host: *mut c_void, held: bool),
+    /// Mutes this machine's microphone: nothing is sent.
+    pub voice_set_muted: unsafe extern "C" fn(host: *mut c_void, muted: bool),
+    /// Mutes or unmutes another player here: the server stops sending their voice.
+    pub voice_mute_player: unsafe extern "C" fn(host: *mut c_void, client: u32, muted: bool),
+    /// Another player's volume here, 0 to 2.
+    pub voice_set_volume: unsafe extern "C" fn(host: *mut c_void, client: u32, volume: f32),
+    /// Proximity voice: players are heard only within `metres` of their character, fading
+    /// with distance. 0 or less: everyone everywhere, at full volume. On a server it decides
+    /// who is sent a voice; on a client, how loud it is.
+    pub voice_set_range: unsafe extern "C" fn(host: *mut c_void, metres: f32),
+    /// Whether a player was heard in the last quarter of a second.
+    pub voice_talking: unsafe extern "C" fn(host: *mut c_void, client: u32) -> bool,
+    /// Whether this machine's microphone is sending.
+    pub voice_sending: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// What happened to the connections this frame, up to `capacity`; returns how many there
+    /// were.
+    pub net_connection_events: unsafe extern "C" fn(
+        host: *mut c_void,
+        out: *mut AckeeConnectionEvent,
+        capacity: u32,
+    ) -> u32,
+    /// On a client: whether it lost the server and is trying to get back, to it or to the
+    /// client taking over from a host that left.
+    pub net_reconnecting: unsafe extern "C" fn(host: *mut c_void) -> bool,
+}
+
+/// Something that happened to a connection this frame (ABI 1.42).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeConnectionEvent {
+    /// `ACKEE_CONNECTION_*`.
+    pub kind: u32,
+    /// The client it happened to: for a rejoin its old id, for a host that left the client
+    /// taking over.
+    pub client: u32,
+    /// For a rejoin, the client's new id; otherwise 0.
+    pub new_client: u32,
 }
 
 /// A local player (ABI 1.41).
@@ -4286,7 +4355,10 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, body2d_velocity) == ACKEE_API_1_38_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, ui_rounded_rect) == ACKEE_API_1_39_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, players_set_joining) == ACKEE_API_1_40_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_40_SIZE + 18 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, voice_set_mode) == ACKEE_API_1_40_SIZE + 18 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, voice_set_mode) == ACKEE_API_1_41_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_41_SIZE + 10 * 8);
+    assert!(size_of::<AckeeConnectionEvent>() == 12);
     assert!(size_of::<AckeePlayerInfo>() == 12);
     assert!(size_of::<AckeePlayerEvent>() == 8);
     assert!(size_of::<AckeePadMotion>() == 24);
@@ -4400,6 +4472,10 @@ pub const ACKEE_API_1_39_SIZE: usize = 2632;
 /// The size of [`AckeeApi`] as ABI 1.40 laid it out, which is where the 1.41 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_40_SIZE: usize = 2728;
+
+/// The size of [`AckeeApi`] as ABI 1.41 laid it out, which is where the 1.42 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_41_SIZE: usize = 2872;
 
 #[cfg(test)]
 mod tests {

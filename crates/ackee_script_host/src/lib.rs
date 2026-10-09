@@ -25,6 +25,7 @@ mod api_action;
 mod api_agents;
 mod api_audio;
 mod api_characters;
+mod api_connection;
 mod api_debug;
 mod api_display;
 mod api_frameworks;
@@ -173,6 +174,7 @@ pub struct ScriptHost {
     weather_api: Option<Box<dyn WeatherApi>>,
     action_api: Option<Box<dyn ActionApi>>,
     agent_api: Option<Box<dyn AgentApi>>,
+    connection_api: Option<Box<dyn ConnectionApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -508,6 +510,25 @@ pub trait ActionApi: Send + Sync + std::fmt::Debug {
     fn montage_state(&self, world: &World, entity: Entity, id: u32) -> u32;
 }
 
+/// What the engine answers the ABI 1.42 calls with (Phase 61): voice chat and the
+/// connection's events, whose systems live in `ackee_engine`. Installed as [`ActionApi`] is;
+/// without one, every call answers as for a game that is not networked.
+pub trait ConnectionApi: Send + Sync + std::fmt::Debug {
+    /// When the microphone sends (`ACKEE_TALK_*`). Whether the mode exists.
+    fn voice_set_mode(&self, world: &mut World, mode: u32) -> bool;
+    fn voice_set_push_to_talk(&self, world: &mut World, held: bool);
+    fn voice_set_muted(&self, world: &mut World, muted: bool);
+    fn voice_mute_player(&self, world: &mut World, client: u32, muted: bool);
+    fn voice_set_volume(&self, world: &mut World, client: u32, volume: f32);
+    /// `None`: everyone everywhere.
+    fn voice_set_range(&self, world: &mut World, metres: Option<f32>);
+    fn voice_talking(&self, world: &World, client: u32) -> bool;
+    fn voice_sending(&self, world: &World) -> bool;
+    /// This frame's connection events, as (`ACKEE_CONNECTION_*`, client, new client).
+    fn connection_events(&self, world: &World) -> Vec<(u32, u32, u32)>;
+    fn reconnecting(&self, world: &World) -> bool;
+}
+
 /// What the engine answers the ABI 1.31 calls with (Phase 45): blackboards, behaviour trees,
 /// perception and environment queries, whose systems live in `ackee_engine`. Installed as
 /// [`ActionApi`] is; without one, every call answers as for an entity with none of them.
@@ -761,6 +782,7 @@ impl ScriptHost {
             weather_api: None,
             action_api: None,
             agent_api: None,
+            connection_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -855,6 +877,16 @@ impl ScriptHost {
 
     pub fn agent_api(&self) -> Option<&dyn AgentApi> {
         self.agent_api.as_deref()
+    }
+
+    /// Answers the ABI 1.42 voice and connection calls through `api` (see [`ConnectionApi`]).
+    /// `None` makes them answer as for a game that is not networked.
+    pub fn set_connection_api(&mut self, api: Option<Box<dyn ConnectionApi>>) {
+        self.connection_api = api;
+    }
+
+    pub fn connection_api(&self) -> Option<&dyn ConnectionApi> {
+        self.connection_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

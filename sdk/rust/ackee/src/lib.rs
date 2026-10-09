@@ -43,6 +43,7 @@ mod action;
 mod agents;
 mod audio;
 mod characters;
+mod connection;
 mod context;
 mod debug;
 mod display;
@@ -90,6 +91,7 @@ pub use audio::{Bus, Reverb};
 pub use characters::{
     AnimationEvent, AnimationParameter, FootFeatures, FootState, IntoAnimationParameter,
 };
+pub use connection::{ConnectionEvent, TalkMode};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;

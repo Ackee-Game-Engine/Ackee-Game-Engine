@@ -913,6 +913,56 @@ public:
 };
 ACKEE_REGISTER(CppCouch);
 
+// Every ABI 1.42 call from gameplay code, like `Lifeline` in the Rust probe.
+class CppLifeline : public ackee::Component {
+    ACKEE_COMPONENT(CppLifeline)
+public:
+    ACKEE_PROPERTY(bool, talking) = false;
+    ACKEE_PROPERTY(bool, quiet) = false;
+    ACKEE_PROPERTY(bool, sending) = false;
+    ACKEE_PROPERTY(bool, reconnecting) = false;
+    ACKEE_PROPERTY(std::int32_t, events) = 0;
+    ACKEE_PROPERTY(std::int32_t, rejoined_old) = 0;
+    ACKEE_PROPERTY(std::int32_t, rejoined_new) = 0;
+    ACKEE_PROPERTY(std::int32_t, successor) = 0;
+    ACKEE_PROPERTY(bool, became_host) = false;
+
+    void play() {
+        voice_set_mode(ackee::TalkMode::PushToTalk);
+        voice_set_push_to_talk(true);
+        voice_set_muted(false);
+        voice_mute_player(3, true);
+        voice_set_volume(2, 1.5f);
+        voice_set_range(20.0f);
+        voice_set_range(std::nullopt);
+        talking = voice_talking(2);
+        quiet = !voice_talking(3);
+        sending = voice_sending();
+        reconnecting = net_reconnecting();
+        const auto happened = connection_events();
+        events = static_cast<std::int32_t>(happened.size());
+        for (const ackee::ConnectionEvent& event : happened) {
+            switch (event.kind) {
+                case ackee::ConnectionEvent::Kind::Rejoined:
+                    rejoined_old = static_cast<std::int32_t>(event.client);
+                    rejoined_new = static_cast<std::int32_t>(event.new_client);
+                    break;
+                case ackee::ConnectionEvent::Kind::HostLeft:
+                    successor = static_cast<std::int32_t>(event.client);
+                    break;
+                case ackee::ConnectionEvent::Kind::BecameHost:
+                    became_host = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
+};
+ACKEE_REGISTER(CppLifeline);
+
 // The widget kit through a scripted run, like `Menus` in the Rust probe: the log and the
 // draws must match.
 class CppMenus : public ackee::Component {

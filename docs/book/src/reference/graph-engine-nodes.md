@@ -477,8 +477,22 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.local_client` (pure) |  | `Result`: u32 | `net_local_client` |
 | `native.net_mode` (pure) |  | `Result`: i32 | `net_mode` |
 | `native.net_owner` (pure) | `entity`: entity | `Result`: u32 | `net_owner` |
+| `native.net_reconnecting` (pure) |  | `Result`: bool | `net_reconnecting` |
 | `native.net_spawn` | `prefab`: asset, `position`: vec3, `owner`: u32 | `Result`: entity | `net_spawn` |
 | `native.set_net_owner` | `entity`: entity, `owner`: u32 |  | `net_set_owner` |
+
+## Networking / Voice
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.voice_mute_player` | `client`: i32, `muted`: bool |  | `voice_mute_player` |
+| `native.voice_sending` (pure) |  | `Result`: bool | `voice_sending` |
+| `native.voice_set_mode` | `mode`: i32 | `Result`: bool | `voice_set_mode` |
+| `native.voice_set_muted` | `muted`: bool |  | `voice_set_muted` |
+| `native.voice_set_push_to_talk` | `held`: bool |  | `voice_set_push_to_talk` |
+| `native.voice_set_range` | `metres`: f32 |  | `voice_set_range` |
+| `native.voice_set_volume` | `client`: i32, `volume`: f32 |  | `voice_set_volume` |
+| `native.voice_talking` (pure) | `client`: i32 | `Result`: bool | `voice_talking` |
 
 ## Particles
 
@@ -811,3 +825,4 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `test_fail` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |
 | `test_pass` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |
 | `player_events` | a graph sees players join and go by reading `player_count` and `player_info` each frame; a frame's list of events does not fit one node's outputs |
+| `net_connection_events` | a graph sees a connection come back or a host change by reading `net_reconnecting` and the session's state each frame; a frame's list of events does not fit one node's outputs |

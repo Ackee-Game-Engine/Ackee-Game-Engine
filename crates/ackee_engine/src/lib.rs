@@ -27,6 +27,7 @@ pub mod blackboard;
 pub mod character_api;
 pub mod characters;
 pub mod cloth;
+pub mod connection_api;
 pub mod cook;
 mod display;
 #[cfg(windows)]

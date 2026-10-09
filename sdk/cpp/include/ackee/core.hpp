@@ -851,6 +851,36 @@ struct Spatial {
     friend bool operator==(const Spatial&, const Spatial&) = default;
 };
 
+/// When the microphone sends (ABI 1.42).
+enum class TalkMode : std::uint32_t {
+    /// While the voice is louder than a threshold, and a moment after.
+    VoiceActivity = ACKEE_TALK_VOICE_ACTIVITY,
+    /// While push-to-talk is held.
+    PushToTalk = ACKEE_TALK_PUSH_TO_TALK,
+    /// Never.
+    Off = ACKEE_TALK_OFF,
+};
+
+/// Something that happened to a connection this frame (ABI 1.42).
+struct ConnectionEvent {
+    enum class Kind : std::uint32_t {
+        /// On a server: a client's connection dropped; its seat is kept for it to rejoin.
+        Away = ACKEE_CONNECTION_AWAY,
+        /// A client came back to its seat under a new id (`client` was its id, `new_client` is).
+        Rejoined = ACKEE_CONNECTION_REJOINED,
+        /// On a client: the server was lost, and it is trying to get back.
+        Lost = ACKEE_CONNECTION_LOST,
+        /// On a client: the host left; it is going to the client taking over (`client`).
+        HostLeft = ACKEE_CONNECTION_HOST_LEFT,
+        /// The listen server's host left and this machine took over.
+        BecameHost = ACKEE_CONNECTION_BECAME_HOST,
+    };
+    Kind kind = Kind::Away;
+    std::uint32_t client = 0;
+    std::uint32_t new_client = 0;
+    friend bool operator==(const ConnectionEvent&, const ConnectionEvent&) = default;
+};
+
 /// A local player's device (ABI 1.41).
 struct PlayerInfo {
     /// Their pad, or none for the keyboard and mouse.
@@ -2229,6 +2259,87 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.42: staying connected ------------------------------------------------------
+    //
+    // Voice chat in networked play: this machine's microphone sent while the player talks, while
+    // push-to-talk is held, or never, forwarded by the server and played from where the speaker
+    // stands when a range is set. Muting a player stops the server sending them here. And what
+    // happened to the connections this frame: clients dropping and rejoining their seats, a
+    // listen server's host leaving and another machine taking over. Players are named by client
+    // id, the listen server's own player by 0. On an older host nobody talks and nothing happens
+    // to connections: as the Rust SDK.
+
+    /// Whether the host has the ABI 1.42 calls.
+    [[nodiscard]] bool has_staying_connected() const {
+        return api().abi_minor >= ACKEE_STAYING_CONNECTED_MINOR;
+    }
+    /// When this machine's microphone sends.
+    void voice_set_mode(TalkMode mode) {
+        if (has_staying_connected()) {
+            api().voice_set_mode(context().host, static_cast<std::uint32_t>(mode));
+        }
+    }
+    /// Holds or lets go of push-to-talk.
+    void voice_set_push_to_talk(bool held) {
+        if (has_staying_connected()) {
+            api().voice_set_push_to_talk(context().host, held);
+        }
+    }
+    /// Mutes this machine's microphone: nothing is sent.
+    void voice_set_muted(bool muted) {
+        if (has_staying_connected()) {
+            api().voice_set_muted(context().host, muted);
+        }
+    }
+    /// Mutes or unmutes another player here: the server stops sending their voice.
+    void voice_mute_player(std::uint32_t client, bool muted) {
+        if (has_staying_connected()) {
+            api().voice_mute_player(context().host, client, muted);
+        }
+    }
+    /// Another player's volume here, 0 to 2.
+    void voice_set_volume(std::uint32_t client, float volume) {
+        if (has_staying_connected()) {
+            api().voice_set_volume(context().host, client, volume);
+        }
+    }
+    /// Proximity voice: players heard only within `metres` of their character; none, everyone
+    /// everywhere at full volume.
+    void voice_set_range(std::optional<float> metres) {
+        if (has_staying_connected()) {
+            api().voice_set_range(context().host, metres.value_or(0.0F));
+        }
+    }
+    /// Whether a player was heard in the last quarter of a second.
+    [[nodiscard]] bool voice_talking(std::uint32_t client) const {
+        return has_staying_connected() && api().voice_talking(context().host, client);
+    }
+    /// Whether this machine's microphone is sending.
+    [[nodiscard]] bool voice_sending() const {
+        return has_staying_connected() && api().voice_sending(context().host);
+    }
+    /// What happened to the connections this frame.
+    [[nodiscard]] std::vector<ConnectionEvent> connection_events() const {
+        std::vector<ConnectionEvent> events;
+        if (!has_staying_connected()) {
+            return events;
+        }
+        std::array<AckeeConnectionEvent, 16> raw{};
+        const std::uint32_t count =
+            api().net_connection_events(context().host, raw.data(), static_cast<std::uint32_t>(raw.size()));
+        for (std::uint32_t i = 0; i < count && i < raw.size(); ++i) {
+            if (raw[i].kind >= ACKEE_CONNECTION_AWAY && raw[i].kind <= ACKEE_CONNECTION_BECAME_HOST) {
+                events.push_back(ConnectionEvent{static_cast<ConnectionEvent::Kind>(raw[i].kind), raw[i].client,
+                                                 raw[i].new_client});
+            }
+        }
+        return events;
+    }
+    /// On a client: whether it lost the server and is trying to get back.
+    [[nodiscard]] bool net_reconnecting() const {
+        return has_staying_connected() && api().net_reconnecting(context().host);
     }
 
     // ----- ABI 1.41: local players and the pads' extras ------------------------------------

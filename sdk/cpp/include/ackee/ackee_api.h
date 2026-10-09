@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 41
+#define ACKEE_API_VERSION_MINOR 42
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -140,6 +140,38 @@
 // The first minor version with local players and the pads' extras, [`AckeeApi::players_set_joining`]
 // to [`AckeeApi::steam_deck`] (Phase 60).
 #define ACKEE_LOCAL_PLAYERS_MINOR 41
+
+// The first minor version with voice chat and the connection's events,
+// [`AckeeApi::voice_set_mode`] to [`AckeeApi::net_reconnecting`] (Phase 61).
+#define ACKEE_STAYING_CONNECTED_MINOR 42
+
+// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
+// threshold, and a moment after.
+#define ACKEE_TALK_VOICE_ACTIVITY 0
+
+// It sends while push-to-talk is held ([`AckeeApi::voice_set_push_to_talk`]).
+#define ACKEE_TALK_PUSH_TO_TALK 1
+
+// It never sends.
+#define ACKEE_TALK_OFF 2
+
+// [`AckeeConnectionEvent::kind`], on a server: a client's connection dropped and its seat is
+// kept for it to rejoin.
+#define ACKEE_CONNECTION_AWAY 1
+
+// A client came back to its seat under a new id: `client` was its id, `new_client` is. On a
+// client, this machine did.
+#define ACKEE_CONNECTION_REJOINED 2
+
+// On a client: the server was lost, and it is trying to get back.
+#define ACKEE_CONNECTION_LOST 3
+
+// On a client: the listen server's host left, and it is going to the client taking over
+// (`client`).
+#define ACKEE_CONNECTION_HOST_LEFT 4
+
+// The listen server's host left and this machine took over as the host.
+#define ACKEE_CONNECTION_BECAME_HOST 5
 
 // The most local players at once.
 #define ACKEE_MAX_LOCAL_PLAYERS 4
@@ -897,6 +929,9 @@
 // The size of [`AckeeApi`] as ABI 1.40 laid it out, which is where the 1.41 entries begin.
 #define ACKEE_API_1_40_SIZE 2728
 
+// The size of [`AckeeApi`] as ABI 1.41 laid it out, which is where the 1.42 entries begin.
+#define ACKEE_API_1_41_SIZE 2872
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1393,6 +1428,17 @@ typedef struct {
     // Buzzes a second, for `ACKEE_TRIGGER_VIBRATION`.
     float frequency;
 } AckeeTriggerEffect;
+
+// Something that happened to a connection this frame (ABI 1.42).
+typedef struct {
+    // `ACKEE_CONNECTION_*`.
+    uint32_t kind;
+    // The client it happened to: for a rejoin its old id, for a host that left the client
+    // taking over.
+    uint32_t client;
+    // For a rejoin, the client's new id; otherwise 0.
+    uint32_t new_client;
+} AckeeConnectionEvent;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -3209,6 +3255,30 @@ typedef struct {
     bool (*pad_haptic)(void *host, uint32_t pad, bool right, float strength, float seconds);
     // Whether the game runs on a Steam Deck.
     bool (*steam_deck)(void *host);
+    // When this machine's microphone sends (`ACKEE_TALK_*`). False for a mode there isn't.
+    bool (*voice_set_mode)(void *host, uint32_t mode);
+    // Holds or lets go of push-to-talk.
+    void (*voice_set_push_to_talk)(void *host, bool held);
+    // Mutes this machine's microphone: nothing is sent.
+    void (*voice_set_muted)(void *host, bool muted);
+    // Mutes or unmutes another player here: the server stops sending their voice.
+    void (*voice_mute_player)(void *host, uint32_t client, bool muted);
+    // Another player's volume here, 0 to 2.
+    void (*voice_set_volume)(void *host, uint32_t client, float volume);
+    // Proximity voice: players are heard only within `metres` of their character, fading
+    // with distance. 0 or less: everyone everywhere, at full volume. On a server it decides
+    // who is sent a voice; on a client, how loud it is.
+    void (*voice_set_range)(void *host, float metres);
+    // Whether a player was heard in the last quarter of a second.
+    bool (*voice_talking)(void *host, uint32_t client);
+    // Whether this machine's microphone is sending.
+    bool (*voice_sending)(void *host);
+    // What happened to the connections this frame, up to `capacity`; returns how many there
+    // were.
+    uint32_t (*net_connection_events)(void *host, AckeeConnectionEvent *out, uint32_t capacity);
+    // On a client: whether it lost the server and is trying to get back, to it or to the
+    // client taking over from a host that left.
+    bool (*net_reconnecting)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

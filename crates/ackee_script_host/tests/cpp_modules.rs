@@ -50,6 +50,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppGamer",
             "probe_cpp20.CppHeard",
             "probe_cpp20.CppInventory",
+            "probe_cpp20.CppLifeline",
             "probe_cpp20.CppListener",
             "probe_cpp20.CppMechanic",
             "probe_cpp20.CppMenus",
@@ -89,6 +90,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppGamer",
             "probe_cpp23.CppHeard",
             "probe_cpp23.CppInventory",
+            "probe_cpp23.CppLifeline",
             "probe_cpp23.CppListener",
             "probe_cpp23.CppMechanic",
             "probe_cpp23.CppMenus",
@@ -832,6 +834,21 @@ fn cpp_players_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_players(&mut host, &mut world, &format!("{target}.CppCouch"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.42: voice chat's controls and the connection's events from C++ gameplay code, through
+/// the same check the Rust probe runs (`connection_from_gameplay_code`).
+#[test]
+fn cpp_connection_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_connection(&mut host, &mut world, &format!("{target}.CppLifeline"));
         host.unload_all(&mut world);
     }
 }

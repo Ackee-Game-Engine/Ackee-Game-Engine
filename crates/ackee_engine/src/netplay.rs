@@ -439,6 +439,8 @@ pub struct ConnectionEvents {
     pub rejoined: Vec<(u32, u32)>,
     /// On a client: the server was lost and it is trying to get back.
     pub lost: bool,
+    /// On a client: the server was lost this frame.
+    pub lost_now: bool,
     /// The listen server's host left and this machine took over as the host (Phase 61b).
     pub became_host: bool,
     /// On a client: the host left and another client is taking over; this one is
@@ -1605,6 +1607,7 @@ fn client_receive(world: &mut World) {
                     reconnect.lost_for = Some(Duration::ZERO);
                     reconnect.since_attempt = reconnect.every;
                     events.lost = true;
+                    events.lost_now = true;
                 }
             }
             SessionEvent::Refused { refusal, .. } => {

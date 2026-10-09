@@ -237,6 +237,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(two_d());
     natives.extend(ui_and_accessibility());
     natives.extend(local_players());
+    natives.extend(staying_connected());
     natives
 }
 
@@ -6617,5 +6618,122 @@ fn local_players() -> Vec<Native> {
             },
         )
         .at("Input|Gamepad", &["steam_deck"]),
+    ]
+}
+
+/// ABI 1.42 (Phase 61): voice chat and whether the connection is coming back.
+fn staying_connected() -> Vec<Native> {
+    let client = || ("client", TypeDesc::I32);
+    vec![
+        context(
+            "voice_set_mode",
+            IMPURE,
+            &[("mode", TypeDesc::I32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let set = unsafe { (HOST_API.voice_set_mode)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Networking|Voice", &["voice_set_mode"]),
+        context(
+            "voice_set_push_to_talk",
+            IMPURE,
+            &[("held", TypeDesc::Bool)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.voice_set_push_to_talk)(host, boolean(&args[0])) };
+                Ok(None)
+            },
+        )
+        .at("Networking|Voice", &["voice_set_push_to_talk"]),
+        context(
+            "voice_set_muted",
+            IMPURE,
+            &[("muted", TypeDesc::Bool)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.voice_set_muted)(host, boolean(&args[0])) };
+                Ok(None)
+            },
+        )
+        .at("Networking|Voice", &["voice_set_muted"]),
+        context(
+            "voice_mute_player",
+            IMPURE,
+            &[client(), ("muted", TypeDesc::Bool)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe {
+                    (HOST_API.voice_mute_player)(host, unsigned(&args[0]), boolean(&args[1]));
+                };
+                Ok(None)
+            },
+        )
+        .at("Networking|Voice", &["voice_mute_player"]),
+        context(
+            "voice_set_volume",
+            IMPURE,
+            &[client(), ("volume", TypeDesc::F32)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.voice_set_volume)(host, unsigned(&args[0]), float(&args[1])) };
+                Ok(None)
+            },
+        )
+        .at("Networking|Voice", &["voice_set_volume"]),
+        context(
+            "voice_set_range",
+            IMPURE,
+            &[("metres", TypeDesc::F32)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.voice_set_range)(host, float(&args[0])) };
+                Ok(None)
+            },
+        )
+        .at("Networking|Voice", &["voice_set_range"]),
+        context(
+            "voice_talking",
+            PURE,
+            &[client()],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let talking = unsafe { (HOST_API.voice_talking)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(talking)))
+            },
+        )
+        .at("Networking|Voice", &["voice_talking"]),
+        context(
+            "voice_sending",
+            PURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                let sending = unsafe { (HOST_API.voice_sending)(host) };
+                Ok(Some(PropertyValue::Bool(sending)))
+            },
+        )
+        .at("Networking|Voice", &["voice_sending"]),
+        context(
+            "net_reconnecting",
+            PURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                let trying = unsafe { (HOST_API.net_reconnecting)(host) };
+                Ok(Some(PropertyValue::Bool(trying)))
+            },
+        )
+        .at("Networking", &["net_reconnecting"]),
     ]
 }

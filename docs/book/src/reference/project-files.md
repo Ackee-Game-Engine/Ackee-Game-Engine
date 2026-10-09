@@ -58,6 +58,8 @@ tick_rate = 60             # server simulation ticks per second: the fixed step 
 snapshot_rate = 30         # snapshots per second sent to each client, at most tick_rate
 port = 7777                # the server's UDP port
 max_clients = 16           # 1 to 1024
+rejoin_grace = 30          # seconds a dropped client's seat is kept; 0 lets it go at once
+voice_chat = false         # open players' microphones for voice chat
 
 [cook]
 compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGBA8 mips

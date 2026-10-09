@@ -1095,6 +1095,7 @@ ackee::module!(
         Placard,
         Menus,
         Couch,
+        Lifeline,
         Diver,
         Shipper,
         Heard,
@@ -1146,6 +1147,7 @@ ackee::module!(
         Placard,
         Menus,
         Couch,
+        Lifeline,
         Diver,
         Shipper,
         Heard,
@@ -2894,6 +2896,64 @@ impl Couch {
 }
 
 impl Behaviour for Couch {}
+
+/// Every ABI 1.42 call from gameplay code (Phase 61): voice chat's controls and the
+/// connection's events. `CppLifeline` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Lifeline {
+    #[property]
+    talking: bool,
+    #[property]
+    quiet: bool,
+    #[property]
+    sending: bool,
+    #[property]
+    reconnecting: bool,
+    #[property]
+    events: i32,
+    #[property]
+    rejoined_old: i32,
+    #[property]
+    rejoined_new: i32,
+    #[property]
+    successor: i32,
+    #[property]
+    became_host: bool,
+}
+
+#[ackee::functions]
+impl Lifeline {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{ConnectionEvent, TalkMode};
+        ctx.voice_set_mode(TalkMode::PushToTalk);
+        ctx.voice_set_push_to_talk(true);
+        ctx.voice_set_muted(false);
+        ctx.voice_mute_player(3, true);
+        ctx.voice_set_volume(2, 1.5);
+        ctx.voice_set_range(Some(20.0));
+        ctx.voice_set_range(None);
+        self.talking = ctx.voice_talking(2);
+        self.quiet = !ctx.voice_talking(3);
+        self.sending = ctx.voice_sending();
+        self.reconnecting = ctx.net_reconnecting();
+        let events = ctx.connection_events();
+        self.events = events.len() as i32;
+        for event in events {
+            match event {
+                ConnectionEvent::Rejoined { old, new } => {
+                    self.rejoined_old = old as i32;
+                    self.rejoined_new = new as i32;
+                }
+                ConnectionEvent::HostLeft { successor } => self.successor = successor as i32,
+                ConnectionEvent::BecameHost => self.became_host = true,
+                ConnectionEvent::Away(_) | ConnectionEvent::Lost => {}
+            }
+        }
+    }
+}
+
+impl Behaviour for Lifeline {}
 
 /// The widget kit (Phase 59f) through a scripted run: every widget, driven by the same 18
 /// frames of input, logging what each did. `CppMenus` in the C++ probe runs the same script;

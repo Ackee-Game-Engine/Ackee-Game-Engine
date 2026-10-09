@@ -37,6 +37,8 @@ tick_rate = 60      # server simulation ticks per second: the fixed step
 snapshot_rate = 30  # snapshots per second sent to each client, at most tick_rate
 port = 7777         # the server's UDP port
 max_clients = 16
+rejoin_grace = 30   # seconds a dropped client's seat is kept for it to rejoin
+voice_chat = false  # open players' microphones for voice chat
 ```
 
 The tick rate sets the fixed step for every role, so a project that changes it changes how
@@ -539,6 +541,116 @@ assert_eq!(server.terrain_hash(), client.terrain_hash());
 A server starts at most ten handshakes a second, in bursts of up to 32
 (`NetServer::set_handshake_limit` changes that). Connections beyond it are dropped straight
 away and reported as `Refused` with `Refusal::Busy`.
+
+## Staying connected
+
+### Rejoining
+
+A client whose connection drops gets its place back. The server keeps a client's *seat* when
+its link times out: its entities, what it owns, its score. It holds the seat for
+`[net] rejoin_grace` seconds (30 by default) and counts it against `max_clients`, so a stranger
+cannot take it. The welcome gave the client a rejoin ticket (its id and a random token). A
+client started with `start_client_rejoining` connects again every second with that ticket until
+it is back in or the grace has passed. Back in, it has a new id. The server hands everything
+the old id owned to the new one (`SessionEvent::Rejoined { old, new }`) and sends the world
+again as it does for a new client. The client drops what it held and rebuilds from that, and
+its predicted input resumes.
+
+```rust,ignore
+let again = hub.clone();
+start_client_rejoining(
+    world,
+    hub.client(),
+    Box::new(move || Ok(Box::new(again.client()) as Box<dyn Transport>)),
+)?;
+```
+
+A client that left on purpose, or that the server dropped for misbehaving, loses its seat.
+Only a link that went quiet keeps one. The ticket's token is never stored on the server, only
+its hash, and a ticket with another client's id or a wrong token is a new client.
+
+### Host migration
+
+A listen server's host can leave without ending the game. The host tells its clients who is
+playing: each client's id and the hash of its token. Each client already holds the world as
+the host last sent it. When the host leaves, the client with the lowest id (a rule every
+client knows) becomes the host from the world it holds:
+
+- The old host's entities are handed to a stand-in client, `netplay::OLD_HOST`. Gameplay hears
+  that client leave through `on_client_disconnected`, as it would any player, and whatever
+  gameplay leaves behind is the new host's.
+- What the new host played as a client is now the server's, so its character goes on taking
+  its local input.
+- Every other client's seat is kept for it, matched by the token hash.
+
+The other clients reconnect to the new host with the tickets the old host gave them and take
+their characters back. On a relay, they find the new host through the lobby.
+
+```rust,ignore
+let migration = HostMigration::new(
+    // Become the host: open a relay server and tell the lobby.
+    Box::new(move || {
+        let server = RelayServer::new(relay.endpoint());
+        lobby.set_host(server.relay_id());
+        Ok(Box::new(server) as Box<dyn Transport>)
+    }),
+    // Join whoever took over, by the lobby's word.
+    Box::new(move |_successor| {
+        let host = lobby.host().ok_or("no host yet")?;
+        Ok(Box::new(RelayClient::new(relay.endpoint(), host)) as Box<dyn Transport>)
+    }),
+);
+start_client_migrating(world, transport, rejoin_same_host, migration)?;
+```
+
+A client migrates only when the host's transport says the host left (`DisconnectReason::Remote`):
+the host quit, or the relay saw it go. A host that only went quiet is rejoined as above. A
+client cannot tell a crashed host from its own cut line, and two clients both deciding to host
+would split the game. What only the old host knew is lost: values that are not replicated
+start again from what the new host's machine had. A client the old host dropped also sees the
+host go; if it has the lowest id it hosts a game nobody joins.
+
+### Voice chat
+
+Players talk in networked play. Each machine's microphone is encoded with Opus at 48 kHz
+mono, 20 ms a packet, and sent to the server on the unreliable channel. The server forwards
+each packet to the players who should hear it: never back to the speaker, not to a player who
+muted them, and with a range set (`VoiceChat::range`, or `voice_set_range` from gameplay) only
+to players within it. Each listener decodes through a jitter buffer that hides a lost packet
+with Opus's forward error correction or concealment, and plays the voice on the `voice` bus.
+With a range set, the voice comes from where the speaker's character stands, through the same
+mix positional sounds use. A listen server's own player speaks and hears as client 0.
+
+The microphone opens only when the project asks (`[net] voice_chat = true`); others' voices
+are played either way. `ACKEE_NO_MICROPHONE` keeps it closed regardless. A game can feed its
+own samples instead (`VoiceChat::feed`). Voices are not part of the simulation, so they are off
+in standalone play and while a replay plays, and nothing of them is in a report.
+
+| | Rust | C++ |
+|---|---|---|
+| When the microphone sends | `voice_set_mode(TalkMode::PushToTalk)` | `voice_set_mode(ackee::TalkMode::PushToTalk)` |
+| Push-to-talk held | `voice_set_push_to_talk(true)` | `voice_set_push_to_talk(true)` |
+| Mute this machine | `voice_set_muted(true)` | `voice_set_muted(true)` |
+| Mute another player here | `voice_mute_player(client, true)` | `voice_mute_player(client, true)` |
+| A player's volume, 0 to 2 | `voice_set_volume(client, 1.5)` | `voice_set_volume(client, 1.5f)` |
+| Proximity voice | `voice_set_range(Some(20.0))` | `voice_set_range(20.0f)` |
+| Who is talking | `voice_talking(client)` | `voice_talking(client)` |
+| Is this machine sending | `voice_sending()` | `voice_sending()` |
+
+Muting a player tells the server, so their voice stops being sent, not only played.
+
+### What happened to the connections
+
+`connection_events()` lists what happened this frame:
+
+- On a server: `Away(client)` when a client drops and its seat is kept, and
+  `Rejoined { old, new }` when it comes back.
+- On a client: `Lost` when the server is lost, `Rejoined` when it is back,
+  `HostLeft { successor }` when a listen server's host leaves, and `BecameHost` when this
+  machine took over.
+
+`net_reconnecting()` says whether a client is on its way back. Graphs read
+`net_reconnecting` each frame. The engine side is the `ConnectionEvents` resource.
 
 ## Security
 

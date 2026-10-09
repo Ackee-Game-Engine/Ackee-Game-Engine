@@ -26,12 +26,12 @@ mod face;
 mod launch;
 mod mcp;
 mod nav;
-mod terrain;
 mod package;
 mod parity;
 mod paths;
 mod static_player;
 mod templates;
+mod terrain;
 mod test_runner;
 
 use std::path::{Path, PathBuf};
@@ -226,8 +226,15 @@ fn cmd_terrain(args: &[String]) -> Result<(), String> {
         rest,
         &[],
         &[
-            "--out", "--seed", "--world-size", "--height", "--region", "--size", "--range",
-            "--splat", "--props",
+            "--out",
+            "--seed",
+            "--world-size",
+            "--height",
+            "--region",
+            "--size",
+            "--range",
+            "--splat",
+            "--props",
         ],
     )?;
     terrain::cmd_terrain(action, &parsed.positional, &parsed.options)

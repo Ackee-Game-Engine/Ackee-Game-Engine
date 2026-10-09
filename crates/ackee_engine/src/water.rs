@@ -196,12 +196,8 @@ pub fn update_water_ambience(world: &mut World) {
             }
             Some(_) => {}
             None if target >= AMBIENCE_START => {
-                let handle = crate::audio::play_loop_on(
-                    world,
-                    ackee_audio::Bus::Ambience,
-                    &path,
-                    target,
-                );
+                let handle =
+                    crate::audio::play_loop_on(world, ackee_audio::Bus::Ambience, &path, target);
                 beds.0.insert(key, (handle, target));
             }
             None => {}
@@ -274,14 +270,21 @@ pub fn nav_volumes(world: &World, area: u8) -> Vec<ackee_nav::AreaVolume> {
             for i in 0..=columns {
                 let x = lo[0] + (i as f32 + 0.5) * NAV_CELL;
                 let here = (i < columns && body.contains(x, z)).then(|| body.rest_level(x, z));
-                let continues = matches!((run, here), (Some((_, a)), Some(b)) if (a - b).abs() < 0.1);
+                let continues =
+                    matches!((run, here), (Some((_, a)), Some(b)) if (a - b).abs() < 0.1);
                 if continues {
                     continue;
                 }
                 if let Some((first, level)) = run.take() {
                     let width = (i - first) as f32 * NAV_CELL;
                     let x0 = lo[0] + first as f32 * NAV_CELL;
-                    out.push(column(x0 + width * 0.5, z, width * 0.5, NAV_CELL * 0.5, level));
+                    out.push(column(
+                        x0 + width * 0.5,
+                        z,
+                        width * 0.5,
+                        NAV_CELL * 0.5,
+                        level,
+                    ));
                 }
                 run = here.map(|level| (i, level));
             }

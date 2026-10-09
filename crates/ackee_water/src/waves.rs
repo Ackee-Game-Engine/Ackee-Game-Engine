@@ -369,7 +369,11 @@ mod tests {
         let hs = waves.significant_height();
         assert!((double.significant_height() - 2.0 * hs).abs() < 1e-3 * hs);
         // The crests still do not loop: the sum of Q k a stays the choppiness.
-        let fold: f32 = double.waves.iter().map(|w| w.steepness * w.k * w.amplitude).sum();
+        let fold: f32 = double
+            .waves
+            .iter()
+            .map(|w| w.steepness * w.k * w.amplitude)
+            .sum();
         assert!(fold <= 0.9 + 1e-4, "{fold}");
         // Calm is flat; the same waves at one are the same waves.
         assert_eq!(waves.scaled(0.0).height_at(3.0, 4.0, 2.0), 0.0);

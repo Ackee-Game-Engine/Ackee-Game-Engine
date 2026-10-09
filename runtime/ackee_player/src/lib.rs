@@ -1229,7 +1229,8 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         Some(port) => match ackee_engine::profile_stream::ProfileServer::start(port) {
             Ok(server) => {
                 println!("serving the profiler on {}", server.address());
-                if args.profile_wait && !server.wait_for_client(std::time::Duration::from_secs(60)) {
+                if args.profile_wait && !server.wait_for_client(std::time::Duration::from_secs(60))
+                {
                     eprintln!("warning: no profiler attached within a minute; running anyway");
                 }
                 Some(server)

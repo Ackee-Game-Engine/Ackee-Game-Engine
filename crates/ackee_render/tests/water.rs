@@ -236,7 +236,10 @@ fn a_boat_leaves_a_wake_and_still_water_has_no_ripples() {
     if let Some(mut renderer) = headless_renderer(Tier::Downlevel) {
         let world = pond(&mut renderer);
         render(&mut renderer, &world);
-        assert!(renderer.water_ripples().is_none(), "Downlevel has no ripples");
+        assert!(
+            renderer.water_ripples().is_none(),
+            "Downlevel has no ripples"
+        );
     }
     let Some(mut renderer) = headless_renderer(Tier::Full) else {
         return;

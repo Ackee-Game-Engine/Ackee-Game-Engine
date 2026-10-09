@@ -40,6 +40,7 @@
 - [Water](water.md)
 - [Navigation](navigation.md)
 - [Weather and time of day](weather.md)
+- [Weather over the world](weather-map.md)
 - [Skies](skies.md)
 - [Networking](networking.md)
 - [Platform services](platform-services.md)

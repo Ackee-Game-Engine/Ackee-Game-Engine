@@ -233,6 +233,37 @@
             water_body: Some((asset: "water/sea.water.ron")),
         ),
 
+        // ----- The weather over the island (Phase 53) ------------------------------------------
+        (
+            // The high ground: thirty metres up and more, colder by six degrees and snowing
+            // whatever the shore does, from the same clouds.
+            name: Some("Hilltop"),
+            transform: (translation: (0.0, 90.0, 0.0)),
+            weather_volume: Some((
+                shape: Box(half_extents: (2400.0, 60.0, 2400.0)),
+                falloff: 8.0,
+                priority: 1,
+                weather: (temperature: Some(-3.0), kind: Some(Auto)),
+            )),
+        ),
+        (
+            // A cell out to sea in the west that the wind carries over the island: rain, wind
+            // and bolts strongest at its heart, building for a minute and gone in twelve.
+            name: Some("SquallLine"),
+            transform: (translation: (-1600.0, 0.0, 200.0)),
+            storm_cell: Some((
+                radius: 900.0,
+                precipitation: 0.7,
+                lightning_rate: 2.0,
+                wind: 6.0,
+                grow: 60.0,
+                hold: 480.0,
+                decay: 180.0,
+                drift: 1.6,
+                chill: 3.0,
+            )),
+        ),
+
         // ----- The hut, its banner and the lee behind it ------------------------------------------
         (
             name: Some("Hut"),

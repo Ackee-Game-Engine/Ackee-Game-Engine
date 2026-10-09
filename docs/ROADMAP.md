@@ -2235,6 +2235,9 @@ The rules from ADR 0045 stay: the simulation is on the CPU, on the fixed step, s
   - `weather_at(position)` answers for any point, for gameplay, AI and audio.
 
   Tests: a scene with only presets reports the same weather hash as today; `weather_at` is identical in both languages and at one thread and many.
+
+  *As built (2026-10-09, [ADR 0090](adr/0090-weather-over-the-world.md)).* `ackee_engine::weather_map`: the global weather is the base of a field evaluated, not stored: `WeatherMap::sample` lays the climate, the volumes and the storms over `Weather::base_sample` at any point (`WeatherSample`: cloud cover and type, precipitation and kind, temperature, humidity, wind, fog, lightning, visibility). Each tick the field at the camera becomes `Weather::set_local`, which the accessors read; with no volume, storm or climate no local is set and nothing reads or hashes differently. `weather_at` answers for any point. Tested: an empty map is the global weather; volumes override inside and fade over their falloff. **Deviation:** no stored grid; tools sample the field at their own resolution.
+
 - [ ] **53b — Regions, fronts and storms.**
   - Weather volumes (box, sphere or painted mask) override the field with a priority and falloff. A desert stays dry; a mountain top snows.
   - Storm cells and fronts are moving entities that advect with the wind, grow and decay on a seeded schedule, and write into the field. A storm can be seen coming, and passes.
@@ -2242,23 +2245,35 @@ The rules from ADR 0045 stay: the simulation is on the CPU, on the fixed step, s
   - The server replicates the field's state and the movers, never the cells.
 
   Tests: a storm crossing a map replays identically; a client joining mid-storm sees the server's storm within one message.
+
+  *As built (2026-10-09).* `weather_volume` sections (box or sphere, priority, falloff, any of the fields); storm cells (`storm_cell` sections, forecast storms, `spawn_storm`) that drift with the field's wind, grow, hold and decay; `*.forecast.ron` with written entries and storms, `repeat_days`, and a seeded draw of presets by (per-season) odds and of storms upwind, keyed by `[seed, "FCST", slot]`. The server's weather message carries the storms and the humidity, so a joining client is under the server's storm on its first message. Tested: a storm drifts five seconds east at 10 m/s, rains and strikes at its heart and dies on schedule; a forecast parses. **Not tested:** a storm crossing a map replayed twice end to end, and the joining client in a loopback session.
+
 - [ ] **53c — Temperature, humidity and what falls.**
   - Temperature follows the clock, the season (53e), altitude and weather. Humidity follows precipitation and evaporation.
   - The precipitation kind comes from both: rain, sleet, snow and hail, each with its own particles, sounds and surface effect (hail bounces and gathers briefly).
   - New particle weathers: dust and sandstorms, and ash, with visibility falling through fog density.
 
   Tests: cooling through 0 °C turns rain to sleet to snow in order; a sandstorm's visibility matches its fog density.
+
+  *As built (2026-10-09).* `climate` in the weather section: the temperature follows the hour (warmest at 15:00), the season (`season_range`) and the height (`lapse_rate`); humidity eases towards what is falling less what warmth and wind take. Kinds `Auto` (rain above 2 °C, sleet to 0 °C, snow below), `Sleet`, `Hail` (a storm tower raining hard above freezing), `Dust` and `Ash`, each with what it does to the ground (`wet_and_settle`); visibility is Koschmieder's 3.912 over the fog density. Tested: cooling through 0 °C goes rain → sleet → snow; the climate cools with night and height. **Deviation:** sleet, hail, dust and ash draw with the rain or snow particles (no particles, sounds or bouncing of their own yet).
+
 - [ ] **53d — A wind field.**
   - Wind becomes a field: the weather map's wind, plus motors (directional, omni and vortex, as in Unity's and Unreal's wind sources), plus gust fronts that travel with the wind instead of flickering everywhere at once.
   - It is sampled on the CPU for gameplay and physics, and baked on Full into a camera-centred 3D texture that grass, foliage, hair, cloth, clouds and GPU particles read every frame. Today particles read wind only at birth.
   - Downlevel samples the field per object as today.
 
   Tests: a gust front reaches a flag 100 m downwind at the expected tick; a vortex turns particles round its axis; the old zones produce the old wind exactly.
+
+  *As built (2026-10-09).* The wind field's base is the map's wind where the map varies; zones blend over it as before; `wind_motor` sections (directional, omni, vortex with a pull) add after. Under a climate, gusts are fronts: the weather's gust stream read at a delay of the distance downwind over the wind's speed. Tested: a gust front reaches a point 100 m downwind 600 ticks later at 10 m/s, and is level across the wind; a vortex turns the air round its axis; the zones' existing tests are unchanged. **Deviation:** no camera-centred 3D wind texture on Full; particles and foliage still sample the field per emitter or object on the CPU.
+
 - [ ] **53e — Seasons.**
   - A season, from the date and the place, tints foliage and terrain layers (a `seasonal` tint per layer and foliage type), drops leaves through a particle layer, moves the snow line and changes the forecast's odds.
   - It is set by the clock or by hand, and a scene without seasonal tints is unchanged.
 
   Tests: the same scene in July and January differs only where tints and the snow line say; the seasons sample's forecast is unchanged when its season is pinned.
+
+  *As built (2026-10-09).* `seasons` in the weather section: the season from the date and the latitude (or `pinned`); each tint sets a material parameter to its seasons' colours blended between them, which terrain layers (`albedo_parameter`), materials (`base_color_parameter`) and foliage layers (new `tint_parameter`) follow; named emitters' rates follow per-season scales (falling leaves); the forecast's odds take per-season multipliers; the climate's `season_range` moves the snow line. Tested: a tint is its season's colour mid-season and blends between; the season of a date north and south. A scene without the section is untouched.
+
 - [ ] **53f — Surfaces that change.**
   - Puddles fill from rain, spread to their mask's edge, and evaporate by temperature, wind and sun, rather than following wetness directly.
   - Mud takes tracks as snow does.
@@ -2267,6 +2282,9 @@ The rules from ADR 0045 stay: the simulation is on the CPU, on the fixed step, s
   - Everything stays in the CPU surface grid (ADR 0046 rejected GPU-side surface state), and only its texture is uploaded.
 
   Tests: a puddle empties at the rate its temperature and wind give; a footpath ploughed through 0.4 m of snow stays in the surface hash and in a save.
+
+  *As built (2026-10-09).* Under a climate each cell's puddle fills from the rain it can see and evaporates by warmth, wind and sun (slower in the shade), and the packed puddle shifts so the water spreads from the hollow's deepest part to its edge as it fills; the fill is in the surface hash only where it has run. Tested: a puddle fills under rain and empties at exactly the rate its temperature and wind give; without a climate the hash is unchanged. **Not built:** mud tracks, snow on meshes' upward faces, drifts in the lee of walls, a ploughable deep-snow heightfield.
+
 - [ ] **53g — Clouds and sky events.**
   - Cloud type from the weather map: stratus, cumulus, cumulonimbus. The type changes the density profile and the deck's height, in the Nubis manner.
   - A high cirrus layer as a second, thin deck, a horizon band beyond the slab, and cloud base and top set by presets.
@@ -2275,8 +2293,16 @@ The rules from ADR 0045 stay: the simulation is on the CPU, on the fixed step, s
   - Drops on the camera lens, as a camera effect a game can switch off.
 
   Tests: cumulonimbus reaches its stated top; a rainbow appears only when its condition holds; every existing cloud screenshot is unchanged with the new fields left out.
+
+  *As built (2026-10-09).* Where the field sets a cloud type the deck follows it (`deck_for_type`: stratus a low smooth third of the deck, cumulonimbus towering to `cumulonimbus_top`). `sky_events` in the weather section: a rainbow (40.6–42.3° from the anti-solar point, a fainter reversed secondary) where it rains with the sun below 42° and not overcast, a cirrus layer streaked along the wind, a horizon band under a deck, and lens drops while the camera is out in the rain, in a pass of their own over the sky and the frame; thunder chosen from near and far lists by distance and the bolt's seed. Tested: cumulonimbus reaches its stated top; a rainbow appears only when its condition holds; thunder varies by seed and distance. A scene without the section draws as before.
+
 - [ ] **53h — Tools.** A weather panel with the map drawn over the scene, volumes and storms placed with gizmos, and a timeline that scrubs the forecast. MCP has `weather.map`, `weather.volume` and `weather.storm`.
+
+  *As built (2026-10-09).* Weather volumes (with a picture of their reach), storm cells (their life as a curve) and wind motors in the inspector and the add-component menu, drawn in the viewport; MCP `weather.map` (the field sampled over a square, with the volumes and storms), `weather.volume` and `weather.storm`. **Not built:** the map drawn over the viewport, and a forecast timeline that scrubs.
+
 - [ ] **53i — ABI 1.35 and both SDKs:** `weather_at`, volumes, storms, forecasts, seasons and the new precipitation kinds. With probe modules, a frozen 1.34 probe and graph nodes.
+
+  *As built (2026-10-09).* **ABI 1.36** (Phase 52 took 1.35): `weather_at` (`AckeeWeatherSample`), `weather_storm_spawn` (`AckeeStormCell`), `weather_storms` (`AckeeStorm`), `weather_forecast_set`, `season_get` (`AckeeSeason`), `ACKEE_PRECIPITATION_SLEET`/`_HAIL`/`_DUST`/`_ASH`, `ACKEE_SEASON_*`; natives under Weather|Map; both SDKs, `sdk_behavior.cpp`, `Forecaster`/`CppForecaster` through `common::check_weather_map`, and a frozen `probe_abi_1_35`. Volumes are scene sections (placed by scenes and prefabs), not calls.
 
 **Done when:** each item's tests pass; the seasons sample gains a second map region (a hill that snows while the shore rains) and a storm that crosses the island, and stays identical in C++ and Rust; the weather and surface hashes of every existing sample are unchanged; a storm at 1080p stays inside the budget `docs/perf.md` sets for the current one.
 

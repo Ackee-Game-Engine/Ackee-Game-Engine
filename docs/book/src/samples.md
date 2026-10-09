@@ -653,6 +653,11 @@ Two things the sample does not do yet, written down rather than hidden:
 Components: `DayCycle`, `Forecast`, `Walker`, `Lightning`, `SeasonsHud`.
 Assets: `samples/seasons_assets`.
 
+
+Since Phase 53 the island's weather varies over it: a weather volume makes everything thirty
+metres up and more three degrees below freezing, so the hilltop snows (precipitation `Auto`)
+while the shore rains from the same clouds, and a squall line born out to sea in the west drifts
+over the island on the wind, raining, gusting and striking hardest at its heart.
 ## Import gallery
 
 ```bash

@@ -16,7 +16,7 @@ net_arena_assets/level_split.ron 9 f9d0edfb4b463c7d
 portrait_assets/level.ron 17 9c2a659d5671445c
 ragdoll_playground_assets/level.ron 22 9d4789655a31a767
 reach_assets/level.ron 6 f71ede6f9c37b6a2
-seasons_assets/level.ron 14 0f2b9a53e6bb2cf1
+seasons_assets/level.ron 16 b59e7a53d83d7f79
 showroom_assets/level.ron 23 54a2be10fd071c3f
 terrain_assets/buggy.ron 10 10e17a5b1600b467
 terrain_assets/level.ron 12 41b32c6c22b5208b

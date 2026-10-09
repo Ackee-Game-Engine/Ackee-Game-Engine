@@ -1967,6 +1967,8 @@ pub(crate) struct FrameContent {
     virtual_room_culled: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
     skinned: Vec<SkinnedEntry>,
     sprites: Vec<(Mat4, Sprite)>,
+    /// The 2D lights sprites are lit by, when the scene has them (Phase 58c).
+    lighting_2d: Option<crate::two_d::Lighting2d>,
     /// The emitters with anything alive, copied: an empty one draws nothing and counts nothing.
     particles: Vec<ParticleEmitter>,
     /// Mesh particles (Phase 41d): each live particle of an emitter drawn as a mesh, where it
@@ -13053,7 +13055,7 @@ impl Renderer {
             .map(|movers| movers.0.clone())
             .unwrap_or_default();
         let sky_events = world.resource::<crate::sky_events::SkyEvents>().copied();
-        let content = FrameContent {
+        let mut content = FrameContent {
             appearances: self.assets.appearances.clone(),
             meshes,
             virtual_meshes,
@@ -13092,6 +13094,8 @@ impl Renderer {
                     &Sprite,
                 )>()
                 .filter(|(e, ..)| !self.assets.hidden.contains(e))
+                // Nine-slices are drawn as their nine parts, below.
+                .filter(|(e, ..)| world.get::<crate::two_d::NineSliceSprite>(*e).is_none())
                 .filter(|(_, t, g, i, s)| {
                     let kept = !rooms.active || {
                         let at = placed(t, *g, *i);
@@ -13103,6 +13107,7 @@ impl Renderer {
                 })
                 .map(|(_, t, g, i, s)| (render_transform(t, g, i, alpha).matrix(), *s))
                 .collect(),
+            lighting_2d: None,
             particles: world
                 .query_ref::<(Entity, &ParticleEmitter)>()
                 .filter(|(e, _)| !self.assets.hidden.contains(e))
@@ -13231,6 +13236,81 @@ impl Renderer {
                 })
                 .collect(),
         };
+        // Nine-slice sprites (Phase 58d), as their nine parts.
+        for (_, t, g, i, sprite, nine) in world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &Sprite,
+                &crate::two_d::NineSliceSprite,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+        {
+            let matrix = render_transform(t, g, i, alpha).matrix();
+            crate::two_d::nine_slices(matrix, sprite, nine, &mut content.sprites);
+        }
+        // Tilemaps (Phase 58a): the chunks on screen, as sprites in the same batches.
+        for (_, t, g, i, map) in world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &crate::two_d::TilemapRender,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+        {
+            let model = render_transform(t, g, i, alpha).matrix();
+            crate::two_d::visible_tiles(map, model, view.view_proj, &mut content.sprites);
+        }
+        // 2D lights (Phase 58c): a scene with an ambient draws its sprites lit.
+        if let Some(&crate::two_d::Ambient2d(ambient)) = world.resource::<crate::two_d::Ambient2d>()
+        {
+            let placed2 = |t: &Transform, g: Option<&GlobalTransform>, i: Option<&Interpolated>| {
+                render_transform(t, g, i, alpha).matrix()
+            };
+            let lights = world
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::two_d::Light2d,
+                )>()
+                .filter(|(e, ..)| !self.assets.hidden.contains(e))
+                .map(|(_, t, g, i, l)| {
+                    let at = placed2(t, g, i).w_axis;
+                    ([at.x, at.y], *l)
+                })
+                .collect();
+            let occluders = world
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::two_d::Occluder2d,
+                )>()
+                .flat_map(|(_, t, g, i, o)| {
+                    let m = placed2(t, g, i);
+                    o.segments
+                        .iter()
+                        .map(move |(a, b)| {
+                            let a = m.transform_point3(Vec3::new(a[0], a[1], 0.0));
+                            let b = m.transform_point3(Vec3::new(b[0], b[1], 0.0));
+                            ([a.x, a.y], [b.x, b.y])
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            content.lighting_2d = Some(crate::two_d::Lighting2d {
+                ambient,
+                lights,
+                occluders,
+            });
+        }
         rooms.culled = culled;
         if let Ok(mut report) = self.assets.room_report.lock() {
             *report = crate::rooms::RoomReport::new(room_graph, &rooms);
@@ -16190,7 +16270,8 @@ impl RenderFrame {
             mega_geometry: Default::default(),
             opacity_micromaps: Default::default(),
         };
-        let (sprite_vertices, sprite_batches) = crate::overlay::build_sprites(&mut content.sprites);
+        let (sprite_vertices, sprite_batches) =
+            crate::overlay::build_sprites(&mut content.sprites, content.lighting_2d.as_ref());
         // Precipitation, before the particles: on the Downlevel tier its drops go down the
         // tier's own particle path and have to be there when the instances are built.
         self.precipitation.poll_occlusion(&self.device);

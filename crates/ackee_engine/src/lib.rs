@@ -79,6 +79,7 @@ pub mod terrain_physics;
 pub mod terrain_streaming;
 pub mod testing;
 pub mod texture_settings;
+pub mod two_d;
 pub mod water;
 pub mod weather;
 pub mod weather_map;

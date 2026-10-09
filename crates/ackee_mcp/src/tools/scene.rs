@@ -100,6 +100,10 @@ pub const SECTIONS: &[&str] = &[
     "smart_object",
     "room",
     "portal",
+    "tilemap",
+    "physics_2d",
+    "light_2d",
+    "skeleton_2d",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[
@@ -1626,6 +1630,8 @@ fn environment_fields() -> Vec<String> {
         parameters: std::collections::BTreeMap::from([("probe".to_owned(), [1.0; 4])]),
         navigation: Some(ackee_engine::scene::navigation::NavigationDesc::default()),
         floating_origin: Some(ackee_engine::scene::format::FloatingOriginDesc::default()),
+        physics_2d: Some(Default::default()),
+        ambient_2d: Some([0.2; 3]),
         seed: 1,
     };
     serde_json::to_value(&probe)

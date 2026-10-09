@@ -181,6 +181,8 @@ pub mod labels {
     pub const WEATHER_MAP: &str = "weather_map";
     /// Effects running down and smart objects freeing the slots of users that have gone.
     pub const GAMEPLAY_FRAMEWORKS: &str = "gameplay_frameworks";
+    /// 2D physics' fixed step (Phase 58b).
+    pub const PHYSICS_2D: &str = "physics_2d";
     /// Fixed update, straight after [`WEATHER`]: raises this tick's weather events, for native
     /// components to poll and for graph handlers to run.
     pub const WEATHER_EVENTS: &str = "weather events";
@@ -679,6 +681,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            // 2D physics (Phase 58b), for a scene that asks for it: after gameplay's
+            // frameworks, as 3D physics is.
+            system(crate::two_d::step_physics_2d)
+                .label(PHYSICS_2D)
+                .after(GAMEPLAY_FRAMEWORKS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             system(|world: &mut World| {
                 if world.resource::<Physics>().is_some() {
                     ackee_core::profile_scope!("physics");
@@ -771,6 +781,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             })
             .label(SCRIPTS)
             .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
+            // Tilemaps drawn again when their tiles change or turn a frame, and 2D skeletons
+            // posed (Phase 58), after gameplay has changed them this frame.
+            system(crate::two_d::update_2d).after(SCRIPTS),
         )
         .add_system(
             Stage::Update,
@@ -2059,6 +2075,8 @@ pub fn apply_environment(world: &mut World, environment: EnvironmentDesc) {
 
 /// [`apply_environment`] with the sky path relative to `asset_root`.
 fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_root: &Path) {
+    // 2D physics and lighting (Phase 58).
+    crate::two_d::apply_environment(world, &environment);
     apply_sky(
         world,
         environment.skybox.as_deref(),
@@ -3459,6 +3477,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     // Gameplay frameworks (Phase 54): tags, attributes and the effects on them, smart objects.
     crate::gameplay::spawn_sections(world, entity, desc);
+    // 2D (Phase 58): tilemaps, 2D physics, 2D lights, nine-slices and 2D skeletons.
+    crate::two_d::spawn_sections(world, entity, desc, asset_root, &mut |world, path| {
+        load_texture(world, path)
+    });
     if let Some(joint) = &desc.joint {
         // `joint.other` is a scene id; physics finds the entity once it exists.
         let _ = world.insert(entity, Joint::new(joint.clone()));

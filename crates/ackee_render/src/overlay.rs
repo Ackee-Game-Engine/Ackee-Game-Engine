@@ -448,9 +448,11 @@ fn buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buffer {
 }
 
 /// World-space vertices for sprites, sorted by layer and then back to front along Z, and
-/// batched by texture.
+/// batched by texture. With 2D lighting, each vertex's colour is multiplied by the light
+/// reaching it.
 pub(crate) fn build_sprites(
     sprites: &mut [(Mat4, Sprite)],
+    lighting: Option<&crate::two_d::Lighting2d>,
 ) -> (Vec<SpriteVertex>, Vec<SpriteBatch>) {
     sprites.sort_by(|a, b| {
         a.1.layer
@@ -481,10 +483,23 @@ pub(crate) fn build_sprites(
         let start = vertices.len() as u32;
         for i in [0, 1, 2, 0, 2, 3] {
             let (x, y, u, v) = corners[i];
+            let position = matrix.transform_point3(Vec3::new(x, y, 0.0));
+            let color = match lighting {
+                Some(lighting) => {
+                    let light = lighting.at([position.x, position.y]);
+                    [
+                        sprite.color[0] * light[0],
+                        sprite.color[1] * light[1],
+                        sprite.color[2] * light[2],
+                        sprite.color[3],
+                    ]
+                }
+                None => sprite.color,
+            };
             vertices.push(SpriteVertex {
-                position: matrix.transform_point3(Vec3::new(x, y, 0.0)).to_array(),
+                position: position.to_array(),
                 uv: [u, v],
-                color: sprite.color,
+                color,
             });
         }
         let texture = sprite
@@ -658,7 +673,7 @@ mod tests {
                 },
             ),
         ];
-        let (vertices, batches) = build_sprites(&mut sprites);
+        let (vertices, batches) = build_sprites(&mut sprites, None);
         assert_eq!(vertices.len(), 24);
         assert_eq!(sprites[0].1.layer, -1);
         assert_eq!(sprites[1].0.w_axis.z, -5.0, "same layer: far (low z) first");

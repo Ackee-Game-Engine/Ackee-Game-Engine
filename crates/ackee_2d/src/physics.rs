@@ -210,3 +210,18 @@ impl Default for Physics2dSettings {
         }
     }
 }
+
+/// An entity's 2D physics, as a scene says it: any of a body, a collider, a joint and a
+/// character controller.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Physics2dDesc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<Body2dDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collider: Option<Collider2dDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint: Option<Joint2dDesc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub character: Option<Character2dDesc>,
+}

@@ -48,6 +48,7 @@ mod sub_levels;
 pub use sub_levels::SubLevelFile;
 pub mod terrain;
 pub mod terrain_stack;
+pub mod tile_painter;
 pub mod water;
 
 pub use camera::{EditorCamera, ViewAngle};

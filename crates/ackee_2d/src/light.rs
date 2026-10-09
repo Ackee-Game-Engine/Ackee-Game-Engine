@@ -149,3 +149,27 @@ mod tests {
         );
     }
 }
+
+/// A 2D light as a scene says it.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Light2dDesc {
+    /// Linear RGB.
+    pub color: [f32; 3],
+    pub intensity: f32,
+    /// How far it reaches, in world units.
+    pub radius: f32,
+    /// Whether tile and sprite occluders cast its shadows.
+    pub shadows: bool,
+}
+
+impl Default for Light2dDesc {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 3],
+            intensity: 1.0,
+            radius: 5.0,
+            shadows: true,
+        }
+    }
+}

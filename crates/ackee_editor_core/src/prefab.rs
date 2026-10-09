@@ -147,6 +147,10 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         smart_object: differs(&template.smart_object, &edited.smart_object),
         room: differs(&template.room, &edited.room),
         portal: differs(&template.portal, &edited.portal),
+        tilemap: differs(&template.tilemap, &edited.tilemap),
+        physics_2d: differs(&template.physics_2d, &edited.physics_2d),
+        light_2d: differs(&template.light_2d, &edited.light_2d),
+        skeleton_2d: differs(&template.skeleton_2d, &edited.skeleton_2d),
         components,
         // The prefab's children always come first; the instance adds any after them.
         children: edited

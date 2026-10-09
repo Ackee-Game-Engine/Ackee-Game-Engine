@@ -445,3 +445,33 @@ mod db {
         }
     }
 }
+
+/// A 2D skeleton on an entity, as a scene says it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Skeleton2dDesc {
+    /// The DragonBones JSON (`*_ske.json`), relative to the asset directory.
+    pub file: String,
+    /// Where the slots' images are: `<images>/<image name>.png`, relative to the asset
+    /// directory.
+    pub images: String,
+    /// The clip that plays from the start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
+    /// Source pixels a world unit.
+    pub pixels_per_unit: f32,
+    /// The sprite layer of its first slot; the rest draw above it in slot order.
+    pub layer: i32,
+}
+
+impl Default for Skeleton2dDesc {
+    fn default() -> Self {
+        Self {
+            file: String::new(),
+            images: String::new(),
+            clip: None,
+            pixels_per_unit: 100.0,
+            layer: 0,
+        }
+    }
+}

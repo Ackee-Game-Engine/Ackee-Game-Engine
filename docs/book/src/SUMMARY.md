@@ -24,6 +24,7 @@
 - [GPU-driven rendering](gpu-driven.md)
 - [Virtual geometry](virtual-geometry.md)
 - [2D games and sprites](sprites.md)
+  - [Tilemaps, 2D physics and 2D lights](two-d.md)
 - [Particles](particles.md)
 - [Skeletal animation](animation.md)
 - [Ragdolls](ragdolls.md)

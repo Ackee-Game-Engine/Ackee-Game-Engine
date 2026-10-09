@@ -234,6 +234,16 @@ pub struct EnvironmentDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub floating_origin: Option<FloatingOriginDesc>,
+    /// The scene simulates 2D physics (Phase 58b) with this gravity; 3D physics is still there
+    /// for anything that asks for it.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physics_2d: Option<ackee_2d::physics::Physics2dSettings>,
+    /// The scene's sprites are lit by 2D lights (Phase 58c), on top of this ambient light
+    /// (linear RGB).
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ambient_2d: Option<[f32; 3]>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
 }
@@ -1060,6 +1070,8 @@ impl Default for EnvironmentDesc {
             parameters: BTreeMap::new(),
             navigation: None,
             floating_origin: None,
+            physics_2d: None,
+            ambient_2d: None,
             seed: 1,
         }
     }
@@ -1301,6 +1313,19 @@ pub struct EntityDesc {
     /// An opening between rooms, or between a room and the outside (see [`PortalDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub portal: Option<PortalDesc>,
+    /// A tilemap (Phase 58a): layers of tiles from a tile set, drawn in chunks, its collision
+    /// layers made into 2D chains and light occluders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tilemap: Option<ackee_2d::tilemap::Tilemap>,
+    /// 2D physics (Phase 58b): a body, a collider, a joint and a character, in the XY plane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physics_2d: Option<ackee_2d::physics::Physics2dDesc>,
+    /// A 2D light (Phase 58c).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_2d: Option<ackee_2d::light::Light2dDesc>,
+    /// A 2D skeleton from DragonBones JSON (Phase 58d).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skeleton_2d: Option<ackee_2d::skeleton::Skeleton2dDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -3590,6 +3615,11 @@ pub struct SpriteDesc {
     /// Animation to start with.
     #[reflect(label = "Plays at start")]
     pub play: Option<String>,
+    /// A nine-slice (Phase 58d): borders in texels of a frame (left, top, right, bottom) that
+    /// keep their size as the sprite stretches.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nine_slice: Option<[f32; 4]>,
 }
 
 impl Default for SpriteDesc {
@@ -3606,6 +3636,7 @@ impl Default for SpriteDesc {
             frame: 0,
             animations: Vec::new(),
             play: None,
+            nine_slice: None,
         }
     }
 }
@@ -5845,7 +5876,11 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         attributes,
         smart_object,
         room,
-        portal
+        portal,
+        tilemap,
+        physics_2d,
+        light_2d,
+        skeleton_2d
     );
     for component in &instance.components {
         match merged
@@ -7302,6 +7337,10 @@ mod tests {
             smart_object: Some(Default::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
+            tilemap: Some(ackee_2d::tilemap::Tilemap::new("tiles.tileset.ron")),
+            physics_2d: Some(Default::default()),
+            light_2d: Some(Default::default()),
+            skeleton_2d: Some(Default::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

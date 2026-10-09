@@ -82,6 +82,7 @@ mod texture_feedback;
 mod texture_streaming;
 pub mod toon;
 pub mod trails;
+pub mod two_d;
 pub mod ui;
 mod upscaling;
 mod virtual_cull;

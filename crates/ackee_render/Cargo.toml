@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_2d.workspace = true
 ackee_asset.workspace = true
 ackee_geometry.workspace = true
 ackee_vfs.workspace = true

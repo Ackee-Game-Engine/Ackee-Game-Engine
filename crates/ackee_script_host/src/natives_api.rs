@@ -13,9 +13,9 @@ use ackee_reflect::{FunctionFlags, PropertyValue, TypeDesc};
 use ackee_script_api::{
     ACKEE_ASSET_FAILED, ACKEE_ASSET_READY, ACKEE_OK, AckeeCharacterMove, AckeeColor,
     AckeeDisplayMode, AckeeEntity, AckeeFootState, AckeeMonitor, AckeeNavHit, AckeeNavPoint,
-    AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeScatterPoint, AckeeRayHit, AckeeRect, AckeeShape,
-    AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3,
-    AckeeVehicleInput, AckeeVehicleState, AckeeVehicleWheel, AckeeWindowMode,
+    AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeRayHit, AckeeRect, AckeeScatterPoint,
+    AckeeShape, AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2,
+    AckeeVec3, AckeeVehicleInput, AckeeVehicleState, AckeeVehicleWheel, AckeeWindowMode,
 };
 
 use crate::api::HOST_API;
@@ -223,6 +223,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(vehicles());
     natives.extend(sky());
     natives.extend(terrain_gen());
+    natives.extend(water());
     natives
 }
 
@@ -4688,6 +4689,110 @@ fn sky() -> Vec<Native> {
             },
         )
         .at("Rendering|Sky", &["sky_exposure"]),
+    ]
+}
+
+// ----- Water (ABI 1.35) --------------------------------------------------------------------
+
+fn water() -> Vec<Native> {
+    vec![
+        context(
+            "water_height_at",
+            PURE,
+            &[("location", TypeDesc::Vec3)],
+            Some(crate::natives::outputs_struct(
+                "water_height_at",
+                &[("found", TypeDesc::Bool), ("height", TypeDesc::F32)],
+            )),
+            |host, _, args| {
+                let p = v3(&args[0]);
+                let mut out = 0.0f32;
+                // SAFETY: `out` is writable.
+                let found = unsafe { (HOST_API.water_height_at)(host, p.x, p.z, &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("height", PropertyValue::F32(out)),
+                ])))
+            },
+        )
+        .at("Water", &["water_height_at"]),
+        context(
+            "water_depth_at",
+            PURE,
+            &[("location", TypeDesc::Vec3)],
+            Some(crate::natives::outputs_struct(
+                "water_depth_at",
+                &[("found", TypeDesc::Bool), ("depth", TypeDesc::F32)],
+            )),
+            |host, _, args| {
+                let p = v3(&args[0]);
+                let mut out = 0.0f32;
+                // SAFETY: `out` is writable.
+                let found = unsafe { (HOST_API.water_depth_at)(host, p.x, p.z, &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("depth", PropertyValue::F32(out)),
+                ])))
+            },
+        )
+        .at("Water", &["water_depth_at"]),
+        context(
+            "water_flow_at",
+            PURE,
+            &[("location", TypeDesc::Vec3)],
+            Some(crate::natives::outputs_struct(
+                "water_flow_at",
+                &[("found", TypeDesc::Bool), ("flow", TypeDesc::Vec3)],
+            )),
+            |host, _, args| {
+                let p = v3(&args[0]);
+                let mut out = AckeeVec3::default();
+                // SAFETY: `out` is writable.
+                let found = unsafe { (HOST_API.water_flow_at)(host, p.x, p.z, &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("flow", out_v3(out)),
+                ])))
+            },
+        )
+        .at("Water", &["water_flow_at"]),
+        context(
+            "set_buoyancy",
+            IMPURE,
+            &[
+                entity(),
+                ("density", TypeDesc::F32),
+                ("linear_drag", TypeDesc::F32),
+                ("angular_drag", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let set = unsafe {
+                    (HOST_API.buoyancy_set)(
+                        host,
+                        target(me, &args[0]),
+                        float(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Water", &["buoyancy_set"]),
+        context(
+            "in_water",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let wet = unsafe { (HOST_API.in_water)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::Bool(wet)))
+            },
+        )
+        .at("Water", &["in_water"]),
     ]
 }
 

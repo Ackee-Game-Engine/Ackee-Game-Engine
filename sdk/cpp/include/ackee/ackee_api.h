@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 32
+#define ACKEE_API_VERSION_MINOR 35
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -103,6 +103,18 @@
 // The first minor version with [`AckeeApi::vehicle_set_input`], [`AckeeApi::vehicle_state`]
 // and [`AckeeApi::vehicle_wheel`] (Phase 46).
 #define ACKEE_VEHICLE_MINOR 32
+
+// The first minor version with [`AckeeApi::sky_set`], [`AckeeApi::sky_blend`],
+// [`AckeeApi::sky_rotation`] and [`AckeeApi::sky_exposure`] (Phase 50).
+#define ACKEE_SKY_MINOR 33
+
+// The first minor version with [`AckeeApi::terrain_biome_at`] and
+// [`AckeeApi::terrain_scatter_near`] (Phase 51).
+#define ACKEE_TERRAIN_GEN_MINOR 34
+
+// The first minor version with [`AckeeApi::water_height_at`] to [`AckeeApi::in_water`]
+// (Phase 52).
+#define ACKEE_WATER_MINOR 35
 
 // [`AckeeApi::perception_sense`]: the agent does not remember the source.
 #define ACKEE_SENSE_NONE 0
@@ -743,6 +755,18 @@
 // module built against 1.31 reads nothing past it.
 #define ACKEE_API_1_31_SIZE 2216
 
+// The size of [`AckeeApi`] as ABI 1.32 laid it out, which is where the 1.33 entries begin: a
+// module built against 1.32 reads nothing past it.
+#define ACKEE_API_1_32_SIZE 2240
+
+// The size of [`AckeeApi`] as ABI 1.33 laid it out, which is where the 1.34 entries begin: a
+// module built against 1.33 reads nothing past it.
+#define ACKEE_API_1_33_SIZE 2272
+
+// The size of [`AckeeApi`] as ABI 1.34 laid it out, which is where the 1.35 entries begin: a
+// module built against 1.34 reads nothing past it.
+#define ACKEE_API_1_34_SIZE 2288
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1095,6 +1119,14 @@ typedef struct {
     // Past its grip, skidding.
     bool sliding;
 } AckeeVehicleWheel;
+
+// A point a scatter layer places (ABI 1.34): on the ground, turned and scaled.
+typedef struct {
+    AckeeVec3 position;
+    // Radians around +Y.
+    float yaw;
+    float scale;
+} AckeeScatterPoint;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -2570,6 +2602,51 @@ typedef struct {
     bool (*vehicle_state)(void *host, AckeeEntity entity, AckeeVehicleState *out);
     // One of its wheels. False for an entity that is not a vehicle and a wheel it lacks.
     bool (*vehicle_wheel)(void *host, AckeeEntity entity, uint32_t wheel, AckeeVehicleWheel *out);
+    // Swaps the sky at once (ABI 1.33). Whether the request was taken.
+    bool (*sky_set)(void *host, const char *path, size_t length);
+    // Crossfades to another sky over `seconds` (at once for 0).
+    bool (*sky_blend)(void *host, const char *path, size_t length, float seconds);
+    // Turns the sky and its lighting around +Y, in degrees.
+    void (*sky_rotation)(void *host, float degrees);
+    // Scales the sky and its lighting by stops over the scene's `sky_intensity`.
+    void (*sky_exposure)(void *host, float ev);
+    // The biome under a world point (ABI 1.34): its index in the terrain's biome list, or -1
+    // where no terrain with a biome map is under it. Its name (UTF-8, not terminated) goes to
+    // `name`, up to `capacity` bytes; `length` receives its whole length.
+    int32_t (*terrain_biome_at)(void *host,
+                                float x,
+                                float z,
+                                char *name,
+                                size_t capacity,
+                                size_t *length);
+    // The points a runtime scatter layer named `layer` places within `radius` metres of
+    // `center` (across the ground), nearest first: up to `capacity` written to `out`. Returns
+    // how many there are in all. The same for a seed every run, wherever the player stands.
+    uint32_t (*terrain_scatter_near)(void *host,
+                                     const char *layer,
+                                     size_t length,
+                                     AckeeVec3 center,
+                                     float radius,
+                                     AckeeScatterPoint *out,
+                                     uint32_t capacity);
+    // The water's surface height over a world point, waves included (ABI 1.35). False where
+    // there is no water.
+    bool (*water_height_at)(void *host, float x, float z, float *out);
+    // How deep the water is over a world point: its surface above the ground under it.
+    bool (*water_depth_at)(void *host, float x, float z, float *out);
+    // The water's velocity at its surface over a world point: a river's flow and the waves'
+    // orbit.
+    bool (*water_flow_at)(void *host, float x, float z, AckeeVec3 *out);
+    // Changes a floating body's water density and drags. False for an entity that does not
+    // float.
+    bool (*buoyancy_set)(void *host,
+                         AckeeEntity entity,
+                         float density,
+                         float linear_drag,
+                         float angular_drag);
+    // Whether an entity is in the water: a swimmer swimming, a floating body touching it, or
+    // its origin under the surface.
+    bool (*in_water)(void *host, AckeeEntity entity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

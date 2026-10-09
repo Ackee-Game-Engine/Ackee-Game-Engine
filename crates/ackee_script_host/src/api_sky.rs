@@ -28,7 +28,11 @@ fn file(host: *mut c_void, request: SkyRequest) -> bool {
     })
 }
 
-pub(crate) unsafe extern "C" fn sky_set(host: *mut c_void, p: *const c_char, length: usize) -> bool {
+pub(crate) unsafe extern "C" fn sky_set(
+    host: *mut c_void,
+    p: *const c_char,
+    length: usize,
+) -> bool {
     match path(p, length) {
         Some(path) => file(host, SkyRequest::Set(path)),
         None => false,
@@ -41,7 +45,11 @@ pub(crate) unsafe extern "C" fn sky_blend(
     length: usize,
     seconds: f32,
 ) -> bool {
-    let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
     match path(p, length) {
         Some(path) => file(host, SkyRequest::Blend(path, seconds)),
         None => false,

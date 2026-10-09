@@ -40,6 +40,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Concierge",
             "probe_rust.Despawner",
             "probe_rust.Director",
+            "probe_rust.Diver",
             "probe_rust.Driver",
             "probe_rust.FailsOnFrame",
             "probe_rust.Forager",
@@ -617,7 +618,11 @@ fn frozen_abi_1_32_module_still_loads() {
     assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
     assert_eq!(get("table_holds_1_32"), Some(PropertyValue::Bool(true)));
     assert_eq!(get("thinking"), Some(PropertyValue::Bool(false)), "no tree");
-    assert_eq!(get("vehicle_found"), Some(PropertyValue::Bool(false)), "not a vehicle");
+    assert_eq!(
+        get("vehicle_found"),
+        Some(PropertyValue::Bool(false)),
+        "not a vehicle"
+    );
     host.unload_all(&mut world);
 }
 
@@ -641,8 +646,49 @@ fn frozen_abi_1_33_module_still_loads() {
     let get = |name| host.get_property(&world, entity, ty, name);
     assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
     assert_eq!(get("table_holds_1_33"), Some(PropertyValue::Bool(true)));
-    assert_eq!(get("vehicle_found"), Some(PropertyValue::Bool(false)), "not a vehicle");
+    assert_eq!(
+        get("vehicle_found"),
+        Some(PropertyValue::Bool(false)),
+        "not a vehicle"
+    );
     assert_eq!(get("sky_taken"), Some(PropertyValue::Bool(true)));
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.35: water from Rust gameplay code. The C++ half is `cpp_water_from_gameplay_code`;
+/// both go through `common::check_water`.
+#[test]
+fn water_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_water(&mut host, &mut world, "probe_rust.Diver");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.34 (Phase 51's terrain queries) loads on a newer host and
+/// finds `terrain_scatter_near` where 1.34 put it (Phase 52i).
+#[test]
+fn frozen_abi_1_34_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_34())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_34");
+    let ty = "probe_abi_1_34.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_34"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("sky_taken"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("ferns"), Some(PropertyValue::I32(0)), "no terrain");
     host.unload_all(&mut world);
 }
 
@@ -1002,6 +1048,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.AlarmReader",
             "probe_rust.Concierge",
             "probe_rust.Director",
+            "probe_rust.Diver",
             "probe_rust.Driver",
             "probe_rust.FailsOnFrame",
             "probe_rust.Forager",

@@ -1971,6 +1971,44 @@ protected:
         }
     }
 
+    // ----- ABI 1.35: water ------------------------------------------------------------------
+    //
+    // The surface gameplay floats and swims on, computed on the CPU from position, time and
+    // seed: the same on every machine.
+
+    /// Whether the host has the ABI 1.35 calls.
+    [[nodiscard]] bool has_water() const { return api().abi_minor >= ACKEE_WATER_MINOR; }
+    /// The water's surface height over a point (its y is ignored), waves included.
+    [[nodiscard]] std::optional<float> water_height_at(Vec3 at) const {
+        float out = 0.0f;
+        if (has_water() && api().water_height_at(context().host, at.x, at.z, &out)) {
+            return out;
+        }
+        return std::nullopt;
+    }
+    /// How deep the water is over a point: its surface above the ground under it.
+    [[nodiscard]] std::optional<float> water_depth_at(Vec3 at) const {
+        float out = 0.0f;
+        if (has_water() && api().water_depth_at(context().host, at.x, at.z, &out)) {
+            return out;
+        }
+        return std::nullopt;
+    }
+    /// The water's velocity at its surface over a point: a river's flow and the waves' orbit.
+    [[nodiscard]] std::optional<Vec3> water_flow_at(Vec3 at) const {
+        AckeeVec3 out{};
+        if (has_water() && api().water_flow_at(context().host, at.x, at.z, &out)) {
+            return Vec3{out.x, out.y, out.z};
+        }
+        return std::nullopt;
+    }
+    /// Changes a floating body's water density (kg/m3) and drags. Whether it floats.
+    bool set_buoyancy(Entity e, float density, float linear_drag, float angular_drag) {
+        return has_water() && api().buoyancy_set(context().host, e.raw(), density, linear_drag, angular_drag);
+    }
+    /// Whether an entity is in the water: swimming, floating, or under the surface.
+    [[nodiscard]] bool in_water(Entity e) const { return has_water() && api().in_water(context().host, e.raw()); }
+
     // ----- ABI 1.34: procedural terrain -----------------------------------------------------
     //
     // The biome under a point, and the points a terrain's runtime scatter layers place: the

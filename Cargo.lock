@@ -494,6 +494,7 @@ dependencies = [
  "ackee_script_api",
  "ackee_terragen",
  "ackee_terrain",
+ "ackee_water",
  "libloading",
  "pollster",
  "probe_rust",
@@ -3995,6 +3996,10 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_33"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_34"
 version = "0.1.0"
 
 [[package]]

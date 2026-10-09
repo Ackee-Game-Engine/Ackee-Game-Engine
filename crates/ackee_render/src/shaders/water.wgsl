@@ -30,7 +30,8 @@ struct WaterWave {
 struct WaterUniform {
     // xyz: the body's origin in the world; w: 1 when its mesh follows the camera (an ocean)
     origin: vec4<f32>,
-    // xy: where the camera-following mesh is centred, relative to the origin (snapped)
+    // xy: where the camera-following mesh is centred, relative to the origin (snapped);
+    // w: the rest level the underwater pass compares against, relative to the origin
     snap: vec4<f32>,
     // rgb: absorption per metre; w: the body's depth, for the Downlevel tier's thickness
     absorption: vec4<f32>,
@@ -132,14 +133,12 @@ fn inscatter(n: vec3<f32>) -> vec3<f32> {
     return albedo * (sky + sun) * 0.25;
 }
 
-#ifdef WATER_REFRACTION
-// The world position behind a pixel, from the scene's depth.
+// The world position at a pixel and depth (0 is the near plane).
 fn scene_position(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     let world = water.inv_view_proj * ndc;
     return world.xyz / world.w;
 }
-#endif
 
 @fragment
 fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
@@ -193,6 +192,39 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     let alpha = clamp(max(opacity, fresnel) + fold, 0.0, 1.0);
     return vec4<f32>(mix(colour, lit_foam, fold), alpha);
 #endif
+}
+
+// Under the surface (water.rs, Phase 52d): a full-screen pass for the body the camera is in.
+// A pixel whose near-plane point is under the surface sees through water all the way to what
+// it shows, and is fogged by it; one above the waterline is left alone, so the line where the
+// surface crosses the lens splits the frame exactly.
+@vertex
+fn vs_underwater(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_underwater(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = frag.xy * frame.screen.xy;
+    let near = scene_position(uv, 0.0);
+    let rest = near.xz - water.origin.xz;
+    let surface = water.origin.y + water.snap.w + water_height_at(rest);
+    if near.y > surface {
+        discard;
+    }
+#ifdef WATER_REFRACTION
+    let depth = textureSampleLevel(water_depth, water_sampler, uv, 0);
+    let distance = min(length(scene_position(uv, depth) - frame.camera_position.xyz), 500.0);
+#else
+    // Without the depth, as far as the water lets anything be seen.
+    let distance = 60.0;
+#endif
+    let extinction = water.absorption.rgb + water.scattering.rgb;
+    let transmittance = exp(-extinction * distance);
+    let haze = inscatter(vec3<f32>(0.0, 1.0, 0.0));
+    let opacity = 1.0 - (transmittance.r + transmittance.g + transmittance.b) / 3.0;
+    return vec4<f32>(haze, opacity);
 }
 
 // The CPU check (water.rs's tests): the surface's height over each point, as the GPU has it.

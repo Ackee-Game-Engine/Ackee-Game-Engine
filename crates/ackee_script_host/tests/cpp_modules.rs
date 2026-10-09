@@ -42,6 +42,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppAlarmWriter",
             "probe_cpp20.CppConcierge",
             "probe_cpp20.CppDirector",
+            "probe_cpp20.CppDiver",
             "probe_cpp20.CppFailsOnFrame",
             "probe_cpp20.CppForager",
             "probe_cpp20.CppGamer",
@@ -73,6 +74,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppAlarmWriter",
             "probe_cpp23.CppConcierge",
             "probe_cpp23.CppDirector",
+            "probe_cpp23.CppDiver",
             "probe_cpp23.CppFailsOnFrame",
             "probe_cpp23.CppForager",
             "probe_cpp23.CppGamer",
@@ -637,6 +639,21 @@ fn cpp_agents_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_agents(&mut host, &mut world, &format!("{target}.CppAgent"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.35: water from C++ gameplay code, through the same check the Rust probe runs
+/// (`water_from_gameplay_code`).
+#[test]
+fn cpp_water_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_water(&mut host, &mut world, &format!("{target}.CppDiver"));
         host.unload_all(&mut world);
     }
 }

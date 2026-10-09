@@ -2164,6 +2164,39 @@ bool fake_env_query(void*, AckeeEntity, const char* path, std::size_t length, Ac
     return true;
 }
 
+// ABI 1.35: water.
+struct WaterProbe : ackee::Component {
+    using ackee::Component::has_water;
+    using ackee::Component::in_water;
+    using ackee::Component::set_buoyancy;
+    using ackee::Component::water_depth_at;
+    using ackee::Component::water_flow_at;
+    using ackee::Component::water_height_at;
+};
+
+struct FakeWater {
+    float density = 0.0f;
+    float linear_drag = 0.0f;
+    float angular_drag = 0.0f;
+} g_water;
+bool fake_water_height_at(void*, float x, float, float* out) {
+    *out = 1.5f + x * 0.0f;
+    return x >= 0.0f;
+}
+bool fake_water_depth_at(void*, float x, float, float* out) {
+    *out = 4.0f;
+    return x >= 0.0f;
+}
+bool fake_water_flow_at(void*, float x, float, AckeeVec3* out) {
+    *out = AckeeVec3{2.0f, 0.0f, -1.0f};
+    return x >= 0.0f;
+}
+bool fake_buoyancy_set(void*, AckeeEntity, float density, float linear_drag, float angular_drag) {
+    g_water = FakeWater{density, linear_drag, angular_drag};
+    return true;
+}
+bool fake_in_water(void*, AckeeEntity e) { return e.index == 7; }
+
 // ABI 1.34: procedural terrain.
 struct TerrainGenProbe : ackee::Component {
     using ackee::Component::has_terrain_gen;
@@ -2555,6 +2588,11 @@ const AckeeApi g_api{
     fake_sky_exposure,
     fake_terrain_biome_at,
     fake_terrain_scatter_near,
+    fake_water_height_at,
+    fake_water_depth_at,
+    fake_water_flow_at,
+    fake_buoyancy_set,
+    fake_in_water,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3371,6 +3409,39 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.35: water, here and on 1.34.
+    {
+        WaterProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_water(), "the fake host is ABI 1.35 or newer");
+        check(probe.water_height_at(ackee::Vec3{3.0f, 0.0f, 1.0f}) == 1.5f &&
+                  probe.water_depth_at(ackee::Vec3{3.0f, 0.0f, 1.0f}) == 4.0f,
+              "the surface and the depth");
+        const auto flow = probe.water_flow_at(ackee::Vec3{3.0f, 0.0f, 1.0f});
+        check(flow && flow->x == 2.0f && flow->z == -1.0f, "the flow");
+        check(!probe.water_height_at(ackee::Vec3{-1.0f, 0.0f, 0.0f}) && !probe.water_flow_at(ackee::Vec3{-1.0f, 0.0f, 0.0f}),
+              "no water off the bodies");
+        check(probe.set_buoyancy(ackee::Entity{AckeeEntity{9, 1}}, 1025.0f, 0.8f, 0.4f) && g_water.density == 1025.0f &&
+                  g_water.angular_drag == 0.4f,
+              "buoyancy set");
+        check(probe.in_water(ackee::Entity{AckeeEntity{7, 3}}) && !probe.in_water(ackee::Entity{AckeeEntity{8, 3}}), "in the water");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_WATER_MINOR - 1;
+        old_api.water_height_at = nullptr;
+        old_api.water_depth_at = nullptr;
+        old_api.water_flow_at = nullptr;
+        old_api.buoyancy_set = nullptr;
+        old_api.in_water = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_water() && !probe.water_height_at(ackee::Vec3{}) && !probe.in_water(ackee::Entity{AckeeEntity{7, 3}}) &&
+                  !probe.set_buoyancy(ackee::Entity{AckeeEntity{9, 1}}, 1.0f, 1.0f, 1.0f),
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

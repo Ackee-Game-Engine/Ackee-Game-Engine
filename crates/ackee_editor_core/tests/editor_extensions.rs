@@ -15,12 +15,18 @@ fn root() -> PathBuf {
 }
 
 fn library_name(stem: &str) -> String {
-    format!("{}{stem}{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX)
+    format!(
+        "{}{stem}{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    )
 }
 
 /// The sample extension built with `ACKEE_EXTENSION_VARIANT=<variant>`.
 fn build(variant: &str) -> PathBuf {
-    let target = root().join("target/ackee-test-modules/editor_extension").join(variant);
+    let target = root()
+        .join("target/ackee-test-modules/editor_extension")
+        .join(variant);
     let status = Command::new(env!("CARGO"))
         .args(["build", "-p", "level_tools_extension", "--target-dir"])
         .arg(&target)
@@ -29,7 +35,9 @@ fn build(variant: &str) -> PathBuf {
         .status()
         .expect("cargo runs");
     assert!(status.success(), "building the sample extension failed");
-    target.join("debug").join(library_name("level_tools_extension"))
+    target
+        .join("debug")
+        .join(library_name("level_tools_extension"))
 }
 
 fn project() -> PathBuf {
@@ -59,7 +67,11 @@ fn find(editor: &Editor, name: &str) -> Entity {
 
 fn count(editor: &Editor) -> f64 {
     let desc = editor.description(find(editor, "Spawner")).unwrap();
-    let component = desc.components.iter().find(|c| c.type_name == "tools.Spawner").unwrap();
+    let component = desc
+        .components
+        .iter()
+        .find(|c| c.type_name == "tools.Spawner")
+        .unwrap();
     match component.properties.get("count") {
         Some(ackee_engine::scene::format::PropertyLiteral::Number(n)) => *n,
         other => panic!("count is {other:?}"),
@@ -106,11 +118,20 @@ fn an_extensions_panel_and_inspector_appear_survive_a_reload_and_go_with_it() {
     assert!(panel.contains(&Widget::Label("Select a spawner".into())));
     editor.select(Some(find(&editor, "Spawner")));
     let panel = editor.extension_panel("Level Tools").unwrap();
-    assert!(panel.contains(&Widget::Label("Selected: Spawner".into())), "{panel:?}");
+    assert!(
+        panel.contains(&Widget::Label("Selected: Spawner".into())),
+        "{panel:?}"
+    );
 
     // Its button doubles the count: one undo step.
     let double = button(&panel, "Double the count");
-    editor.interact_extension("panel:Level Tools", Interaction { clicked: vec![double], ..Default::default() });
+    editor.interact_extension(
+        "panel:Level Tools",
+        Interaction {
+            clicked: vec![double],
+            ..Default::default()
+        },
+    );
     editor.extension_panel("Level Tools").unwrap();
     assert_eq!(count(&editor), 4.0);
     editor.undo().unwrap();
@@ -124,7 +145,13 @@ fn an_extensions_panel_and_inspector_appear_survive_a_reload_and_go_with_it() {
     assert_eq!(component, "tools.Spawner");
     assert_eq!(widgets[0], Widget::Label("Spawns 2".into()));
     let more = button(widgets, "One more");
-    editor.interact_extension(key, Interaction { clicked: vec![more], ..Default::default() });
+    editor.interact_extension(
+        key,
+        Interaction {
+            clicked: vec![more],
+            ..Default::default()
+        },
+    );
     editor.extension_inspectors(spawner);
     assert_eq!(count(&editor), 3.0);
 
@@ -144,8 +171,14 @@ fn an_extensions_panel_and_inspector_appear_survive_a_reload_and_go_with_it() {
     let report = editor.poll_extensions();
     assert_eq!(report, ["extension level_tools reloaded"]);
     assert_eq!(editor.extension_panels(), ["Level Tools"]);
-    assert_eq!(editor.extension_panel("Level Tools").unwrap()[0], Widget::Label("second".into()));
-    assert_eq!(editor.extension_inspectors(find(&editor, "Spawner")).len(), 1);
+    assert_eq!(
+        editor.extension_panel("Level Tools").unwrap()[0],
+        Widget::Label("second".into())
+    );
+    assert_eq!(
+        editor.extension_inspectors(find(&editor, "Spawner")).len(),
+        1
+    );
 
     // The library removed: everything it registered goes with it.
     std::fs::remove_file(&library).unwrap();
@@ -153,5 +186,9 @@ fn an_extensions_panel_and_inspector_appear_survive_a_reload_and_go_with_it() {
     assert!(editor.extensions().is_empty());
     assert!(editor.extension_panels().is_empty());
     assert!(editor.extension_panel("Level Tools").is_none());
-    assert!(editor.extension_inspectors(find(&editor, "Spawner")).is_empty());
+    assert!(
+        editor
+            .extension_inspectors(find(&editor, "Spawner"))
+            .is_empty()
+    );
 }

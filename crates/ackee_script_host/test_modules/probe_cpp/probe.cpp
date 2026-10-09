@@ -860,6 +860,32 @@ public:
 };
 ACKEE_REGISTER(CppSkywatcher);
 
+// Every ABI 1.35 call from gameplay code, like `Diver` in the Rust probe.
+class CppDiver : public ackee::Component {
+    ACKEE_COMPONENT(CppDiver)
+public:
+    ACKEE_PROPERTY(float, height) = 0.0f;
+    ACKEE_PROPERTY(float, depth) = 0.0f;
+    ACKEE_PROPERTY(float, flow_x) = 0.0f;
+    ACKEE_PROPERTY(bool, dry_found) = false;
+    ACKEE_PROPERTY(bool, buoyed) = false;
+    ACKEE_PROPERTY(bool, wet) = false;
+
+    void dive() {
+        const ackee::Vec3 at{10.0f, 0.0f, 0.0f};
+        height = water_height_at(at).value_or(-1.0f);
+        depth = water_depth_at(at).value_or(-1.0f);
+        const auto flow = water_flow_at(at);
+        flow_x = flow ? flow->x : -1.0f;
+        dry_found = water_height_at(ackee::Vec3{500.0f, 0.0f, 500.0f}).has_value();
+        buoyed = set_buoyancy(entity(), 1025.0f, 0.8f, 0.3f);
+        wet = in_water(entity());
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(dive))
+};
+ACKEE_REGISTER(CppDiver);
+
 // Every ABI 1.34 call from gameplay code, like `Forager` in the Rust probe.
 class CppForager : public ackee::Component {
     ACKEE_COMPONENT(CppForager)

@@ -99,53 +99,18 @@ pub fn sync_water(world: &mut World) {
     }
 }
 
-/// What gameplay is told about the water over a point.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WaterQuery {
-    /// The surface height, waves included.
-    pub height: f32,
-    /// How deep the water is there: the surface above the ground (or the body's bed where no
-    /// ground is found within a kilometre).
-    pub depth: f32,
-    /// The water's velocity at the surface.
-    pub flow: Vec3,
-}
-
 /// The water over a world point now, as the physics has it.
-pub fn water_at(world: &World, x: f32, z: f32) -> Option<WaterQuery> {
-    let physics = world.resource::<Physics>()?;
-    let point = physics.water().at(x, z, physics.water_time())?;
-    let below = physics
-        .raycast(Vec3::new(x, point.height, z), Vec3::NEG_Y, 1000.0, None)
-        .map(|hit| hit.distance);
-    let body = &physics.water().bodies[point.body];
-    let depth = below.unwrap_or(body.body.depth);
-    Some(WaterQuery {
-        height: point.height,
-        depth,
-        flow: point.velocity,
-    })
+pub fn water_at(world: &World, x: f32, z: f32) -> Option<ackee_physics::WaterQuery> {
+    world.resource::<Physics>()?.water_query(x, z)
 }
 
 /// Whether an entity is in the water: a swimmer swimming, a floating body touching it, or any
 /// other entity with its origin under the surface.
 pub fn in_water(world: &World, entity: Entity) -> bool {
-    let Some(physics) = world.resource::<Physics>() else {
-        return false;
-    };
-    if physics.is_swimming(entity) {
-        return true;
-    }
-    if let Some(submerged) = physics.submerged(entity) {
-        return submerged > 0.0;
-    }
-    let Some(at) = world_transform(world, entity).map(|t| t.translation) else {
-        return false;
-    };
-    physics
-        .water()
-        .at(at.x, at.z, physics.water_time())
-        .is_some_and(|w| w.height > at.y)
+    let origin = world_transform(world, entity).map(|t| t.translation);
+    world
+        .resource::<Physics>()
+        .is_some_and(|physics| physics.in_water(entity, origin))
 }
 
 /// Metres between a lake's, river's or pool's surface vertices.

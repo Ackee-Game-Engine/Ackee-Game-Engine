@@ -37,6 +37,7 @@ ackee_asset.workspace = true
 # the tests install a real `CharacterApi` and drive a real character from both languages.
 ackee_engine.workspace = true
 ackee_terrain.workspace = true
+ackee_water.workspace = true
 # The graphics settings' tests make a headless renderer.
 pollster.workspace = true
 # Linked into the static-module tests (the other tests load it as a library).

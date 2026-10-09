@@ -193,3 +193,37 @@ fn a_lake_an_ocean_and_a_river_draw_on_both_tiers() {
         assert_eq!(again.rgba8, dry.rgba8, "{tier:?}");
     }
 }
+
+#[test]
+fn crossing_the_surface_fogs_the_frame_exactly_when_the_camera_is_under_it() {
+    let _guard = gpu_lock();
+    for tier in [Tier::Full, Tier::Downlevel] {
+        let Some(mut renderer) = headless_renderer(tier) else {
+            continue;
+        };
+        let mut world = pond(&mut renderer);
+        add(
+            &mut world,
+            "(shape: Lake(shore: [(-100.0, -100.0), (100.0, -100.0), (100.0, 100.0), (-100.0, 100.0)]), depth: 3.0)",
+        );
+        let camera = world
+            .query_ref::<(Entity, &Camera)>()
+            .map(|(e, _)| e)
+            .next()
+            .unwrap();
+        for y in [0.6f32, 0.3, 0.15, -0.15, -0.3, -0.6] {
+            *world.get_mut::<Transform>(camera).unwrap() =
+                Transform::from_xyz(0.0, y, 0.0).looking_to(Vec3::new(0.0, -0.05, -1.0), Vec3::Y);
+            let image = render(&mut renderer, &world);
+            let under = renderer.camera_underwater();
+            assert_eq!(under, y < 0.0, "{tier:?} at {y}");
+            // The sky at the top of the frame is there above the surface and fogged away under it.
+            let top = image.pixel(SIZE / 2, 4);
+            let sky = top[2] > 180 && top[0] > 100;
+            assert_eq!(
+                sky, !under,
+                "{tier:?} at {y}: the top of the frame is {top:?}"
+            );
+        }
+    }
+}

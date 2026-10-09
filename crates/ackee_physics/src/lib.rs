@@ -55,7 +55,7 @@ pub use ackee_scene::format::{
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 pub use bones::{BoneBodyDesc, BoneId, BoneJointDesc, BoneJointId};
 pub use debug_draw::{PhysicsDebugLine, PhysicsDebugMode};
-pub use floating::{Floating, Swimmer};
+pub use floating::{Floating, Swimmer, WaterQuery};
 pub use joints::{Joint, JointBroken};
 pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};

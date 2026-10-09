@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use ackee_engine::ecs::Entity;
-use ackee_engine::terrain::{StackLayer, StackSource, TerrainAsset, TileRect};
 use ackee_engine::terragen::stack::{StackContext, collapse, record_stroke};
+use ackee_engine::terrain::{StackLayer, StackSource, TerrainAsset, TileRect};
 
 use crate::editor::Editor;
 use crate::history::Edit;
@@ -39,7 +39,9 @@ impl Editor {
         self.require_editing()?;
         self.finish_terrain_stroke();
         let (asset, _) = self.terrain_placement(entity)?;
-        let desc = self.terrain_desc(entity).ok_or("the entity has no terrain")?;
+        let desc = self
+            .terrain_desc(entity)
+            .ok_or("the entity has no terrain")?;
         let before = self.terrain_document(&asset)?.manifest().stack.clone();
         let (mut terrain, manifest_path) = self.terrain_snapshot(&asset)?;
         terrain.manifest.stack = stack.clone();
@@ -143,7 +145,9 @@ impl Editor {
         entity: Entity,
     ) -> Result<Vec<ackee_engine::terragen::apply::Prop>, String> {
         let (asset, _) = self.terrain_placement(entity)?;
-        let desc = self.terrain_desc(entity).ok_or("the entity has no terrain")?;
+        let desc = self
+            .terrain_desc(entity)
+            .ok_or("the entity has no terrain")?;
         let (terrain, manifest_path) = self.terrain_snapshot(&asset)?;
         if terrain.manifest.stack.is_empty() {
             return Ok(Vec::new());
@@ -166,7 +170,8 @@ impl Editor {
     ) -> Result<Entity, String> {
         let (_, placement) = self.terrain_placement(entity)?;
         let [width, depth] = placement.layout.extent();
-        let corner = placement.origin - ackee_engine::core::math::Vec3::new(width * 0.5, 0.0, depth * 0.5);
+        let corner =
+            placement.origin - ackee_engine::core::math::Vec3::new(width * 0.5, 0.0, depth * 0.5);
         let children = props
             .iter()
             .map(|prop| {

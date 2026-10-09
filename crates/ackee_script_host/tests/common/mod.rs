@@ -1617,7 +1617,11 @@ pub fn probe_abi_1_33() -> PathBuf {
 
 /// Every ABI 1.33 call through a probe's sky component (Phase 50): what it asks for reaches
 /// the engine's requests, in order, in both languages.
-pub fn check_sky(host: &mut ackee_script_host::ScriptHost, world: &mut ackee_ecs::World, type_name: &str) {
+pub fn check_sky(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
     use ackee_scene::{EngineRequests, SkyRequest};
     world.insert_resource(EngineRequests::default());
     let entity = world.spawn_bundle((ackee_scene::Transform::default(),));
@@ -1646,11 +1650,15 @@ pub fn check_sky(host: &mut ackee_script_host::ScriptHost, world: &mut ackee_ecs
 /// Every ABI 1.34 call through a probe's forager (Phase 51): a one-tile terrain with a biome
 /// map and a runtime scatter layer of ferns, and what the probe reads of it matching what the
 /// engine says directly, in both languages.
-pub fn check_terrain_gen(host: &mut ackee_script_host::ScriptHost, world: &mut ackee_ecs::World, type_name: &str) {
+pub fn check_terrain_gen(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
     use ackee_terrain::stack::{StackBlend, StackLayer, StackSource};
     use ackee_terrain::{
-        BiomeMap, StreamingRequest, StreamingSettings, Terrain, TerrainAsset, TerrainLayer, TerrainStream,
-        TerrainStreamer,
+        BiomeMap, StreamingRequest, StreamingSettings, Terrain, TerrainAsset, TerrainLayer,
+        TerrainStream, TerrainStreamer,
     };
     let dir = workspace_root()
         .join("target/ackee-test-scratch/terrain_gen")
@@ -1658,14 +1666,18 @@ pub fn check_terrain_gen(host: &mut ackee_script_host::ScriptHost, world: &mut a
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let manifest_path = dir.join("meadow.terrain.ron");
-    let mut asset = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("grass")], |x, z| ((x + z) * 40) as u16);
+    let mut asset = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("grass")], |x, z| {
+        ((x + z) * 40) as u16
+    });
     asset.manifest.biomes = vec!["heath".into(), "fern meadow".into()];
     asset.manifest.stack = vec![StackLayer {
         name: "Ferns".into(),
         visible: true,
         opacity: 1.0,
         blend: StackBlend::Alpha,
-        source: StackSource::Scatter { scatter: "meadow.scatter.ron".into() },
+        source: StackSource::Scatter {
+            scatter: "meadow.scatter.ron".into(),
+        },
     }];
     asset.save(&manifest_path).unwrap();
     std::fs::write(
@@ -1675,7 +1687,9 @@ pub fn check_terrain_gen(host: &mut ackee_script_host::ScriptHost, world: &mut a
     .unwrap();
     let mut biome = BiomeMap::new((1, 1), 4);
     biome.data.fill(1);
-    biome.save(&ackee_terrain::biome_path(&manifest_path)).unwrap();
+    biome
+        .save(&ackee_terrain::biome_path(&manifest_path))
+        .unwrap();
 
     let manifest = asset.manifest.clone();
     let terrain = Terrain {
@@ -1689,14 +1703,25 @@ pub fn check_terrain_gen(host: &mut ackee_script_host::ScriptHost, world: &mut a
         tile_budget: 4,
     };
     let layout = terrain.layout(&manifest);
-    let mut streamer = TerrainStreamer::new(&manifest_path, manifest.clone(), layout, StreamingSettings::default());
+    let mut streamer = TerrainStreamer::new(
+        &manifest_path,
+        manifest.clone(),
+        layout,
+        StreamingSettings::default(),
+    );
     streamer.update(&[StreamingRequest {
         position: ackee_core::math::Vec3::ZERO,
         reach: 100.0,
         required: 100.0,
     }]);
-    let generated = ackee_terragen::runtime::load(&manifest_path, &manifest).expect("a biome map and a scatter");
-    world.spawn_bundle((ackee_scene::Transform::default(), terrain, TerrainStream(streamer), generated));
+    let generated = ackee_terragen::runtime::load(&manifest_path, &manifest)
+        .expect("a biome map and a scatter");
+    world.spawn_bundle((
+        ackee_scene::Transform::default(),
+        terrain,
+        TerrainStream(streamer),
+        generated,
+    ));
 
     let entity = world.spawn_bundle((ackee_scene::Transform::default(),));
     host.add_script(world, entity, type_name).unwrap();
@@ -1708,10 +1733,110 @@ pub fn check_terrain_gen(host: &mut ackee_script_host::ScriptHost, world: &mut a
     let get = |name| host.get_property(world, entity, type_name, name);
     use ackee_reflect::PropertyValue;
     assert_eq!(get("biome"), Some(PropertyValue::I32(1)), "{type_name}");
-    assert_eq!(get("biome_name_length"), Some(PropertyValue::I32(11)), "{type_name}");
-    assert_eq!(get("ferns"), Some(PropertyValue::I32(expected.len() as i32)), "{type_name}");
-    assert_eq!(get("nearest_x"), Some(PropertyValue::F32(expected[0].position.x)), "{type_name}");
-    assert_eq!(get("nearest_z"), Some(PropertyValue::F32(expected[0].position.z)), "{type_name}");
+    assert_eq!(
+        get("biome_name_length"),
+        Some(PropertyValue::I32(11)),
+        "{type_name}"
+    );
+    assert_eq!(
+        get("ferns"),
+        Some(PropertyValue::I32(expected.len() as i32)),
+        "{type_name}"
+    );
+    assert_eq!(
+        get("nearest_x"),
+        Some(PropertyValue::F32(expected[0].position.x)),
+        "{type_name}"
+    );
+    assert_eq!(
+        get("nearest_z"),
+        Some(PropertyValue::F32(expected[0].position.z)),
+        "{type_name}"
+    );
+}
+
+/// Every ABI 1.35 call through a probe's diver (Phase 52): a river flowing east at 2 m/s with
+/// its surface at 2 m, the diver under it with a floating body, and what it reads, in both
+/// languages.
+pub fn check_water(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_physics::{Floating, Physics};
+    use ackee_reflect::PropertyValue;
+    let mut field = ackee_water::WaterField::default();
+    field.add(
+        ackee_core::math::Vec3::ZERO,
+        ackee_water::WaterBody::parse(
+            "(shape: River(points: [(-50.0, 2.0, 0.0), (50.0, 2.0, 0.0)], width: 20.0), depth: 3.0, flow_speed: 2.0)",
+        )
+        .unwrap(),
+    );
+    let mut physics = Physics::default();
+    physics.set_water(std::sync::Arc::new(field));
+    world.insert_resource(physics);
+    let floating = Floating {
+        buoyancy: ackee_water::Buoyancy {
+            pontoons: Vec::new(),
+            volume: 1.0,
+            height: 1.0,
+            density: 1000.0,
+            linear_drag: 1.0,
+            angular_drag: 0.5,
+        },
+    };
+    let entity = world.spawn_bundle((ackee_scene::Transform::from_xyz(10.0, 0.0, 0.0), floating));
+    host.add_script(world, entity, type_name).unwrap();
+    host.call_function(world, entity, type_name, "dive", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.dive: {error}"));
+    let get = |name| host.get_property(world, entity, type_name, name);
+    assert_eq!(get("height"), Some(PropertyValue::F32(2.0)), "{type_name}");
+    assert_eq!(
+        get("depth"),
+        Some(PropertyValue::F32(3.0)),
+        "{type_name}: nothing under it, so the body's depth"
+    );
+    assert_eq!(get("flow_x"), Some(PropertyValue::F32(2.0)), "{type_name}");
+    assert_eq!(
+        get("dry_found"),
+        Some(PropertyValue::Bool(false)),
+        "{type_name}"
+    );
+    assert_eq!(
+        get("buoyed"),
+        Some(PropertyValue::Bool(true)),
+        "{type_name}"
+    );
+    assert_eq!(get("wet"), Some(PropertyValue::Bool(true)), "{type_name}");
+    let floating = world.get::<Floating>(entity).unwrap();
+    assert_eq!(
+        (floating.buoyancy.density, floating.buoyancy.angular_drag),
+        (1025.0, 0.3),
+        "{type_name}"
+    );
+}
+
+/// Builds the frozen ABI 1.34 probe module and returns its path.
+pub fn probe_abi_1_34() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_34");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_34", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_34 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_34"))
+    })
+    .clone()
 }
 
 /// Builds the frozen ABI 1.31 probe module and returns its path.

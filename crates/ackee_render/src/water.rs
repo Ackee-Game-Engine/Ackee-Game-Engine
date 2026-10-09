@@ -99,7 +99,14 @@ impl WaterUniform {
                 origin.z,
                 if follows { 1.0 } else { 0.0 },
             ],
-            snap: [snap[0], snap[1], step, 0.0],
+            snap: [
+                snap[0],
+                snap[1],
+                step,
+                surface
+                    .body
+                    .rest_level(camera.x - origin.x, camera.z - origin.z),
+            ],
             absorption: [
                 body.absorption[0],
                 body.absorption[1],
@@ -140,6 +147,9 @@ pub struct WaterRenderer {
     refraction: bool,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    underwater_pipeline: wgpu::RenderPipeline,
+    /// The body the camera is under this frame, by index into the bodies.
+    underwater: Option<usize>,
     sampler: wgpu::Sampler,
     bodies: Vec<BodyGpu>,
     /// The lit scene, copied for refraction (Full).
@@ -254,6 +264,37 @@ impl WaterRenderer {
             multiview_mask: None,
             cache,
         });
+        let underwater_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee underwater"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_underwater"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::renderer::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_underwater"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee water sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -266,6 +307,8 @@ impl WaterRenderer {
             refraction,
             layout,
             pipeline,
+            underwater_pipeline,
+            underwater: None,
             sampler,
             bodies: Vec::new(),
             scene_copy: None,
@@ -289,6 +332,9 @@ impl WaterRenderer {
         use wgpu::util::DeviceExt;
         let inverse = view_proj.inverse();
         self.bodies.truncate(draws.len());
+        self.underwater = draws
+            .iter()
+            .position(|draw| camera_underwater(draw, camera));
         for (i, draw) in draws.iter().enumerate() {
             let uniform = WaterUniform::new(&draw.surface, draw.origin, camera, inverse);
             let current = self
@@ -328,6 +374,11 @@ impl WaterRenderer {
             }
             queue.write_buffer(&self.bodies[i].uniform, 0, bytemuck::bytes_of(&uniform));
         }
+    }
+
+    /// The body the camera was under in the last prepared frame, by index.
+    pub fn underwater(&self) -> Option<usize> {
+        self.underwater
     }
 
     /// Whether there is anything to draw.
@@ -440,7 +491,22 @@ impl WaterRenderer {
             pass.set_index_buffer(body.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..body.count, 0, 0..1);
         }
+        // Under the surface: the body the camera is in fogs what is seen through it.
+        if let Some(group) = self.underwater.and_then(|i| groups.get(i)) {
+            pass.set_pipeline(&self.underwater_pipeline);
+            pass.set_bind_group(1, group, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
+}
+
+/// Whether the camera is under a body's surface (its waves included), on the CPU.
+pub fn camera_underwater(draw: &WaterDraw, camera: Vec3) -> bool {
+    let (x, z) = (camera.x - draw.origin.x, camera.z - draw.origin.z);
+    draw.surface
+        .body
+        .sample(&draw.surface.waves, x, z, draw.surface.time)
+        .is_some_and(|sample| camera.y < draw.origin.y + sample.height)
 }
 
 /// The GPU's surface heights over points, through `cs_heights` (for tests): the same shader

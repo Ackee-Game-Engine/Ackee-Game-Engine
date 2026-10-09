@@ -1088,6 +1088,7 @@ ackee::module!(
         Mechanic,
         Skywatcher,
         Forager,
+        Diver,
         Shipper,
         Heard,
         Director,
@@ -1131,6 +1132,7 @@ ackee::module!(
         Mechanic,
         Skywatcher,
         Forager,
+        Diver,
         Shipper,
         Heard,
         Director,
@@ -2515,6 +2517,41 @@ impl Forager {
 }
 
 impl Behaviour for Forager {}
+
+/// Every ABI 1.35 call from gameplay code (Phase 52): the water over a point, a floating
+/// body's settings and whether it is in the water. `CppDiver` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Diver {
+    #[property]
+    height: f32,
+    #[property]
+    depth: f32,
+    #[property]
+    flow_x: f32,
+    #[property]
+    dry_found: bool,
+    #[property]
+    buoyed: bool,
+    #[property]
+    wet: bool,
+}
+
+#[ackee::functions]
+impl Diver {
+    #[function]
+    fn dive(&mut self, ctx: &mut Context<'_>) {
+        let at = ackee::Vec3::new(10.0, 0.0, 0.0);
+        self.height = ctx.water_height_at(at).unwrap_or(-1.0);
+        self.depth = ctx.water_depth_at(at).unwrap_or(-1.0);
+        self.flow_x = ctx.water_flow_at(at).map_or(-1.0, |f| f.x);
+        self.dry_found = ctx.water_height_at(ackee::Vec3::new(500.0, 0.0, 500.0)).is_some();
+        let me = ctx.entity();
+        self.buoyed = ctx.set_buoyancy(me, 1025.0, 0.8, 0.3);
+        self.wet = ctx.in_water(me);
+    }
+}
+
+impl Behaviour for Diver {}
 
 /// A test (ABI 1.30) that fails on its fifth frame; `CppFailsOnFrame` in the C++ probe too.
 #[ackee::test(scene = "level.ron", frames = 30)]

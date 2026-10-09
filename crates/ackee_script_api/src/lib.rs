@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 34;
+pub const ACKEE_API_VERSION_MINOR: u32 = 35;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -150,6 +150,9 @@ pub const ACKEE_SKY_MINOR: u32 = 33;
 /// The first minor version with [`AckeeApi::terrain_biome_at`] and
 /// [`AckeeApi::terrain_scatter_near`] (Phase 51).
 pub const ACKEE_TERRAIN_GEN_MINOR: u32 = 34;
+/// The first minor version with [`AckeeApi::water_height_at`] to [`AckeeApi::in_water`]
+/// (Phase 52).
+pub const ACKEE_WATER_MINOR: u32 = 35;
 
 /// [`AckeeApi::perception_sense`]: the agent does not remember the source.
 pub const ACKEE_SENSE_NONE: u32 = 0;
@@ -3136,6 +3139,30 @@ pub struct AckeeApi {
         out: *mut AckeeScatterPoint,
         capacity: u32,
     ) -> u32,
+
+    // ----- ABI 1.35 -------------------------------------------------------------------------
+    // Water (Phase 52): the surface gameplay floats and swims on, computed on the CPU from
+    // position, time and seed, the same on every machine.
+    /// The water's surface height over a world point, waves included (ABI 1.35). False where
+    /// there is no water.
+    pub water_height_at: unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut f32) -> bool,
+    /// How deep the water is over a world point: its surface above the ground under it.
+    pub water_depth_at: unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut f32) -> bool,
+    /// The water's velocity at its surface over a world point: a river's flow and the waves'
+    /// orbit.
+    pub water_flow_at: unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut AckeeVec3) -> bool,
+    /// Changes a floating body's water density and drags. False for an entity that does not
+    /// float.
+    pub buoyancy_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        density: f32,
+        linear_drag: f32,
+        angular_drag: f32,
+    ) -> bool,
+    /// Whether an entity is in the water: a swimmer swimming, a floating body touching it, or
+    /// its origin under the surface.
+    pub in_water: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
 }
 
 /// A point a scatter layer places (ABI 1.34): on the ground, turned and scaled.
@@ -3530,7 +3557,8 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, vehicle_set_input) == ACKEE_API_1_31_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, sky_set) == ACKEE_API_1_32_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, terrain_biome_at) == ACKEE_API_1_33_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_33_SIZE + 2 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, water_height_at) == ACKEE_API_1_34_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_34_SIZE + 5 * 8);
     assert!(size_of::<AckeeScatterPoint>() == 20);
     assert!(size_of::<AckeeVehicleInput>() == 16);
     assert!(size_of::<AckeeVehicleState>() == 24);
@@ -3602,6 +3630,11 @@ pub const ACKEE_API_1_32_SIZE: usize = 2240;
 /// module built against 1.33 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_33_SIZE: usize = 2272;
+
+/// The size of [`AckeeApi`] as ABI 1.34 laid it out, which is where the 1.35 entries begin: a
+/// module built against 1.34 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_34_SIZE: usize = 2288;
 
 #[cfg(test)]
 mod tests {

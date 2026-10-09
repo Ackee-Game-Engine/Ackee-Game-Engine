@@ -2377,6 +2377,8 @@ impl FrameHalf {
 /// [`FrameHalf::published`] for when each copy is made.
 #[derive(Debug, Clone)]
 struct FramePublished {
+    /// Whether the last frame's camera was under a water body's surface (Phase 52d).
+    camera_underwater: bool,
     info: RendererInfo,
     caps: RenderCaps,
     detected_caps: RenderCaps,
@@ -2446,6 +2448,7 @@ impl FramePublished {
         let log = frame.frame_generation.log();
         let recent = log.recent();
         Self {
+            camera_underwater: frame.water.underwater().is_some(),
             info: frame.info.clone(),
             caps: frame.caps,
             detected_caps: frame.detected_caps,
@@ -8350,6 +8353,12 @@ impl Renderer {
 
     pub fn adapter(&self) -> &wgpu::Adapter {
         &self.assets.adapter
+    }
+
+    /// Whether the camera was under a water body's surface in the last frame drawn (Phase
+    /// 52d): the frame was fogged by the water.
+    pub fn camera_underwater(&self) -> bool {
+        self.frame.published().camera_underwater
     }
 
     pub fn device(&self) -> &wgpu::Device {

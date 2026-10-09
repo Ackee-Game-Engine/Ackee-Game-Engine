@@ -1709,6 +1709,9 @@ impl Editor {
                     }
                 }
             }
+            if path.to_string_lossy().ends_with(".water.ron") {
+                self.refresh_water(path);
+            }
             return Ok(());
         }
         edit.apply(&mut self.document)?;

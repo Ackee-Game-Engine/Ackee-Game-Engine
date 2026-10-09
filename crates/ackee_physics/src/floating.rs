@@ -12,6 +12,17 @@ use ackee_water::{Buoyancy, WaterField};
 
 use crate::Physics;
 
+/// What gameplay is told about the water over a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterQuery {
+    /// The surface height, waves included.
+    pub height: f32,
+    /// How deep the water is there.
+    pub depth: f32,
+    /// The water's velocity at the surface.
+    pub flow: Vec3,
+}
+
 /// A dynamic body that floats.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Floating {
@@ -106,6 +117,39 @@ impl Physics {
             rise,
             desired.z * desc.speed + water.velocity.z * dt,
         )
+    }
+
+    /// The water over a world point now: its surface height, how deep it is there (the
+    /// surface above whatever a ray down from it hits first, or the body's own depth where it
+    /// hits nothing within a kilometre) and its velocity at the surface.
+    pub fn water_query(&self, x: f32, z: f32) -> Option<WaterQuery> {
+        let point = self.water.field.at(x, z, self.water.time)?;
+        let below = self
+            .raycast(Vec3::new(x, point.height, z), Vec3::NEG_Y, 1000.0, None)
+            .map(|hit| hit.distance);
+        let depth = below.unwrap_or(self.water.field.bodies[point.body].body.depth);
+        Some(WaterQuery {
+            height: point.height,
+            depth,
+            flow: point.velocity,
+        })
+    }
+
+    /// Whether an entity is in the water: a swimmer swimming, a floating body touching it, or
+    /// anything else with its origin under the surface (`origin`, its world position).
+    pub fn in_water(&self, entity: Entity, origin: Option<Vec3>) -> bool {
+        if self.is_swimming(entity) {
+            return true;
+        }
+        if let Some(submerged) = self.submerged(entity) {
+            return submerged > 0.0;
+        }
+        origin.is_some_and(|at| {
+            self.water
+                .field
+                .at(at.x, at.z, self.water.time)
+                .is_some_and(|w| w.height > at.y)
+        })
     }
 
     pub(crate) fn sync_floats(&mut self, world: &ackee_ecs::World) {

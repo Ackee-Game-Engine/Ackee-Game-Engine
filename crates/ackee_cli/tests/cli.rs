@@ -291,7 +291,7 @@ fn cook_packs_a_games_assets() {
     );
     assert!(out.status.success(), "{}", text(&out));
     assert!(
-        text(&out).contains("5 textures, 4 sounds"),
+        text(&out).contains("6 textures, 4 sounds"),
         "{}",
         text(&out)
     );
@@ -738,7 +738,7 @@ fn package_assembles_a_runnable_game() {
         .unwrap();
     assert!(run.status.success(), "{}", text(&run));
     assert!(
-        text(&run).contains("blaster_rust.ackpak (15 files)"),
+        text(&run).contains("blaster_rust.ackpak (17 files)"),
         "{}",
         text(&run)
     );

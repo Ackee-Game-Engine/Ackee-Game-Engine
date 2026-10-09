@@ -36,6 +36,7 @@ mod api_media;
 mod api_nav;
 mod api_net;
 mod api_physics;
+mod api_players;
 mod api_privacy;
 mod api_ragdoll;
 mod api_reflect;

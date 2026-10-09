@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 40
+#define ACKEE_API_VERSION_MINOR 41
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -136,6 +136,46 @@
 // The first minor version with the UI and accessibility calls, [`AckeeApi::ui_rounded_rect`]
 // to [`AckeeApi::ui_world_hit`] (Phase 59).
 #define ACKEE_UI_MINOR 40
+
+// The first minor version with local players and the pads' extras, [`AckeeApi::players_set_joining`]
+// to [`AckeeApi::steam_deck`] (Phase 60).
+#define ACKEE_LOCAL_PLAYERS_MINOR 41
+
+// The most local players at once.
+#define ACKEE_MAX_LOCAL_PLAYERS 4
+
+// [`AckeePlayerEvent::kind`]: a player joined with a device.
+#define ACKEE_PLAYER_JOINED 1
+
+// A player's pad went.
+#define ACKEE_PLAYER_LOST 2
+
+// A player's pad came back.
+#define ACKEE_PLAYER_RETURNED 3
+
+// A player was removed; those after them moved down one.
+#define ACKEE_PLAYER_LEFT 4
+
+// [`AckeeApi::pad_capabilities`]: a gyroscope and an accelerometer.
+#define ACKEE_PAD_CAP_MOTION 1
+
+// Triggers that push back.
+#define ACKEE_PAD_CAP_ADAPTIVE_TRIGGERS 2
+
+// Voice-coil haptics.
+#define ACKEE_PAD_CAP_HD_HAPTICS 4
+
+// [`AckeeTriggerEffect::kind`]: the trigger moves freely.
+#define ACKEE_TRIGGER_OFF 0
+
+// Resists from `start` on.
+#define ACKEE_TRIGGER_FEEDBACK 1
+
+// Resists between `start` and `end`, then gives.
+#define ACKEE_TRIGGER_WEAPON 2
+
+// Buzzes from `start` on at `frequency`.
+#define ACKEE_TRIGGER_VIBRATION 3
 
 // [`AckeeApi::tile_get`]'s answer for an empty cell, or a map or layer that isn't there.
 #define ACKEE_NO_TILE UINT32_MAX
@@ -644,6 +684,10 @@
 
 #define ACKEE_PAD_FAMILY_NINTENDO 4
 
+// A Steam Controller, or the Steam Deck's own controls, through Steam Input (ABI 1.41). A
+// module built against an older ABI reads it as a family it does not know.
+#define ACKEE_PAD_FAMILY_STEAM 5
+
 // [`AckeeApi::last_input_device`]: the keyboard or the mouse.
 #define ACKEE_INPUT_DEVICE_KEYBOARD_MOUSE 0
 
@@ -849,6 +893,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.39 laid it out, which is where the 1.40 entries begin.
 #define ACKEE_API_1_39_SIZE 2632
+
+// The size of [`AckeeApi`] as ABI 1.40 laid it out, which is where the 1.41 entries begin.
+#define ACKEE_API_1_40_SIZE 2728
 
 typedef int32_t AckeeStatus;
 
@@ -1310,6 +1357,42 @@ typedef struct {
     // Rebases so far: a module that cached an absolute position looks again when it changes.
     uint64_t epoch;
 } AckeeWorldOrigin;
+
+// A local player (ABI 1.41).
+typedef struct {
+    // The player's pad as the pad calls number it (1 to 8), or 0 for the keyboard and mouse.
+    uint32_t pad;
+    // The pad's family (`ACKEE_PAD_FAMILY_*`); `ACKEE_PAD_FAMILY_NONE` for the keyboard.
+    uint32_t family;
+    // The player's pad went and has not come back.
+    bool lost;
+} AckeePlayerInfo;
+
+// Something that happened to the local players this frame (ABI 1.41).
+typedef struct {
+    // `ACKEE_PLAYER_JOINED`, `_LOST`, `_RETURNED` or `_LEFT`.
+    uint32_t kind;
+    uint32_t player;
+} AckeePlayerEvent;
+
+// A pad's motion sensors (ABI 1.41), in the pad's frame: x right, y up, z towards the player.
+typedef struct {
+    // Turn rates, radians a second.
+    AckeeVec3 gyro;
+    // Acceleration, metres a second squared, gravity included.
+    AckeeVec3 accel;
+} AckeePadMotion;
+
+// How an adaptive trigger pushes back (ABI 1.41). Positions and strengths run 0 to 1.
+typedef struct {
+    // `ACKEE_TRIGGER_*`.
+    uint32_t kind;
+    float start;
+    float end;
+    float strength;
+    // Buzzes a second, for `ACKEE_TRIGGER_VIBRATION`.
+    float frequency;
+} AckeeTriggerEffect;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -3075,6 +3158,57 @@ typedef struct {
     // Where the mouse's ray from the active camera meets the entity's world canvas, in its UI
     // units. False when it doesn't.
     bool (*ui_world_hit)(void *host, AckeeEntity entity, AckeeVec2 *out);
+    // Lets devices nobody has join by pressing a join button (South or Start on a pad, Enter
+    // on the keyboard), or stops them.
+    void (*players_set_joining)(void *host, bool on);
+    // How many local players have joined.
+    uint32_t (*player_count)(void *host);
+    // A player's device. False for a player there isn't.
+    bool (*player_info)(void *host, uint32_t player, AckeePlayerInfo *out);
+    // Removes a player; those after them move down one.
+    bool (*player_remove)(void *host, uint32_t player);
+    // What happened to the players this frame, up to `capacity`; returns how many there were.
+    uint32_t (*player_events)(void *host, AckeePlayerEvent *out, uint32_t capacity);
+    // Is the action held on the player's device, as their map and contexts say?
+    bool (*player_action_down)(void *host, uint32_t player, const char *action, size_t length);
+    // Was it pressed this frame?
+    bool (*player_action_pressed)(void *host, uint32_t player, const char *action, size_t length);
+    // An axis on the player's device, -1 to 1.
+    float (*player_axis)(void *host, uint32_t player, const char *axis, size_t length);
+    // A context's two-axis input on the player's device.
+    bool (*player_vector)(void *host,
+                          uint32_t player,
+                          const char *name,
+                          size_t length,
+                          AckeeVec2 *out);
+    // Pushes or pops one of the player's own input contexts.
+    bool (*player_context_push)(void *host, uint32_t player, const char *context, size_t length);
+    bool (*player_context_pop)(void *host, uint32_t player, const char *context, size_t length);
+    // Rebinds an action of the player's (`context` empty for the map's own) to what their
+    // device pressed this frame, kept in their own bindings file.
+    bool (*player_rebind)(void *host,
+                          uint32_t player,
+                          const char *context,
+                          size_t context_length,
+                          const char *action,
+                          size_t action_length);
+    // Rumbles the player's pad. False for a keyboard player or a lost pad.
+    bool (*player_rumble)(void *host, uint32_t player, float strong, float weak, float seconds);
+    // What a pad has beyond buttons, sticks and rumble (`ACKEE_PAD_CAP_*`); `pad` as the
+    // pad calls take it (0 the player's pad, 1 to 8 a slot).
+    uint32_t (*pad_capabilities)(void *host, uint32_t pad);
+    // A pad's motion sensors this frame. False for a pad without them.
+    bool (*pad_motion)(void *host, uint32_t pad, AckeePadMotion *out);
+    // Sets how a pad's left (`right` false) or right trigger pushes back. False, and nothing
+    // changed, for a pad without adaptive triggers.
+    bool (*pad_trigger_effect)(void *host,
+                               uint32_t pad,
+                               bool right,
+                               const AckeeTriggerEffect *effect);
+    // A short haptic pulse. False, and nothing done, for a pad without HD haptics.
+    bool (*pad_haptic)(void *host, uint32_t pad, bool right, float strength, float seconds);
+    // Whether the game runs on a Steam Deck.
+    bool (*steam_deck)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

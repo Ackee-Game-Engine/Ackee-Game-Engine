@@ -862,6 +862,57 @@ public:
 };
 ACKEE_REGISTER(CppSkywatcher);
 
+// Every ABI 1.41 call from gameplay code, like `Couch` in the Rust probe.
+class CppCouch : public ackee::Component {
+    ACKEE_COMPONENT(CppCouch)
+public:
+    ACKEE_PROPERTY(std::int32_t, count) = 0;
+    ACKEE_PROPERTY(bool, keyboard) = false;
+    ACKEE_PROPERTY(std::int32_t, second_pad) = 0;
+    ACKEE_PROPERTY(std::int32_t, second_family) = 0;
+    ACKEE_PROPERTY(bool, jumped) = false;
+    ACKEE_PROPERTY(bool, keyboard_jumped) = false;
+    ACKEE_PROPERTY(float, moving) = 0.0f;
+    ACKEE_PROPERTY(bool, rumbled) = false;
+    ACKEE_PROPERTY(bool, keyboard_rumbled) = false;
+    ACKEE_PROPERTY(bool, motion) = false;
+    ACKEE_PROPERTY(float, gyro_y) = 0.0f;
+    ACKEE_PROPERTY(bool, trigger_set) = false;
+    ACKEE_PROPERTY(bool, haptic) = false;
+    ACKEE_PROPERTY(bool, deck) = false;
+    ACKEE_PROPERTY(std::int32_t, events) = 0;
+    ACKEE_PROPERTY(bool, pushed) = false;
+    ACKEE_PROPERTY(bool, removed) = false;
+
+    void play() {
+        set_players_joining(true);
+        count = static_cast<std::int32_t>(player_count());
+        const auto first = player_info(0);
+        keyboard = first && !first->pad;
+        const auto second = player_info(1);
+        second_pad = second && second->pad ? static_cast<std::int32_t>(second->pad->raw()) : -1;
+        second_family = second && second->family ? static_cast<std::int32_t>(*second->family) - 1 : -1;
+        jumped = player_action_down(1, "Jump");
+        keyboard_jumped = player_action_down(0, "Jump");
+        moving = player_axis(0, "MoveRight");
+        rumbled = player_rumble(1, 0.5f, 0.5f, 0.1f);
+        keyboard_rumbled = player_rumble(0, 0.5f, 0.5f, 0.1f);
+        const ackee::Pad pad = ackee::Pad::slot(1);
+        motion = pad_capabilities(pad).motion;
+        const auto sensed = pad_motion(pad);
+        gyro_y = sensed ? sensed->gyro.y : 0.0f;
+        trigger_set = set_trigger_effect(pad, true, ackee::TriggerEffect{ackee::TriggerEffect::Kind::Feedback, 0.3f, 0.0f, 0.7f});
+        haptic = haptic_pulse(pad, false, 1.0f, 0.1f);
+        deck = on_steam_deck();
+        events = static_cast<std::int32_t>(player_events().size());
+        pushed = player_push_context(1, "Menu");
+        removed = remove_player(1);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
+};
+ACKEE_REGISTER(CppCouch);
+
 // The widget kit through a scripted run, like `Menus` in the Rust probe: the log and the
 // draws must match.
 class CppMenus : public ackee::Component {

@@ -41,6 +41,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppAgent",
             "probe_cpp20.CppAlarmWriter",
             "probe_cpp20.CppConcierge",
+            "probe_cpp20.CppCouch",
             "probe_cpp20.CppDirector",
             "probe_cpp20.CppDiver",
             "probe_cpp20.CppFailsOnFrame",
@@ -79,6 +80,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppAgent",
             "probe_cpp23.CppAlarmWriter",
             "probe_cpp23.CppConcierge",
+            "probe_cpp23.CppCouch",
             "probe_cpp23.CppDirector",
             "probe_cpp23.CppDiver",
             "probe_cpp23.CppFailsOnFrame",
@@ -815,6 +817,21 @@ fn cpp_action_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_action(&mut host, &mut world, &format!("{target}.CppDirector"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.41: local players and the pads' extras from C++ gameplay code, through the same check
+/// the Rust probe runs (`players_from_gameplay_code`).
+#[test]
+fn cpp_players_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_players(&mut host, &mut world, &format!("{target}.CppCouch"));
         host.unload_all(&mut world);
     }
 }

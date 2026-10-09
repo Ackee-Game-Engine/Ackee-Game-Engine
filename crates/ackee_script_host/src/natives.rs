@@ -247,6 +247,11 @@ const WEATHER_EVENTS: &str = "graphs hear the weather's events as `event.Weather
 
 /// The ABI calls graphs reach other ways or have no business making, with the reason.
 pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
+    (
+        "player_events",
+        "a graph sees players join and go by reading `player_count` and `player_info` each \
+         frame; a frame's list of events does not fit one node's outputs",
+    ),
     ("string_assign", ABI_MEMORY),
     ("string_release", ABI_MEMORY),
     ("array_resize", ABI_MEMORY),

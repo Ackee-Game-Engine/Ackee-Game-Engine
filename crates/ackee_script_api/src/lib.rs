@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 40;
+pub const ACKEE_API_VERSION_MINOR: u32 = 41;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -169,6 +169,33 @@ pub const ACKEE_TWO_D_MINOR: u32 = 39;
 /// The first minor version with the UI and accessibility calls, [`AckeeApi::ui_rounded_rect`]
 /// to [`AckeeApi::ui_world_hit`] (Phase 59).
 pub const ACKEE_UI_MINOR: u32 = 40;
+/// The first minor version with local players and the pads' extras, [`AckeeApi::players_set_joining`]
+/// to [`AckeeApi::steam_deck`] (Phase 60).
+pub const ACKEE_LOCAL_PLAYERS_MINOR: u32 = 41;
+/// The most local players at once.
+pub const ACKEE_MAX_LOCAL_PLAYERS: u32 = 4;
+/// [`AckeePlayerEvent::kind`]: a player joined with a device.
+pub const ACKEE_PLAYER_JOINED: u32 = 1;
+/// A player's pad went.
+pub const ACKEE_PLAYER_LOST: u32 = 2;
+/// A player's pad came back.
+pub const ACKEE_PLAYER_RETURNED: u32 = 3;
+/// A player was removed; those after them moved down one.
+pub const ACKEE_PLAYER_LEFT: u32 = 4;
+/// [`AckeeApi::pad_capabilities`]: a gyroscope and an accelerometer.
+pub const ACKEE_PAD_CAP_MOTION: u32 = 1;
+/// Triggers that push back.
+pub const ACKEE_PAD_CAP_ADAPTIVE_TRIGGERS: u32 = 2;
+/// Voice-coil haptics.
+pub const ACKEE_PAD_CAP_HD_HAPTICS: u32 = 4;
+/// [`AckeeTriggerEffect::kind`]: the trigger moves freely.
+pub const ACKEE_TRIGGER_OFF: u32 = 0;
+/// Resists from `start` on.
+pub const ACKEE_TRIGGER_FEEDBACK: u32 = 1;
+/// Resists between `start` and `end`, then gives.
+pub const ACKEE_TRIGGER_WEAPON: u32 = 2;
+/// Buzzes from `start` on at `frequency`.
+pub const ACKEE_TRIGGER_VIBRATION: u32 = 3;
 /// [`AckeeApi::tile_get`]'s answer for an empty cell, or a map or layer that isn't there.
 pub const ACKEE_NO_TILE: u32 = u32::MAX;
 /// [`AckeeApi::character2d_move`]'s answer: the entity is a 2D character and moved.
@@ -534,6 +561,9 @@ pub const ACKEE_PAD_FAMILY_GENERIC: u32 = 1;
 pub const ACKEE_PAD_FAMILY_XBOX: u32 = 2;
 pub const ACKEE_PAD_FAMILY_PLAYSTATION: u32 = 3;
 pub const ACKEE_PAD_FAMILY_NINTENDO: u32 = 4;
+/// A Steam Controller, or the Steam Deck's own controls, through Steam Input (ABI 1.41). A
+/// module built against an older ABI reads it as a family it does not know.
+pub const ACKEE_PAD_FAMILY_STEAM: u32 = 5;
 
 /// [`AckeeApi::last_input_device`]: the keyboard or the mouse.
 pub const ACKEE_INPUT_DEVICE_KEYBOARD_MOUSE: u32 = 0;
@@ -3593,6 +3623,152 @@ pub struct AckeeApi {
     /// units. False when it doesn't.
     pub ui_world_hit:
         unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, out: *mut AckeeVec2) -> bool,
+
+    // ----- ABI 1.41 -------------------------------------------------------------------------
+    // Local players and the pads' extras (Phase 60): players 1 to 4 joining with a device, each
+    // with their own actions, bindings and rumble; a pad's motion, adaptive triggers and haptics
+    // where it has them; and whether the game runs on a Steam Deck. Player numbers are 0 to 3.
+    /// Lets devices nobody has join by pressing a join button (South or Start on a pad, Enter
+    /// on the keyboard), or stops them.
+    pub players_set_joining: unsafe extern "C" fn(host: *mut c_void, on: bool),
+    /// How many local players have joined.
+    pub player_count: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// A player's device. False for a player there isn't.
+    pub player_info:
+        unsafe extern "C" fn(host: *mut c_void, player: u32, out: *mut AckeePlayerInfo) -> bool,
+    /// Removes a player; those after them move down one.
+    pub player_remove: unsafe extern "C" fn(host: *mut c_void, player: u32) -> bool,
+    /// What happened to the players this frame, up to `capacity`; returns how many there were.
+    pub player_events:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut AckeePlayerEvent, capacity: u32) -> u32,
+    /// Is the action held on the player's device, as their map and contexts say?
+    pub player_action_down: unsafe extern "C" fn(
+        host: *mut c_void,
+        player: u32,
+        action: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Was it pressed this frame?
+    pub player_action_pressed: unsafe extern "C" fn(
+        host: *mut c_void,
+        player: u32,
+        action: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// An axis on the player's device, -1 to 1.
+    pub player_axis: unsafe extern "C" fn(
+        host: *mut c_void,
+        player: u32,
+        axis: *const c_char,
+        length: usize,
+    ) -> f32,
+    /// A context's two-axis input on the player's device.
+    pub player_vector: unsafe extern "C" fn(
+        host: *mut c_void,
+        player: u32,
+        name: *const c_char,
+        length: usize,
+        out: *mut AckeeVec2,
+    ) -> bool,
+    /// Pushes or pops one of the player's own input contexts.
+    pub player_context_push: unsafe extern "C" fn(
+        host: *mut c_void,
+        player: u32,
+        context: *const c_char,
+        length: usize,
+    ) -> bool,
+    pub player_context_pop: unsafe extern "C" fn(
+        host: *mut c_void,
+        player: u32,
+        context: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Rebinds an action of the player's (`context` empty for the map's own) to what their
+    /// device pressed this frame, kept in their own bindings file.
+    pub player_rebind: unsafe extern "C" fn(
+        host: *mut c_void,
+        player: u32,
+        context: *const c_char,
+        context_length: usize,
+        action: *const c_char,
+        action_length: usize,
+    ) -> bool,
+    /// Rumbles the player's pad. False for a keyboard player or a lost pad.
+    pub player_rumble: unsafe extern "C" fn(
+        host: *mut c_void,
+        player: u32,
+        strong: f32,
+        weak: f32,
+        seconds: f32,
+    ) -> bool,
+    /// What a pad has beyond buttons, sticks and rumble (`ACKEE_PAD_CAP_*`); `pad` as the
+    /// pad calls take it (0 the player's pad, 1 to 8 a slot).
+    pub pad_capabilities: unsafe extern "C" fn(host: *mut c_void, pad: u32) -> u32,
+    /// A pad's motion sensors this frame. False for a pad without them.
+    pub pad_motion:
+        unsafe extern "C" fn(host: *mut c_void, pad: u32, out: *mut AckeePadMotion) -> bool,
+    /// Sets how a pad's left (`right` false) or right trigger pushes back. False, and nothing
+    /// changed, for a pad without adaptive triggers.
+    pub pad_trigger_effect: unsafe extern "C" fn(
+        host: *mut c_void,
+        pad: u32,
+        right: bool,
+        effect: *const AckeeTriggerEffect,
+    ) -> bool,
+    /// A short haptic pulse. False, and nothing done, for a pad without HD haptics.
+    pub pad_haptic: unsafe extern "C" fn(
+        host: *mut c_void,
+        pad: u32,
+        right: bool,
+        strength: f32,
+        seconds: f32,
+    ) -> bool,
+    /// Whether the game runs on a Steam Deck.
+    pub steam_deck: unsafe extern "C" fn(host: *mut c_void) -> bool,
+}
+
+/// A local player (ABI 1.41).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeePlayerInfo {
+    /// The player's pad as the pad calls number it (1 to 8), or 0 for the keyboard and mouse.
+    pub pad: u32,
+    /// The pad's family (`ACKEE_PAD_FAMILY_*`); `ACKEE_PAD_FAMILY_NONE` for the keyboard.
+    pub family: u32,
+    /// The player's pad went and has not come back.
+    pub lost: bool,
+}
+
+/// Something that happened to the local players this frame (ABI 1.41).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeePlayerEvent {
+    /// `ACKEE_PLAYER_JOINED`, `_LOST`, `_RETURNED` or `_LEFT`.
+    pub kind: u32,
+    pub player: u32,
+}
+
+/// A pad's motion sensors (ABI 1.41), in the pad's frame: x right, y up, z towards the player.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeePadMotion {
+    /// Turn rates, radians a second.
+    pub gyro: AckeeVec3,
+    /// Acceleration, metres a second squared, gravity included.
+    pub accel: AckeeVec3,
+}
+
+/// How an adaptive trigger pushes back (ABI 1.41). Positions and strengths run 0 to 1.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTriggerEffect {
+    /// `ACKEE_TRIGGER_*`.
+    pub kind: u32,
+    pub start: f32,
+    pub end: f32,
+    pub strength: f32,
+    /// Buzzes a second, for `ACKEE_TRIGGER_VIBRATION`.
+    pub frequency: f32,
 }
 
 /// Where the world's origin is (ABI 1.38).
@@ -4109,7 +4285,12 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, world_origin_get) == ACKEE_API_1_37_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, body2d_velocity) == ACKEE_API_1_38_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, ui_rounded_rect) == ACKEE_API_1_39_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_39_SIZE + 12 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, players_set_joining) == ACKEE_API_1_40_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_40_SIZE + 18 * 8);
+    assert!(size_of::<AckeePlayerInfo>() == 12);
+    assert!(size_of::<AckeePlayerEvent>() == 8);
+    assert!(size_of::<AckeePadMotion>() == 24);
+    assert!(size_of::<AckeeTriggerEffect>() == 20);
     assert!(size_of::<AckeeWorldOrigin>() == 32);
     assert!(size_of::<AckeeTableRef>() == 48);
     assert!(size_of::<AckeeTableCell>() == 24);
@@ -4215,6 +4396,10 @@ pub const ACKEE_API_1_38_SIZE: usize = 2552;
 /// The size of [`AckeeApi`] as ABI 1.39 laid it out, which is where the 1.40 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_39_SIZE: usize = 2632;
+
+/// The size of [`AckeeApi`] as ABI 1.40 laid it out, which is where the 1.41 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_40_SIZE: usize = 2728;
 
 #[cfg(test)]
 mod tests {

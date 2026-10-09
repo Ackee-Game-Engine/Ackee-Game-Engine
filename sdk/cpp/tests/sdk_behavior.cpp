@@ -2225,6 +2225,96 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.41: local players and the pads' extras.
+struct PlayersProbe : ackee::Component {
+    using ackee::Component::haptic_pulse;
+    using ackee::Component::has_local_players;
+    using ackee::Component::on_steam_deck;
+    using ackee::Component::pad_capabilities;
+    using ackee::Component::pad_motion;
+    using ackee::Component::player_action_down;
+    using ackee::Component::player_action_pressed;
+    using ackee::Component::player_axis;
+    using ackee::Component::player_count;
+    using ackee::Component::player_events;
+    using ackee::Component::player_info;
+    using ackee::Component::player_pop_context;
+    using ackee::Component::player_push_context;
+    using ackee::Component::player_rebind;
+    using ackee::Component::player_rumble;
+    using ackee::Component::player_vector;
+    using ackee::Component::remove_player;
+    using ackee::Component::set_players_joining;
+    using ackee::Component::set_trigger_effect;
+};
+
+bool g_joining = false;
+std::string g_player_calls;
+void fake_players_set_joining(void*, bool on) { g_joining = on; }
+std::uint32_t fake_player_count(void*) { return 2; }
+bool fake_player_info(void*, std::uint32_t player, AckeePlayerInfo* out) {
+    if (player > 1) {
+        return false;
+    }
+    *out = player == 0 ? AckeePlayerInfo{0, ACKEE_PAD_FAMILY_NONE, false}
+                       : AckeePlayerInfo{3, ACKEE_PAD_FAMILY_STEAM, true};
+    return true;
+}
+bool fake_player_remove(void*, std::uint32_t player) { return player == 1; }
+std::uint32_t fake_player_events(void*, AckeePlayerEvent* out, std::uint32_t capacity) {
+    const AckeePlayerEvent events[] = {{ACKEE_PLAYER_JOINED, 1}, {ACKEE_PLAYER_LOST, 1}};
+    for (std::uint32_t i = 0; i < 2 && i < capacity; ++i) {
+        out[i] = events[i];
+    }
+    return 2;
+}
+bool fake_player_action_down(void*, std::uint32_t player, const char* action, std::size_t length) {
+    return player == 1 && std::string_view(action, length) == "Jump";
+}
+bool fake_player_action_pressed(void*, std::uint32_t player, const char*, std::size_t) { return player == 0; }
+float fake_player_axis(void*, std::uint32_t player, const char*, std::size_t) { return player == 1 ? -0.5f : 0.0f; }
+bool fake_player_vector(void*, std::uint32_t, const char*, std::size_t, AckeeVec2* out) {
+    *out = AckeeVec2{0.25f, 1.0f};
+    return true;
+}
+bool fake_player_context_push(void*, std::uint32_t player, const char* name, std::size_t length) {
+    g_player_calls += std::format("push {} {};", player, std::string_view(name, length));
+    return true;
+}
+bool fake_player_context_pop(void*, std::uint32_t player, const char* name, std::size_t length) {
+    g_player_calls += std::format("pop {} {};", player, std::string_view(name, length));
+    return true;
+}
+bool fake_player_rebind(void*, std::uint32_t player, const char* context, std::size_t context_length,
+                        const char* action, std::size_t action_length) {
+    g_player_calls += std::format("rebind {} {}/{};", player, std::string_view(context, context_length),
+                                  std::string_view(action, action_length));
+    return true;
+}
+bool fake_player_rumble(void*, std::uint32_t player, float strong, float, float) {
+    g_player_calls += std::format("rumble {} {};", player, strong);
+    return player == 1;
+}
+std::uint32_t fake_pad_capabilities(void*, std::uint32_t pad) {
+    return pad == 4 ? ACKEE_PAD_CAP_MOTION | ACKEE_PAD_CAP_ADAPTIVE_TRIGGERS : 0;
+}
+bool fake_pad_motion(void*, std::uint32_t pad, AckeePadMotion* out) {
+    if (pad != 4) {
+        return false;
+    }
+    *out = AckeePadMotion{AckeeVec3{0.0f, 2.0f, 0.0f}, AckeeVec3{0.0f, -9.8f, 0.0f}};
+    return true;
+}
+bool fake_pad_trigger_effect(void*, std::uint32_t pad, bool right, const AckeeTriggerEffect* effect) {
+    g_player_calls += std::format("trigger {} {} {} {};", pad, right, effect->kind, effect->end);
+    return pad == 4;
+}
+bool fake_pad_haptic(void*, std::uint32_t pad, bool right, float strength, float) {
+    g_player_calls += std::format("haptic {} {} {};", pad, right, strength);
+    return false;
+}
+bool fake_steam_deck(void*) { return true; }
+
 // ABI 1.40: UI and accessibility.
 struct UiProbe : ackee::Component {
     using ackee::Component::has_ui_v2;
@@ -2968,6 +3058,24 @@ const AckeeApi g_api{
     fake_caption_show,
     fake_ui_world_target,
     fake_ui_world_hit,
+    fake_players_set_joining,
+    fake_player_count,
+    fake_player_info,
+    fake_player_remove,
+    fake_player_events,
+    fake_player_action_down,
+    fake_player_action_pressed,
+    fake_player_axis,
+    fake_player_vector,
+    fake_player_context_push,
+    fake_player_context_pop,
+    fake_player_rebind,
+    fake_player_rumble,
+    fake_pad_capabilities,
+    fake_pad_motion,
+    fake_pad_trigger_effect,
+    fake_pad_haptic,
+    fake_steam_deck,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3785,6 +3893,57 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.41: local players and the pads' extras, here and on 1.40.
+    {
+        PlayersProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        probe.set_players_joining(true);
+        check(probe.has_local_players() && g_joining && probe.player_count() == 2, "joining and a count");
+        const auto keyboard = probe.player_info(0);
+        const auto second = probe.player_info(1);
+        check(keyboard && !keyboard->pad && !keyboard->family && !keyboard->lost, "a keyboard player");
+        check(second && second->pad == ackee::Pad::slot(2) && second->family == ackee::PadFamily::Steam &&
+                  second->lost && !probe.player_info(2),
+              "a lost Steam pad player, and nobody third");
+        const auto events = probe.player_events();
+        check(events.size() == 2 && events[0] == ackee::PlayerEvent{ackee::PlayerEvent::Kind::Joined, 1} &&
+                  events[1].kind == ackee::PlayerEvent::Kind::Lost,
+              "the frame's events");
+        check(probe.player_action_down(1, "Jump") && !probe.player_action_down(0, "Jump") &&
+                  probe.player_action_pressed(0, "Jump") && probe.player_axis(1, "MoveRight") == -0.5f &&
+                  probe.player_vector(0, "Move").y == 1.0f,
+              "a player's actions");
+        g_player_calls.clear();
+        probe.player_push_context(1, "Driving");
+        probe.player_pop_context(1, "Driving");
+        probe.player_rebind(0, "", "Jump");
+        check(probe.player_rumble(1, 0.5f, 0.0f, 0.1f) && !probe.remove_player(0) && probe.remove_player(1),
+              "rumble and removal");
+        const ackee::Pad pad = ackee::Pad::slot(3);
+        const auto caps = probe.pad_capabilities(pad);
+        check(caps.motion && caps.adaptive_triggers && !caps.hd_haptics && probe.pad_capabilities().motion == false,
+              "capabilities");
+        check(probe.pad_motion(pad)->gyro.y == 2.0f && !probe.pad_motion(), "motion");
+        check(probe.set_trigger_effect(pad, true, ackee::TriggerEffect{ackee::TriggerEffect::Kind::Weapon, 0.2f, 0.6f, 1.0f}) &&
+                  !probe.haptic_pulse(pad, false, 0.5f, 0.1f) && probe.on_steam_deck(),
+              "trigger effects, haptics and the deck");
+        check(g_player_calls == "push 1 Driving;pop 1 Driving;rebind 0 /Jump;rumble 1 0.5;trigger 4 true 2 0.6;haptic 4 false 0.5;",
+              std::format("the calls: {}", g_player_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_LOCAL_PLAYERS_MINOR - 1;
+        old_api.player_count = nullptr;
+        old_api.player_info = nullptr;
+        old_api.pad_capabilities = nullptr;
+        old_api.steam_deck = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_local_players() && probe.player_count() == 0 && !probe.player_info(0) &&
+                  probe.pad_capabilities(pad) == ackee::PadCapabilities{} && !probe.on_steam_deck(),
+              "an older host has no players and no extras");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

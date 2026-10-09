@@ -7,6 +7,7 @@ mod frameworks;
 mod front_of_house;
 mod inventory;
 mod pads;
+mod players;
 mod timekeeper;
 mod two_d;
 mod ui;
@@ -23,6 +24,8 @@ pub use front_of_house::{FrontOfHouse, check_front_of_house};
 pub use inventory::inventory_transcript;
 #[allow(unused_imports)]
 pub use pads::check_pads;
+#[allow(unused_imports)]
+pub use players::check_players;
 #[allow(unused_imports)]
 pub use timekeeper::{Timekeeping, check_timekeeper};
 #[allow(unused_imports)]
@@ -1827,6 +1830,28 @@ pub fn check_water(
         (1025.0, 0.3),
         "{type_name}"
     );
+}
+
+/// Builds the frozen ABI 1.40 probe module and returns its path.
+pub fn probe_abi_1_40() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_40");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_40", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_40 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_40"))
+    })
+    .clone()
 }
 
 /// Builds the frozen ABI 1.39 probe module and returns its path.

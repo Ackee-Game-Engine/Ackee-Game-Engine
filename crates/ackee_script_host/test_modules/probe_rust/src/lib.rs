@@ -1094,6 +1094,7 @@ ackee::module!(
         Plateau,
         Placard,
         Menus,
+        Couch,
         Diver,
         Shipper,
         Heard,
@@ -1144,6 +1145,7 @@ ackee::module!(
         Plateau,
         Placard,
         Menus,
+        Couch,
         Diver,
         Shipper,
         Heard,
@@ -2057,6 +2059,7 @@ impl Gamer {
             Some(PadFamily::Xbox) => 2,
             Some(PadFamily::PlayStation) => 3,
             Some(PadFamily::Nintendo) => 4,
+            Some(PadFamily::Steam) => 5,
         };
         self.on_pad = ctx.last_input_device() == InputDevice::Gamepad;
         self.jump_pad = ctx.binding_names("Jump", InputDevice::Gamepad) == ["PadSouth"];
@@ -2814,6 +2817,83 @@ impl Behaviour for SavesSecond {
         save_and_check(ctx, self.ticks, 2.0);
     }
 }
+
+/// Every ABI 1.41 call from gameplay code (Phase 60): local players, their actions and rumble,
+/// and a pad's extras. `CppCouch` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Couch {
+    #[property]
+    count: i32,
+    #[property]
+    keyboard: bool,
+    #[property]
+    second_pad: i32,
+    #[property]
+    second_family: i32,
+    #[property]
+    jumped: bool,
+    #[property]
+    keyboard_jumped: bool,
+    #[property]
+    moving: f32,
+    #[property]
+    rumbled: bool,
+    #[property]
+    keyboard_rumbled: bool,
+    #[property]
+    motion: bool,
+    #[property]
+    gyro_y: f32,
+    #[property]
+    trigger_set: bool,
+    #[property]
+    haptic: bool,
+    #[property]
+    deck: bool,
+    #[property]
+    events: i32,
+    #[property]
+    pushed: bool,
+    #[property]
+    removed: bool,
+}
+
+#[ackee::functions]
+impl Couch {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{Pad, TriggerEffect};
+        ctx.set_players_joining(true);
+        self.count = ctx.player_count() as i32;
+        self.keyboard = ctx.player_info(0).is_some_and(|p| p.pad.is_none());
+        let second = ctx.player_info(1);
+        self.second_pad = second.and_then(|p| p.pad).map_or(-1, |p| p.raw() as i32);
+        self.second_family = second.and_then(|p| p.family).map_or(-1, |f| f as i32);
+        self.jumped = ctx.player_action_down(1, "Jump");
+        self.keyboard_jumped = ctx.player_action_down(0, "Jump");
+        self.moving = ctx.player_axis(0, "MoveRight");
+        self.rumbled = ctx.player_rumble(1, 0.5, 0.5, 0.1);
+        self.keyboard_rumbled = ctx.player_rumble(0, 0.5, 0.5, 0.1);
+        let pad = Pad::slot(1);
+        self.motion = ctx.pad_capabilities(pad).motion;
+        self.gyro_y = ctx.pad_motion(pad).map_or(0.0, |m| m.gyro.y);
+        self.trigger_set = ctx.set_trigger_effect(
+            pad,
+            true,
+            TriggerEffect::Feedback {
+                start: 0.3,
+                strength: 0.7,
+            },
+        );
+        self.haptic = ctx.haptic_pulse(pad, false, 1.0, 0.1);
+        self.deck = ctx.on_steam_deck();
+        self.events = ctx.player_events().len() as i32;
+        self.pushed = ctx.player_push_context(1, "Menu");
+        self.removed = ctx.remove_player(1);
+    }
+}
+
+impl Behaviour for Couch {}
 
 /// The widget kit (Phase 59f) through a scripted run: every widget, driven by the same 18
 /// frames of input, logging what each did. `CppMenus` in the C++ probe runs the same script;

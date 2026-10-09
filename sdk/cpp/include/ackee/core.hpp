@@ -851,6 +851,64 @@ struct Spatial {
     friend bool operator==(const Spatial&, const Spatial&) = default;
 };
 
+/// A local player's device (ABI 1.41).
+struct PlayerInfo {
+    /// Their pad, or none for the keyboard and mouse.
+    std::optional<Pad> pad;
+    /// Their pad's family, while it is there.
+    std::optional<PadFamily> family;
+    /// Their pad went and has not come back.
+    bool lost = false;
+};
+
+/// Something that happened to the local players this frame (ABI 1.41).
+struct PlayerEvent {
+    enum class Kind : std::uint32_t {
+        Joined = ACKEE_PLAYER_JOINED,
+        Lost = ACKEE_PLAYER_LOST,
+        Returned = ACKEE_PLAYER_RETURNED,
+        /// A player was removed; those after them moved down one.
+        Left = ACKEE_PLAYER_LEFT,
+    };
+    Kind kind = Kind::Joined;
+    std::uint32_t player = 0;
+    friend bool operator==(const PlayerEvent&, const PlayerEvent&) = default;
+};
+
+/// What a pad has beyond buttons, sticks and rumble (ABI 1.41).
+struct PadCapabilities {
+    bool motion = false;
+    bool adaptive_triggers = false;
+    bool hd_haptics = false;
+    friend bool operator==(const PadCapabilities&, const PadCapabilities&) = default;
+};
+
+/// A pad's motion sensors, in the pad's frame: x right, y up, z towards the player.
+struct PadMotion {
+    /// Radians a second.
+    Vec3 gyro;
+    /// Metres a second squared, gravity included.
+    Vec3 accel;
+};
+
+/// How an adaptive trigger pushes back (ABI 1.41). Positions and strengths run 0 to 1.
+struct TriggerEffect {
+    enum class Kind : std::uint32_t {
+        Off = ACKEE_TRIGGER_OFF,
+        /// Resists from `start` on.
+        Feedback = ACKEE_TRIGGER_FEEDBACK,
+        /// Resists between `start` and `end`, then gives: a weapon's trigger.
+        Weapon = ACKEE_TRIGGER_WEAPON,
+        /// Buzzes from `start` on, `frequency` times a second.
+        Vibration = ACKEE_TRIGGER_VIBRATION,
+    };
+    Kind kind = Kind::Off;
+    float start = 0.0f;
+    float end = 0.0f;
+    float strength = 0.0f;
+    float frequency = 0.0f;
+};
+
 /// A font for `Component::ui_text_box` (ABI 1.22): from `Component::ui_font`, or the default
 /// (Hack, with the project's fallback fonts after it).
 struct Font {
@@ -2173,6 +2231,137 @@ protected:
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
     }
 
+    // ----- ABI 1.41: local players and the pads' extras ------------------------------------
+    //
+    // Up to four people at one machine, each on their own device, each reading their own actions
+    // through their own copy of the input map and bindings; and a pad's motion sensors, adaptive
+    // triggers and haptics where it has them. Players are numbered from 0. On an older host
+    // nobody joins and pads have no extras: as the Rust SDK.
+
+    /// Whether the host has the ABI 1.41 calls.
+    [[nodiscard]] bool has_local_players() const { return api().abi_minor >= ACKEE_LOCAL_PLAYERS_MINOR; }
+    /// Lets devices nobody has join by pressing South or Start on a pad, or Enter, or stops them.
+    void set_players_joining(bool on) {
+        if (has_local_players()) {
+            api().players_set_joining(context().host, on);
+        }
+    }
+    /// How many local players have joined.
+    [[nodiscard]] std::uint32_t player_count() const {
+        return has_local_players() ? api().player_count(context().host) : 0;
+    }
+    /// A local player's device.
+    [[nodiscard]] std::optional<PlayerInfo> player_info(std::uint32_t player) const {
+        if (!has_local_players()) {
+            return std::nullopt;
+        }
+        AckeePlayerInfo out{};
+        if (!api().player_info(context().host, player, &out)) {
+            return std::nullopt;
+        }
+        PlayerInfo info;
+        if (out.pad != 0) {
+            info.pad = Pad::slot(out.pad - 1);
+        }
+        if (out.family >= ACKEE_PAD_FAMILY_GENERIC && out.family <= ACKEE_PAD_FAMILY_STEAM) {
+            info.family = static_cast<PadFamily>(out.family);
+        }
+        info.lost = out.lost;
+        return info;
+    }
+    /// Removes a player; those after them move down one.
+    bool remove_player(std::uint32_t player) {
+        return has_local_players() && api().player_remove(context().host, player);
+    }
+    /// What happened to the players this frame.
+    [[nodiscard]] std::vector<PlayerEvent> player_events() const {
+        std::vector<PlayerEvent> events;
+        if (!has_local_players()) {
+            return events;
+        }
+        std::array<AckeePlayerEvent, 16> raw{};
+        const std::uint32_t count =
+            api().player_events(context().host, raw.data(), static_cast<std::uint32_t>(raw.size()));
+        for (std::uint32_t i = 0; i < count && i < raw.size(); ++i) {
+            if (raw[i].kind >= ACKEE_PLAYER_JOINED && raw[i].kind <= ACKEE_PLAYER_LEFT) {
+                events.push_back(PlayerEvent{static_cast<PlayerEvent::Kind>(raw[i].kind), raw[i].player});
+            }
+        }
+        return events;
+    }
+    /// Is the action held on the player's device?
+    [[nodiscard]] bool player_action_down(std::uint32_t player, std::string_view action) const {
+        return has_local_players() && api().player_action_down(context().host, player, action.data(), action.size());
+    }
+    /// Was it pressed on the player's device this frame?
+    [[nodiscard]] bool player_action_pressed(std::uint32_t player, std::string_view action) const {
+        return has_local_players() &&
+               api().player_action_pressed(context().host, player, action.data(), action.size());
+    }
+    /// An axis on the player's device, -1 to 1.
+    [[nodiscard]] float player_axis(std::uint32_t player, std::string_view axis) const {
+        return has_local_players() ? api().player_axis(context().host, player, axis.data(), axis.size()) : 0.0f;
+    }
+    /// A context's two-axis input on the player's device.
+    [[nodiscard]] Vec2 player_vector(std::uint32_t player, std::string_view name) const {
+        AckeeVec2 out{};
+        if (has_local_players()) {
+            api().player_vector(context().host, player, name.data(), name.size(), &out);
+        }
+        return Vec2{out.x, out.y};
+    }
+    /// Pushes one of the player's own input contexts.
+    bool player_push_context(std::uint32_t player, std::string_view name) {
+        return has_local_players() && api().player_context_push(context().host, player, name.data(), name.size());
+    }
+    /// Pops one of the player's own input contexts.
+    bool player_pop_context(std::uint32_t player, std::string_view name) {
+        return has_local_players() && api().player_context_pop(context().host, player, name.data(), name.size());
+    }
+    /// Rebinds one of the player's actions (`context_name` empty for the map's own) to what their
+    /// device pressed this frame, kept in their own bindings file.
+    bool player_rebind(std::uint32_t player, std::string_view context_name, std::string_view action) {
+        return has_local_players() && api().player_rebind(context().host, player, context_name.data(),
+                                                          context_name.size(), action.data(), action.size());
+    }
+    /// Rumbles the player's pad. False for a keyboard player or a lost pad.
+    bool player_rumble(std::uint32_t player, float strong, float weak, float seconds) {
+        return has_local_players() && api().player_rumble(context().host, player, strong, weak, seconds);
+    }
+    /// What a pad has beyond buttons, sticks and rumble.
+    [[nodiscard]] PadCapabilities pad_capabilities(Pad pad = Pad::player()) const {
+        if (!has_local_players()) {
+            return {};
+        }
+        const std::uint32_t bits = api().pad_capabilities(context().host, pad.raw());
+        return PadCapabilities{(bits & ACKEE_PAD_CAP_MOTION) != 0, (bits & ACKEE_PAD_CAP_ADAPTIVE_TRIGGERS) != 0,
+                               (bits & ACKEE_PAD_CAP_HD_HAPTICS) != 0};
+    }
+    /// A pad's motion sensors this frame.
+    [[nodiscard]] std::optional<PadMotion> pad_motion(Pad pad = Pad::player()) const {
+        if (!has_local_players()) {
+            return std::nullopt;
+        }
+        AckeePadMotion out{};
+        if (!api().pad_motion(context().host, pad.raw(), &out)) {
+            return std::nullopt;
+        }
+        return PadMotion{Vec3{out.gyro.x, out.gyro.y, out.gyro.z}, Vec3{out.accel.x, out.accel.y, out.accel.z}};
+    }
+    /// Sets how a pad's left or right trigger pushes back. False, and nothing changed, for a pad
+    /// without adaptive triggers.
+    bool set_trigger_effect(Pad pad, bool right, const TriggerEffect& effect) {
+        const AckeeTriggerEffect raw{static_cast<std::uint32_t>(effect.kind), effect.start, effect.end,
+                                     effect.strength, effect.frequency};
+        return has_local_players() && api().pad_trigger_effect(context().host, pad.raw(), right, &raw);
+    }
+    /// A short haptic pulse. False, and nothing done, for a pad without HD haptics.
+    bool haptic_pulse(Pad pad, bool right, float strength, float seconds) {
+        return has_local_players() && api().pad_haptic(context().host, pad.raw(), right, strength, seconds);
+    }
+    /// Whether the game runs on a Steam Deck.
+    [[nodiscard]] bool on_steam_deck() const { return has_local_players() && api().steam_deck(context().host); }
+
     // ----- ABI 1.40: UI and accessibility ---------------------------------------------------
     //
     // Rounded rectangles, borders, gradients, nine-slices, turned quads and rich text; strings
@@ -3486,7 +3675,7 @@ protected:
             return std::nullopt;
         }
         const std::uint32_t family = api().pad_family(context().host, pad.raw());
-        if (family < ACKEE_PAD_FAMILY_GENERIC || family > ACKEE_PAD_FAMILY_NINTENDO) {
+        if (family < ACKEE_PAD_FAMILY_GENERIC || family > ACKEE_PAD_FAMILY_STEAM) {
             return std::nullopt;
         }
         return static_cast<PadFamily>(family);

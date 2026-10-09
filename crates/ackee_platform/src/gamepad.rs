@@ -533,6 +533,8 @@ pub(crate) struct Pads {
     /// For a pad a platform's controller layer reads (Steam Input, Phase 60b): the actions it
     /// answered, by the input map's names.
     pub(crate) platform: [Option<PlatformActions>; MAX_PADS],
+    /// The game runs on a Steam Deck (Phase 60b), as Steam says.
+    pub(crate) steam_deck: bool,
 }
 
 /// What a platform's controller layer said of one controller's actions this frame (Phase 60b).
@@ -799,6 +801,15 @@ impl Input {
     /// Takes the rumble last asked of a pad, to play it.
     pub fn take_rumble(&mut self, slot: usize) -> Option<Rumble> {
         self.pads.rumble.get_mut(slot).and_then(Option::take)
+    }
+
+    /// Whether the game runs on a Steam Deck, as Steam says.
+    pub fn steam_deck(&self) -> bool {
+        self.pads.steam_deck
+    }
+
+    pub fn set_steam_deck(&mut self, on_deck: bool) {
+        self.pads.steam_deck = on_deck;
     }
 
     /// Makes the pad in `slot` the player's pad, as pressing a button on it would: for a pad a

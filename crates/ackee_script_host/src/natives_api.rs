@@ -19,6 +19,10 @@ use ackee_script_api::{
     AckeeVehicleWheel, AckeeWeatherSample, AckeeWindowMode,
 };
 use ackee_script_api::{ACKEE_MOVE2D_GROUNDED, ACKEE_MOVE2D_MOVED, ACKEE_NO_TILE};
+use ackee_script_api::{
+    ACKEE_PAD_CAP_ADAPTIVE_TRIGGERS, ACKEE_PAD_CAP_HD_HAPTICS, ACKEE_PAD_CAP_MOTION,
+    AckeePadMotion, AckeePlayerInfo, AckeeTriggerEffect,
+};
 use ackee_script_api::{AckeeSmartSlot, AckeeTableCell, AckeeTableRef, AckeeWorldOrigin};
 
 use crate::api::HOST_API;
@@ -232,6 +236,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(world_origin());
     natives.extend(two_d());
     natives.extend(ui_and_accessibility());
+    natives.extend(local_players());
     natives
 }
 
@@ -6264,4 +6269,353 @@ fn target_raw(value: &PropertyValue) -> AckeeEntity {
         PropertyValue::Entity(bits) => to_abi_entity(ackee_ecs::Entity::from_bits(*bits)),
         _ => AckeeEntity::default(),
     }
+}
+
+// ----- Local players and the pads' extras (ABI 1.41) ------------------------------------------
+
+fn local_players() -> Vec<Native> {
+    let player = || ("player", TypeDesc::I32);
+    let pad = || ("pad", TypeDesc::I32);
+    vec![
+        context(
+            "players_set_joining",
+            IMPURE,
+            &[("on", TypeDesc::Bool)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.players_set_joining)(host, boolean(&args[0])) };
+                Ok(None)
+            },
+        )
+        .at("Input|Players", &["players_set_joining"]),
+        context(
+            "player_count",
+            PURE,
+            &[],
+            Some(TypeDesc::I32),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.player_count)(host) };
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Input|Players", &["player_count"]),
+        context(
+            "player_info",
+            PURE,
+            &[player()],
+            Some(crate::natives::outputs_struct(
+                "player_info",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("pad", TypeDesc::I32),
+                    ("family", TypeDesc::I32),
+                    ("lost", TypeDesc::Bool),
+                ],
+            )),
+            |host, _, args| {
+                let mut out = AckeePlayerInfo::default();
+                // SAFETY: `out` is writable.
+                let found = unsafe { (HOST_API.player_info)(host, unsigned(&args[0]), &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("pad", PropertyValue::I32(out.pad as i32)),
+                    ("family", PropertyValue::I32(out.family as i32)),
+                    ("lost", PropertyValue::Bool(out.lost)),
+                ])))
+            },
+        )
+        .at("Input|Players", &["player_info"]),
+        context(
+            "remove_player",
+            IMPURE,
+            &[player()],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let removed = unsafe { (HOST_API.player_remove)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(removed)))
+            },
+        )
+        .at("Input|Players", &["player_remove"]),
+        context(
+            "player_action_down",
+            PURE,
+            &[player(), ("action", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (p, name) = (unsigned(&args[0]), text(&args[1]));
+                // SAFETY: the name is readable for the call.
+                let down = unsafe {
+                    (HOST_API.player_action_down)(host, p, name.as_ptr().cast(), name.len())
+                };
+                Ok(Some(PropertyValue::Bool(down)))
+            },
+        )
+        .at("Input|Players", &["player_action_down"]),
+        context(
+            "player_action_pressed",
+            PURE,
+            &[player(), ("action", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (p, name) = (unsigned(&args[0]), text(&args[1]));
+                // SAFETY: the name is readable for the call.
+                let pressed = unsafe {
+                    (HOST_API.player_action_pressed)(host, p, name.as_ptr().cast(), name.len())
+                };
+                Ok(Some(PropertyValue::Bool(pressed)))
+            },
+        )
+        .at("Input|Players", &["player_action_pressed"]),
+        context(
+            "player_axis",
+            PURE,
+            &[player(), ("axis", TypeDesc::String)],
+            Some(TypeDesc::F32),
+            |host, _, args| {
+                let (p, name) = (unsigned(&args[0]), text(&args[1]));
+                // SAFETY: the name is readable for the call.
+                let value =
+                    unsafe { (HOST_API.player_axis)(host, p, name.as_ptr().cast(), name.len()) };
+                Ok(Some(PropertyValue::F32(value)))
+            },
+        )
+        .at("Input|Players", &["player_axis"]),
+        context(
+            "player_vector",
+            PURE,
+            &[player(), ("name", TypeDesc::String)],
+            Some(TypeDesc::Vec2),
+            |host, _, args| {
+                let (p, name) = (unsigned(&args[0]), text(&args[1]));
+                let mut out = AckeeVec2::default();
+                // SAFETY: the name is readable and `out` writable for the call.
+                unsafe {
+                    (HOST_API.player_vector)(host, p, name.as_ptr().cast(), name.len(), &mut out)
+                };
+                Ok(Some(out_v2(out)))
+            },
+        )
+        .at("Input|Players", &["player_vector"]),
+        context(
+            "player_push_context",
+            IMPURE,
+            &[player(), ("context", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let pushed = unsafe {
+                    (HOST_API.player_context_push)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(pushed)))
+            },
+        )
+        .at("Input|Players", &["player_context_push"]),
+        context(
+            "player_pop_context",
+            IMPURE,
+            &[player(), ("context", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let popped = unsafe {
+                    (HOST_API.player_context_pop)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(popped)))
+            },
+        )
+        .at("Input|Players", &["player_context_pop"]),
+        context(
+            "player_rebind",
+            IMPURE,
+            &[
+                player(),
+                ("context", TypeDesc::String),
+                ("action", TypeDesc::String),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (context_name, action) = (text(&args[1]), text(&args[2]));
+                // SAFETY: both names are readable for the call.
+                let rebound = unsafe {
+                    (HOST_API.player_rebind)(
+                        host,
+                        unsigned(&args[0]),
+                        context_name.as_ptr().cast(),
+                        context_name.len(),
+                        action.as_ptr().cast(),
+                        action.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(rebound)))
+            },
+        )
+        .at("Input|Players", &["player_rebind"]),
+        context(
+            "player_rumble",
+            IMPURE,
+            &[
+                player(),
+                ("strong", TypeDesc::F32),
+                ("weak", TypeDesc::F32),
+                ("seconds", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let rumbled = unsafe {
+                    (HOST_API.player_rumble)(
+                        host,
+                        unsigned(&args[0]),
+                        float(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(rumbled)))
+            },
+        )
+        .at("Input|Players", &["player_rumble"]),
+        context(
+            "pad_capabilities",
+            PURE,
+            &[pad()],
+            Some(crate::natives::outputs_struct(
+                "pad_capabilities",
+                &[
+                    ("motion", TypeDesc::Bool),
+                    ("adaptive_triggers", TypeDesc::Bool),
+                    ("hd_haptics", TypeDesc::Bool),
+                ],
+            )),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let bits = unsafe { (HOST_API.pad_capabilities)(host, unsigned(&args[0])) };
+                Ok(Some(results(vec![
+                    (
+                        "motion",
+                        PropertyValue::Bool(bits & ACKEE_PAD_CAP_MOTION != 0),
+                    ),
+                    (
+                        "adaptive_triggers",
+                        PropertyValue::Bool(bits & ACKEE_PAD_CAP_ADAPTIVE_TRIGGERS != 0),
+                    ),
+                    (
+                        "hd_haptics",
+                        PropertyValue::Bool(bits & ACKEE_PAD_CAP_HD_HAPTICS != 0),
+                    ),
+                ])))
+            },
+        )
+        .at("Input|Gamepad", &["pad_capabilities"]),
+        context(
+            "pad_motion",
+            PURE,
+            &[pad()],
+            Some(crate::natives::outputs_struct(
+                "pad_motion",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("gyro", TypeDesc::Vec3),
+                    ("accel", TypeDesc::Vec3),
+                ],
+            )),
+            |host, _, args| {
+                let mut out = AckeePadMotion::default();
+                // SAFETY: `out` is writable.
+                let found = unsafe { (HOST_API.pad_motion)(host, unsigned(&args[0]), &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("gyro", out_v3(out.gyro)),
+                    ("accel", out_v3(out.accel)),
+                ])))
+            },
+        )
+        .at("Input|Gamepad", &["pad_motion"]),
+        context(
+            "pad_trigger_effect",
+            IMPURE,
+            &[
+                pad(),
+                ("right", TypeDesc::Bool),
+                ("kind", TypeDesc::I32),
+                ("start", TypeDesc::F32),
+                ("end", TypeDesc::F32),
+                ("strength", TypeDesc::F32),
+                ("frequency", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let effect = AckeeTriggerEffect {
+                    kind: unsigned(&args[2]),
+                    start: float(&args[3]),
+                    end: float(&args[4]),
+                    strength: float(&args[5]),
+                    frequency: float(&args[6]),
+                };
+                // SAFETY: the effect is readable for the call.
+                let set = unsafe {
+                    (HOST_API.pad_trigger_effect)(
+                        host,
+                        unsigned(&args[0]),
+                        boolean(&args[1]),
+                        &effect,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Input|Gamepad", &["pad_trigger_effect"]),
+        context(
+            "pad_haptic",
+            IMPURE,
+            &[
+                pad(),
+                ("right", TypeDesc::Bool),
+                ("strength", TypeDesc::F32),
+                ("seconds", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let pulsed = unsafe {
+                    (HOST_API.pad_haptic)(
+                        host,
+                        unsigned(&args[0]),
+                        boolean(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(pulsed)))
+            },
+        )
+        .at("Input|Gamepad", &["pad_haptic"]),
+        context(
+            "steam_deck",
+            PURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                let deck = unsafe { (HOST_API.steam_deck)(host) };
+                Ok(Some(PropertyValue::Bool(deck)))
+            },
+        )
+        .at("Input|Gamepad", &["steam_deck"]),
+    ]
 }

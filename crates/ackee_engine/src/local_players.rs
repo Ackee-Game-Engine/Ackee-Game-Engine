@@ -148,6 +148,7 @@ pub fn update_platform_controllers(world: &mut World) {
         world.insert_resource(known);
         return;
     };
+    input.set_steam_deck(known.on_deck);
     // Controllers that went.
     let gone: Vec<usize> = known
         .slots

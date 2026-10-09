@@ -1092,6 +1092,8 @@ ackee::module!(
         Ruler,
         Wayfarer,
         Plateau,
+        Placard,
+        Menus,
         Diver,
         Shipper,
         Heard,
@@ -1140,6 +1142,8 @@ ackee::module!(
         Ruler,
         Wayfarer,
         Plateau,
+        Placard,
+        Menus,
         Diver,
         Shipper,
         Heard,
@@ -2810,6 +2814,293 @@ impl Behaviour for SavesSecond {
         save_and_check(ctx, self.ticks, 2.0);
     }
 }
+
+/// The widget kit (Phase 59f) through a scripted run: every widget, driven by the same 18
+/// frames of input, logging what each did. `CppMenus` in the C++ probe runs the same script;
+/// the log and the draws must match.
+#[derive(Component, Debug, Default)]
+pub struct Menus {
+    #[property]
+    log: AString,
+}
+
+#[ackee::functions]
+impl Menus {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>) {
+        use ackee::widgets::{WidgetInput, Widgets};
+        use ackee::{Rect, Vec2};
+        let mut ui = Widgets::default();
+        let (mut subtitles, mut difficulty, mut volume) = (false, 0i32, 0.5f32);
+        let (mut picked, mut first, mut tab) = (0usize, 0usize, 0usize);
+        let mut name = String::new();
+        let mut waiting = false;
+        let items = ["Ash", "Birch", "Cedar", "Dogwood", "Elm"];
+        let slider = Some(Vec2::new(305.0, 197.0));
+        let list = Some(Vec2::new(100.0, 240.0));
+        let field = Some(Vec2::new(300.0, 318.0));
+        let script = [
+            WidgetInput::default(),
+            WidgetInput {
+                down: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                accept: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                down: true,
+                right: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                down: true,
+                right: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: slider,
+                click: true,
+                held: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: slider,
+                down: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: slider,
+                down: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: slider,
+                down: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: slider,
+                accept: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: list,
+                wheel: 1.0,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: list,
+                next_tab: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: field,
+                click: true,
+                held: true,
+                typed: "Ada".into(),
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: field,
+                erase: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: field,
+                down: true,
+                accept: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: field,
+                back: true,
+                accept: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: field,
+                down: true,
+                ..Default::default()
+            },
+            WidgetInput {
+                mouse: field,
+                up: true,
+                ..Default::default()
+            },
+        ];
+        let mut log = String::new();
+        for (frame, input) in script.into_iter().enumerate() {
+            let back = ui.begin_with(input, waiting);
+            let mut line = format!("{frame}:");
+            if back {
+                line += " back";
+                waiting = false;
+            }
+            ui.panel(ctx, Rect::new(20.0, 10.0, 440.0, 420.0));
+            if let Some(t) = ui.tabs(
+                ctx,
+                Rect::new(40.0, 20.0, 400.0, 30.0),
+                &["Game", "Audio"],
+                tab,
+            ) {
+                tab = t;
+                line += &format!(" tab={t}");
+            }
+            if ui.button(ctx, Rect::new(40.0, 60.0, 400.0, 36.0), "Play", true) {
+                line += " play";
+            }
+            if let Some(on) = ui.toggle(
+                ctx,
+                Rect::new(40.0, 100.0, 400.0, 36.0),
+                "Subtitles",
+                subtitles,
+            ) {
+                subtitles = on;
+                line += &format!(" sub={}", i32::from(on));
+            }
+            let levels = ["Easy", "Normal", "Hard"];
+            let step = ui.cycle(
+                ctx,
+                Rect::new(40.0, 140.0, 400.0, 36.0),
+                "Difficulty",
+                levels[difficulty as usize],
+                true,
+            );
+            if step != 0 {
+                difficulty = (difficulty + step).rem_euclid(3);
+                line += &format!(" diff={difficulty}");
+            }
+            let percent = format!("{}%", (volume * 100.0).round() as i32);
+            if let Some(v) = ui.slider(
+                ctx,
+                Rect::new(40.0, 180.0, 400.0, 36.0),
+                "Volume",
+                volume,
+                &percent,
+            ) {
+                volume = v;
+                line += &format!(" vol={}", (v * 1000.0).round() as i32);
+            }
+            if let Some(i) = ui.list(
+                ctx,
+                Rect::new(40.0, 220.0, 400.0, 72.0),
+                &items,
+                picked,
+                &mut first,
+            ) {
+                picked = i;
+                line += &format!(" pick={i}");
+            }
+            if ui.text_field(
+                ctx,
+                Rect::new(40.0, 300.0, 400.0, 36.0),
+                "Name",
+                &mut name,
+                8,
+            ) {
+                line += &format!(" name={name}");
+            }
+            if ui.rebind(
+                ctx,
+                Rect::new(40.0, 340.0, 400.0, 36.0),
+                "Jump",
+                "Space",
+                waiting,
+            ) {
+                waiting = true;
+                line += " rebind";
+            }
+            if ui.button(ctx, Rect::new(40.0, 380.0, 400.0, 36.0), "Locked", false) {
+                line += " locked";
+            }
+            line += &format!(" focus={} first={first}", ui.focus);
+            if ui.clicked {
+                line += " c";
+            }
+            if ui.hovered {
+                line += " h";
+            }
+            log += &line;
+            log += ";";
+        }
+        self.log = AString::from(log.as_str());
+    }
+}
+
+impl Behaviour for Menus {}
+
+/// Every ABI 1.40 call from gameplay code (Phase 59): the new draws to the screen and to the
+/// entity's world canvas, strings in the run's locale with a plural, the locale, a caption and
+/// a world canvas hit. `CppPlacard` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Placard {
+    #[property]
+    coins: AString,
+    #[property]
+    greeting: AString,
+    #[property]
+    missing: AString,
+    #[property]
+    locale: AString,
+    #[property]
+    captioned: bool,
+    #[property]
+    on_canvas: bool,
+    #[property]
+    on_nothing: bool,
+    #[property]
+    hit: bool,
+}
+
+#[ackee::functions]
+impl Placard {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{Align, Color, Font, Rect, Vec2};
+        let me = ctx.entity();
+        let r = Rect::new(10.0, 10.0, 100.0, 40.0);
+        ctx.ui_rounded_rect(r, 8.0, Color::WHITE);
+        ctx.ui_border(r, 2.0, 8.0, Color::BLACK);
+        ctx.ui_linear_gradient(r, 0.0, Color::WHITE, Color::BLACK);
+        ctx.ui_radial_gradient(r, Color::WHITE, Color::BLACK);
+        ctx.ui_nine_slice(
+            r,
+            "ui/panel.png",
+            Rect::new(0.25, 0.25, 0.25, 0.25),
+            Rect::new(8.0, 8.0, 8.0, 8.0),
+            Color::WHITE,
+        );
+        ctx.ui_quad(
+            Vec2::new(60.0, 30.0),
+            Vec2::new(20.0, 20.0),
+            0.5,
+            Color::WHITE,
+            None,
+        );
+        ctx.ui_rich_text(
+            Vec2::new(10.0, 60.0),
+            20.0,
+            "[b]Go[/b] [color=#ff0000]now[/color]",
+            Color::WHITE,
+            Align::Left,
+            Font::DEFAULT,
+            Font::DEFAULT,
+        );
+        self.coins = AString::from(ctx.text_count("hud.coins", 1).as_str());
+        self.greeting = AString::from(ctx.text("hud.greet", &[("name", "Ada")]).as_str());
+        self.missing = AString::from(ctx.text("no.such.key", &[]).as_str());
+        self.locale = AString::from(ctx.locale().as_str());
+        self.captioned = ctx.show_caption("ada", "line.hello", 2.0);
+        self.on_canvas = ctx.ui_on_world(me, |ctx| ctx.ui_rounded_rect(r, 4.0, Color::WHITE));
+        let floor = ctx.find_entity("floor");
+        self.on_nothing = floor.is_some_and(|floor| ctx.ui_world_target(Some(floor)));
+        self.hit = ctx.ui_world_hit(me).is_some();
+    }
+}
+
+impl Behaviour for Placard {}
 
 /// Every ABI 1.39 call from gameplay code (Phase 58): a 2D body's velocity and impulse, a ray
 /// in the plane, a character move, tiles read, set and painted, a skeleton's clip and a 2D

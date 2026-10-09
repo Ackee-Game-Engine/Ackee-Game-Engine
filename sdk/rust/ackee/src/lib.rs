@@ -72,10 +72,12 @@ mod text;
 mod time;
 mod transform;
 mod two_d;
+mod ui;
 mod vehicles;
 mod water;
 mod weather;
 mod weather_map;
+pub mod widgets;
 mod world_origin;
 
 use std::ffi::CStr;

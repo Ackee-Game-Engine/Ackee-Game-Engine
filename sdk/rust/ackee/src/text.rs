@@ -30,7 +30,7 @@ impl Font {
     pub const DEFAULT: Font = Font(ACKEE_FONT_DEFAULT);
 }
 
-fn align_raw(align: Align) -> u32 {
+pub(crate) fn align_raw(align: Align) -> u32 {
     match align {
         Align::Left => ACKEE_ALIGN_LEFT,
         Align::Center => ACKEE_ALIGN_CENTER,

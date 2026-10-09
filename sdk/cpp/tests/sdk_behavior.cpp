@@ -2225,6 +2225,83 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.40: UI and accessibility.
+struct UiProbe : ackee::Component {
+    using ackee::Component::has_ui_v2;
+    using ackee::Component::locale;
+    using ackee::Component::show_caption;
+    using ackee::Component::text;
+    using ackee::Component::text_count;
+    using ackee::Component::ui_border;
+    using ackee::Component::ui_linear_gradient;
+    using ackee::Component::ui_nine_slice;
+    using ackee::Component::ui_on_world;
+    using ackee::Component::ui_quad;
+    using ackee::Component::ui_radial_gradient;
+    using ackee::Component::ui_rich_text;
+    using ackee::Component::ui_rounded_rect;
+    using ackee::Component::ui_world_hit;
+    using ackee::Component::ui_world_target;
+};
+
+std::string g_ui_draws;
+std::string g_caption;
+std::uint32_t g_world_target = 0;
+void fake_ui_rounded_rect(void*, const AckeeRect*, float radius, const AckeeColor*) {
+    g_ui_draws += std::format("rounded {} ", radius);
+}
+void fake_ui_border(void*, const AckeeRect*, float width, float, const AckeeColor*) {
+    g_ui_draws += std::format("border {} ", width);
+}
+void fake_ui_linear_gradient(void*, const AckeeRect*, float, const AckeeColor* from, const AckeeColor*) {
+    g_ui_draws += std::format("linear {} ", from->r);
+}
+void fake_ui_radial_gradient(void*, const AckeeRect*, const AckeeColor*, const AckeeColor* outer) {
+    g_ui_draws += std::format("radial {} ", outer->a);
+}
+void fake_ui_nine_slice(void*, const AckeeRect*, const char* path, std::size_t length, const AckeeRect* slice,
+                        const AckeeRect*, const AckeeColor*) {
+    g_ui_draws += std::format("nine {} {} ", std::string_view(path, length), slice->x);
+}
+void fake_ui_quad(void*, const AckeeVec2*, const AckeeVec2*, float rotation, const AckeeColor*, const char*,
+                  std::size_t length, const AckeeRect* uv) {
+    g_ui_draws += std::format("quad {} {} {} ", rotation, length, uv->width);
+}
+void fake_ui_rich_text(void*, const AckeeVec2*, float, const AckeeColor*, std::uint32_t align, std::uint32_t,
+                       std::uint32_t bold, const char* text, std::size_t length) {
+    g_ui_draws += std::format("rich {} {} {} ", align, bold, std::string_view(text, length));
+}
+std::size_t fake_text_get(void*, const char* key, std::size_t key_length, const AckeeStr* args,
+                          std::size_t arg_count, char* out, std::size_t capacity) {
+    std::string answer(key, key_length);
+    for (std::size_t i = 0; i < arg_count; ++i) {
+        answer += std::format(" {}={}", std::string_view(args[2 * i].data, args[2 * i].length),
+                              std::string_view(args[2 * i + 1].data, args[2 * i + 1].length));
+    }
+    // Long enough that the SDK reads twice.
+    answer += std::string(80, '.');
+    std::memcpy(out, answer.data(), std::min(capacity, answer.size()));
+    return answer.size();
+}
+std::size_t fake_locale_get(void*, char* out, std::size_t capacity) {
+    const std::string_view locale = "pt-BR";
+    std::memcpy(out, locale.data(), std::min(capacity, locale.size()));
+    return locale.size();
+}
+bool fake_caption_show(void*, const char* speaker, std::size_t speaker_length, const char* text,
+                       std::size_t text_length, float) {
+    g_caption = std::format("{}: {}", std::string_view(speaker, speaker_length), std::string_view(text, text_length));
+    return true;
+}
+bool fake_ui_world_target(void*, AckeeEntity entity) {
+    g_world_target = entity.index;
+    return entity.index != 4;
+}
+bool fake_ui_world_hit(void*, AckeeEntity entity, AckeeVec2* out) {
+    *out = AckeeVec2{12.0f, 34.0f};
+    return entity.index == 5;
+}
+
 // ABI 1.38: a floating origin.
 struct OriginProbe : ackee::Component {
     using ackee::Component::has_world_origin;
@@ -2879,6 +2956,18 @@ const AckeeApi g_api{
     fake_tile_paint_terrain,
     fake_skeleton2d_play,
     fake_light2d_set,
+    fake_ui_rounded_rect,
+    fake_ui_border,
+    fake_ui_linear_gradient,
+    fake_ui_radial_gradient,
+    fake_ui_nine_slice,
+    fake_ui_quad,
+    fake_ui_rich_text,
+    fake_text_get,
+    fake_locale_get,
+    fake_caption_show,
+    fake_ui_world_target,
+    fake_ui_world_hit,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3696,6 +3785,50 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.40: UI and accessibility, here and on 1.39.
+    {
+        UiProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Rect r{0.0f, 0.0f, 10.0f, 10.0f};
+        g_ui_draws.clear();
+        probe.ui_rounded_rect(r, 4.0f, ackee::Color::white());
+        probe.ui_border(r, 2.0f, 4.0f, ackee::Color::white());
+        probe.ui_linear_gradient(r, 0.0f, ackee::Color{0.5f, 0.0f, 0.0f, 1.0f}, ackee::Color::white());
+        probe.ui_radial_gradient(r, ackee::Color::white(), ackee::Color{0.0f, 0.0f, 0.0f, 0.0f});
+        probe.ui_nine_slice(r, "ui/panel.png", ackee::Rect{0.25f, 0.25f, 0.25f, 0.25f}, ackee::Rect{8.0f, 8.0f, 8.0f, 8.0f});
+        probe.ui_quad({5.0f, 5.0f}, {4.0f, 4.0f}, 1.5f, ackee::Color::white());
+        probe.ui_rich_text({0.0f, 0.0f}, 20.0f, "[b]Go[/b]", ackee::Color::white(), ackee::Align::Center,
+                           ackee::Font{}, ackee::Font{3});
+        check(probe.has_ui_v2() && g_ui_draws == "rounded 4 border 2 linear 0.5 radial 0 nine ui/panel.png 0.25 "
+                                                 "quad 1.5 0 1 rich 1 3 [b]Go[/b] ",
+              std::format("the draws: {}", g_ui_draws));
+        const std::string coins = probe.text_count("hud.coins", 3);
+        check(coins.starts_with("hud.coins count=3") && coins.size() == 17 + 80, "a string read twice, with its count");
+        check(probe.text("menu.play").starts_with("menu.play."), "a string without arguments");
+        check(probe.locale() == "pt-BR", "the locale");
+        check(probe.show_caption("Ada", "line.1", 2.0f) && g_caption == "Ada: line.1", "a caption");
+        bool drew = false;
+        check(probe.ui_on_world(ackee::Entity{AckeeEntity{6, 1}}, [&] { drew = true; }) && drew && g_world_target == 0,
+              "a world canvas drawn on, then the screen again");
+        drew = false;
+        check(!probe.ui_on_world(ackee::Entity{AckeeEntity{4, 1}}, [&] { drew = true; }) && !drew,
+              "no world canvas, nothing drawn");
+        const auto hit = probe.ui_world_hit(ackee::Entity{AckeeEntity{5, 1}});
+        check(hit && hit->x == 12.0f && !probe.ui_world_hit(ackee::Entity{AckeeEntity{6, 1}}), "a world hit");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_UI_MINOR - 1;
+        old_api.text_get = nullptr;
+        old_api.ui_world_hit = nullptr;
+        old_api.caption_show = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_ui_v2() && probe.text("menu.play") == "menu.play" && probe.locale() == "en" &&
+                  !probe.show_caption("", "x", 1.0f) && !probe.ui_world_hit(ackee::Entity{AckeeEntity{5, 1}}),
+              "an older host answers with the key and has no captions or world canvases");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

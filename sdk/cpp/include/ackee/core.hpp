@@ -1100,6 +1100,8 @@ struct AnimationEvent {
 
 class Component;
 class TransformRef;
+class Widgets;
+struct WidgetInput;
 
 namespace detail {
 struct ComponentAccess;
@@ -1137,6 +1139,10 @@ public:
     virtual void on_client_disconnected([[maybe_unused]] std::uint32_t client_id) {}
 
 protected:
+    // The widget kit (`widgets.hpp`) draws and reads input through the component it is given.
+    friend class Widgets;
+    friend struct WidgetInput;
+
     [[nodiscard]] Entity entity() const { return Entity{context().entity}; }
     /// Seconds since the game started.
     [[nodiscard]] double elapsed() const { return api().time_elapsed(context().host); }
@@ -2165,6 +2171,170 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.40: UI and accessibility ---------------------------------------------------
+    //
+    // Rounded rectangles, borders, gradients, nine-slices, turned quads and rich text; strings
+    // in the run's locale; captions; and canvases in the world. On an older host the rounded
+    // rectangle and gradients draw as plain rectangles (a gradient in its first colour), rich
+    // text as plain text, the other draws nothing, a key answers with itself, the locale is
+    // `en`, no caption shows and there are no world canvases: as the Rust SDK.
+
+    /// Whether the host has the ABI 1.40 calls.
+    [[nodiscard]] bool has_ui_v2() const { return api().abi_minor >= ACKEE_UI_MINOR; }
+    /// A rectangle with corners rounded to `radius` UI units.
+    void ui_rounded_rect(Rect rect, float radius, Color color) {
+        if (!has_ui_v2()) {
+            return ui_rect(rect, color);
+        }
+        const AckeeRect r = rect.to_abi();
+        const AckeeColor c = color.to_abi();
+        api().ui_rounded_rect(context().host, &r, radius, &c);
+    }
+    /// A rectangle's outline `width` thick, inside its edge, corners rounded to `radius`.
+    void ui_border(Rect rect, float width, float radius, Color color) {
+        if (has_ui_v2()) {
+            const AckeeRect r = rect.to_abi();
+            const AckeeColor c = color.to_abi();
+            api().ui_border(context().host, &r, width, radius, &c);
+        }
+    }
+    /// A rectangle filled from `from` to `to` along `angle` radians (0 left to right).
+    void ui_linear_gradient(Rect rect, float angle, Color from, Color to) {
+        if (!has_ui_v2()) {
+            return ui_rect(rect, from);
+        }
+        const AckeeRect r = rect.to_abi();
+        const AckeeColor a = from.to_abi();
+        const AckeeColor b = to.to_abi();
+        api().ui_linear_gradient(context().host, &r, angle, &a, &b);
+    }
+    /// The ellipse in a rectangle, `inner` at its centre and `outer` at its edge.
+    void ui_radial_gradient(Rect rect, Color inner, Color outer) {
+        if (!has_ui_v2()) {
+            return ui_rect(rect, inner);
+        }
+        const AckeeRect r = rect.to_abi();
+        const AckeeColor a = inner.to_abi();
+        const AckeeColor b = outer.to_abi();
+        api().ui_radial_gradient(context().host, &r, &a, &b);
+    }
+    /// An image as a nine-slice: `slice` its borders as fractions of the image (left, top,
+    /// right, bottom in x, y, width, height), drawn `borders` UI units wide.
+    void ui_nine_slice(Rect rect, std::string_view path, Rect slice, Rect borders, Color color = Color::white()) {
+        if (has_ui_v2()) {
+            const AckeeRect r = rect.to_abi();
+            const AckeeRect s = slice.to_abi();
+            const AckeeRect b = borders.to_abi();
+            const AckeeColor c = color.to_abi();
+            api().ui_nine_slice(context().host, &r, path.data(), path.size(), &s, &b, &c);
+        }
+    }
+    /// A quad `size` big about `center`, turned `rotation` radians clockwise: solid with an
+    /// empty `path`, else showing the `uv` rectangle (0 to 1) of the image.
+    void ui_quad(Vec2 center, Vec2 size, float rotation, Color color, std::string_view path = {},
+                 Rect uv = Rect{0.0F, 0.0F, 1.0F, 1.0F}) {
+        if (has_ui_v2()) {
+            const AckeeVec2 at{center.x, center.y};
+            const AckeeVec2 extent{size.x, size.y};
+            const AckeeColor c = color.to_abi();
+            const AckeeRect u = uv.to_abi();
+            api().ui_quad(context().host, &at, &extent, rotation, &c, path.data(), path.size(), &u);
+        }
+    }
+    /// Text with inline spans: `[color=#rrggbb]`, `[b]` (in `bold`), `[size=N]`, `[img=path]`
+    /// and `[icon=Action]`; `[[` is a bracket.
+    void ui_rich_text(Vec2 position, float size, std::string_view text, Color color = Color::white(),
+                      Align align = Align::Left, Font font = Font{}, Font bold = Font{}) {
+        if (!has_ui_v2()) {
+            return ui_text(position, size, text, color, align);
+        }
+        const AckeeVec2 at{position.x, position.y};
+        const AckeeColor c = color.to_abi();
+        api().ui_rich_text(context().host, &at, size, &c, static_cast<std::uint32_t>(align), font.id, bold.id,
+                           text.data(), text.size());
+    }
+    /// The string `key` in the run's locale, `{name}` filled from `args`; a plural entry picks
+    /// its form from the argument named `count`. A key no table has answers with itself.
+    [[nodiscard]] std::string text(std::string_view key,
+                                   std::initializer_list<std::pair<std::string_view, std::string_view>> args = {}) const {
+        if (!has_ui_v2()) {
+            return std::string(key);
+        }
+        std::vector<AckeeStr> pairs;
+        pairs.reserve(args.size() * 2);
+        for (const auto& [name, value] : args) {
+            pairs.push_back(AckeeStr{name.data(), name.size()});
+            pairs.push_back(AckeeStr{value.data(), value.size()});
+        }
+        std::string out(64, '\0');
+        std::size_t length = api().text_get(context().host, key.data(), key.size(), pairs.data(), args.size(),
+                                            out.data(), out.size());
+        if (length > out.size()) {
+            out.resize(length);
+            length = std::min(length, api().text_get(context().host, key.data(), key.size(), pairs.data(),
+                                                     args.size(), out.data(), out.size()));
+        }
+        out.resize(length);
+        return out;
+    }
+    /// The string `key` for `count` of something: `text` with `count` its argument.
+    [[nodiscard]] std::string text_count(std::string_view key, std::int64_t count) const {
+        const std::string number = std::to_string(count);
+        return text(key, {{"count", number}});
+    }
+    /// The run's locale, as `pt-BR`.
+    [[nodiscard]] std::string locale() const {
+        if (!has_ui_v2()) {
+            return "en";
+        }
+        std::string out(16, '\0');
+        std::size_t length = api().locale_get(context().host, out.data(), out.size());
+        if (length > out.size()) {
+            out.resize(length);
+            length = std::min(length, api().locale_get(context().host, out.data(), out.size()));
+        }
+        out.resize(length);
+        return out;
+    }
+    /// Shows a caption for `seconds`: `text` a string key or the line, `speaker` before it. False
+    /// for an empty line or a time that isn't positive. A player with captions off sees none.
+    bool show_caption(std::string_view speaker, std::string_view text, float seconds) {
+        return has_ui_v2() &&
+               api().caption_show(context().host, speaker.data(), speaker.size(), text.data(), text.size(), seconds);
+    }
+    /// Sends the `ui_*` draws that follow to the entity's world canvas, or back to the screen
+    /// with a null entity. False when the entity has no world canvas.
+    bool ui_world_target(Entity canvas) { return has_ui_v2() && api().ui_world_target(context().host, canvas.raw()); }
+    /// Back to drawing on the screen.
+    void ui_screen_target() {
+        if (has_ui_v2()) {
+            api().ui_world_target(context().host, AckeeEntity{});
+        }
+    }
+    /// Draws on the entity's world canvas inside `draw`, then on the screen again. False, and
+    /// nothing drawn, when the entity has no world canvas.
+    template <typename F>
+    bool ui_on_world(Entity canvas, F&& draw) {
+        if (!ui_world_target(canvas)) {
+            return false;
+        }
+        std::forward<F>(draw)();
+        ui_screen_target();
+        return true;
+    }
+    /// Where the mouse's ray from the active camera meets the entity's world canvas, in its UI
+    /// units.
+    [[nodiscard]] std::optional<Vec2> ui_world_hit(Entity canvas) const {
+        if (!has_ui_v2()) {
+            return std::nullopt;
+        }
+        AckeeVec2 out{};
+        if (!api().ui_world_hit(context().host, canvas.raw(), &out)) {
+            return std::nullopt;
+        }
+        return Vec2{out.x, out.y};
     }
 
     // ----- ABI 1.39: 2D ------------------------------------------------------------------------

@@ -23,3 +23,4 @@
 #include "macros.hpp"
 #include "math.hpp"
 #include "version.hpp"
+#include "widgets.hpp"

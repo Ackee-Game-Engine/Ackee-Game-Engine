@@ -27,7 +27,7 @@ impl Color {
         Self { r, g, b, a }
     }
 
-    fn raw(self) -> AckeeColor {
+    pub(crate) fn raw(self) -> AckeeColor {
         AckeeColor {
             r: self.r,
             g: self.g,
@@ -56,7 +56,7 @@ impl Rect {
         }
     }
 
-    fn raw(self) -> AckeeRect {
+    pub(crate) fn raw(self) -> AckeeRect {
         AckeeRect {
             x: self.x,
             y: self.y,

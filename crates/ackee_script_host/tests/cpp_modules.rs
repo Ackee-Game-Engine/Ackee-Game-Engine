@@ -51,11 +51,13 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppInventory",
             "probe_cpp20.CppListener",
             "probe_cpp20.CppMechanic",
+            "probe_cpp20.CppMenus",
             "probe_cpp20.CppMixer",
             "probe_cpp20.CppNavigator",
             "probe_cpp20.CppNetter",
             "probe_cpp20.CppParallel",
             "probe_cpp20.CppPassesQuietly",
+            "probe_cpp20.CppPlacard",
             "probe_cpp20.CppPlateau",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
@@ -87,11 +89,13 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppInventory",
             "probe_cpp23.CppListener",
             "probe_cpp23.CppMechanic",
+            "probe_cpp23.CppMenus",
             "probe_cpp23.CppMixer",
             "probe_cpp23.CppNavigator",
             "probe_cpp23.CppNetter",
             "probe_cpp23.CppParallel",
             "probe_cpp23.CppPassesQuietly",
+            "probe_cpp23.CppPlacard",
             "probe_cpp23.CppPlateau",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
@@ -811,6 +815,36 @@ fn cpp_action_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_action(&mut host, &mut world, &format!("{target}.CppDirector"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// The widget kit's scripted run from C++ (Phase 59f): the log and the draws the Rust run
+/// makes (`widgets_run_a_script`).
+#[test]
+fn cpp_widgets_run_the_same() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_widgets(&mut host, &mut world, &format!("{target}.CppMenus"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.40: UI and accessibility from C++ gameplay code, through the same check the Rust probe
+/// runs (`ui_from_gameplay_code`).
+#[test]
+fn cpp_ui_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_ui(&mut host, &mut world, &format!("{target}.CppPlacard"));
         host.unload_all(&mut world);
     }
 }

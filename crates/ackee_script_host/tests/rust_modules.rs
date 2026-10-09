@@ -50,12 +50,14 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Inventory",
             "probe_rust.Listener",
             "probe_rust.Mechanic",
+            "probe_rust.Menus",
             "probe_rust.Mixer",
             "probe_rust.Mover",
             "probe_rust.Navigator",
             "probe_rust.Netter",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
+            "probe_rust.Placard",
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
@@ -1181,12 +1183,14 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Inventory",
             "probe_rust.Listener",
             "probe_rust.Mechanic",
+            "probe_rust.Menus",
             "probe_rust.Mixer",
             "probe_rust.Mover",
             "probe_rust.Navigator",
             "probe_rust.Netter",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
+            "probe_rust.Placard",
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
@@ -1426,6 +1430,63 @@ fn two_d_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_two_d(&mut host, &mut world, "probe_rust.Plateau");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.40: UI and accessibility from Rust gameplay code. The C++ half is
+/// `cpp_ui_from_gameplay_code`; both go through `common::check_ui`.
+#[test]
+fn ui_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_ui(&mut host, &mut world, "probe_rust.Placard");
+    host.unload_all(&mut world);
+}
+
+/// The widget kit's scripted run from Rust (Phase 59f). The C++ half is
+/// `cpp_widgets_run_the_same`; both go through `common::check_widgets`.
+#[test]
+fn widgets_run_a_script() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_widgets(&mut host, &mut world, "probe_rust.Menus");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.39 (Phase 58's 2D) loads on a newer host and finds
+/// `body2d_velocity` where 1.39 put it (Phase 59).
+#[test]
+fn frozen_abi_1_39_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_39())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_39");
+    let ty = "probe_abi_1_39.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_39"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("floating"),
+        Some(PropertyValue::Bool(false)),
+        "an origin that never moved"
+    );
+    assert_eq!(
+        get("moving_2d"),
+        Some(PropertyValue::Bool(false)),
+        "no 2D body"
+    );
     host.unload_all(&mut world);
 }
 

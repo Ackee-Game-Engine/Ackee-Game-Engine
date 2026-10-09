@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 39
+#define ACKEE_API_VERSION_MINOR 40
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -132,6 +132,10 @@
 // The first minor version with the 2D calls, [`AckeeApi::body2d_velocity`] to
 // [`AckeeApi::light2d_set`] (Phase 58).
 #define ACKEE_TWO_D_MINOR 39
+
+// The first minor version with the UI and accessibility calls, [`AckeeApi::ui_rounded_rect`]
+// to [`AckeeApi::ui_world_hit`] (Phase 59).
+#define ACKEE_UI_MINOR 40
 
 // [`AckeeApi::tile_get`]'s answer for an empty cell, or a map or layer that isn't there.
 #define ACKEE_NO_TILE UINT32_MAX
@@ -842,6 +846,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.38 laid it out, which is where the 1.39 entries begin.
 #define ACKEE_API_1_38_SIZE 2552
+
+// The size of [`AckeeApi`] as ABI 1.39 laid it out, which is where the 1.40 entries begin.
+#define ACKEE_API_1_39_SIZE 2632
 
 typedef int32_t AckeeStatus;
 
@@ -2993,6 +3000,81 @@ typedef struct {
                         const AckeeVec3 *color,
                         float intensity,
                         float radius);
+    // A rectangle with corners rounded to `radius` UI units.
+    void (*ui_rounded_rect)(void *host, const AckeeRect *rect, float radius, const AckeeColor *color);
+    // A rectangle's outline `width` thick, inside its edge, corners rounded to `radius`.
+    void (*ui_border)(void *host,
+                      const AckeeRect *rect,
+                      float width,
+                      float radius,
+                      const AckeeColor *color);
+    // A rectangle filled from `from` to `to` along `angle` (radians; 0 left to right).
+    void (*ui_linear_gradient)(void *host,
+                               const AckeeRect *rect,
+                               float angle,
+                               const AckeeColor *from,
+                               const AckeeColor *to);
+    // The ellipse in a rectangle, `inner` at its centre and `outer` at its edge.
+    void (*ui_radial_gradient)(void *host,
+                               const AckeeRect *rect,
+                               const AckeeColor *inner,
+                               const AckeeColor *outer);
+    // An image as a nine-slice: `slice` its borders as fractions of the image (left, top,
+    // right, bottom in `x`, `y`, `width`, `height`), drawn `borders` UI units wide.
+    void (*ui_nine_slice)(void *host,
+                          const AckeeRect *rect,
+                          const char *path,
+                          size_t path_length,
+                          const AckeeRect *slice,
+                          const AckeeRect *borders,
+                          const AckeeColor *color);
+    // A quad turned `rotation` radians clockwise about its centre: solid, or with a `path`
+    // (length 0 for none) showing its `uv` rectangle.
+    void (*ui_quad)(void *host,
+                    const AckeeVec2 *center,
+                    const AckeeVec2 *size,
+                    float rotation,
+                    const AckeeColor *color,
+                    const char *path,
+                    size_t path_length,
+                    const AckeeRect *uv);
+    // Text with inline spans (`[color=#rrggbb]`, `[b]`, `[size=N]`, `[img=path]`,
+    // `[icon=Action]`); `font` and `bold_font` are `ui_font` ids, 0 the default.
+    void (*ui_rich_text)(void *host,
+                         const AckeeVec2 *position,
+                         float size,
+                         const AckeeColor *color,
+                         uint32_t align,
+                         uint32_t font,
+                         uint32_t bold_font,
+                         const char *text,
+                         size_t length);
+    // A string in the run's locale, filled from `arg_count` name and value pairs in `args`
+    // (`args[2i]` the name, `args[2i + 1]` the value; a plural entry reads `count`). Writes
+    // up to `capacity` bytes and returns the full length; a missing key answers with itself.
+    size_t (*text_get)(void *host,
+                       const char *key,
+                       size_t key_length,
+                       const AckeeStr *args,
+                       size_t arg_count,
+                       char *out,
+                       size_t capacity);
+    // The run's locale (`pt-BR`), written as `text_get` writes.
+    size_t (*locale_get)(void *host, char *out, size_t capacity);
+    // Shows a caption for `seconds`: `text` a string key or the line; `speaker` may be empty.
+    bool (*caption_show)(void *host,
+                         const char *speaker,
+                         size_t speaker_length,
+                         const char *text,
+                         size_t text_length,
+                         float seconds);
+    // Sends the `ui_*` draws that follow to the entity's world canvas, or back to the screen
+    // with the null entity. False when the entity has no world canvas. The screen again at
+    // the end of every callback.
+    bool (*ui_world_target)(void *host, AckeeEntity entity);
+    // Where the mouse's ray from the active camera meets the entity's world canvas, in its UI
+    // units. False when it doesn't.
+    bool (*ui_world_hit)(void *host, AckeeEntity entity, AckeeVec2 *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

@@ -2,6 +2,8 @@
 #include <ackee/ackee.hpp>
 
 #include <array>
+#include <cmath>
+#include <format>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -859,6 +861,165 @@ public:
     ACKEE_FUNCTIONS(ACKEE_FUNCTION(change_sky))
 };
 ACKEE_REGISTER(CppSkywatcher);
+
+// The widget kit through a scripted run, like `Menus` in the Rust probe: the log and the
+// draws must match.
+class CppMenus : public ackee::Component {
+    ACKEE_COMPONENT(CppMenus)
+public:
+    ACKEE_PROPERTY(ackee::String, log);
+
+    void play() {
+        using ackee::Rect;
+        using ackee::Vec2;
+        using ackee::WidgetInput;
+        ackee::Widgets ui;
+        bool subtitles = false;
+        int difficulty = 0;
+        float volume = 0.5f;
+        std::size_t picked = 0;
+        std::size_t first = 0;
+        std::size_t tab = 0;
+        std::string name;
+        bool waiting = false;
+        const std::array<std::string_view, 5> items{"Ash", "Birch", "Cedar", "Dogwood", "Elm"};
+        const std::array<std::string_view, 2> tab_names{"Game", "Audio"};
+        const std::optional<Vec2> slider = Vec2{305.0f, 197.0f};
+        const std::optional<Vec2> list = Vec2{100.0f, 240.0f};
+        const std::optional<Vec2> field = Vec2{300.0f, 318.0f};
+        std::vector<WidgetInput> script(18);
+        script[1].down = true;
+        script[2].accept = true;
+        script[3].down = script[3].right = true;
+        script[4].down = script[4].right = true;
+        script[5].mouse = slider;
+        script[5].click = script[5].held = true;
+        for (int f = 6; f <= 8; ++f) {
+            script[f].mouse = slider;
+            script[f].down = true;
+        }
+        script[9].mouse = slider;
+        script[9].accept = true;
+        script[10].mouse = list;
+        script[10].wheel = 1.0f;
+        script[11].mouse = list;
+        script[11].next_tab = true;
+        script[12].mouse = field;
+        script[12].click = script[12].held = true;
+        script[12].typed = "Ada";
+        script[13].mouse = field;
+        script[13].erase = true;
+        script[14].mouse = field;
+        script[14].down = script[14].accept = true;
+        script[15].mouse = field;
+        script[15].back = script[15].accept = true;
+        script[16].mouse = field;
+        script[16].down = true;
+        script[17].mouse = field;
+        script[17].up = true;
+        std::string out;
+        for (std::size_t frame = 0; frame < script.size(); ++frame) {
+            const bool back = ui.begin_with(script[frame], waiting);
+            std::string line = std::format("{}:", frame);
+            if (back) {
+                line += " back";
+                waiting = false;
+            }
+            ui.panel(*this, Rect{20.0f, 10.0f, 440.0f, 420.0f});
+            if (const auto t = ui.tabs(*this, Rect{40.0f, 20.0f, 400.0f, 30.0f}, tab_names, tab)) {
+                tab = *t;
+                line += std::format(" tab={}", *t);
+            }
+            if (ui.button(*this, Rect{40.0f, 60.0f, 400.0f, 36.0f}, "Play", true)) {
+                line += " play";
+            }
+            if (const auto on = ui.toggle(*this, Rect{40.0f, 100.0f, 400.0f, 36.0f}, "Subtitles", subtitles)) {
+                subtitles = *on;
+                line += std::format(" sub={}", *on ? 1 : 0);
+            }
+            const std::array<std::string_view, 3> levels{"Easy", "Normal", "Hard"};
+            const int step = ui.cycle(*this, Rect{40.0f, 140.0f, 400.0f, 36.0f}, "Difficulty",
+                                      levels[static_cast<std::size_t>(difficulty)], true);
+            if (step != 0) {
+                difficulty = ((difficulty + step) % 3 + 3) % 3;
+                line += std::format(" diff={}", difficulty);
+            }
+            const std::string percent = std::format("{}%", static_cast<int>(std::round(volume * 100.0f)));
+            if (const auto v = ui.slider(*this, Rect{40.0f, 180.0f, 400.0f, 36.0f}, "Volume", volume, percent)) {
+                volume = *v;
+                line += std::format(" vol={}", static_cast<int>(std::round(*v * 1000.0f)));
+            }
+            if (const auto i = ui.list(*this, Rect{40.0f, 220.0f, 400.0f, 72.0f}, items, picked, first)) {
+                picked = *i;
+                line += std::format(" pick={}", *i);
+            }
+            if (ui.text_field(*this, Rect{40.0f, 300.0f, 400.0f, 36.0f}, "Name", name, 8)) {
+                line += std::format(" name={}", name);
+            }
+            if (ui.rebind(*this, Rect{40.0f, 340.0f, 400.0f, 36.0f}, "Jump", "Space", waiting)) {
+                waiting = true;
+                line += " rebind";
+            }
+            if (ui.button(*this, Rect{40.0f, 380.0f, 400.0f, 36.0f}, "Locked", false)) {
+                line += " locked";
+            }
+            line += std::format(" focus={} first={}", ui.focus, first);
+            if (ui.clicked) {
+                line += " c";
+            }
+            if (ui.hovered) {
+                line += " h";
+            }
+            out += line;
+            out += ";";
+        }
+        log = out;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
+};
+ACKEE_REGISTER(CppMenus);
+
+// Every ABI 1.40 call from gameplay code, like `Placard` in the Rust probe.
+class CppPlacard : public ackee::Component {
+    ACKEE_COMPONENT(CppPlacard)
+public:
+    ACKEE_PROPERTY(ackee::String, coins);
+    ACKEE_PROPERTY(ackee::String, greeting);
+    ACKEE_PROPERTY(ackee::String, missing);
+    ACKEE_PROPERTY(ackee::String, locale);
+    ACKEE_PROPERTY(bool, captioned) = false;
+    ACKEE_PROPERTY(bool, on_canvas) = false;
+    ACKEE_PROPERTY(bool, on_nothing) = false;
+    ACKEE_PROPERTY(bool, hit) = false;
+
+    void play() {
+        const ackee::Entity me = entity();
+        const ackee::Rect r{10.0f, 10.0f, 100.0f, 40.0f};
+        const ackee::Color white = ackee::Color::white();
+        const ackee::Color black = ackee::Color::black();
+        ui_rounded_rect(r, 8.0f, white);
+        ui_border(r, 2.0f, 8.0f, black);
+        ui_linear_gradient(r, 0.0f, white, black);
+        ui_radial_gradient(r, white, black);
+        ui_nine_slice(r, "ui/panel.png", ackee::Rect{0.25f, 0.25f, 0.25f, 0.25f}, ackee::Rect{8.0f, 8.0f, 8.0f, 8.0f},
+                      white);
+        ui_quad({60.0f, 30.0f}, {20.0f, 20.0f}, 0.5f, white);
+        ui_rich_text({10.0f, 60.0f}, 20.0f, "[b]Go[/b] [color=#ff0000]now[/color]", white, ackee::Align::Left);
+        coins = text_count("hud.coins", 1);
+        greeting = text("hud.greet", {{"name", "Ada"}});
+        missing = text("no.such.key");
+        locale = ackee::Component::locale();
+        captioned = show_caption("ada", "line.hello", 2.0f);
+        on_canvas = ui_on_world(me, [&] { ui_rounded_rect(r, 4.0f, white); });
+        const auto floor = find_entity("floor");
+        on_nothing = floor && ui_world_target(*floor);
+        hit = ui_world_hit(me).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
+};
+ACKEE_REGISTER(CppPlacard);
 
 // Every ABI 1.39 call from gameplay code, like `Plateau` in the Rust probe.
 class CppPlateau : public ackee::Component {

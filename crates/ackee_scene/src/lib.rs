@@ -22,8 +22,8 @@ pub mod ui;
 pub mod vehicle;
 pub mod volume;
 pub mod water;
-pub mod weather_map;
 pub mod weather;
+pub mod weather_map;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;

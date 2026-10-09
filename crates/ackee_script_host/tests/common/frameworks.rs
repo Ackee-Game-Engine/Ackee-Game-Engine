@@ -105,22 +105,40 @@ pub fn check_frameworks(host: &mut ScriptHost, world: &mut World, type_name: &st
     let speed = gameplay::attribute(world, entity, "speed").unwrap();
     assert_eq!(speed, 10.5);
     assert_eq!(get("speed"), PropertyValue::F32(speed), "{type_name}");
-    assert_eq!(get("health_hit"), PropertyValue::F32(50.0), "{type_name}: predicted");
-    assert_eq!(get("health_rolled"), PropertyValue::F32(90.0), "{type_name}: rolled back");
+    assert_eq!(
+        get("health_hit"),
+        PropertyValue::F32(50.0),
+        "{type_name}: predicted"
+    );
+    assert_eq!(
+        get("health_rolled"),
+        PropertyValue::F32(90.0),
+        "{type_name}: rolled back"
+    );
     assert_eq!(gameplay::attribute(world, entity, "health"), Some(90.0));
-    assert!(gameplay::has_tag(world, entity, "Status.Hasted"), "the effect's tag");
+    assert!(
+        gameplay::has_tag(world, entity, "Status.Hasted"),
+        "the effect's tag"
+    );
     assert_eq!(get("damage"), PropertyValue::F32(12.5), "{type_name}");
     assert_eq!(get("label_length"), PropertyValue::I32(11), "{type_name}");
     assert_eq!(get("rows"), PropertyValue::I32(2), "{type_name}");
     assert_eq!(get("slots"), PropertyValue::I32(1), "{type_name}");
-    assert_eq!(get("slot_yaw"), PropertyValue::F32(90.0), "{type_name}: the chair's turn");
+    assert_eq!(
+        get("slot_yaw"),
+        PropertyValue::F32(90.0),
+        "{type_name}: the chair's turn"
+    );
     assert_eq!(get("claimed"), PropertyValue::Bool(true), "{type_name}");
     assert_eq!(gameplay::slot_user(world, chair, 0), Some(entity));
     assert_eq!(get("pushed"), PropertyValue::Bool(true), "{type_name}");
     assert_eq!(get("steer"), PropertyValue::F32(1.0), "{type_name}");
     assert_eq!(get("rebound"), PropertyValue::Bool(true), "{type_name}");
     let map = world.resource::<InputMap>().unwrap();
-    assert_eq!(map.action_bindings(None, "Jump"), [Binding::Key(KeyCode::KeyJ)]);
+    assert_eq!(
+        map.action_bindings(None, "Jump"),
+        [Binding::Key(KeyCode::KeyJ)]
+    );
     assert_eq!(map.active_contexts(), ["Vehicle"]);
     let _ = std::fs::remove_dir_all(&root);
 }

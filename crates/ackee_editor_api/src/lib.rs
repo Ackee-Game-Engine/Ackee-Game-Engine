@@ -22,7 +22,10 @@
 //! a person uses.
 //!
 //! In Rust, [`editor_extension!`] writes the entry point and [`Ui`] and [`Host`] wrap the table.
-#![expect(unsafe_code, reason = "a C ABI: raw pointers cross the library boundary")]
+#![expect(
+    unsafe_code,
+    reason = "a C ABI: raw pointers cross the library boundary"
+)]
 
 use std::ffi::{CStr, CString, c_char};
 
@@ -57,7 +60,8 @@ pub struct AckeeEditorApi {
     /// Whether it was clicked since the last frame.
     pub button: extern "C" fn(ui: *mut AckeeEditorUi, text: *const c_char) -> bool,
     /// Writes the new value and returns true when it was changed.
-    pub checkbox: extern "C" fn(ui: *mut AckeeEditorUi, text: *const c_char, value: *mut bool) -> bool,
+    pub checkbox:
+        extern "C" fn(ui: *mut AckeeEditorUi, text: *const c_char, value: *mut bool) -> bool,
     pub slider: extern "C" fn(
         ui: *mut AckeeEditorUi,
         text: *const c_char,
@@ -69,8 +73,12 @@ pub struct AckeeEditorApi {
     /// The selected entity's bits, 0 for none.
     pub selected: extern "C" fn(host: *mut AckeeEditorHost) -> u64,
     /// The entity's name into `out` (terminated, cut at `capacity`); its full length in bytes.
-    pub entity_name:
-        extern "C" fn(host: *mut AckeeEditorHost, entity: u64, out: *mut c_char, capacity: u32) -> u32,
+    pub entity_name: extern "C" fn(
+        host: *mut AckeeEditorHost,
+        entity: u64,
+        out: *mut c_char,
+        capacity: u32,
+    ) -> u32,
     /// A component property of the entity as the scene writes it (a RON literal: `2.5`,
     /// `true`, `"text"`, `[1, 0, 0]`), into `out`; its full length, or 0 when the entity has
     /// no such component or property.
@@ -259,7 +267,13 @@ impl Host {
         })
     }
 
-    pub fn set_property(&mut self, entity: u64, component: &str, property: &str, value: &str) -> bool {
+    pub fn set_property(
+        &mut self,
+        entity: u64,
+        component: &str,
+        property: &str,
+        value: &str,
+    ) -> bool {
         (api().set_property)(
             self.0,
             entity,

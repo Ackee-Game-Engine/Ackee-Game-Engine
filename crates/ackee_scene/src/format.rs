@@ -1255,7 +1255,8 @@ pub struct EntityDesc {
     pub tags: Option<Vec<String>>,
     /// Attributes (Phase 54b), by name: their base and bounds.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub attributes: Option<std::collections::BTreeMap<String, ackee_gameplay::attributes::AttributeDesc>>,
+    pub attributes:
+        Option<std::collections::BTreeMap<String, ackee_gameplay::attributes::AttributeDesc>>,
     /// Interactions the entity offers agents and the player (Phase 54e).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smart_object: Option<ackee_gameplay::smart_objects::SmartObjectDesc>,

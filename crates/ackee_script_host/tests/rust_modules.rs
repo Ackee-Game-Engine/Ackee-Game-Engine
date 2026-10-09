@@ -702,7 +702,11 @@ fn frozen_abi_1_36_module_still_loads() {
     assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
     assert_eq!(get("table_holds_1_36"), Some(PropertyValue::Bool(true)));
     assert_eq!(get("wet"), Some(PropertyValue::Bool(false)), "no water");
-    assert_eq!(get("season_found"), Some(PropertyValue::Bool(false)), "no weather");
+    assert_eq!(
+        get("season_found"),
+        Some(PropertyValue::Bool(false)),
+        "no weather"
+    );
     host.unload_all(&mut world);
 }
 

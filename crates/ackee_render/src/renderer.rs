@@ -5191,7 +5191,8 @@ impl Renderer {
                 frame_layout,
                 cache,
             );
-            let sky_events = crate::sky_events::SkyEventsRenderer::new(&device, &shaders.sky_events);
+            let sky_events =
+                crate::sky_events::SkyEventsRenderer::new(&device, &shaders.sky_events);
             (
                 overlay,
                 ui,
@@ -5201,8 +5202,10 @@ impl Renderer {
                 (water, sky_events),
             )
         };
-        let (scene, (overlay, ui, debug_lines, particle_compute, precipitation, (water, sky_events))) =
-            build_both(build_scene, build_overlays);
+        let (
+            scene,
+            (overlay, ui, debug_lines, particle_compute, precipitation, (water, sky_events)),
+        ) = build_both(build_scene, build_overlays);
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
         let mesh_storage = caps.compute_shaders && caps.storage_buffers;

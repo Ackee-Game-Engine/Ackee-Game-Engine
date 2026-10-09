@@ -287,15 +287,30 @@ unsafe extern "C" fn on_tick(object: *mut c_void, context: *const Context, _: f3
             type SkySet = unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> bool;
             let sky_set: SkySet = table.add(SKY_SET).cast::<SkySet>().read();
             this.sky_taken = sky_set(context.host, std::ptr::null(), 0);
-            type Scatter =
-                unsafe extern "C" fn(*mut c_void, *const c_char, usize, Vec3, f32, *mut c_void, u32) -> u32;
+            type Scatter = unsafe extern "C" fn(
+                *mut c_void,
+                *const c_char,
+                usize,
+                Vec3,
+                f32,
+                *mut c_void,
+                u32,
+            ) -> u32;
             let scatter: Scatter = table.add(TERRAIN_SCATTER_NEAR).cast::<Scatter>().read();
             let centre = Vec3 {
                 x: 0.0,
                 y: 0.0,
                 z: 0.0,
             };
-            this.ferns = scatter(context.host, c"ferns".as_ptr(), 5, centre, 10.0, std::ptr::null_mut(), 0) as i32;
+            this.ferns = scatter(
+                context.host,
+                c"ferns".as_ptr(),
+                5,
+                centre,
+                10.0,
+                std::ptr::null_mut(),
+                0,
+            ) as i32;
             type InWater = unsafe extern "C" fn(*mut c_void, Entity) -> bool;
             let in_water: InWater = table.add(IN_WATER).cast::<InWater>().read();
             this.wet = in_water(context.host, context.entity);

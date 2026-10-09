@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::hierarchy::world_transform;
 use ackee_core::math::Vec3;
 use ackee_ecs::{Component, Entity, World};
 use ackee_gameplay::attributes::Attributes;
@@ -20,7 +21,6 @@ use ackee_gameplay::effects::{EffectDesc, Effects};
 use ackee_gameplay::smart_objects::{SmartObject, SmartObjectDesc};
 use ackee_gameplay::tables::DataTable;
 use ackee_gameplay::tags::{TagQuery, TagRegistry, TagSet};
-use crate::hierarchy::world_transform;
 
 pub use ackee_gameplay as rules;
 

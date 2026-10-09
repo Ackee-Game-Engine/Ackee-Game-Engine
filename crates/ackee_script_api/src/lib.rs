@@ -3134,7 +3134,8 @@ pub struct AckeeApi {
     // The sky (Phase 50): an image or a `*.sky.ron` under the asset directory, swapped or
     // blended to at the end of the frame. A null path (or length 0) is no sky.
     /// Swaps the sky at once (ABI 1.33). Whether the request was taken.
-    pub sky_set: unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> bool,
+    pub sky_set:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> bool,
     /// Crossfades to another sky over `seconds` (at once for 0).
     pub sky_blend: unsafe extern "C" fn(
         host: *mut c_void,
@@ -3179,12 +3180,15 @@ pub struct AckeeApi {
     // position, time and seed, the same on every machine.
     /// The water's surface height over a world point, waves included (ABI 1.35). False where
     /// there is no water.
-    pub water_height_at: unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut f32) -> bool,
+    pub water_height_at:
+        unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut f32) -> bool,
     /// How deep the water is over a world point: its surface above the ground under it.
-    pub water_depth_at: unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut f32) -> bool,
+    pub water_depth_at:
+        unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut f32) -> bool,
     /// The water's velocity at its surface over a world point: a river's flow and the waves'
     /// orbit.
-    pub water_flow_at: unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut AckeeVec3) -> bool,
+    pub water_flow_at:
+        unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, out: *mut AckeeVec3) -> bool,
     /// Changes a floating body's water density and drags. False for an entity that does not
     /// float.
     pub buoyancy_set: unsafe extern "C" fn(
@@ -3210,26 +3214,16 @@ pub struct AckeeApi {
     ) -> bool,
     /// Starts a storm cell centred at world `(x, z)`, returning its id; 0 without weather or
     /// on a machine without authority over it.
-    pub weather_storm_spawn: unsafe extern "C" fn(
-        host: *mut c_void,
-        x: f32,
-        z: f32,
-        cell: *const AckeeStormCell,
-    ) -> u64,
+    pub weather_storm_spawn:
+        unsafe extern "C" fn(host: *mut c_void, x: f32, z: f32, cell: *const AckeeStormCell) -> u64,
     /// The storms in the sky: up to `capacity` written to `out`, oldest first. Returns how many
     /// there are in all.
-    pub weather_storms: unsafe extern "C" fn(
-        host: *mut c_void,
-        out: *mut AckeeStorm,
-        capacity: u32,
-    ) -> u32,
+    pub weather_storms:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeStorm, capacity: u32) -> u32,
     /// Plays a `*.forecast.ron` (UTF-8, not terminated) from the clock's hour; an empty path
     /// stops the one playing. False if it does not load, or without authority.
-    pub weather_forecast_set: unsafe extern "C" fn(
-        host: *mut c_void,
-        path: *const c_char,
-        length: usize,
-    ) -> bool,
+    pub weather_forecast_set:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> bool,
     /// The season the date and the latitude make. False without weather.
     pub season_get: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeSeason) -> bool,
 
@@ -3294,7 +3288,8 @@ pub struct AckeeApi {
         predicted: bool,
     ) -> u64,
     /// Takes an effect away, and its modifiers.
-    pub effect_remove: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, id: u64) -> bool,
+    pub effect_remove:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, id: u64) -> bool,
     /// The server's word on a predicted effect: kept, or taken away with what it did to bases
     /// undone.
     pub effect_settle: unsafe extern "C" fn(
@@ -3319,7 +3314,8 @@ pub struct AckeeApi {
         capacity: u32,
     ) -> u32,
     /// How many rows the table at `path` has (0 if it does not load).
-    pub table_rows: unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u32,
+    pub table_rows:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u32,
     /// The key of the table's row `index`: up to `capacity` bytes written to `out`. Returns
     /// the key's whole length (0 past the last row).
     pub table_row_key: unsafe extern "C" fn(

@@ -1572,6 +1572,15 @@ impl RayScene {
         }
     }
 
+    /// Marks every terrain grid stale, so each tile's is filled again from where the tile now
+    /// is (a floating origin's rebase, Phase 55c). The grids are world-space; the old ones go
+    /// back to the arena as the new ones are made.
+    pub(crate) fn invalidate_terrain(&mut self) {
+        for grid in self.terrain.values_mut() {
+            grid.version = u64::MAX;
+        }
+    }
+
     /// Grows the dispatch parameter buffer to hold `count` entries.
     fn reserve_params(&mut self, device: &wgpu::Device, count: u32) {
         if count <= self.params_capacity {

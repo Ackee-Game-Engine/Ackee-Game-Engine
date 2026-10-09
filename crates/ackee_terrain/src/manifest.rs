@@ -33,8 +33,13 @@ use crate::tile::MAX_LAYERS;
 
 /// The manifest format version this build reads and writes.
 pub const MANIFEST_VERSION: u32 = 1;
-/// Tiles along each side of a terrain, at most.
+/// Tiles along each side of a terrain whose every tile is present, at most.
 pub const MAX_TILES: u32 = 64;
+/// Tiles along each side of a sparse terrain (Phase 55b), at most: one of 4096 × 4096 tiles of
+/// 250 m is a world a thousand kilometres across.
+pub const MAX_SPARSE_TILES: u32 = 4096;
+/// Tiles a sparse terrain lists, at most.
+pub const MAX_PRESENT_TILES: usize = 1 << 16;
 /// The manifest file suffix.
 pub const MANIFEST_SUFFIX: &str = ".terrain.ron";
 /// The tile file extension.
@@ -47,6 +52,11 @@ pub struct TerrainManifest {
     pub version: u32,
     /// Tiles along X and along Z.
     pub tiles: (u32, u32),
+    /// The tiles that are there, row by row (`z`, then `x`), for a terrain too large to have
+    /// them all (Phase 55b): a sparse region table, as Godot's Terrain3D has. Empty for a
+    /// terrain whose every tile is present, which is every terrain before it.
+    #[serde(default)]
+    pub sparse: Vec<(u32, u32)>,
     /// How far (in layer heights, 0 to 1) a layer's height map reaches into its neighbours
     /// where they blend: small values give sharp, height-shaped transitions.
     #[serde(default = "default_height_blend")]
@@ -70,7 +80,7 @@ pub struct TerrainManifest {
     /// The biomes of the terrain's biome map (Phase 51e), by index; empty without one.
     #[serde(default)]
     pub biomes: Vec<String>,
-    /// Each tile's content hash, row by row.
+    /// Each present tile's content hash, row by row.
     #[serde(with = "hex_hashes")]
     pub hashes: Vec<u64>,
 }
@@ -210,6 +220,7 @@ impl TerrainManifest {
         Self {
             version: MANIFEST_VERSION,
             tiles,
+            sparse: Vec::new(),
             height_blend: default_height_blend(),
             macro_variation: default_macro_variation(),
             grass: Vec::new(),
@@ -257,12 +268,61 @@ impl TerrainManifest {
         Ok(manifest)
     }
 
+    /// A manifest for a sparse grid with only `present` tiles (row by row), hashes zero.
+    pub fn sparse(tiles: (u32, u32), present: Vec<(u32, u32)>, layers: Vec<TerrainLayer>) -> Self {
+        let mut present = present;
+        present.sort_unstable_by_key(|&(x, z)| (z, x));
+        present.dedup();
+        Self {
+            hashes: vec![0; present.len()],
+            sparse: present,
+            ..Self::new((1, 1), layers)
+        }
+        .with_tiles(tiles)
+    }
+
+    fn with_tiles(mut self, tiles: (u32, u32)) -> Self {
+        self.tiles = tiles;
+        self
+    }
+
+    /// Whether only some tiles are present.
+    pub fn is_sparse(&self) -> bool {
+        !self.sparse.is_empty()
+    }
+
     /// Checks the grid size, the layers and the hash count.
     pub fn validate(&self) -> Result<(), String> {
         let (x, z) = self.tiles;
-        if !(1..=MAX_TILES).contains(&x) || !(1..=MAX_TILES).contains(&z) {
+        if self.is_sparse() {
+            if !(1..=MAX_SPARSE_TILES).contains(&x) || !(1..=MAX_SPARSE_TILES).contains(&z) {
+                return Err(format!(
+                    "a sparse terrain has 1 to {MAX_SPARSE_TILES} tiles along each side, not {x} × {z}"
+                ));
+            }
+            if self.sparse.len() > MAX_PRESENT_TILES {
+                return Err(format!(
+                    "a sparse terrain lists at most {MAX_PRESENT_TILES} tiles, not {}",
+                    self.sparse.len()
+                ));
+            }
+            for pair in self.sparse.windows(2) {
+                let ((ax, az), (bx, bz)) = (pair[0], pair[1]);
+                if (az, ax) >= (bz, bx) {
+                    return Err(format!(
+                        "the sparse tiles are listed once each, row by row: ({bx}, {bz}) follows ({ax}, {az})"
+                    ));
+                }
+            }
+            if let Some((tx, tz)) = self.sparse.iter().find(|(tx, tz)| *tx >= x || *tz >= z) {
+                return Err(format!(
+                    "the sparse tile ({tx}, {tz}) is outside the {x} × {z} grid"
+                ));
+            }
+        } else if !(1..=MAX_TILES).contains(&x) || !(1..=MAX_TILES).contains(&z) {
             return Err(format!(
-                "a terrain has 1 to {MAX_TILES} tiles along each side, not {x} × {z}"
+                "a terrain has 1 to {MAX_TILES} tiles along each side, not {x} × {z} \
+                 (a larger one lists the tiles it has: `sparse`)"
             ));
         }
         if self.layers.is_empty() || self.layers.len() > MAX_LAYERS {
@@ -335,10 +395,15 @@ impl TerrainManifest {
         if let Some(i) = self.trees.iter().position(|t| t.trim().is_empty()) {
             return Err(format!("tree layer {i} names no foliage"));
         }
-        let expected = (x * z) as usize;
+        let expected = self.tile_count();
         if self.hashes.len() != expected {
+            let tiles = if self.is_sparse() {
+                format!("the {expected} sparse tiles")
+            } else {
+                format!("{x} × {z} tiles")
+            };
             return Err(format!(
-                "{} tile hashes are listed, but {x} × {z} tiles need {expected}",
+                "{} tile hashes are listed, but {tiles} need {expected}",
                 self.hashes.len()
             ));
         }
@@ -347,24 +412,50 @@ impl TerrainManifest {
 
     /// How many tiles the terrain has.
     pub fn tile_count(&self) -> usize {
-        (self.tiles.0 * self.tiles.1) as usize
+        if self.is_sparse() {
+            self.sparse.len()
+        } else {
+            (self.tiles.0 * self.tiles.1) as usize
+        }
+    }
+
+    /// Whether tile `(x, z)` is there.
+    pub fn has_tile(&self, x: u32, z: u32) -> bool {
+        self.try_tile_index(x, z).is_some()
+    }
+
+    /// The index of tile `(x, z)` in [`hashes`](Self::hashes), if it is there.
+    pub fn try_tile_index(&self, x: u32, z: u32) -> Option<usize> {
+        if x >= self.tiles.0 || z >= self.tiles.1 {
+            return None;
+        }
+        if self.is_sparse() {
+            self.sparse
+                .binary_search_by_key(&(z, x), |&(tx, tz)| (tz, tx))
+                .ok()
+        } else {
+            Some((z * self.tiles.0 + x) as usize)
+        }
     }
 
     /// The index of tile `(x, z)` in [`hashes`](Self::hashes).
     pub fn tile_index(&self, x: u32, z: u32) -> usize {
-        assert!(
-            x < self.tiles.0 && z < self.tiles.1,
-            "tile ({x}, {z}) is outside the {} × {} terrain",
-            self.tiles.0,
-            self.tiles.1
-        );
-        (z * self.tiles.0 + x) as usize
+        self.try_tile_index(x, z).unwrap_or_else(|| {
+            panic!(
+                "tile ({x}, {z}) is not one of the {} × {} terrain's",
+                self.tiles.0, self.tiles.1
+            )
+        })
     }
 
-    /// Every tile coordinate, row by row.
+    /// Every tile coordinate that is there, row by row.
     pub fn tile_coords(&self) -> impl Iterator<Item = (u32, u32)> + use<> {
         let (width, depth) = self.tiles;
-        (0..depth).flat_map(move |z| (0..width).map(move |x| (x, z)))
+        let sparse = self.sparse.clone();
+        let dense = sparse
+            .is_empty()
+            .then(move || (0..depth).flat_map(move |z| (0..width).map(move |x| (x, z))));
+        dense.into_iter().flatten().chain(sparse)
     }
 
     /// The index of a layer by name.
@@ -382,6 +473,14 @@ impl TerrainManifest {
             "    tiles: ({}, {}),\n",
             self.tiles.0, self.tiles.1
         ));
+        if self.is_sparse() {
+            out.push_str("    sparse: [\n");
+            for row in self.sparse.chunks(8) {
+                let pairs: Vec<String> = row.iter().map(|(x, z)| format!("({x}, {z})")).collect();
+                out.push_str(&format!("        {},\n", pairs.join(", ")));
+            }
+            out.push_str("    ],\n");
+        }
         if self.height_blend != default_height_blend() {
             out.push_str(&format!(
                 "    height_blend: {},\n",
@@ -527,6 +626,42 @@ mod tests {
         );
         manifest.hashes = vec![0x0123_4567_89ab_cdef, u64::MAX];
         manifest
+    }
+
+    #[test]
+    fn a_sparse_terrain_lists_its_tiles_and_round_trips() {
+        let mut manifest = TerrainManifest::sparse(
+            (4096, 4096),
+            vec![(4095, 4095), (0, 0), (17, 3), (2, 3)],
+            vec![TerrainLayer::new("ground")],
+        );
+        manifest.hashes = vec![1, 2, 3, 4];
+        manifest.validate().unwrap();
+        assert_eq!(manifest.tile_count(), 4);
+        assert_eq!(
+            manifest.tile_coords().collect::<Vec<_>>(),
+            [(0, 0), (2, 3), (17, 3), (4095, 4095)],
+            "row by row"
+        );
+        assert_eq!(manifest.tile_index(17, 3), 2);
+        assert!(manifest.has_tile(4095, 4095));
+        assert!(!manifest.has_tile(1, 0), "an absent tile");
+        assert!(!manifest.has_tile(4096, 0), "outside the grid");
+        let text = manifest.to_ron();
+        let back = TerrainManifest::parse(&text, Path::new("t.terrain.ron")).unwrap();
+        assert_eq!(back, manifest);
+        assert_eq!(back.to_ron(), text);
+
+        // Listed out of order, twice, or outside the grid: refused.
+        let mut bad = manifest.clone();
+        bad.sparse.swap(0, 1);
+        assert!(bad.validate().unwrap_err().contains("row by row"));
+        let mut bad = manifest.clone();
+        bad.sparse[3] = (4096, 4095);
+        assert!(bad.validate().unwrap_err().contains("outside"));
+        // A dense terrain past 64 tiles is told how to be larger.
+        let dense = TerrainManifest::new((65, 1), vec![TerrainLayer::new("ground")]);
+        assert!(dense.validate().unwrap_err().contains("sparse"));
     }
 
     #[test]

@@ -454,6 +454,23 @@ fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::Bi
 }
 
 impl WaterRenderer {
+    /// Moves the ripple field with the world (a floating origin's rebase, Phase 55c): its
+    /// corner, in cells, by the shift. A shift that is not whole cells starts it over.
+    pub fn shift_origin(&mut self, delta: ackee_core::math::Vec3) {
+        let Some(ripples) = self.ripples.as_mut() else {
+            return;
+        };
+        let cells = [delta.x / RIPPLE_CELL, delta.z / RIPPLE_CELL];
+        ripples.origin = match ripples.origin {
+            Some([x, z]) if cells.iter().all(|c| c.fract() == 0.0) => {
+                Some([x - cells[0] as i32, z - cells[1] as i32])
+            }
+            _ => None,
+        };
+    }
+}
+
+impl WaterRenderer {
     /// The pipelines for a tier: `refraction` when the shader was built with
     /// `WATER_REFRACTION` (the Full tier).
     pub fn new(

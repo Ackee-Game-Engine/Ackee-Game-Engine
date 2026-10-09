@@ -458,6 +458,14 @@ impl RayReflections {
         self.generation += 1;
     }
 
+    /// Moves last frame's camera with the world (a floating origin's rebase, Phase 55c), so the
+    /// reflections reproject as though nothing moved.
+    pub(crate) fn shift_origin(&mut self, delta: ackee_core::math::Vec3) {
+        if let Some(view_proj) = self.previous_view_proj.as_mut() {
+            *view_proj *= ackee_core::math::Mat4::from_translation(delta);
+        }
+    }
+
     /// Forgets the accumulated reflections (a cut, a resize, or reflections turned back on).
     pub fn reset_history(&mut self) {
         self.history_valid = false;

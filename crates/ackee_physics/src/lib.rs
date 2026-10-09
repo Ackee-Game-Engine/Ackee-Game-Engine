@@ -740,6 +740,41 @@ impl Physics {
 
     /// Creates rapier objects for new physics entities, removes those of despawned
     /// entities, and applies transforms changed by gameplay code.
+    /// Moves the whole simulation by `-delta` (Phase 55c): a floating origin's rebase. Every
+    /// body (dynamic, fixed, kinematic, ragdoll bones, the world-joint anchor) and every free
+    /// collider (terrain tiles) is placed `delta` nearer the origin, velocities untouched, and
+    /// what each record last synced moves with it, so the entity transforms the engine shifts
+    /// in the same step read as unmoved rather than as teleports. Kinematic bodies are placed,
+    /// not driven there: a rebase is no velocity.
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        if delta == Vec3::ZERO {
+            return;
+        }
+        for (_, body) in self.world.bodies.iter_mut() {
+            let mut pose = *body.position();
+            pose.translation -= delta;
+            body.set_position(pose, false);
+            if body.is_kinematic() {
+                body.set_next_kinematic_position(pose);
+            }
+        }
+        for (_, collider) in self.world.colliders.iter_mut() {
+            if collider.parent().is_none() {
+                collider.set_translation(collider.translation() - delta);
+            }
+        }
+        for record in self.records.values_mut() {
+            record.synced.translation -= delta;
+        }
+        for (_, then) in self.platforms.values_mut() {
+            then.translation -= delta;
+        }
+        for (_, at, _) in &mut self.rewound {
+            *at -= delta;
+        }
+        self.water.shift_origin(delta);
+    }
+
     pub fn sync(&mut self, world: &mut World) {
         let dead: Vec<Entity> = self
             .records

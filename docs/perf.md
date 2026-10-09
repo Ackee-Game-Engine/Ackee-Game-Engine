@@ -3459,3 +3459,44 @@ once they are in. The plan, so the run is the same whoever makes it:
      of direction invalidates them.
 - **The rule.** Build what beats the cascades by more than its cost elsewhere: memory, and the
   image's differences. The Downlevel tier keeps cascades whatever wins.
+
+## Far from the origin (Phase 55a)
+
+Measured on the container's CPU with `cargo test -p ackee_physics --test far_from_origin --
+--nocapture`. Each row puts the same scene at the given distance (along X, and a quarter of it
+along Z) and compares it with itself at the origin.
+
+| From the origin | f32 spacing / 2 | Step error (RMS) | Height error | Stack creep | Shadow error | Close-up vertex |
+|---|---|---|---|---|---|---|
+| 0 km | 0.00 mm | 0.000 mm | 0.000 mm | 0.355 mm | 0.00 texels | 0.00 mm (0.0 px) |
+| 1 km | 0.03 mm | 32.040 mm | 35.870 mm | 0.356 mm | 0.00 texels | 0.01 mm (0.0 px) |
+| 2 km | 0.06 mm | 32.610 mm | 35.833 mm | 0.521 mm | 0.00 texels | 0.06 mm (0.1 px) |
+| 4 km | 0.12 mm | 31.248 mm | 40.787 mm | 0.244 mm | 0.01 texels | 0.06 mm (0.1 px) |
+| 8 km | 0.24 mm | 32.200 mm | 33.335 mm | 0.366 mm | 0.02 texels | 0.18 mm (0.3 px) |
+| 16 km | 0.49 mm | 30.367 mm | 36.101 mm | 0.000 mm | 0.00 texels | 0.32 mm (0.5 px) |
+| 32 km | 0.98 mm | 32.763 mm | 41.075 mm | 0.000 mm | 0.07 texels | 0.68 mm (1.0 px) |
+
+- **Step and height error** are a character walking at 4 m/s for five seconds, step by step,
+  against the same walk at the origin. They are about 3 cm at *every* distance, 1 km included:
+  the character controller's stride is uneven by about 2 cm at the origin too, and any
+  perturbation — a rounding a kilometre away is one — shifts its phase. Far from the origin is
+  not worse than near it; it is *different*, which is what a replay or a server can't have.
+- **Stack creep** is a stack of five 1 m boxes left ten seconds: the top's sideways creep. It
+  does not grow with distance (it settles to sleep sooner far out).
+- **Shadow error** is where a point the cascade is centred on lands, in texels of a 64 m,
+  2048-texel cascade: negligible at every distance, since the cascades are snapped to texels
+  each frame anyway.
+- **Close-up vertex** is a vertex of something held half a metre in front of the camera,
+  through its model and the view matrix in `f32` as the renderer composes them: 0.68 mm, a
+  whole pixel at 1080p, at 32 km, and growing with the distance. This is the visible one: a
+  weapon or a cockpit that shimmers.
+
+**The remedies' costs.** A rebase — moving 10,000 resting bodies and their transforms by 1 km
+— took 1.1 to 1.3 ms, once. Building 10,000 camera-relative model matrices from `f64`
+positions took 0.008 ms a frame, but fixes only the drawing: physics, navigation, particles and
+the network would all need `f64` too (rapier's `f64` build doubles its memory), and a run far
+out would still not repeat a run near the origin.
+
+**The choice** ([ADR 0092](adr/0092-a-floating-origin.md)): origin rebasing. It is cheap, keeps
+every system in `f32` and the ABI's positions as they are, and is the only one of the two under
+which a scene played 30 km out is the same scene as at the origin.

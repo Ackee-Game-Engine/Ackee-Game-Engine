@@ -258,3 +258,93 @@ fn the_solver_hashes_the_same_at_any_thread_count() {
     );
     println!("world hash on 1 and on 8 threads: {one}");
 }
+
+/// A calm world: a floor, a box sliding to rest and a ball rolling across it.
+fn calm() -> (World, Physics) {
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, -0.5, 0.0),
+        RigidBody(RigidBodyDesc {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [30.0, 0.5, 30.0],
+            },
+            ..Default::default()
+        }),
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.5, 0.0),
+        RigidBody(RigidBodyDesc {
+            linear_velocity: [3.0, 0.0, 1.0],
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [0.5, 0.5, 0.5],
+            },
+            friction: 0.6,
+            ..Default::default()
+        }),
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(-4.0, 0.4, 2.0),
+        RigidBody(RigidBodyDesc {
+            linear_velocity: [0.0, 0.0, -2.0],
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Ball { radius: 0.4 },
+            ..Default::default()
+        }),
+    ));
+    (world, Physics::default())
+}
+
+/// Runs `make` twice for four seconds, rebasing the second run by 1 km at the first second
+/// (the entities' transforms shifted alongside, as the engine does); how far apart the
+/// bodies end, the second run's put back.
+fn rebased_apart(make: fn() -> (World, Physics)) -> f32 {
+    let shift = Vec3::new(1024.0, 0.0, -1024.0);
+    let (mut a, mut physics_a) = make();
+    let (mut b, mut physics_b) = make();
+    let step = std::time::Duration::from_secs_f64(1.0 / 60.0);
+    for tick in 0..240 {
+        if tick == 60 {
+            physics_b.sync(&mut b);
+            physics_b.shift_origin(shift);
+            let roots: Vec<ackee_ecs::Entity> = b
+                .query_ref::<(ackee_ecs::Entity, &Transform)>()
+                .map(|(e, _)| e)
+                .collect();
+            for entity in roots {
+                if let Some(t) = b.get_mut::<Transform>(entity) {
+                    t.translation -= shift;
+                }
+            }
+        }
+        physics_a.step(&mut a, step);
+        physics_b.step(&mut b, step);
+    }
+    let mut worst = 0.0f32;
+    for (entity, t) in a.query_ref::<(ackee_ecs::Entity, &Transform)>() {
+        let there = b.get::<Transform>(entity).unwrap().translation + shift;
+        worst = worst.max((there - t.translation).length());
+    }
+    worst
+}
+
+/// A floating origin's rebase (Phase 55c) moves the whole simulation and nothing in it: a box
+/// sliding to rest and a ball rolling end where the unshifted run's do, 1 km nearer the
+/// origin, to within what coordinates near 1 km can say (0.06 mm). A tumbling pile is chaotic
+/// and parts by centimetres to metres from any perturbation the size of a rounding, a rebase's
+/// included; that is measured for the record (docs/perf.md), not held to a bound.
+#[test]
+fn a_rebase_mid_simulation_moves_nothing_but_the_origin() {
+    let calm = rebased_apart(calm);
+    assert!(calm < 1e-3, "a calm world's bodies ended {calm} m apart");
+    let pile = rebased_apart(scene);
+    eprintln!("rebase at 1 km: calm world {calm:e} m apart, tumbling pile {pile:e} m apart");
+}

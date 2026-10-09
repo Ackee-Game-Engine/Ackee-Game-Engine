@@ -2536,6 +2536,8 @@ pub(crate) enum FrameCommand {
     /// The material shaders are built with texture streaming's feedback, or without it
     /// (Phase 28i): every pipeline is built again.
     SetTextureFeedback(bool),
+    /// [`Renderer::shift_origin`]: the world moved by `-delta` under the camera.
+    ShiftOrigin(Vec3),
 }
 
 /// A command can go to another thread with the packet (not on the web, where there is no
@@ -3929,6 +3931,10 @@ impl RenderFrame {
             FrameCommand::SetCompressedTextures(enabled) => self.set_compressed_textures(enabled),
             FrameCommand::SetShaderSources(sources) => self.set_shader_sources(sources),
             FrameCommand::ReloadShaders => self.reload_shaders(),
+            FrameCommand::ShiftOrigin(delta) => {
+                self.shift_origin(delta);
+                Ok(())
+            }
             FrameCommand::Resize { width, height } => {
                 self.resize(width, height);
                 Ok(())
@@ -4494,7 +4500,46 @@ impl std::fmt::Debug for Renderer {
     }
 }
 
+impl RenderFrame {
+    /// Moves what the renderer remembers of last frame with the world, by `-delta`: a floating
+    /// origin's rebase (Phase 55c). Last frame's model matrices and camera are moved so motion
+    /// vectors, TAA, reflections and frame generation reproject as though nothing moved; the
+    /// ray scene's terrain grids are rebuilt where the tiles now are; the water's ripples move
+    /// with it. Joint palettes are the model's own and need nothing.
+    fn shift_origin(&mut self, delta: Vec3) {
+        if delta == Vec3::ZERO {
+            return;
+        }
+        let back = Mat4::from_translation(-delta);
+        let history = &mut self.screen_space.history;
+        for model in history.models.values_mut() {
+            *model = back * *model;
+        }
+        if let Some(view_proj) = history.view_proj.as_mut() {
+            *view_proj *= Mat4::from_translation(delta);
+        }
+        if let Some(traced) = self.ray_reflections.as_mut() {
+            traced.shift_origin(delta);
+        }
+        self.frame_generation.shift_origin(delta);
+        if let Some(scene) = self.ray_scene.as_mut() {
+            scene.invalidate_terrain();
+        }
+        self.water.shift_origin(delta);
+    }
+
+}
+
 impl Renderer {
+    /// Moves what the renderer remembers of last frame with the world, by `-delta`: a floating
+    /// origin's rebase (Phase 55c), so the frame after it reprojects as though nothing moved.
+    /// Carried to the render thread with the next packet when the frame half is away.
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        if delta != Vec3::ZERO {
+            let _ = self.frame.command(FrameCommand::ShiftOrigin(delta));
+        }
+    }
+
     /// Creates a renderer that presents to a window.
     ///
     /// The window renders on the backend [`crate::backend::prefer_backend`] chose (`[window]

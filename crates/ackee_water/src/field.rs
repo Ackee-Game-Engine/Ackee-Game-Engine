@@ -33,6 +33,22 @@ pub struct WaterField {
 }
 
 impl WaterField {
+    /// The same water with every body placed `delta` nearer the origin (a floating origin's
+    /// rebase, Phase 55c). Waves are evaluated from each body's origin, so the sea is the same
+    /// sea where it was.
+    pub fn shifted(&self, delta: Vec3) -> Self {
+        Self {
+            bodies: self
+                .bodies
+                .iter()
+                .map(|placed| PlacedBody {
+                    origin: placed.origin - delta,
+                    ..placed.clone()
+                })
+                .collect(),
+        }
+    }
+
     pub fn add(&mut self, origin: Vec3, body: WaterBody) {
         self.add_in_wind(origin, body, None);
     }

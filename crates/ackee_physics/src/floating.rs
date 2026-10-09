@@ -44,6 +44,15 @@ pub(crate) struct WaterState {
     pub swimming: std::collections::HashSet<Entity>,
 }
 
+impl WaterState {
+    /// Moves the water with the world (see `Physics::shift_origin`).
+    pub(crate) fn shift_origin(&mut self, delta: ackee_core::math::Vec3) {
+        if !self.field.bodies.is_empty() {
+            self.field = Arc::new(self.field.shifted(delta));
+        }
+    }
+}
+
 /// A character controller that swims in deep water (Phase 52f).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Swimmer(pub ackee_scene::water::SwimmerDesc);

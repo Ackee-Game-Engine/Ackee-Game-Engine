@@ -18,7 +18,10 @@ use ackee_engine::scene::ui::{TextAlign, UiCanvas, UiCommand};
 use ackee_engine::schedule::{Stage, system};
 use ackee_engine::{App, Simulation, scene_change};
 
-const MODELS: usize = 4;
+/// Three times as many as the I/O pool's most workers (four): each model is a job of its own,
+/// and with no more models than workers they are all decoded at once, so the bar would go from
+/// nothing to full in one frame on a machine with four cores or more.
+const MODELS: usize = 12;
 
 fn assets(name: &str) -> PathBuf {
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -129,11 +132,16 @@ struct Frame {
 }
 
 /// Steps from the frame the change is asked for in until the new scene is in, and one more.
+///
+/// Bounded by the clock rather than by a number of frames: a headless frame takes a fraction of
+/// a millisecond and the load is on the I/O workers' clock, so on a busy machine a slow-disk
+/// load can take many thousands of frames.
 fn change(sim: &mut Simulation) -> Vec<Frame> {
     sim.step().unwrap();
     scene_change::change_scene(sim.world_mut(), "next.ron");
     let mut frames = Vec::new();
-    for _ in 0..2000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while std::time::Instant::now() < deadline {
         sim.step().unwrap();
         let world = sim.world();
         frames.push(Frame {

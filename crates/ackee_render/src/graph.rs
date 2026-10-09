@@ -67,7 +67,10 @@ pub fn texture_desc_bytes(desc: &TextureDesc) -> u64 {
     let texel = desc
         .format
         .block_copy_size(None)
-        .or_else(|| desc.format.block_copy_size(Some(wgpu::TextureAspect::DepthOnly)))
+        .or_else(|| {
+            desc.format
+                .block_copy_size(Some(wgpu::TextureAspect::DepthOnly))
+        })
         .unwrap_or(4);
     u64::from(desc.width) * u64::from(desc.height) * u64::from(texel)
 }
@@ -655,11 +658,15 @@ impl<'a> RenderGraph<'a> {
                 usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
-            (pass, slot, PassCapture {
-                inspect,
-                desc,
-                texture,
-            })
+            (
+                pass,
+                slot,
+                PassCapture {
+                    inspect,
+                    desc,
+                    texture,
+                },
+            )
         });
         let pool = &*pool;
         let placeholder = pool.placeholder.as_ref().expect("created above");
@@ -995,7 +1002,10 @@ impl TexturePool {
 
     /// What the held textures take on the GPU (Phase 47b), the placeholder aside.
     pub fn bytes(&self) -> u64 {
-        self.slots.iter().map(|slot| texture_desc_bytes(&slot.desc)).sum()
+        self.slots
+            .iter()
+            .map(|slot| texture_desc_bytes(&slot.desc))
+            .sum()
     }
 
     /// A 1×1 texture standing in for transients no kept pass uses.

@@ -40,17 +40,15 @@ impl Renderer {
     pub fn read_pass_capture(&mut self) -> Option<Result<PassImage, String>> {
         let frame = self.frame.sync_mut();
         let capture = frame.pass_capture.take()?;
-        Some(read_capture(
-            &frame.device,
-            &frame.queue,
-            &capture.texture,
-            &capture.desc,
+        Some(
+            read_capture(&frame.device, &frame.queue, &capture.texture, &capture.desc).map(
+                |image| PassImage {
+                    inspect: capture.inspect,
+                    format: capture.desc.format,
+                    image,
+                },
+            ),
         )
-        .map(|image| PassImage {
-            inspect: capture.inspect,
-            format: capture.desc.format,
-            image,
-        }))
     }
 
     /// Whether RenderDoc is loaded into this process, and so can capture a frame.
@@ -169,7 +167,8 @@ fn read_capture(
     let rows: Vec<&[u8]> = (0..height as usize)
         .map(|row| &mapped[row * padded as usize..][..unpadded as usize])
         .collect();
-    let rgba8 = to_rgba8(format, &rows).ok_or_else(|| format!("{format:?} has no image to show"))?;
+    let rgba8 =
+        to_rgba8(format, &rows).ok_or_else(|| format!("{format:?} has no image to show"))?;
     drop(mapped);
     buffer.unmap();
     Ok(ImageData {
@@ -271,11 +270,18 @@ pub(crate) fn to_rgba8(format: wgpu::TextureFormat, rows: &[&[u8]]) -> Option<Ve
         ),
         // One channel: stretched over what the texture holds, so a depth buffer's few
         // thousandths of range show as a picture.
-        F::R8Unorm | F::R16Float | F::R32Float | F::Depth32Float | F::Depth16Unorm | F::R32Uint
+        F::R8Unorm
+        | F::R16Float
+        | F::R32Float
+        | F::Depth32Float
+        | F::Depth16Unorm
+        | F::R32Uint
         | F::R16Uint => {
             let values: Vec<f32> = match format {
                 F::R8Unorm => chunks(1).map(|t| f32::from(t[0]) / 255.0).collect(),
-                F::R16Float => chunks(2).map(|t| f16(u16::from_le_bytes([t[0], t[1]]))).collect(),
+                F::R16Float => chunks(2)
+                    .map(|t| f16(u16::from_le_bytes([t[0], t[1]])))
+                    .collect(),
                 F::Depth16Unorm | F::R16Uint => chunks(2)
                     .map(|t| f32::from(u16::from_le_bytes([t[0], t[1]])))
                     .collect(),
@@ -287,7 +293,8 @@ pub(crate) fn to_rgba8(format: wgpu::TextureFormat, rows: &[&[u8]]) -> Option<Ve
                     .collect(),
             };
             let finite = values.iter().copied().filter(|v| v.is_finite());
-            let (low, high) = finite.fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            let (low, high) =
+                finite.fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
             let range = (high - low).max(f32::EPSILON);
             for v in values {
                 let g = byte((v - low) / range);
@@ -312,7 +319,10 @@ mod tests {
         assert_eq!(to_rgba8(F::Bgra8Unorm, &[&bgra]).unwrap(), [30, 20, 10, 40]);
         let half_one = 0x3c00u16.to_le_bytes();
         let rgba16 = [half_one, half_one, [0, 0], half_one].concat();
-        assert_eq!(to_rgba8(F::Rgba16Float, &[&rgba16]).unwrap(), [255, 255, 0, 255]);
+        assert_eq!(
+            to_rgba8(F::Rgba16Float, &[&rgba16]).unwrap(),
+            [255, 255, 0, 255]
+        );
         // Depth is stretched over its range: the near texel black, the far one white.
         let depth = [0.25f32.to_le_bytes(), 0.75f32.to_le_bytes()].concat();
         assert_eq!(

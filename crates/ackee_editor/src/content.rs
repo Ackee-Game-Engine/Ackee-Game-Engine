@@ -396,7 +396,11 @@ fn run(
             }
         }
         AssetCommand::MakeVariant(path) => {
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let stem = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             let variant = (1..)
                 .map(|n| match n {
                     1 => path.with_file_name(format!("{stem}_variant.ron")),

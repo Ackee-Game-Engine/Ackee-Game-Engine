@@ -26,9 +26,17 @@ fn widgets(ui: &mut egui::Ui, widgets: &[Widget]) -> Option<Interaction> {
                     done.checked.push((index, value));
                 }
             }
-            Widget::Slider { text, value, min, max } => {
+            Widget::Slider {
+                text,
+                value,
+                min,
+                max,
+            } => {
                 let mut value = *value;
-                if ui.add(egui::Slider::new(&mut value, *min..=*max).text(text)).changed() {
+                if ui
+                    .add(egui::Slider::new(&mut value, *min..=*max).text(text))
+                    .changed()
+                {
                     done.slid.push((index, value));
                 }
             }

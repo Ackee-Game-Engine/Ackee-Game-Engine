@@ -18,7 +18,10 @@ const HEADING: &str = match option_env!("ACKEE_EXTENSION_VARIANT") {
 };
 
 fn count(host: &Host, entity: u64) -> Option<i64> {
-    host.property(entity, SPAWNER, "count")?.parse::<f64>().ok().map(|c| c as i64)
+    host.property(entity, SPAWNER, "count")?
+        .parse::<f64>()
+        .ok()
+        .map(|c| c as i64)
 }
 
 fn level_tools(ui: &mut Ui, host: &mut Host) {
@@ -28,7 +31,9 @@ fn level_tools(ui: &mut Ui, host: &mut Host) {
         ui.label("Select a spawner");
         return;
     };
-    let name = host.entity_name(entity).unwrap_or_else(|| "(unnamed)".into());
+    let name = host
+        .entity_name(entity)
+        .unwrap_or_else(|| "(unnamed)".into());
     ui.label(&format!("Selected: {name}"));
     if let Some(count) = count(host, entity)
         && ui.button("Double the count")

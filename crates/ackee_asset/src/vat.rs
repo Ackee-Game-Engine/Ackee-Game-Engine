@@ -151,7 +151,11 @@ pub fn bake(
         bounds_max: [f32::NEG_INFINITY; 3],
     };
     for (clip, fps) in clips {
-        let fps = if fps.is_finite() && *fps > 0.0 { *fps } else { 30.0 };
+        let fps = if fps.is_finite() && *fps > 0.0 {
+            *fps
+        } else {
+            30.0
+        };
         let frames = (clip.duration.max(0.0) * fps).floor() as u32 + 1;
         asset.clips.push(VatClip {
             name: clip.name.clone(),
@@ -277,7 +281,10 @@ mod tests {
         }
         // At the end the top bends to point along -X.
         let tip = vat.frame_positions(30)[9];
-        assert!((tip[0] + 1.0).abs() < 1e-4 && (tip[1] - 1.1).abs() < 1e-4, "{tip:?}");
+        assert!(
+            (tip[0] + 1.0).abs() < 1e-4 && (tip[1] - 1.1).abs() < 1e-4,
+            "{tip:?}"
+        );
         // The bottom never moves.
         assert_eq!(vat.frame_positions(30)[0], vat.frame_positions(0)[0]);
         assert_eq!(vat.texture_size(), (310, 1));

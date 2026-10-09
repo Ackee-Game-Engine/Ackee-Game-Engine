@@ -1780,6 +1780,7 @@ pub(crate) struct FramePools {
     materials: PoolSnapshot<Material>,
     terrains: PoolSnapshot<crate::terrain::GpuTerrain>,
     foliage_sets: PoolSnapshot<crate::foliage::GpuFoliage>,
+    vat_sets: PoolSnapshot<crate::vat::GpuVat>,
     grooms: PoolSnapshot<GpuGroom>,
 }
 
@@ -1994,6 +1995,8 @@ pub(crate) struct FrameContent {
     /// Terrains and where their entities are.
     terrains: Vec<(Vec3, Handle<crate::terrain::GpuTerrain>)>,
     foliage: Vec<Handle<crate::foliage::GpuFoliage>>,
+    /// Crowds drawn from vertex animation textures, in entity order.
+    vat: Vec<crate::vat::VatRenderer>,
     /// Reflection probes, at the positions their entities give them.
     reflection_probes: Vec<PlacedProbe>,
     /// Boxes and spheres of thicker air, where their entities put them.
@@ -4046,6 +4049,9 @@ pub(crate) struct RenderAssets {
     soft_dot: Handle<GpuTexture>,
     terrains: SharedPool<crate::terrain::GpuTerrain>,
     foliage_sets: SharedPool<crate::foliage::GpuFoliage>,
+    vat_sets: SharedPool<crate::vat::GpuVat>,
+    /// The layout a VAT's bind group is made against, which the frame half's pipelines bind.
+    vat_layout: wgpu::BindGroupLayout,
     /// Whether mesh buffers are bound as storage buffers (the voxelizer reads them there).
     mesh_storage: bool,
     /// What the assets half changed since the last frame was read, for the next packet to
@@ -4378,6 +4384,8 @@ pub(crate) struct RenderFrame {
     foliage_layers: crate::foliage::FoliageLayers,
     /// How each set sways this frame ([`Renderer::set_foliage_wind`]).
     foliage_sway: crate::foliage::FoliageSways,
+    /// Crowds' pipelines (built the first frame one is drawn) and instance buffer.
+    vat: crate::vat::VatGpu,
     /// The scene as voxels around the camera, for dynamic global illumination. `None` where
     /// the GPU has no compute shaders or storage buffers, whatever tier is set.
     voxels: Option<VoxelClipmap>,
@@ -5445,6 +5453,18 @@ impl Renderer {
         );
         terrain.set_pipelines(terrain_pipelines);
         foliage.set_pipelines(foliage_pipelines);
+        let mut vat = crate::vat::VatGpu::new(&device);
+        vat.set_inputs(
+            &foliage_inputs(
+                &shaders,
+                frame_layout,
+                &material_layout,
+                &shadow_light_layout,
+                &screen_space,
+                cache,
+            ),
+            [&shaders.vat, &shaders.vat_shadow, &shaders.vat_motion],
+        );
         let frame_textures = FrameTextures::default();
         let frame_bind_group = clusters.frame_bind_group(
             &device,
@@ -5637,6 +5657,8 @@ impl Renderer {
                 soft_dot: Handle::from_raw_parts(u32::MAX, 0),
                 terrains: SharedPool::new(),
                 foliage_sets: SharedPool::new(),
+                vat_sets: SharedPool::new(),
+                vat_layout: vat.layout().clone(),
                 mesh_storage,
                 pending: Default::default(),
                 grooms: SharedPool::new(),
@@ -5791,6 +5813,7 @@ impl Renderer {
                 foliage,
                 foliage_layers: Default::default(),
                 foliage_sway: Default::default(),
+                vat,
                 voxels,
                 mesh_storage,
                 probes,
@@ -7420,6 +7443,17 @@ impl RenderFrame {
             self.foliage_layers.reset();
         }
         self.foliage.set_pipelines(foliage_pipelines);
+        self.vat.set_inputs(
+            &foliage_inputs(
+                &shaders,
+                frame_layout,
+                &self.material_layout,
+                &self.shadow_light_layout,
+                &self.screen_space,
+                cache,
+            ),
+            [&shaders.vat, &shaders.vat_shadow, &shaders.vat_motion],
+        );
         self.overlay = overlay;
         self.ui = ui;
         self.post = post;
@@ -7679,6 +7713,26 @@ impl Renderer {
     pub fn destroy_foliage(&mut self, foliage: Handle<crate::GpuFoliage>) {
         self.assets.foliage_sets.remove(foliage);
         self.assets.settings.foliage_sway.remove(&foliage);
+    }
+
+    /// Uploads a baked vertex animation texture (Phase 63b). Draw it by giving an entity a
+    /// [`crate::VatRenderer`] with the mesh it was baked from.
+    pub fn create_vat(&mut self, asset: &ackee_asset::vat::VatAsset) -> Handle<crate::GpuVat> {
+        let set = crate::vat::VatGpu::create(
+            &self.assets.device,
+            &self.assets.queue,
+            &self.assets.vat_layout,
+            asset,
+        );
+        self.assets.vat_sets.insert(set)
+    }
+
+    pub fn vat(&self, vat: Handle<crate::GpuVat>) -> Option<&crate::GpuVat> {
+        self.assets.vat_sets.get(vat)
+    }
+
+    pub fn destroy_vat(&mut self, vat: Handle<crate::GpuVat>) {
+        self.assets.vat_sets.remove(vat);
     }
 
     /// Draw counts from the last rendered frame.
@@ -13206,6 +13260,15 @@ impl Renderer {
                 .filter(|(e, _)| !self.assets.hidden.contains(e))
                 .map(|(_, renderer)| renderer.foliage)
                 .collect(),
+            vat: {
+                let mut crowds: Vec<_> = world
+                    .query_ref::<(Entity, &crate::vat::VatRenderer)>()
+                    .filter(|(e, r)| !self.assets.hidden.contains(e) && !r.instances.is_empty())
+                    .map(|(e, r)| (e.to_bits(), r.clone()))
+                    .collect();
+                crowds.sort_by_key(|(e, _)| *e);
+                crowds.into_iter().map(|(_, r)| r).collect()
+            },
             reflection_probes: world
                 .query_ref::<(
                     &Transform,
@@ -13392,6 +13455,7 @@ impl Renderer {
             materials: self.assets.materials.snapshot(),
             terrains: self.assets.terrains.snapshot(),
             foliage_sets: self.assets.foliage_sets.snapshot(),
+            vat_sets: self.assets.vat_sets.snapshot(),
             grooms: self.assets.grooms.snapshot(),
         }
     }
@@ -13407,6 +13471,7 @@ impl Renderer {
             + self.assets.materials.copies()
             + self.assets.terrains.copies()
             + self.assets.foliage_sets.copies()
+            + self.assets.vat_sets.copies()
             + self.assets.grooms.copies()
     }
 
@@ -16225,6 +16290,13 @@ impl RenderFrame {
             &cascade_view_projs,
             &self.scalability,
         );
+        let vat_frame = self.vat.prepare(
+            &self.device,
+            &self.queue,
+            &self.drawn.vat_sets,
+            &content.vat,
+            &view_proj,
+        );
         // Hair, decided before the statistics and before the graph: what the passes will draw
         // is laid out here, on the CPU, and the passes below only record it. A frame with no
         // grooms lays out nothing and adds no passes at all, which is what keeps a scene
@@ -16264,6 +16336,9 @@ impl RenderFrame {
             foliage_candidates: foliage_frame.candidates,
             foliage_instances: foliage_frame.drawn,
             foliage_shadow_instances: foliage_frame.shadow_instances,
+            vat_instances: vat_frame.instances,
+            vat_shadow_instances: vat_frame.shadow_instances,
+            vat_draws: vat_frame.forward_draws(),
             visible: forward.len() as u32,
             culled,
             skinned_draws,
@@ -16911,6 +16986,7 @@ impl RenderFrame {
             ref terrain,
             ref foliage,
             ref foliage_layers,
+            ref vat,
             ref voxels,
             ref probes,
             ref reflection_probes,
@@ -16939,6 +17015,7 @@ impl RenderFrame {
             ref materials,
             ref terrains,
             ref foliage_sets,
+            ref vat_sets,
             grooms: ref hair_grooms,
             ..
         } = *drawn;
@@ -17271,6 +17348,16 @@ impl RenderFrame {
                     (asset_meshes, arena),
                     materials,
                 );
+                if index < cascades.len() {
+                    vat.draw_shadow(
+                        &mut pass,
+                        (shadow_bind_group, view_offset),
+                        vat_sets,
+                        &vat_frame,
+                        (asset_meshes, arena),
+                        materials,
+                    );
+                }
             }
         };
         let cascade_passes = cascades.len();
@@ -17615,6 +17702,7 @@ impl RenderFrame {
             let previous_posed = &previous_posed;
             let terrain_draws = &terrain_draws;
             let foliage_frame = &foliage_frame;
+            let vat_frame = &vat_frame;
             let motion_reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
             let mut motion_writes = vec![scene_depth, velocity, normals, scatter];
             motion_writes.extend(guide_targets.into_iter().flatten());
@@ -17753,6 +17841,14 @@ impl RenderFrame {
                             &screen_space.view_group,
                             (foliage_sets, foliage_layers),
                             foliage_frame,
+                            (asset_meshes, arena),
+                            materials,
+                        );
+                        vat.draw_motion(
+                            pass,
+                            &screen_space.view_group,
+                            vat_sets,
+                            vat_frame,
                             (asset_meshes, arena),
                             materials,
                         );
@@ -18120,6 +18216,15 @@ impl RenderFrame {
                     frame_bind_group,
                     (foliage_sets, foliage_layers),
                     &foliage_frame,
+                    (asset_meshes, arena),
+                    materials,
+                    depth_reuse,
+                );
+                vat.draw_forward(
+                    pass,
+                    frame_bind_group,
+                    vat_sets,
+                    &vat_frame,
                     (asset_meshes, arena),
                     materials,
                     depth_reuse,
@@ -20313,6 +20418,9 @@ struct BuiltShaders {
     foliage_shadow: String,
     foliage_motion: String,
     foliage_cull: String,
+    vat: String,
+    vat_shadow: String,
+    vat_motion: String,
     probe_rays: String,
     probe_blend: String,
     probe_classify: String,
@@ -20506,6 +20614,9 @@ impl BuiltShaders {
             foliage_shadow: sources.build("foliage_shadow.wgsl", defines)?,
             foliage_motion: sources.build("foliage_motion.wgsl", defines)?,
             foliage_cull: sources.build("foliage_cull.wgsl", defines)?,
+            vat: sources.build("vat.wgsl", defines)?,
+            vat_shadow: sources.build("vat_shadow.wgsl", defines)?,
+            vat_motion: sources.build("vat_motion.wgsl", defines)?,
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
             probe_rays: sources.build("probe_rays.wgsl", defines)?,
             probe_blend: sources.build("probe_blend.wgsl", defines)?,

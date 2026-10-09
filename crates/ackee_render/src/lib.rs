@@ -86,6 +86,7 @@ pub mod trails;
 pub mod two_d;
 pub mod ui;
 mod upscaling;
+pub mod vat;
 mod virtual_cull;
 pub mod virtual_geometry;
 mod virtual_geometry_cpu;
@@ -194,6 +195,7 @@ pub use terrain::{
 };
 pub use toon::{OutlineSettings, ToonSettings};
 pub use trails::{Trail, TrailPoint, TrailRenderer};
+pub use vat::{GpuVat, VatInstance, VatRenderer};
 pub use virtual_geometry::{
     PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,
     VirtualSettings,

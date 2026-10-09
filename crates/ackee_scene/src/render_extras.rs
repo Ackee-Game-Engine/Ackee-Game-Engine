@@ -91,7 +91,9 @@ impl FlareDesc {
 }
 
 /// Where in the frame a post effect runs (the stages Phase 23's D1 names).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 pub enum PostStage {
     /// On the HDR colour, before tonemapping: exposure-scaled light, as the bloom sees it.
     #[default]

@@ -50,6 +50,28 @@ pub struct TextureDesc {
     pub usage: wgpu::TextureUsages,
 }
 
+/// Whether a texture of `format` can be copied whole, to inspect it: not one with a stencil
+/// aspect, nor a depth format with no defined layout (`Depth24Plus`).
+pub fn copyable(format: wgpu::TextureFormat) -> bool {
+    if format.has_stencil_aspect() {
+        return false;
+    }
+    let aspect = format
+        .has_depth_aspect()
+        .then_some(wgpu::TextureAspect::DepthOnly);
+    format.block_copy_size(aspect).is_some()
+}
+
+/// What a transient texture of `desc` takes on the GPU.
+pub fn texture_desc_bytes(desc: &TextureDesc) -> u64 {
+    let texel = desc
+        .format
+        .block_copy_size(None)
+        .or_else(|| desc.format.block_copy_size(Some(wgpu::TextureAspect::DepthOnly)))
+        .unwrap_or(4);
+    u64::from(desc.width) * u64::from(desc.height) * u64::from(texel)
+}
+
 impl TextureDesc {
     /// Whether a texture made for `self` can serve `other` (the label doesn't matter).
     fn compatible(&self, other: &Self) -> bool {
@@ -285,6 +307,8 @@ pub struct RenderGraph<'a> {
     passes: Vec<Pass<'a>>,
     /// The groups named so far; passes join the last.
     groups: Vec<RecordingGroup>,
+    /// A texture to copy out after a pass, for the frame debugger (Phase 47c).
+    inspect: Option<PassInspect>,
 }
 
 impl Default for RenderGraph<'_> {
@@ -293,6 +317,7 @@ impl Default for RenderGraph<'_> {
             textures: Vec::new(),
             passes: Vec::new(),
             groups: vec![FIRST_GROUP],
+            inspect: None,
         }
     }
 }
@@ -315,6 +340,45 @@ pub struct Recorded {
     pub commands: Vec<wgpu::CommandBuffer>,
     /// Whether a submitting group made the graph submit what came before it.
     pub submitted_early: bool,
+    /// The passes that ran, in order ([`RenderGraph::describe`]).
+    pub passes: Vec<PassInfo>,
+    /// The texture [`RenderGraph::inspect`] asked for, copied after its pass, once the
+    /// commands are submitted; `None` when nothing was asked or the pass did not run.
+    pub capture: Option<PassCapture>,
+}
+
+/// A texture a pass reads or writes, as the frame debugger lists it (Phase 47c).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassTexture {
+    pub name: &'static str,
+    /// A transient the graph made, which can be copied out ([`RenderGraph::inspect`]). An
+    /// imported texture is someone else's and a declared one is not a texture.
+    pub inspectable: bool,
+}
+
+/// One pass that ran: its name, its recording group and what it reads and writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassInfo {
+    pub name: &'static str,
+    pub group: &'static str,
+    pub reads: Vec<PassTexture>,
+    pub writes: Vec<PassTexture>,
+}
+
+/// Which texture to copy out, after which pass.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PassInspect {
+    pub pass: String,
+    pub texture: String,
+}
+
+/// A texture as a pass left it: a copy, in the texture's own format, ready to read back once
+/// the frame's commands are submitted.
+#[derive(Debug)]
+pub struct PassCapture {
+    pub inspect: PassInspect,
+    pub desc: TextureDesc,
+    pub texture: wgpu::Texture,
 }
 
 /// A run of kept passes of one group: one encoder.
@@ -331,6 +395,35 @@ impl<'a> RenderGraph<'a> {
 
     /// Puts the passes added from here on in `group`, until another is begun. Groups record in
     /// the order they were begun, and a group begun again later is a separate encoder.
+    /// Copies `inspect.texture` out after `inspect.pass` runs ([`Recorded::capture`]). The
+    /// frame is drawn as without it: the copy reads the texture after the pass and nothing
+    /// reads the copy.
+    pub fn inspect(&mut self, inspect: Option<PassInspect>) {
+        self.inspect = inspect;
+    }
+
+    /// The passes that run, in order, with what they read and write.
+    pub fn describe(&self, compiled: &CompiledGraph) -> Vec<PassInfo> {
+        let texture = |id: &TextureId| PassTexture {
+            name: self.textures[id.0].name(),
+            inspectable: matches!(self.textures[id.0], Texture::Transient(desc) if copyable(desc.format))
+                && compiled.slots[id.0].is_some(),
+        };
+        compiled
+            .order
+            .iter()
+            .map(|&index| {
+                let pass = &self.passes[index];
+                PassInfo {
+                    name: pass.name,
+                    group: self.groups[pass.group].name,
+                    reads: pass.reads.iter().map(texture).collect(),
+                    writes: pass.writes.iter().map(texture).collect(),
+                }
+            })
+            .collect()
+    }
+
     pub fn begin_group(&mut self, group: RecordingGroup) {
         self.groups.push(group);
     }
@@ -522,9 +615,52 @@ impl<'a> RenderGraph<'a> {
         before: Vec<wgpu::CommandBuffer>,
         submit: &mut dyn FnMut(Vec<wgpu::CommandBuffer>),
     ) -> Result<Recorded, GraphError> {
-        let compiled = self.compile()?;
-        pool.prepare(device, &compiled.slot_descs);
+        let mut compiled = self.compile()?;
+        let passes_run = self.describe(&compiled);
+        // The inspected texture: its pass, its id and its slot, which is made copyable.
+        let inspect = self.inspect.as_ref().and_then(|inspect| {
+            let pass = compiled
+                .order
+                .iter()
+                .map(|&index| &self.passes[index])
+                .find(|pass| pass.name == inspect.pass)?;
+            let id = pass
+                .writes
+                .iter()
+                .chain(&pass.reads)
+                .find(|id| self.textures[id.0].name() == inspect.texture)?;
+            let slot = compiled.slots[id.0]?;
+            copyable(compiled.slot_descs[slot].format).then(|| (inspect.clone(), pass.name, slot))
+        });
+        let mut slot_descs = compiled.slot_descs.clone();
+        if let Some((_, _, slot)) = &inspect {
+            slot_descs[*slot].usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+        pool.prepare(device, &slot_descs);
+        compiled.slot_descs = slot_descs;
         pool.ensure_placeholder(device);
+        let capture = inspect.map(|(inspect, pass, slot)| {
+            let desc = compiled.slot_descs[slot];
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ackee pass capture"),
+                size: wgpu::Extent3d {
+                    width: desc.width,
+                    height: desc.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: desc.format,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            (pass, slot, PassCapture {
+                inspect,
+                desc,
+                texture,
+            })
+        });
         let pool = &*pool;
         let placeholder = pool.placeholder.as_ref().expect("created above");
         let views: Vec<&wgpu::TextureView> = self
@@ -538,6 +674,9 @@ impl<'a> RenderGraph<'a> {
             })
             .collect();
         let RenderGraph { passes, groups, .. } = self;
+        let capture_copy = capture
+            .as_ref()
+            .map(|(pass, slot, capture)| (*pass, &pool.slots[*slot].texture, &capture.texture));
         let mut passes: Vec<Option<Pass<'a>>> = passes.into_iter().map(Some).collect();
         // The timer's slots, laid out before anything records: a pass's slot is its place in
         // the run order, whichever thread records it.
@@ -570,6 +709,7 @@ impl<'a> RenderGraph<'a> {
             views: &views,
             timer,
             filed: ackee_core::profile::filed_under(),
+            capture: capture_copy,
         };
         // From the first group that submits on, everything records into one encoder on this
         // thread, as the frame did before it had groups: a pass that submits its encoder then
@@ -614,6 +754,8 @@ impl<'a> RenderGraph<'a> {
             compiled,
             commands,
             submitted_early,
+            passes: passes_run,
+            capture: capture.map(|(_, _, capture)| capture),
         })
     }
 }
@@ -625,6 +767,8 @@ struct Recorder<'r> {
     timer: Option<&'r dyn PassTimer>,
     /// The profiler frame the graph's thread files under, which its workers file under too.
     filed: Option<u64>,
+    /// The pass after which to copy a pool texture into the frame debugger's capture.
+    capture: Option<(&'static str, &'r wgpu::Texture, &'r wgpu::Texture)>,
 }
 
 impl Recorder<'_> {
@@ -681,9 +825,17 @@ impl Recorder<'_> {
             if let Some(timer) = self.timer {
                 timer.begin(context.encoder, slot);
             }
+            let name = pass.name;
             pass.run.run(&mut context);
             if let Some(timer) = self.timer {
                 timer.end(context.encoder, slot);
+            }
+            if let Some((_, source, copy)) = self.capture.filter(|(after, ..)| *after == name) {
+                context.encoder.copy_texture_to_texture(
+                    source.as_image_copy(),
+                    copy.as_image_copy(),
+                    copy.size(),
+                );
             }
         }
     }
@@ -761,6 +913,7 @@ pub struct TexturePool {
 
 struct PooledTexture {
     desc: TextureDesc,
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     last_used: u64,
 }
@@ -817,6 +970,7 @@ impl TexturePool {
                     let pooled = PooledTexture {
                         desc: *desc,
                         view: texture.create_view(&Default::default()),
+                        texture,
                         last_used: self.frame,
                     };
                     self.slots.push(pooled);
@@ -837,6 +991,11 @@ impl TexturePool {
 
     fn view(&self, slot: usize) -> &wgpu::TextureView {
         &self.slots[slot].view
+    }
+
+    /// What the held textures take on the GPU (Phase 47b), the placeholder aside.
+    pub fn bytes(&self) -> u64 {
+        self.slots.iter().map(|slot| texture_desc_bytes(&slot.desc)).sum()
     }
 
     /// A 1×1 texture standing in for transients no kept pass uses.

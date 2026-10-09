@@ -36,6 +36,8 @@ pub mod picking;
 pub mod pie;
 pub mod pin_values;
 pub mod prefab;
+pub mod extensions;
+pub mod prefab_edit;
 pub mod ragdoll;
 pub mod rooms;
 mod sandbox;

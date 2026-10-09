@@ -11,11 +11,13 @@ publish = false
 [dependencies]
 ackee_bake.workspace = true
 ackee_character.workspace = true
+ackee_editor_api.workspace = true
 ackee_engine.workspace = true
 ackee_import.workspace = true
 ackee_project.workspace = true
 ackee_scene.workspace = true
 image.workspace = true
+libloading.workspace = true
 ron.workspace = true
 serde.workspace = true
 serde_json.workspace = true

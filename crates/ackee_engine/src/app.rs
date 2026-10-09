@@ -388,6 +388,7 @@ impl App {
 
         if self.world.resource::<Renderer>().is_some() {
             ackee_core::profile_scope!("render");
+            let _memory = crate::memory_report::RENDER.enter();
             self.world
                 .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))?;
             // A window generating frames has presented the generated frame; the real one

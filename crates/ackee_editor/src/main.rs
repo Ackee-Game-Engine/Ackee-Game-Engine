@@ -1,7 +1,7 @@
 //! `ackee_editor`: the Ackee Editor. Usually started with `ackee edit <project>`.
 //!
 //! ```text
-//! ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--input input.ron]
+//! ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--extension tools.dll]... [--input input.ron]
 //!              [--mute] [--mcp [--allow list]] [--live-link] [--frames N]
 //!              [--screenshot out.png [--size 1600x900] [--select Name] [--play N]]
 //! ```
@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use ackee_editor::{EditorApp, ViewCamera};
 use ackee_editor_core::EditorOptions;
 
-const USAGE: &str = "usage: ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... \
+const USAGE: &str = "usage: ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--extension tools.dll]... \
                      [--input input.ron] [--mute] [--mcp [--allow list]] [--live-link] \
                      [--screenshot out.png [--size WxH] [--frames N] [--select Name] [--play frames] [--graph file.graph.ron]...]";
 
@@ -50,6 +50,7 @@ fn parse_args() -> Result<Args, String> {
             "--project" => args.options.project = Some(value("--project")?.into()),
             "--scene" => args.options.scene = Some(value("--scene")?.into()),
             "--module" => args.options.modules.push(value("--module")?.into()),
+            "--extension" => args.options.extensions.push(value("--extension")?.into()),
             "--input" => args.options.input_map = Some(value("--input")?.into()),
             "--mute" => args.options.audio = false,
             "--mcp" => args.mcp = true,
@@ -165,6 +166,11 @@ fn run() -> Result<(), String> {
     println!("saved {}", path.display());
     Ok(())
 }
+
+/// Counts allocations by tag for the Profiler's Memory view (Phase 47b).
+#[global_allocator]
+static ALLOCATOR: ackee_engine::core::memory::TrackingAllocator =
+    ackee_engine::core::memory::TrackingAllocator;
 
 fn main() -> ExitCode {
     match run() {

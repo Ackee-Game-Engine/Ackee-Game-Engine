@@ -49,6 +49,7 @@
 - [Importing assets](importing.md)
 - [Hot reload](hot-reload.md)
 - [Profiling](profiling.md)
+- [Editor extensions](editor-extensions.md)
 - [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
 - [Testing a game](testing.md)

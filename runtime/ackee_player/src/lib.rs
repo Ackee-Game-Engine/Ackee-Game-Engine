@@ -63,7 +63,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -146,6 +146,10 @@ struct Args {
     monitor: Option<u32>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
+    /// Serve the profiler's stream on this localhost port (Phase 47d).
+    profile_port: Option<u16>,
+    /// Wait for the profiler to attach before the first frame.
+    profile_wait: bool,
     pack: Option<PathBuf>,
     /// Packs mounted over `pack`, in order (Phase 44a).
     layers: Vec<PathBuf>,
@@ -305,6 +309,14 @@ fn parse_args() -> Result<Args, String> {
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
             "--profile" => args.profile = Some(value("--profile")?.into()),
+            "--profile-wait" => args.profile_wait = true,
+            "--profile-port" => {
+                let port = value("--profile-port")?;
+                args.profile_port = Some(
+                    port.parse()
+                        .map_err(|_| format!("--profile-port: `{port}` is not a port"))?,
+                );
+            }
             "--pack" => args.pack = Some(value("--pack")?.into()),
             "--game" => args.game = Some(value("--game")?.into()),
             "--project" => {
@@ -1205,14 +1217,43 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     ackee_engine::render::set_pipeline_cache_directory(
         user_cache_dir("ackee").map(|dir| dir.join("pipelines").join(cache_name)),
     );
+    // Serves until the run ends, when dropping it sends the frames still held back.
+    let _profile_server = match args.profile_port {
+        Some(_) if args.packaged && !args.debug.as_ref().is_some_and(|d| d.profile_stream) => {
+            eprintln!(
+                "warning: this packaged game does not serve its profiler; \
+                 [debug] profile_stream turns it on for a test build"
+            );
+            None
+        }
+        Some(port) => match ackee_engine::profile_stream::ProfileServer::start(port) {
+            Ok(server) => {
+                println!("serving the profiler on {}", server.address());
+                if args.profile_wait && !server.wait_for_client(std::time::Duration::from_secs(60)) {
+                    eprintln!("warning: no profiler attached within a minute; running anyway");
+                }
+                Some(server)
+            }
+            Err(e) => return Err(e),
+        },
+        None => None,
+    };
     if let Some(path) = args.profile.clone() {
         // Keep up to ten minutes of frames at 60 Hz for the trace.
         ackee_engine::core::profile::set_capacity(36_000);
         ackee_engine::core::profile::set_enabled(true);
-        app.add_shutdown_system(move |_| {
+        ackee_engine::core::memory::set_enabled(true);
+        app.add_shutdown_system(move |world| {
             match ackee_engine::core::profile::write_chrome_trace(&path) {
                 Ok(()) => println!("wrote profile {}", path.display()),
                 Err(e) => eprintln!("error: cannot write {}: {e}", path.display()),
+            }
+            // The memory at the end of the run beside it (Phase 47b).
+            let memory = path.with_extension("memory.json");
+            let snapshot = ackee_engine::memory_report::capture(world);
+            match std::fs::write(&memory, snapshot.to_json()) {
+                Ok(()) => println!("wrote memory report {}", memory.display()),
+                Err(e) => eprintln!("error: cannot write {}: {e}", memory.display()),
             }
         });
     }
@@ -1337,6 +1378,12 @@ fn normalize(path: &std::path::Path) -> Result<PathBuf, String> {
 ///
 /// A panic that ends the run leaves a crash report (Phase 29) and a failing exit code rather
 /// than unwinding out of `main`.
+/// Counts allocations by tag while `--profile` is on (Phase 47b). In the library, so a
+/// statically linked game's player has it too.
+#[global_allocator]
+static ALLOCATOR: ackee_engine::core::memory::TrackingAllocator =
+    ackee_engine::core::memory::TrackingAllocator;
+
 pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
     // The crash monitor is this executable started again (Phase 29b); it opens no window and
     // touches nothing of the engine's.

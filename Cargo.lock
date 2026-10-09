@@ -162,16 +162,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_editor_api"
+version = "0.1.0"
+
+[[package]]
 name = "ackee_editor_core"
 version = "0.1.0"
 dependencies = [
  "ackee_bake",
  "ackee_character",
+ "ackee_editor_api",
  "ackee_engine",
  "ackee_import",
  "ackee_project",
  "ackee_scene",
  "image",
+ "libloading",
  "ron",
  "serde",
  "serde_json",
@@ -2705,6 +2711,13 @@ name = "lebe"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
+
+[[package]]
+name = "level_tools_extension"
+version = "0.1.0"
+dependencies = [
+ "ackee_editor_api",
+]
 
 [[package]]
 name = "libc"

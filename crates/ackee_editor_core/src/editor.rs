@@ -57,6 +57,8 @@ pub struct EditorOptions {
     pub input_map: Option<PathBuf>,
     /// Play sounds on the audio device in play mode.
     pub audio: bool,
+    /// Editor extensions to load, beside the project's `[editor] extensions` (Phase 47e).
+    pub extensions: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -651,7 +653,7 @@ pub struct Editor {
     pub(crate) path: Option<PathBuf>,
     pub(crate) asset_root: PathBuf,
     pub(crate) history: History,
-    saved_state: u64,
+    pub(crate) saved_state: u64,
     /// Edit mode: the resolved document's entities.
     nodes: Vec<Node>,
     /// Edit mode: where each entity is in `nodes`.
@@ -669,6 +671,10 @@ pub struct Editor {
     pub camera: EditorCamera,
     /// The open scene's sub-levels (Phase 43b), their entities in the document.
     pub(crate) sub_level_files: Vec<crate::sub_levels::SubLevelFile>,
+    /// The prefab open on its own (Phase 47a), and the scene to go back to.
+    pub(crate) prefab_edit: Option<crate::prefab_edit::PrefabEdit>,
+    /// Loaded editor extensions (Phase 47e).
+    pub(crate) extensions: crate::extensions::Extensions,
     /// The level new top-level entities go to.
     pub(crate) active_level: u32,
     /// Models loaded for their skeletons (ragdoll tools), by path; `None` for failures.
@@ -717,6 +723,10 @@ impl Editor {
     /// scene; without one the editor works headless (for tests and tools).
     pub fn new(mut world: World, options: EditorOptions) -> Result<Self, String> {
         let project = options.project.as_deref().map(Project::load).transpose()?;
+        let mut extension_paths = options.extensions.clone();
+        if let Some(project) = &project {
+            extension_paths.extend(project.manifest.editor.extension_paths(&project.dir));
+        }
         if world.resource::<Time>().is_none() {
             world.insert_resource(Time::default());
         }
@@ -777,6 +787,8 @@ impl Editor {
             selection: Vec::new(),
             state: PlayState::Editing,
             sub_level_files: Vec::new(),
+            prefab_edit: None,
+            extensions: Default::default(),
             active_level: 0,
             bounds: MeshBounds::default(),
             audio: options.audio,
@@ -805,6 +817,12 @@ impl Editor {
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
             None => editor.new_scene(),
+        }
+        // An extension that does not load is reported, not a reason to stay closed.
+        for path in extension_paths {
+            if let Err(error) = editor.load_extension(&path) {
+                editor.extensions.report(error);
+            }
         }
         Ok(editor)
     }
@@ -1206,6 +1224,7 @@ impl Editor {
 
     /// Starts a new, unsaved scene with a light, a camera and a floor.
     pub fn new_scene(&mut self) {
+        self.prefab_edit = None;
         self.stop();
         let floor = EntityDesc {
             name: Some("Floor".into()),
@@ -1230,6 +1249,7 @@ impl Editor {
             ackee_project::normalize(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
         let scene = SceneFile::load(&path).map_err(|e| e.to_string())?;
         self.stop();
+        self.prefab_edit = None;
         self.document = scene;
         self.asset_root = path.parent().map(Path::to_path_buf).unwrap_or_default();
         self.path = Some(path);
@@ -1248,7 +1268,7 @@ impl Editor {
         self.saved_state = u64::MAX;
     }
 
-    fn after_document_replaced(&mut self) {
+    pub(crate) fn after_document_replaced(&mut self) {
         // Every authored entity gets an id, so properties can refer to it. Older scenes
         // gain them on their next save.
         self.document.assign_missing_ids();
@@ -1493,6 +1513,9 @@ impl Editor {
 
     /// Saves to the current path. Fails for a scene that has never been saved.
     pub fn save(&mut self) -> Result<PathBuf, String> {
+        if self.prefab_edit.is_some() {
+            return self.save_prefab();
+        }
         let path = self
             .path
             .clone()

@@ -650,6 +650,7 @@ fn scene_pane(
     }
     if overlays {
         draw_day_arc(&painter, editor, state, rect);
+        draw_extension_gizmos(&painter, editor, rect);
     }
     if overlays && show.icons {
         draw_markers(&painter, editor, rect);
@@ -1588,6 +1589,18 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
 /// The day's arc over the scene: drawn while the Weather card is on screen, and whenever a
 /// light the weather turns is selected, which are the two moments someone is asking where the
 /// sun goes.
+/// The lines editor extensions' gizmos draw for the selection (Phase 47e).
+fn draw_extension_gizmos(painter: &egui::Painter, editor: &mut Editor, rect: Rect) {
+    for line in editor.extension_gizmos() {
+        let [r, g, b, a] = line.rgba.to_be_bytes();
+        let stroke = Stroke::new(1.5, egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+        let (from, to) = (Vec3::from(line.from), Vec3::from(line.to));
+        if let Some((p, q)) = project_segment(&editor.camera, rect, from, to) {
+            painter.line_segment([p, q], stroke);
+        }
+    }
+}
+
 fn draw_day_arc(painter: &egui::Painter, editor: &Editor, state: &UiState, rect: Rect) {
     /// How long after the weather card was last drawn the arc stays up. Longer than a frame
     /// at any frame rate the editor runs at, short enough to go away when the tab does.

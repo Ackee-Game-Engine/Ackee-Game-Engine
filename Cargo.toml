@@ -32,6 +32,7 @@ members = [
     "crates/ackee_project",
     "crates/ackee_editor_core",
     "crates/ackee_editor",
+    "crates/ackee_editor_api",
     "crates/ackee_mcp",
     "crates/ackee_import",
     "crates/ackee_cli",
@@ -40,6 +41,7 @@ members = [
     "runtime/ackee_player",
     "runtime/ackee_server",
     "samples/spinner_rust",
+    "samples/level_tools_extension",
     "samples/demo_rust",
     "samples/blaster_rust",
     "samples/lights_rust",
@@ -115,6 +117,7 @@ ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee_project = { path = "crates/ackee_project" }
 ackee_editor_core = { path = "crates/ackee_editor_core" }
+ackee_editor_api = { path = "crates/ackee_editor_api" }
 ackee_import = { path = "crates/ackee_import" }
 ackee_mcp = { path = "crates/ackee_mcp" }
 ackee = { path = "sdk/rust/ackee" }

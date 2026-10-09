@@ -3412,3 +3412,24 @@ frame); queries from every seventh frame with four requested velocities; the nod
   machine that has an inertializing transition; a machine without one keeps nothing new and costs
   what it did. Sync markers (35c) change only how a phase is advanced: a few segment lookups per
   blend space per tick.
+
+## Memory tags and the tracking allocator (Phase 47b)
+
+`crates/ackee_core/tests/memory.rs`, release build, 200,000 allocations and frees of 24 bytes,
+the fastest of seven runs, on the CI container (x86-64, glibc's allocator), counting off:
+
+| | Time | Per allocation and free |
+| --- | --- | --- |
+| Allocated outside any tag | 2.90 ms | 14.5 ns |
+| Allocated inside tags (one entered per hundred allocations) | 2.91 ms | 14.6 ns |
+| Through the system allocator directly | 1.99 ms | 10.0 ns |
+| Through the tracking allocator | 2.53 ms | 12.7 ns |
+
+- **Tags cost nothing measurable** with counting off: entering one is a relaxed load. The test
+  holds tagged to within 25% of untagged; it measured within 1%.
+- **The allocator costs about 2.7 ns per allocation and free** over the system's: writing and
+  reading the 16-byte header, and one load to see whether counting is on. That is what a game
+  running the stock player pays for being able to profile its memory at all. A game that would
+  rather not can build its own player without the tracking allocator.
+- With counting on, each allocation also updates three atomic counters on its tag. That is
+  the profiling cost, paid only while the Profiler records or `--profile` runs.

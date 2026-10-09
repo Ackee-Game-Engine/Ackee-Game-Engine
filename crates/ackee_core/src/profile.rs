@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -104,7 +105,17 @@ struct State {
     current: Option<InProgress>,
     /// Names given to threads with [`name_thread`], by thread id.
     thread_names: BTreeMap<u64, Cow<'static, str>>,
+    /// Where finished frames are sent as well ([`set_frame_sink`]), and how many frames were
+    /// stored and sent since it was set.
+    sink: Option<Sender<FrameRecord>>,
+    stored: u64,
+    sent: u64,
 }
+
+/// How many frames a frame is held back before [`set_frame_sink`]'s receiver gets it: the
+/// GPU reports a frame's timings a frame or two after it ends, and a frame sent sooner would
+/// go without them.
+pub const SINK_LAG: u64 = 3;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static NEXT_THREAD: AtomicU64 = AtomicU64::new(1);
@@ -133,6 +144,9 @@ fn state() -> MutexGuard<'static, State> {
                 capacity: 300,
                 current: None,
                 thread_names: BTreeMap::new(),
+                sink: None,
+                stored: 0,
+                sent: 0,
             })
         })
         .lock()
@@ -199,6 +213,40 @@ fn finish(state: &mut State, frame: InProgress) {
         state.frames.pop_front();
     }
     state.frames.push_back(record);
+    state.stored += 1;
+    send_to_sink(state, SINK_LAG);
+}
+
+/// Sends the receiver every stored frame older than `lag` frames that it has not had.
+fn send_to_sink(state: &mut State, lag: u64) {
+    let Some(sink) = state.sink.clone() else {
+        return;
+    };
+    while state.stored - state.sent > lag {
+        let behind = (state.stored - state.sent) as usize;
+        state.sent += 1;
+        // A frame the ring no longer holds is gone for the receiver too.
+        let Some(position) = state.frames.len().checked_sub(behind) else {
+            continue;
+        };
+        if sink.send(state.frames[position].clone()).is_err() {
+            state.sink = None;
+            return;
+        }
+    }
+}
+
+/// Sends every finished frame to `sink` as well as storing it, [`SINK_LAG`] frames late (the
+/// player's profiler stream, Phase 47d); `None` stops. A receiver that hangs up stops it too.
+pub fn set_frame_sink(sink: Option<Sender<FrameRecord>>) {
+    let mut state = state();
+    state.sink = sink;
+    state.sent = state.stored;
+}
+
+/// Sends the frames still held back to the sink, at the end of a run.
+pub fn flush_frame_sink() {
+    send_to_sink(&mut state(), 0);
 }
 
 /// Time since the profiler's epoch, the clock scope starts are measured on.

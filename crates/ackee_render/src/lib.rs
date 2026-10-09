@@ -173,7 +173,7 @@ pub use renderer::{
 };
 pub use renderer::{
     GeometryMemoryReport, GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback,
-    Renderer, RendererInfo, TextureOptions, TextureStreamingStats, read_texture,
+    GpuMemoryReport, PassImage, Renderer, RendererInfo, TextureOptions, TextureStreamingStats, read_texture,
     read_texture_async,
 };
 pub use rooms::{Portal, Room, RoomReport};

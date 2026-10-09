@@ -481,6 +481,7 @@ pub fn update_behaviours(world: &mut World) {
     }
     agents.sort_by_key(|e| e.index());
     ackee_core::profile_scope!("behaviours");
+    let _memory = crate::memory_report::AI.enter();
     for entity in agents {
         let Some(mut behaviour) = world.get_mut::<Behaviour>(entity).map(std::mem::take) else {
             continue;

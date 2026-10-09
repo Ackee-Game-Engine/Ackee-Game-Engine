@@ -609,6 +609,38 @@ while playing. Pause, Step and Stop apply to every world; Stop closes the client
 
 See [Networking](networking.md) for what the worlds exchange.
 
+## Prefabs
+
+Right-click a prefab in the Content panel for two commands:
+
+- **Edit Prefab** opens the prefab on its own, as a scene with just its entity and children.
+  **Save** writes the prefab file, and **Back to Scene** returns to the scene you were in,
+  with every instance showing the change.
+- **Make Variant** writes `<name>_variant.ron` beside the prefab. A variant is a prefab based
+  on another one: it has whatever the base has, plus whatever the variant overrides. Variants
+  can be based on variants, and are resolved base first.
+
+When an instance is selected, the Inspector's **Overrides** list shows each section and
+script component the instance overrides. **Apply** writes the override into the prefab, so
+every instance gets it. **Revert** takes it off this instance, so the prefab's value shows
+through again. Each is one undo step, and undoing an apply restores the prefab file too.
+Overrides work per component, as scenes always have: an instance replaces a component whole,
+never a single field of it.
+
+## Debugging native code
+
+`ackee new` writes launch configurations into the project, and `ackee edit` writes any that
+are missing:
+
+- `.vscode/launch.json` and `.vscode/tasks.json`
+- `.vs/launch.vs.json`, for Visual Studio's Open Folder
+
+There are two configurations. **Edit** starts the editor on the project with its module
+loaded: press Play and your components run under the debugger. **Play** starts the player on
+the startup scene. Both use the debug build that `ackee build` makes (VS Code builds it first),
+so breakpoints in your code bind. The debugger is Visual Studio's on Windows, and on Linux it
+is CodeLLDB for Rust or GDB for C++. Files you have changed are never overwritten.
+
 ## Undo, saving and building
 
 - **Ctrl+Z / Ctrl+Y** undo and redo every edit; drags merge into a single step.

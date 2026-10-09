@@ -114,6 +114,29 @@ fn new_rust_project_builds_a_module() {
         .expect("prints the module path");
     assert!(Path::new(built.trim()).is_file(), "{built}");
     assert!(built.contains("hello_rust"));
+
+    // The launch configurations `ackee new` wrote load the module `ackee build` made, with
+    // the editor and player beside `ackee` (Phase 47f).
+    let launch = std::fs::read_to_string(dir.join("hello_rust/.vscode/launch.json")).unwrap();
+    let launch: serde_json::Value = serde_json::from_str(&launch).unwrap();
+    let configs = launch["configurations"].as_array().unwrap();
+    let module = configs[0]["args"]
+        .as_array()
+        .unwrap()
+        .windows(2)
+        .find(|w| w[0] == "--module")
+        .map(|w| w[1].as_str().unwrap().replace("${workspaceFolder}", ""))
+        .expect("the editor loads the module");
+    // By name: CARGO_TARGET_DIR can put the build elsewhere.
+    let built_name = Path::new(built.trim()).file_name().unwrap();
+    assert_eq!(Path::new(&module).file_name().unwrap(), built_name, "{module}");
+    let exe = std::env::consts::EXE_SUFFIX;
+    let program = configs[1]["program"].as_str().unwrap();
+    assert!(program.ends_with(&format!("/ackee_player{exe}")), "{program}");
+    for file in [".vscode/tasks.json", ".vs/launch.vs.json"] {
+        let text = std::fs::read_to_string(dir.join("hello_rust").join(file)).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).expect(file);
+    }
 }
 
 /// `ackee new` gives every project its own DLSS project id, so no two games share one with

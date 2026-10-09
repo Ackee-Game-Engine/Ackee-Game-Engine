@@ -23,6 +23,7 @@
 
 mod builder;
 mod face;
+mod launch;
 mod mcp;
 mod nav;
 mod package;
@@ -285,8 +286,26 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         language.display_name(),
         dir.display()
     );
+    write_launch_configurations(&Project::load(&dir)?);
     println!("next:  ackee run {}", dir.display());
     Ok(())
+}
+
+/// Writes the project's debugger launch configurations where it has none (Phase 47f). A
+/// failure only warns: the project works without them.
+fn write_launch_configurations(project: &Project) {
+    let bin_dir = match std::env::current_exe() {
+        Ok(exe) => exe.parent().map(Path::to_path_buf).unwrap_or_default(),
+        Err(_) => return,
+    };
+    match launch::write_missing(project, &bin_dir) {
+        Ok(written) => {
+            for path in written {
+                println!("wrote {}", path.display());
+            }
+        }
+        Err(e) => eprintln!("warning: launch configurations: {e}"),
+    }
 }
 
 fn cmd_build(args: &[String]) -> Result<(), String> {
@@ -1227,6 +1246,7 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
         ],
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
+    write_launch_configurations(&project);
     let module = builder::build(&project)?;
 
     let editor = paths::sibling_executable("ackee_editor")?;

@@ -36,6 +36,7 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         crate::asset::inspector(ui, editor, state, &path);
         return;
     }
+    prefab_banner(ui, editor, state);
     let Some(entity) = editor.selection() else {
         widgets::empty_state(
             ui,
@@ -45,6 +46,9 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         );
         return;
     };
+    prefab_overrides(ui, editor, state, entity);
+    // The project's own inspectors for the entity's components (Phase 47e), first.
+    crate::extension_ui::inspectors(ui, editor, entity);
     let Some(original) = editor.description(entity) else {
         return;
     };
@@ -2998,4 +3002,64 @@ fn add_component_menu(
             }
         }
     });
+}
+
+/// While a prefab is open on its own (Phase 47a): which, and the way back to the scene.
+fn prefab_banner(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
+    let Some(prefab) = editor.editing_prefab().map(Path::to_path_buf) else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(format!(
+                "Editing prefab {}",
+                prefab.file_name().unwrap_or_default().to_string_lossy()
+            ))
+            .strong(),
+        );
+        if ui.button("Save").clicked() {
+            state.report(editor.save());
+        }
+        if ui.button("Back to Scene").clicked() {
+            state.report(editor.close_prefab());
+        }
+    });
+    ui.separator();
+}
+
+/// A prefab instance's overrides, each applied to the prefab or reverted on its own (47a).
+fn prefab_overrides(ui: &mut Ui, editor: &mut Editor, state: &mut UiState, entity: Entity) {
+    use ackee_editor_core::prefab_edit::PrefabOverride;
+    let Ok(overrides) = editor.prefab_overrides(entity) else {
+        return;
+    };
+    if overrides.is_empty() || editor.description(entity).is_none_or(|d| d.prefab.is_none()) {
+        return;
+    }
+    egui::CollapsingHeader::new(format!("Overrides ({})", overrides.len()))
+        .id_salt("prefab overrides")
+        .show(ui, |ui| {
+            for item in overrides {
+                let name = match &item {
+                    PrefabOverride::Section(name) | PrefabOverride::Component(name) => name.clone(),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    if ui
+                        .small_button("Apply")
+                        .on_hover_text("Write it into the prefab: every instance gets it")
+                        .clicked()
+                    {
+                        state.report(editor.apply_override(entity, &item));
+                    }
+                    if ui
+                        .small_button("Revert")
+                        .on_hover_text("Take it off this instance: the prefab's shows through")
+                        .clicked()
+                    {
+                        state.report(editor.revert_override(entity, &item));
+                    }
+                });
+            }
+        });
 }

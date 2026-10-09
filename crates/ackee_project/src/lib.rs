@@ -103,6 +103,45 @@ pub struct Manifest {
     /// `[platform]`: the stores the game is on (Phase 44b).
     #[serde(default)]
     pub platform: PlatformSection,
+    /// `[editor]`: the editor extensions the project loads (Phase 47e).
+    #[serde(default)]
+    pub editor: EditorSection,
+}
+
+/// `[editor]` in `ackee.toml` (Phase 47e): editor-only libraries, never packaged.
+///
+/// ```toml
+/// [editor]
+/// extensions = ["tools/target/debug/level_tools"]
+/// ```
+///
+/// Each is a library relative to the project, named without the platform's prefix and
+/// suffix (`lib…so`, `….dll`), which the editor adds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorSection {
+    pub extensions: Vec<String>,
+}
+
+impl EditorSection {
+    /// The extensions' library files on this platform, under the project directory.
+    pub fn extension_paths(&self, project: &Path) -> Vec<PathBuf> {
+        self.extensions
+            .iter()
+            .map(|entry| {
+                let path = project.join(entry);
+                let stem = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                path.with_file_name(format!(
+                    "{}{stem}{}",
+                    std::env::consts::DLL_PREFIX,
+                    std::env::consts::DLL_SUFFIX
+                ))
+            })
+            .collect()
+    }
 }
 
 /// `[platform]` in `ackee.toml` and `game.toml` (Phase 44b): which store's services the game
@@ -405,6 +444,10 @@ pub struct DebugSection {
     /// The key that opens the player's performance overlay: a key code's name (`F10`, `KeyP`,
     /// `Backquote`), or `none`.
     pub overlay_key: String,
+    /// Whether a packaged build may serve the profiler's stream on localhost when started with
+    /// `--profile-port` (Phase 47d). Off, a packaged game refuses the connection: the switch
+    /// is for a test build, not the one players get. A run from `ackee run` always may.
+    pub profile_stream: bool,
 }
 
 impl Default for DebugSection {
@@ -412,6 +455,7 @@ impl Default for DebugSection {
         Self {
             lines: true,
             overlay_key: "F10".to_owned(),
+            profile_stream: false,
         }
     }
 }

@@ -254,6 +254,10 @@ enum AssetCommand {
     References(PathBuf),
     NewFolder,
     Refresh,
+    /// Open the prefab on its own (Phase 47a).
+    EditPrefab(PathBuf),
+    /// Write a prefab based on this one beside it.
+    MakeVariant(PathBuf),
 }
 
 /// The right-click menu of a tile.
@@ -273,6 +277,12 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
         AssetCommand::Reveal(path.clone()),
     );
     item(ui, "Copy Path", AssetCommand::CopyPath(path.clone()));
+    if entry.kind == AssetKind::Prefab {
+        ui.separator();
+        item(ui, "Edit Prefab", AssetCommand::EditPrefab(path.clone()));
+        item(ui, "Make Variant", AssetCommand::MakeVariant(path.clone()));
+        ui.separator();
+    }
     if matches!(entry.kind, AssetKind::Material | AssetKind::Texture) {
         item(
             ui,
@@ -376,6 +386,31 @@ fn run(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             state.dialog = Some(Dialog::RenameAsset { path, name });
+        }
+        AssetCommand::EditPrefab(path) => {
+            if state.report(editor.open_prefab(&path)).is_some() {
+                state.notify(format!(
+                    "Editing {} on its own; save writes the prefab",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+        }
+        AssetCommand::MakeVariant(path) => {
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let variant = (1..)
+                .map(|n| match n {
+                    1 => path.with_file_name(format!("{stem}_variant.ron")),
+                    n => path.with_file_name(format!("{stem}_variant_{n}.ron")),
+                })
+                .find(|p| !p.exists())
+                .expect("a free name");
+            if state.report(editor.make_variant(&path, &variant)).is_some() {
+                state.notify(format!(
+                    "Made {}",
+                    variant.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            refresh(state);
         }
         AssetCommand::Duplicate(path) => {
             if let Some(copy) = state.report(asset_ops::duplicate(&path)) {

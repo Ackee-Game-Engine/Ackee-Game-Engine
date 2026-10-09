@@ -1,0 +1,12 @@
+[package]
+name = "ackee_editor_api"
+description = "The editor extension ABI (Phase 47e): panels, inspectors, gizmos and menu items an editor-only module registers, and the Rust side for writing one."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true

@@ -24,6 +24,69 @@ The player records every frame (up to ten minutes at 60 Hz) and writes a Chrome 
 game exits. GPU passes appear on their own track, next to the CPU scopes of the frame they
 belong to.
 
+## Memory
+
+The Profiler's **Memory** section shows where memory goes, as the game runs:
+
+- **CPU, by tag.** While the Profiler records, every allocation is counted under the tag the
+  code that made it had entered: `assets` while a scene loads, `physics`, `scripts`, `ai`,
+  `render`, and `untagged` for the rest. A block is taken off its tag wherever it is freed.
+- **Video memory, by kind**: the textures assets were uploaded as, the meshes' geometry, and
+  the frame's render targets, then the textures and meshes **by asset**, largest first.
+- **The texture budget**: what streaming has committed against `texture_budget_mb`, what is
+  resident, and how many evictions it took. Over budget shows in red.
+
+A run with `--profile trace.json` writes the same at its end beside the trace, as
+`trace.memory.json`, so a packaged build's memory can be read after a play session.
+
+Your own code can tag its allocations:
+
+```rust
+use ackee_engine::core::memory::Tag;
+
+static LEVEL_GEN: Tag = Tag::new("level gen");
+
+fn generate() {
+    let _tag = LEVEL_GEN.enter();
+    // every allocation until `_tag` is dropped counts under "level gen"
+}
+```
+
+With the Profiler off, entering a tag is one load and the allocator counts nothing: the tags
+cost nothing measurable, and can stay in a shipping build (`docs/perf.md`).
+
+## The frame debugger
+
+**Window ▸ Frame Debugger** lists the last frame's render passes in the order the render graph
+ran them, grouped as they were recorded, with each pass's GPU time while the Profiler records.
+Beside each pass are the textures it reads and writes (`→` for written). Click one the graph
+made itself and it is shown as that pass left it: colour formats as they are, depth and
+single-channel formats stretched from their smallest value to their largest. The copy is made
+after the pass and nothing reads it, so the frame is drawn exactly as without it.
+
+Start the editor from [RenderDoc](https://renderdoc.org) (**Launch Application**) and
+**Capture in RenderDoc** captures the next frame.
+
+## Profiling a running game
+
+The player can serve its profiler on localhost while it runs:
+
+```bash
+target/debug/ackee run samples/demo_rust --profile-port 7878
+```
+
+In the editor's Profiler, type the port and press **Attach**: the graph and tables show the
+game's frames as they arrive, a few frames late so each carries its GPU times. Add
+`--profile-wait` to hold the game's first frame until something attaches.
+
+The stream listens on `127.0.0.1` only. A packaged game ignores `--profile-port` unless the
+project turns it on for a test build:
+
+```toml
+[debug]
+profile_stream = true
+```
+
 ## The performance overlay
 
 In a game's window, **F10** opens the performance overlay over the game, and F10 again closes

@@ -161,10 +161,25 @@ Gameplay's debug lines (drawn unless `lines = false`) and the key that opens the
 performance overlay (`F10` unless named, `"none"` for no overlay). See
 [Profiling](../profiling.md#the-performance-overlay).
 
+`profile_stream = true` lets a packaged build serve its profiler with `--profile-port`
+([Profiling a running game](../profiling.md#profiling-a-running-game)); a run from `ackee run`
+always may.
+
 ```toml
 [debug]
 lines = false
 overlay_key = "Backquote"
+profile_stream = false
+```
+
+### `[editor]`
+
+Editor extensions the editor loads with the project, never packaged: libraries relative to the
+project, without the platform's `lib`/`.so`/`.dll`. See [Editor extensions](../editor-extensions.md).
+
+```toml
+[editor]
+extensions = ["tools/target/debug/level_tools"]
 ```
 
 ## `game.toml`

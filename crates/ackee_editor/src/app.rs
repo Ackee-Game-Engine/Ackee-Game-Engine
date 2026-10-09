@@ -26,6 +26,8 @@ pub enum Tab {
     Console,
     Scene,
     Profiler,
+    /// The last frame's passes, and their textures as each pass left them (Phase 47c).
+    FrameDebugger,
     /// Networked play settings and stats.
     Network,
     /// Terrain creation, brushes and heightmaps.
@@ -57,11 +59,13 @@ pub enum Tab {
     Graph(u32),
     /// Every graph of the project searched, and the graph bookmarks.
     FindInGraphs,
+    /// An editor extension's panel, by its place in `Editor::extension_panels` (Phase 47e).
+    Extension(u32),
 }
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -75,6 +79,7 @@ impl Tab {
         Self::Console,
         Self::Scene,
         Self::Profiler,
+        Self::FrameDebugger,
         Self::Network,
         Self::Terrain,
         Self::Character,
@@ -93,6 +98,7 @@ impl Tab {
             Self::Console => "Console",
             Self::Scene => "Scene Settings",
             Self::Profiler => "Profiler",
+            Self::FrameDebugger => "Frame Debugger",
             Self::Network => "Network",
             Self::Terrain => "Terrain",
             Self::Place => "Place Actors",
@@ -108,6 +114,7 @@ impl Tab {
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
             Self::FindInGraphs => "Find in Graphs",
+            Self::Extension(_) => "Extension",
         }
     }
 }
@@ -1132,6 +1139,11 @@ impl EditorApp {
     pub fn update(&mut self, delta: Duration) {
         self.poll_mcp();
         self.poll_live_link();
+        // Editor extensions reload when their library changes, as modules do (Phase 47e).
+        let extension_lines = self.editor.poll_extensions();
+        for line in extension_lines.into_iter().chain(self.editor.take_extension_log()) {
+            ackee_engine::core::log::info!("{line}");
+        }
         crate::library::finish_download(&mut self.editor, &mut self.ui);
         self.autosave();
         self.ui.frame_time = delta;
@@ -2274,11 +2286,24 @@ impl EditorApp {
                     self.show_tab(tab);
                 }
             }
+            // The project's editor extensions' panels (Phase 47e).
+            let panels = self.editor.extension_panels();
+            if !panels.is_empty() {
+                ui.separator();
+            }
+            for (index, title) in panels.iter().enumerate() {
+                let tab = Tab::Extension(index as u32);
+                let open = self.dock.find_tab(&tab).is_some();
+                if ui.add_enabled(!open, egui::Button::new(title)).clicked() {
+                    self.dock.push_to_focused_leaf(tab);
+                }
+            }
             ui.separator();
             if ui.button("Reset Layout").clicked() {
                 self.dock = default_layout();
             }
         });
+        crate::extension_ui::tools_menu(ui, &mut self.editor);
         ui.menu_button("Help", |ui| {
             if ui.button("About Ackee Editor").clicked() {
                 self.ui.dialog = Some(Dialog::About);
@@ -2699,7 +2724,7 @@ impl EditorApp {
         };
         let layout = self
             .dock
-            .filter_tabs(|tab| !matches!(tab, Tab::Graph(_) | Tab::Client(_)));
+            .filter_tabs(|tab| !matches!(tab, Tab::Graph(_) | Tab::Client(_) | Tab::Extension(_)));
         let written = ron::to_string(&layout)
             .map_err(|error| error.to_string())
             .and_then(|text| {
@@ -3251,6 +3276,13 @@ impl TabViewer for Panels<'_> {
                 .tab(*id)
                 .map_or_else(|| "Graph".to_owned(), crate::graph::GraphTab::title)
                 .into(),
+            Tab::Extension(index) => self
+                .editor
+                .extension_panels()
+                .get(*index as usize)
+                .cloned()
+                .unwrap_or_else(|| "Extension".to_owned())
+                .into(),
             _ => tab.title().into(),
         }
     }
@@ -3269,6 +3301,7 @@ impl TabViewer for Panels<'_> {
             Tab::Console => crate::console::show(ui, self.ui),
             Tab::Scene => crate::settings::scene_settings(ui, self.editor, self.ui),
             Tab::Profiler => crate::profiler::show(ui, self.editor, self.ui),
+            Tab::FrameDebugger => crate::frame_debugger::show(ui, self.editor, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::Character => crate::character::panel(ui, self.editor, self.ui),
@@ -3281,6 +3314,7 @@ impl TabViewer for Panels<'_> {
             }
             Tab::Graph(id) => crate::graph::show(ui, self.editor, self.ui, *id),
             Tab::FindInGraphs => crate::graph_find::show(ui, self.editor, self.ui),
+            Tab::Extension(index) => crate::extension_ui::panel(ui, self.editor, *index),
         }
     }
 

@@ -465,6 +465,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(|world: &mut World| {
                 if world.resource::<ScriptHost>().is_some() {
                     ackee_core::profile_scope!("scripts fixed");
+                    let _memory = crate::memory_report::SCRIPTS.enter();
                     let step = world
                         .resource::<FixedTime>()
                         .map_or(0.0, FixedTime::step_secs);
@@ -622,6 +623,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(|world: &mut World| {
                 if world.resource::<Physics>().is_some() {
                     ackee_core::profile_scope!("physics");
+                    let _memory = crate::memory_report::PHYSICS.enter();
                     let (events, impacts) = world.resource_scope::<Physics, _>(|world, physics| {
                         let before = PhysicsEventCounts::of(physics);
                         physics.step_fixed(world);
@@ -698,6 +700,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(move |world: &mut World| {
                 if world.resource::<ScriptHost>().is_some() {
                     ackee_core::profile_scope!("scripts");
+                    let _memory = crate::memory_report::SCRIPTS.enter();
                     let dt = world.resource::<Time>().map_or(0.0, Time::delta_secs);
                     world.resource_scope::<ScriptHost, _>(|world, host| {
                         if hot_reload {
@@ -1733,6 +1736,7 @@ pub fn spawn_scene(
     scene: &SceneFile,
     asset_root: &Path,
 ) -> Result<Vec<Entity>, String> {
+    let _memory = crate::memory_report::ASSETS.enter();
     let scene = scene
         .resolve_prefabs(asset_root)
         .map_err(|e| e.to_string())?;
@@ -3772,6 +3776,46 @@ struct RenderAssetCache {
     face_performances: HashMap<PathBuf, std::sync::Arc<ackee_anim::face::FacePerformance>>,
     /// Modification times of loaded files, for hot reload.
     watched: HashMap<PathBuf, Option<SystemTime>>,
+}
+
+/// The textures and meshes the world's scenes uploaded, each once, by the file it was read
+/// from (`file#index` for one of a model's images or primitives): what the memory profiler's
+/// tables by asset are made of (Phase 47b). Empty before anything was drawn.
+pub fn render_assets(
+    world: &World,
+) -> (Vec<(String, Handle<GpuTexture>)>, Vec<(String, Handle<GpuMesh>)>) {
+    let Some(cache) = world.resource::<RenderAssetCache>() else {
+        return (Vec::new(), Vec::new());
+    };
+    let name = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    let mut textures: Vec<(String, Handle<GpuTexture>)> = Vec::new();
+    textures.extend(cache.textures.iter().map(|(p, h)| (name(p), *h)));
+    textures.extend(cache.material_textures.iter().map(|((p, _), h)| (name(p), *h)));
+    textures.extend(
+        cache
+            .model_textures
+            .iter()
+            .map(|((p, index, _), h)| (format!("{}#{index}", name(p)), *h)),
+    );
+    let mut meshes: Vec<(String, Handle<GpuMesh>)> = Vec::new();
+    meshes.extend(cache.model_meshes.iter().map(|(p, h)| (name(p), *h)));
+    for (path, parts) in &cache.primitive_meshes {
+        meshes.extend(
+            parts
+                .iter()
+                .enumerate()
+                .map(|(index, h)| (format!("{}#{index}", name(path)), *h)),
+        );
+    }
+    meshes.extend(cache.meshes.iter().map(|(key, h)| (key.clone(), *h)));
+    // One row per upload, under the first name in order.
+    textures.sort_by(|a, b| a.0.cmp(&b.0));
+    meshes.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut seen = std::collections::HashSet::new();
+    textures.retain(|(_, h)| seen.insert(*h));
+    let mut seen = std::collections::HashSet::new();
+    meshes.retain(|(_, h)| seen.insert(*h));
+    (textures, meshes)
 }
 
 /// A GPU material and what it was built from, so it can be rebuilt when its file changes.

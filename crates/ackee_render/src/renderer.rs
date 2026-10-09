@@ -16,6 +16,8 @@ use wgpu::util::DeviceExt;
 
 use crate::caps::{RenderCaps, Tier};
 
+mod frame_debugger;
+mod memory;
 mod texture_residency;
 use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_layout};
 use crate::clustered::{BoundsInputs, CLUSTER_DIMS, CullLight, LightClusters};
@@ -56,6 +58,8 @@ use crate::voxel::{
     VoxelSnapshot, VoxelView,
 };
 pub use ackee_scene::format::MaterialTemplate;
+pub use frame_debugger::PassImage;
+pub use memory::GpuMemoryReport;
 pub use texture_residency::TextureStreamingStats;
 
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -4104,6 +4108,13 @@ pub(crate) struct RenderFrame {
     detected_caps: RenderCaps,
     /// Transient textures for the frame graph (the depth buffer).
     graph_pool: TexturePool,
+    /// The frame debugger's (Phase 47c): the texture to copy out after a pass, the passes the
+    /// last frame ran, the copy it made, and a RenderDoc capture asked for or under way.
+    pass_inspect: Option<crate::graph::PassInspect>,
+    frame_passes: Vec<crate::graph::PassInfo>,
+    pass_capture: Option<crate::graph::PassCapture>,
+    renderdoc_requested: bool,
+    renderdoc_capturing: bool,
     shader_sources: ShaderSources,
     /// The game's time step in seconds, for what moves with the world (the pupils, hair and
     /// cloth without a fixed step of their own). Read from the world's `Time`, so a fixed-step
@@ -5585,6 +5596,11 @@ impl Renderer {
                 caps,
                 detected_caps: caps,
                 graph_pool: TexturePool::new(),
+                pass_inspect: None,
+                frame_passes: Vec::new(),
+                pass_capture: None,
+                renderdoc_requested: false,
+                renderdoc_capturing: false,
                 shader_sources,
                 frame_delta: 1.0 / 60.0,
                 frame_real_delta: 1.0 / 60.0,
@@ -13572,6 +13588,7 @@ impl RenderFrame {
         } = packet;
         let (camera, light_transform, light) = (&camera, &light_transform, &light);
         self.apply_frame_settings(settings);
+        self.begin_renderdoc_capture();
         // How long this frame half waited for the frame since it drew the last one: where it
         // waits, the CPU hands the frames over at its own pace (a frame rate limit).
         self.copy_schedule.draw_began();
@@ -16551,6 +16568,7 @@ impl RenderFrame {
             ref device,
             ref queue,
             ref mut graph_pool,
+            ref pass_inspect,
             ref mut ui,
             ref post,
             ref upscale,
@@ -16652,6 +16670,7 @@ impl RenderFrame {
         // The frame's recording groups (Phase 23): each records into an encoder of its own, the
         // pool's at once on the worker pool, and the GPU is handed them in this order.
         let mut graph = RenderGraph::new();
+        graph.inspect(pass_inspect.clone());
         graph.begin_group(RecordingGroup::pool("record setup"));
         // The frame's one skinning pass, before anything that draws or traces: every pass
         // below reads the copies it writes.
@@ -18611,12 +18630,16 @@ impl RenderFrame {
         let mut schedule = std::mem::take(&mut self.copy_schedule);
         let presenter = self.real_presenter.as_ref().filter(|_| late);
         schedule.begin_frame(device, queue, presenter.is_some());
-        let recorded = graph
+        let mut recorded = graph
             .record_submitting(device, graph_pool, timer, vec![head], &mut |commands| {
                 schedule.submit(device, queue, presenter, commands);
             })
             .expect("the frame graph is well formed");
         self.submitted_early = recorded.submitted_early;
+        self.frame_passes = std::mem::take(&mut recorded.passes);
+        if let Some(capture) = recorded.capture.take() {
+            self.pass_capture = Some(capture);
+        }
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -18683,6 +18706,7 @@ impl RenderFrame {
             schedule.finish_frame(&self.device, &self.queue);
             self.copy_schedule = schedule;
         }
+        self.end_renderdoc_capture();
         if let Some(rays) = self.cluster_rays.as_mut() {
             rays.submitted(&self.queue);
         }

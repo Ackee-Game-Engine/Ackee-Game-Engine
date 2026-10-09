@@ -13,6 +13,8 @@ use crate::widgets::{self, ButtonKind};
 
 pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &mut UiState) {
     graph_nodes(ui, editor, state);
+    memory(ui, editor);
+    let attached = attach(ui, state);
     let mut recording = profile::is_enabled();
     let label = if recording { "Recording" } else { "Record" };
     ui.horizontal(|ui| {
@@ -29,6 +31,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
         {
             recording = !recording;
             profile::set_enabled(recording);
+            ackee_engine::core::memory::set_enabled(recording);
         }
         if widgets::icon_button(ui, Icon::Trash, "Clear the captured frames").clicked() {
             profile::clear();
@@ -46,7 +49,11 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
     });
     ui.add_space(2.0);
 
-    let frames = profile::frames();
+    // A player's stream, while attached; the editor's own frames otherwise.
+    let (frames, names) = match &attached {
+        Some((frames, names)) => (frames.clone(), names.clone()),
+        None => (profile::frames(), profile::thread_names()),
+    };
     if frames.is_empty() {
         widgets::empty_state(
             ui,
@@ -122,7 +129,6 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
     // One table per thread. With the engine on one thread this is the single "Scope" table it
     // has always been; with the pool running, each worker gets its own, named as the Chrome
     // trace names it.
-    let names = profile::thread_names();
     let mut threads: Vec<u64> = last
         .scopes
         .iter()
@@ -241,6 +247,126 @@ const GRAPH_NODES: usize = 25;
 
 /// Each graph node's runs and time while profiling is on, slowest first; a row goes to the
 /// node.
+/// The player the Profiler is attached to (Phase 47d).
+static CLIENT: std::sync::Mutex<Option<ackee_engine::profile_stream::ProfileClient>> =
+    std::sync::Mutex::new(None);
+
+type Frames = (Vec<profile::FrameRecord>, Vec<(u64, String)>);
+
+/// Attaching to a running player's profiler stream: its frames while attached.
+fn attach(ui: &mut egui::Ui, state: &mut UiState) -> Option<Frames> {
+    use ackee_engine::profile_stream::ProfileClient;
+    let mut client = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    let port_id = egui::Id::new("profile stream port");
+    let mut port: String = ui.data(|d| d.get_temp(port_id)).unwrap_or_else(|| "7878".to_owned());
+    ui.horizontal(|ui| match client.as_ref() {
+        Some(attached) => {
+            let status = match attached.connected() {
+                Ok(true) => format!("Attached to the player on {}", attached.address()),
+                Ok(false) => format!("The player on {} has finished", attached.address()),
+                Err(error) => format!("Lost the player: {error}"),
+            };
+            ui.label(status);
+            if ui.button("Detach").clicked() {
+                *client = None;
+            }
+        }
+        None => {
+            ui.label("Player port");
+            ui.add(egui::TextEdit::singleline(&mut port).desired_width(60.0));
+            if ui
+                .button("Attach")
+                .on_hover_text("A player started with --profile-port PORT")
+                .clicked()
+            {
+                match port.trim().parse::<u16>() {
+                    Ok(number) => match ProfileClient::connect(number) {
+                        Ok(connected) => *client = Some(connected),
+                        Err(error) => state.error(error),
+                    },
+                    Err(_) => state.error(format!("`{port}` is not a port")),
+                }
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(port_id, port));
+    client
+        .as_ref()
+        .map(|attached| (attached.frames(), attached.thread_names()))
+}
+
+/// CPU memory by tag, video memory by kind and by asset, and the texture budget (Phase 47b).
+fn memory(ui: &mut egui::Ui, editor: &ackee_editor_core::Editor) {
+    use ackee_engine::memory_report::{self, mib};
+    egui::CollapsingHeader::new("Memory")
+        .id_salt("profile memory")
+        .default_open(false)
+        .show(ui, |ui| {
+            let snapshot = memory_report::capture(editor.world());
+            let cpu = &snapshot.cpu;
+            if !cpu.enabled {
+                ui.label(
+                    RichText::new("CPU allocations are counted while recording: press Record.")
+                        .weak(),
+                );
+            }
+            let row = |ui: &mut egui::Ui, name: &str, bytes: u64| {
+                ui.label(name);
+                ui.label(format!("{:.2} MiB", mib(bytes)));
+                ui.end_row();
+            };
+            if cpu.enabled {
+                ui.label(RichText::new("CPU, by tag").strong());
+                egui::Grid::new("memory cpu").striped(true).num_columns(3).show(ui, |ui| {
+                    let mut tags = cpu.tags.clone();
+                    tags.sort_by_key(|t| std::cmp::Reverse(t.live_bytes));
+                    for tag in tags {
+                        ui.label(tag.name);
+                        ui.label(format!("{:.2} MiB", tag.live_bytes as f64 / f64::from(1u32 << 20)));
+                        ui.label(format!("{} blocks", tag.live_allocations));
+                        ui.end_row();
+                    }
+                });
+            }
+            let Some(gpu) = &snapshot.gpu else {
+                return;
+            };
+            ui.label(RichText::new("Video memory, by kind").strong());
+            egui::Grid::new("memory gpu").striped(true).num_columns(2).show(ui, |ui| {
+                for (kind, bytes) in gpu.kinds() {
+                    row(ui, kind, bytes);
+                }
+            });
+            let s = &gpu.streaming;
+            if s.active {
+                let over = s.committed_bytes > s.budget_bytes;
+                let text = format!(
+                    "Texture budget: {:.0} of {:.0} MiB committed, {:.0} resident; {} streamed, {} evictions{}",
+                    mib(s.committed_bytes),
+                    mib(s.budget_bytes),
+                    mib(s.resident_bytes),
+                    s.streamed_textures,
+                    s.evictions,
+                    if s.settled { "" } else { ", settling" }
+                );
+                ui.label(if over { RichText::new(text).color(theme::STOP) } else { RichText::new(text) });
+            } else {
+                ui.label(RichText::new("Texture streaming is off (no budget).").weak());
+            }
+            for (title, list) in [("Textures", &snapshot.textures), ("Meshes", &snapshot.meshes)] {
+                egui::CollapsingHeader::new(format!("{title} by asset ({})", list.len()))
+                    .id_salt(("memory assets", title))
+                    .show(ui, |ui| {
+                        egui::Grid::new(("memory asset grid", title)).striped(true).num_columns(2).show(ui, |ui| {
+                            for asset in list.iter().take(200) {
+                                row(ui, &asset.asset, asset.bytes);
+                            }
+                        });
+                    });
+            }
+        });
+}
+
 fn graph_nodes(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &mut UiState) {
     let mut on = editor.graph_profiling();
     egui::CollapsingHeader::new("Graph nodes")

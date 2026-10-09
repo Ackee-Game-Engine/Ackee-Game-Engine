@@ -112,7 +112,7 @@ Source: https://iolite-engine.com/blog_posts/minimal_agx_implementation, which
 takes its values from Troy Sobotka's AgX (https://github.com/sobotka/AgX).
 
 ==============================================================================
-Rust crates (413)
+Rust crates (415)
 ==============================================================================
 
 Each crate, the licence it is offered under and the one this list follows. The
@@ -334,6 +334,7 @@ texts are below, grouped where crates share one word for word.
   owned_ttf_parser 0.25.1: Apache-2.0
   parking_lot 0.12.5: MIT OR Apache-2.0 (as MIT)
   parking_lot_core 0.9.12: MIT OR Apache-2.0 (as MIT)
+  parry2d 0.30.2: Apache-2.0
   parry3d 0.30.2: Apache-2.0
   percent-encoding 2.3.2: MIT OR Apache-2.0 (as MIT)
   pin-project 1.1.13: Apache-2.0 OR MIT (as MIT)
@@ -359,6 +360,7 @@ texts are below, grouped where crates share one word for word.
   rand_core 0.6.4: MIT OR Apache-2.0 (as MIT)
   range-alloc 0.1.5: MIT OR Apache-2.0 (as MIT)
   range-map 0.2.0: MIT/Apache-2.0 (as MIT)
+  rapier2d 0.35.3: Apache-2.0
   rapier3d 0.35.3: Apache-2.0
   raw-cpuid 11.6.0: MIT
   raw-window-handle 0.6.2: MIT OR Apache-2.0 OR Zlib (as MIT)
@@ -1005,8 +1007,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 Used by: approx 0.5.1, codespan-reporting 0.13.1, cpal 0.18.2, debugid 0.8.0,
-  gethostname 1.1.0, parry3d 0.30.2, rapier3d 0.35.3, ring 0.17.14, spirv
-  0.4.0+sdk-1.4.341.0
+  gethostname 1.1.0, parry2d 0.30.2, parry3d 0.30.2, rapier2d 0.35.3, rapier3d
+  0.35.3, ring 0.17.14, spirv 0.4.0+sdk-1.4.341.0
   (Apache-2.0 (standard text; no licence file ships with the crate; copyright
    Lei Zhang); Apache-2.0 (standard text; no licence file ships with the
    crate; copyright Sébastien Crozet); LICENSE;

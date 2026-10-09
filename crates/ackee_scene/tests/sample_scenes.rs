@@ -63,5 +63,8 @@ fn every_sample_scene_resolves_to_the_same_entities() {
         std::fs::write(&data, &now).unwrap();
     }
     let blessed = std::fs::read_to_string(&data).unwrap();
-    assert_eq!(now, blessed, "a sample scene resolves differently (ACKEE_BLESS=1 to accept)");
+    assert_eq!(
+        now, blessed,
+        "a sample scene resolves differently (ACKEE_BLESS=1 to accept)"
+    );
 }

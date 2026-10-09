@@ -35,14 +35,30 @@ const SHRUB: &str = r#"(
 )"#;
 
 fn nearest_distance(with_collider: bool) -> f32 {
-    let dir = support::scratch("terrain_trees_nav", if with_collider { "pine" } else { "shrub" });
+    let dir = support::scratch(
+        "terrain_trees_nav",
+        if with_collider { "pine" } else { "shrub" },
+    );
     std::fs::create_dir_all(dir.join("foliage")).unwrap();
-    std::fs::write(dir.join("foliage/tree.foliage.ron"), if with_collider { PINE } else { SHRUB }).unwrap();
-    let mut terrain = TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("grass")], |_, _| 0);
+    std::fs::write(
+        dir.join("foliage/tree.foliage.ron"),
+        if with_collider { PINE } else { SHRUB },
+    )
+    .unwrap();
+    let mut terrain =
+        TerrainAsset::from_heights((1, 1), vec![TerrainLayer::new("grass")], |_, _| 0);
     terrain.manifest.trees = vec!["foliage/tree.foliage.ron".into()];
     // One tree in the middle of the tile, which is the terrain's centre.
-    terrain.tile_mut(0, 0).set_trees(vec![TreeInstance { column: 128.0, row: 128.0, yaw: 0.0, scale: 1.0, layer: 0 }]);
-    terrain.save(&dir.join("terrain/grove.terrain.ron")).unwrap();
+    terrain.tile_mut(0, 0).set_trees(vec![TreeInstance {
+        column: 128.0,
+        row: 128.0,
+        yaw: 0.0,
+        scale: 1.0,
+        layer: 0,
+    }]);
+    terrain
+        .save(&dir.join("terrain/grove.terrain.ron"))
+        .unwrap();
     let level = dir.join("level.ron");
     std::fs::write(&level, LEVEL).unwrap();
 
@@ -53,7 +69,9 @@ fn nearest_distance(with_collider: bool) -> f32 {
         save_dir: dir.join("saves"),
     });
     load_scene_file(&mut world, &level).unwrap();
-    let nav = world.resource::<NavWorld>().expect("the scene asked for navigation");
+    let nav = world
+        .resource::<NavWorld>()
+        .expect("the scene asked for navigation");
     let snapped = nav
         .nearest_point(0, Vec3::ZERO, Vec3::new(4.0, 4.0, 4.0))
         .expect("there is ground near the tree");
@@ -63,7 +81,13 @@ fn nearest_distance(with_collider: bool) -> f32 {
 #[test]
 fn a_tree_with_a_collider_cuts_a_hole_in_the_navmesh() {
     let blocked = nearest_distance(true);
-    assert!(blocked >= 1.5, "the nearest walkable point is {blocked} m from the trunk");
+    assert!(
+        blocked >= 1.5,
+        "the nearest walkable point is {blocked} m from the trunk"
+    );
     let open = nearest_distance(false);
-    assert!(open < 0.5, "a tree without a collider still blocked the way ({open} m)");
+    assert!(
+        open < 0.5,
+        "a tree without a collider still blocked the way ({open} m)"
+    );
 }

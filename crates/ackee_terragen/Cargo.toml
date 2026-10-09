@@ -15,6 +15,7 @@ ackee_ecs.workspace = true
 ackee_scene.workspace = true
 ackee_terrain.workspace = true
 ackee_vfs.workspace = true
+ackee_water.workspace = true
 image.workspace = true
 libm.workspace = true
 rayon.workspace = true

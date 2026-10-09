@@ -276,7 +276,11 @@ fn read_stream(mut reader: BufReader<TcpStream>, shared: &Mutex<ClientState>) {
         }
         match parse_line(line.trim_end_matches('\n'), &mut frame) {
             Ok(Some(Parsed::Thread(id, name))) => {
-                shared.lock().unwrap_or_else(|e| e.into_inner()).threads.push((id, name));
+                shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .threads
+                    .push((id, name));
             }
             Ok(Some(Parsed::Frame(done))) => {
                 let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());

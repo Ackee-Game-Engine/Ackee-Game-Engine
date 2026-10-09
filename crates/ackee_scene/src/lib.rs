@@ -20,6 +20,7 @@ pub mod texture_settings;
 pub mod ui;
 pub mod vehicle;
 pub mod volume;
+pub mod water;
 pub mod weather;
 
 use ackee_core::math::{Mat4, Quat, Vec3};

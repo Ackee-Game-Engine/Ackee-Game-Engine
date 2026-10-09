@@ -103,7 +103,10 @@ pub enum Op {
     Constant(f32),
     /// 0 at `from` rising to 1 at `to` (positions as fractions of the terrain), clamped: a
     /// straight slope to shape valleys and coasts with a curve.
-    Ramp { from: (f32, f32), to: (f32, f32) },
+    Ramp {
+        from: (f32, f32),
+        to: (f32, f32),
+    },
 
     // ----- Shapes: positions as fractions of the terrain, (0, 0) the -X -Z corner -----
     /// 1 inside `radius` of the centre, falling to 0 at the edges by `power`.

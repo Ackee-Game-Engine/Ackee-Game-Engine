@@ -80,6 +80,13 @@ pub enum StackSource {
     /// A `*.scatter.ron`: trees written into the tiles (props and runtime layers are placed
     /// elsewhere). Its heights and splat are nothing, so its blend and opacity do not apply.
     Scatter { scatter: String },
+    /// A `*.water.ron` lake, river or pool (Phase 52a), carving its bed and shore. `offset` is
+    /// where the body's origin is, in metres from the terrain's −X −Z corner (Y above its base).
+    Water {
+        body: String,
+        #[serde(default)]
+        offset: [f32; 3],
+    },
 }
 
 fn yes() -> bool {

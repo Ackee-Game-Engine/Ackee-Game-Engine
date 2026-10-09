@@ -130,6 +130,7 @@ pub struct StackContext {
     splines: HashMap<String, Spline>,
     rules: HashMap<String, Rules>,
     scatters: HashMap<String, crate::scatter::Scatter>,
+    waters: HashMap<String, ackee_water::WaterBody>,
     images: Images,
     /// The terrain's biome map: as last written beside the manifest, then as rebuilds left it.
     pub biome: Option<BiomeMap>,
@@ -161,6 +162,7 @@ impl StackContext {
             splines: HashMap::new(),
             rules: HashMap::new(),
             scatters: HashMap::new(),
+            waters: HashMap::new(),
             images: Images::new(),
             biome: BiomeMap::load(&ackee_terrain::biome_path(manifest)).ok(),
         };
@@ -188,6 +190,11 @@ impl StackContext {
                     let parsed = Rules::parse(&read(&dir.join(rules))?)
                         .map_err(|e| format!("`{rules}`: {e}"))?;
                     context.rules.insert(rules.clone(), parsed);
+                }
+                StackSource::Water { body, .. } => {
+                    let parsed = ackee_water::WaterBody::parse(&read(&dir.join(body))?)
+                        .map_err(|e| format!("`{body}`: {e}"))?;
+                    context.waters.insert(body.clone(), parsed);
                 }
                 StackSource::Scatter { scatter } => {
                     let parsed = crate::scatter::Scatter::parse(&read(&dir.join(scatter))?)
@@ -282,6 +289,24 @@ impl StackContext {
                 }
                 // Applied to the whole terrain once its tiles are built.
                 StackSource::Scatter { .. } => {}
+                StackSource::Water { body, offset } => {
+                    let water = &self.waters[body];
+                    let s = self.frame.spacing;
+                    let range = self.frame.height_range;
+                    let mut bed = tile.height.same_shape(0.0);
+                    let mut weight = tile.height.same_shape(0.0);
+                    for row in 0..N {
+                        for column in 0..N {
+                            let gx = (tile.height.origin.0 + column as i64) as f32 * s - offset[0];
+                            let gz = (tile.height.origin.1 + row as i64) as f32 * s - offset[2];
+                            if let Some((y, w)) = water.carve(gx, gz) {
+                                bed.set(column, row, (y + offset[1]) / range);
+                                weight.set(column, row, w);
+                            }
+                        }
+                    }
+                    tile.blend(layer.blend, &bed, |i| weight.data[i] * opacity);
+                }
             }
         }
         Ok(tile)

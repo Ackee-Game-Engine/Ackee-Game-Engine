@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 
 use ackee_asset::{MaterialData, MeshData, ModelData, Primitive};
 use ackee_core::math::Mat4;
-use ackee_terrain::stack::{StackBlend, StackLayer, StackSource};
-use ackee_terrain::{TerrainAsset, TerrainLayer, TerrainManifest};
 use ackee_terragen::build::{Hashes, build_tiles};
 use ackee_terragen::graph::{Graph, Images};
 use ackee_terragen::spline::{Spline, SplineMesh, SplineMode};
+use ackee_terrain::stack::{StackBlend, StackLayer, StackSource};
+use ackee_terrain::{TerrainAsset, TerrainLayer, TerrainManifest};
 
 fn assets() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/highlands_assets")
@@ -58,9 +58,11 @@ fn model(parts: Vec<(MeshData, [f32; 3])>) -> ModelData {
             roughness_factor: 0.85,
             ..Default::default()
         });
-        model
-            .primitives
-            .push(Primitive::new(mesh, Some(index), Mat4::IDENTITY.to_cols_array_2d()));
+        model.primitives.push(Primitive::new(
+            mesh,
+            Some(index),
+            Mat4::IDENTITY.to_cols_array_2d(),
+        ));
     }
     model
 }
@@ -89,9 +91,18 @@ fn fern() -> ModelData {
 
 fn main() {
     let dir = assets();
-    write(&dir.join("models/pine.glb"), &ackee_asset::export_glb(&pine(9)));
-    write(&dir.join("models/pine_far.glb"), &ackee_asset::export_glb(&pine(4)));
-    write(&dir.join("models/fern.glb"), &ackee_asset::export_glb(&fern()));
+    write(
+        &dir.join("models/pine.glb"),
+        &ackee_asset::export_glb(&pine(9)),
+    );
+    write(
+        &dir.join("models/pine_far.glb"),
+        &ackee_asset::export_glb(&pine(4)),
+    );
+    write(
+        &dir.join("models/fern.glb"),
+        &ackee_asset::export_glb(&fern()),
+    );
     // Heather: purple-brown speckle from the noise, tiling.
     let mut heather = image::RgbImage::new(128, 128);
     for (x, y, pixel) in heather.enumerate_pixels_mut() {
@@ -119,7 +130,9 @@ fn main() {
     // Survey the valley floor down the middle from the generator alone, for the road.
     let graph_path = dir.join("terrain/highlands.terraingen.ron");
     let graph = Graph::parse(&std::fs::read_to_string(&graph_path).unwrap()).unwrap();
-    let generated = ackee_terragen::generate(&graph, &Images::new(), vec![TerrainLayer::new("ground")]).unwrap();
+    let generated =
+        ackee_terragen::generate(&graph, &Images::new(), vec![TerrainLayer::new("ground")])
+            .unwrap();
     let survey = ackee_terragen::heightmap::Heightmap::from_terrain(&generated.asset);
     let spacing = graph.spacing();
     let metres = |x: f32, z: f32| survey.sample(x / spacing, z / spacing) * graph.height_range;
@@ -142,11 +155,18 @@ fn main() {
             let a = points[i.saturating_sub(1)];
             let b = points[i];
             let c = points[(i + 1).min(points.len() - 1)];
-            [(a[0] + 2.0 * b[0] + c[0]) / 4.0, (a[1] + 2.0 * b[1] + c[1]) / 4.0, b[2]]
+            [
+                (a[0] + 2.0 * b[0] + c[0]) / 4.0,
+                (a[1] + 2.0 * b[1] + c[1]) / 4.0,
+                b[2],
+            ]
         })
         .collect();
     let road = Spline {
-        points: smoothed.iter().map(|p| [p[0].round(), (p[1] * 10.0).round() / 10.0, p[2]]).collect(),
+        points: smoothed
+            .iter()
+            .map(|p| [p[0].round(), (p[1] * 10.0).round() / 10.0, p[2]])
+            .collect(),
         width: 6.0,
         falloff: 10.0,
         mode: SplineMode::Flatten,
@@ -184,7 +204,10 @@ fn main() {
         ],
     );
     let mut manifest: TerrainManifest = asset.manifest.clone();
-    manifest.trees = vec!["foliage/pine.foliage.ron".into(), "foliage/fern.foliage.ron".into()];
+    manifest.trees = vec![
+        "foliage/pine.foliage.ron".into(),
+        "foliage/fern.foliage.ron".into(),
+    ];
     manifest.biomes = vec!["forest".into(), "moor".into(), "tops".into()];
     manifest.grass = vec![ackee_terrain::GrassLayer {
         foliage: "foliage/grass.foliage.ron".into(),
@@ -198,20 +221,53 @@ fn main() {
         source,
     };
     manifest.stack = vec![
-        source("Valley", StackSource::Generator { graph: "highlands.terraingen.ron".into() }),
-        source("Road", StackSource::Spline { spline: "road.spline.ron".into() }),
-        source("Ground", StackSource::Rules { rules: "highlands.rules.ron".into() }),
-        source("Forest", StackSource::Scatter { scatter: "forest.scatter.ron".into() }),
+        source(
+            "Valley",
+            StackSource::Generator {
+                graph: "highlands.terraingen.ron".into(),
+            },
+        ),
+        source(
+            "Road",
+            StackSource::Spline {
+                spline: "road.spline.ron".into(),
+            },
+        ),
+        source(
+            "Ground",
+            StackSource::Rules {
+                rules: "highlands.rules.ron".into(),
+            },
+        ),
+        source(
+            "Forest",
+            StackSource::Scatter {
+                scatter: "forest.scatter.ron".into(),
+            },
+        ),
     ];
     asset.manifest = manifest;
     asset.save(&manifest_path).unwrap();
     let started = std::time::Instant::now();
-    let built = build_tiles(&manifest_path, graph.world_size, graph.height_range, Hashes::Update).unwrap();
-    println!("built {} tiles in {:.1} s", built.tiles, started.elapsed().as_secs_f32());
+    let built = build_tiles(
+        &manifest_path,
+        graph.world_size,
+        graph.height_range,
+        Hashes::Update,
+    )
+    .unwrap();
+    println!(
+        "built {} tiles in {:.1} s",
+        built.tiles,
+        started.elapsed().as_secs_f32()
+    );
 
     // Where the walker starts: on the road, near the south end.
     let start = road.points[21];
-    println!("walker start: ({:.1}, {:.1}, {:.1}) in the terrain's corner frame", start[0], start[1], start[2]);
+    println!(
+        "walker start: ({:.1}, {:.1}, {:.1}) in the terrain's corner frame",
+        start[0], start[1], start[2]
+    );
     println!(
         "in the level (terrain centred on the origin): ({:.1}, {:.1}, {:.1})",
         start[0] - 4096.0,
@@ -219,5 +275,8 @@ fn main() {
         start[2] - 4096.0
     );
     let road_model = road.mesh([-4096.0, 0.0, -4096.0]).unwrap();
-    write(&dir.join("models/road.glb"), &ackee_asset::export_glb(&road_model));
+    write(
+        &dir.join("models/road.glb"),
+        &ackee_asset::export_glb(&road_model),
+    );
 }

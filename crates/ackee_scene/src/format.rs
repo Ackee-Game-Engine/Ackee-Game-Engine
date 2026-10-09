@@ -1136,6 +1136,15 @@ pub struct EntityDesc {
     /// Wheels, an engine and brakes on a dynamic chassis (see [`crate::vehicle::VehicleDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vehicle: Option<crate::vehicle::VehicleDesc>,
+    /// A body of water placed here (see [`crate::water::WaterBodyDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub water_body: Option<crate::water::WaterBodyDesc>,
+    /// Floats a dynamic body on the water (see [`crate::water::BuoyancyDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buoyancy: Option<crate::water::BuoyancyDesc>,
+    /// Lets a character swim (see [`crate::water::SwimmerDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swimmer: Option<crate::water::SwimmerDesc>,
     /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomDesc>,
@@ -5675,6 +5684,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         perception,
         perceivable,
         vehicle,
+        water_body,
+        buoyancy,
+        swimmer,
         room,
         portal
     );
@@ -7122,6 +7134,9 @@ mod tests {
             perception: Some(crate::ai::PerceptionDesc::default()),
             perceivable: Some(crate::ai::PerceivableDesc::default()),
             vehicle: Some(crate::vehicle::VehicleDesc::default()),
+            water_body: Some(crate::water::WaterBodyDesc::default()),
+            buoyancy: Some(crate::water::BuoyancyDesc::default()),
+            swimmer: Some(crate::water::SwimmerDesc::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
             ..Default::default()

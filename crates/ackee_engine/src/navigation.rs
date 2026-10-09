@@ -602,7 +602,15 @@ fn terrain_chunk(world: &mut World, entity: Entity, bounds: Option<(Vec3, Vec3)>
     }
     let mut chunk = Chunk::default();
     chunk.add_surface(&v, &t);
-    tree_obstacles(world, &asset, layout, &query, origin, (x0, z0, x1, z1), &mut chunk);
+    tree_obstacles(
+        world,
+        &asset,
+        layout,
+        &query,
+        origin,
+        (x0, z0, x1, z1),
+        &mut chunk,
+    );
     (!chunk.triangles.is_empty()).then_some(chunk)
 }
 

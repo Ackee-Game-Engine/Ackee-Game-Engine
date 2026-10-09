@@ -206,6 +206,9 @@ pub mod labels {
     pub const RAGDOLL_DRIVE: &str = "ragdoll drive";
     /// Fixed update: gives terrain tiles near streaming sources colliders (before physics).
     pub const TERRAIN_COLLIDERS: &str = "terrain colliders";
+    /// Fixed update, before physics: hands the physics the water bodies when they changed
+    /// (Phase 52).
+    pub const WATER: &str = "water";
     /// Fixed update: one physics step.
     pub const PHYSICS: &str = "physics";
     /// Update, after the particles: particles hit the physics scene (Phase 41c).
@@ -617,6 +620,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .label(TERRAIN_COLLIDERS)
             .after(RAGDOLL_DRIVE)
             .before(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::water::sync_water)
+                .label(WATER)
+                .after(TERRAIN_COLLIDERS)
+                .before(PHYSICS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -2445,14 +2455,13 @@ fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root
     }
     let loaded = world.resource::<LoadedSky>().and_then(|l| l.0.as_deref());
     if loaded != skybox {
-        let environment =
-            skybox.and_then(|path| match crate::sky::load(asset_root, path) {
-                Ok(environment) => Some(environment),
-                Err(error) => {
-                    ackee_core::log::error!(%error, "cannot load the sky");
-                    None
-                }
-            });
+        let environment = skybox.and_then(|path| match crate::sky::load(asset_root, path) {
+            Ok(environment) => Some(environment),
+            Err(error) => {
+                ackee_core::log::error!(%error, "cannot load the sky");
+                None
+            }
+        });
         world.remove_resource::<crate::sky::SkyBlend>();
         crate::sky::install(world, skybox.map(str::to_owned), environment);
     }
@@ -3293,6 +3302,31 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         }
         let _ = world.insert(entity, Collider(collider));
     }
+    // Water (Phase 52): a body of water, what floats on it and who swims in it.
+    if let Some(water) = &desc.water_body {
+        match crate::water::load_body(asset_root, water) {
+            Ok(body) => {
+                let _ = world.insert(entity, body);
+            }
+            Err(error) => ackee_core::log::error!(%error, "cannot load a water body"),
+        }
+    }
+    if let Some(buoyancy) = &desc.buoyancy {
+        // The collider's box, or a metre cube.
+        let half = match desc.collider.as_ref().map(|c| &c.shape) {
+            Some(ShapeDesc::Cuboid { half_extents }) => Vec3::from_array(*half_extents),
+            Some(ShapeDesc::Sphere { radius }) => Vec3::splat(*radius),
+            Some(ShapeDesc::Capsule {
+                radius,
+                half_height,
+            }) => Vec3::new(*radius, half_height + radius, *radius),
+            _ => Vec3::splat(0.5),
+        };
+        let _ = world.insert(entity, crate::water::floating(buoyancy, half));
+    }
+    if let Some(swimmer) = &desc.swimmer {
+        let _ = world.insert(entity, crate::water::swimmer(swimmer));
+    }
     if let Some(joint) = &desc.joint {
         // `joint.other` is a scene id; physics finds the entity once it exists.
         let _ = world.insert(entity, Joint::new(joint.clone()));
@@ -3823,14 +3857,22 @@ struct RenderAssetCache {
 /// tables by asset are made of (Phase 47b). Empty before anything was drawn.
 pub fn render_assets(
     world: &World,
-) -> (Vec<(String, Handle<GpuTexture>)>, Vec<(String, Handle<GpuMesh>)>) {
+) -> (
+    Vec<(String, Handle<GpuTexture>)>,
+    Vec<(String, Handle<GpuMesh>)>,
+) {
     let Some(cache) = world.resource::<RenderAssetCache>() else {
         return (Vec::new(), Vec::new());
     };
     let name = |path: &Path| path.to_string_lossy().replace('\\', "/");
     let mut textures: Vec<(String, Handle<GpuTexture>)> = Vec::new();
     textures.extend(cache.textures.iter().map(|(p, h)| (name(p), *h)));
-    textures.extend(cache.material_textures.iter().map(|((p, _), h)| (name(p), *h)));
+    textures.extend(
+        cache
+            .material_textures
+            .iter()
+            .map(|((p, _), h)| (name(p), *h)),
+    );
     textures.extend(
         cache
             .model_textures

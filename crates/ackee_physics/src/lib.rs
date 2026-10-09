@@ -33,6 +33,7 @@
 
 mod bones;
 mod debug_draw;
+pub mod floating;
 mod joints;
 mod queries;
 mod terrain;
@@ -54,6 +55,7 @@ pub use ackee_scene::format::{
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 pub use bones::{BoneBodyDesc, BoneId, BoneJointDesc, BoneJointId};
 pub use debug_draw::{PhysicsDebugLine, PhysicsDebugMode};
+pub use floating::{Floating, Swimmer};
 pub use joints::{Joint, JointBroken};
 pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
@@ -387,6 +389,8 @@ pub struct Physics {
     /// Vehicles by chassis entity (Phase 46a): their input as of the last sync and their
     /// state, which a snapshot keeps.
     vehicles: HashMap<Entity, vehicle::VehicleRecord>,
+    /// The water bodies floating bodies float on (Phase 52f), and its clock.
+    water: floating::WaterState,
 }
 
 impl std::fmt::Debug for Physics {
@@ -436,6 +440,7 @@ pub struct PhysicsSnapshot {
     bone_by_collider: HashMap<ColliderHandle, u16>,
     terrain_tiles: HashMap<(Entity, (u32, u32)), terrain::TerrainTileRecord>,
     vehicles: HashMap<Entity, vehicle::VehicleRecord>,
+    water_time: f64,
 }
 
 impl std::fmt::Debug for PhysicsSnapshot {
@@ -477,6 +482,7 @@ impl Physics {
             synced_tick: None,
             platforms: HashMap::new(),
             vehicles: HashMap::new(),
+            water: floating::WaterState::default(),
         }
     }
 
@@ -645,8 +651,10 @@ impl Physics {
     }
 
     fn simulate(&mut self) {
-        // Wheels push the chassis before the solver runs (Phase 46a).
+        // Wheels push the chassis before the solver runs (Phase 46a), and the water pushes
+        // what floats (Phase 52f).
         self.update_vehicles(self.world.integration_parameters.dt);
+        self.update_floats(self.world.integration_parameters.dt);
         let (collision_send, collision_recv) = std::sync::mpsc::channel();
         let (force_send, force_recv) = std::sync::mpsc::channel();
         let collector = ChannelEventCollector::new(collision_send, force_send);
@@ -838,6 +846,7 @@ impl Physics {
             }
         }
         self.sync_vehicles(world);
+        self.sync_floats(world);
     }
 
     /// A body for `entity`, with its own collider if it has one.
@@ -1117,6 +1126,7 @@ impl Physics {
             bone_by_collider: self.bone_by_collider.clone(),
             terrain_tiles: self.terrain_tiles.clone(),
             vehicles: self.vehicles.clone(),
+            water_time: self.water.time,
         }
     }
 
@@ -1150,6 +1160,7 @@ impl Physics {
         self.bone_by_collider = s.bone_by_collider;
         self.terrain_tiles = s.terrain_tiles;
         self.vehicles = s.vehicles;
+        self.water.time = s.water_time;
         self.broken_joints.clear();
         self.fixed = s.fixed;
         self.events.clear();
@@ -1653,6 +1664,8 @@ impl Physics {
                 body.set_angvel(Vec3::ZERO, false);
                 Some((handle, kind, saved))
             });
+        // A swimmer in deep water swims rather than walks (Phase 52f).
+        let desired = self.swim(world, entity, transform.translation, desired, dt);
         let mut collisions = Vec::new();
         let movement = {
             let queries = self.world.query_pipeline_with_filter(filter);

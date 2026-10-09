@@ -214,6 +214,7 @@ dependencies = [
  "ackee_terragen",
  "ackee_terrain",
  "ackee_vfs",
+ "ackee_water",
  "image",
  "pollster",
  "ron",
@@ -334,6 +335,7 @@ dependencies = [
  "ackee_ecs",
  "ackee_scene",
  "ackee_terrain",
+ "ackee_water",
  "rapier3d",
  "tracing",
 ]
@@ -521,6 +523,7 @@ dependencies = [
  "ackee_scene",
  "ackee_terrain",
  "ackee_vfs",
+ "ackee_water",
  "image",
  "libm",
  "rayon",
@@ -558,6 +561,16 @@ name = "ackee_vfs"
 version = "0.1.0"
 dependencies = [
  "lz4_flex",
+]
+
+[[package]]
+name = "ackee_water"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "libm",
+ "ron",
+ "serde",
 ]
 
 [[package]]
@@ -2341,6 +2354,13 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "highlands_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
 
 [[package]]
 name = "hmac-sha256"

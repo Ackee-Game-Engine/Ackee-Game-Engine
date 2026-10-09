@@ -304,3 +304,72 @@ fn a_plain_terrain_becomes_one_base_layer_and_collapsing_keeps_the_tiles() {
     assert_eq!(back.stack, asset.manifest.stack);
     let _ = base_layer;
 }
+
+#[test]
+fn a_lakes_carve_meets_its_water_all_round_its_shore() {
+    let dir = scratch("lake");
+    let manifest = dir.join("vale.terrain.ron");
+    std::fs::write(
+        dir.join("tarn.water.ron"),
+        "(shape: Lake(shore: [(-80.0, -60.0), (90.0, -70.0), (100.0, 60.0), (-70.0, 80.0)]), level: 30.0, depth: 8.0, shore: 12.0)",
+    )
+    .unwrap();
+    std::fs::write(dir.join("land.terraingen.ron"), GRAPH).unwrap();
+    let mut asset = TerrainAsset::new(TILES, vec![TerrainLayer::new("grass")]);
+    let layer = |s: StackSource| StackLayer {
+        name: "layer".into(),
+        visible: true,
+        opacity: 1.0,
+        blend: StackBlend::Alpha,
+        source: s,
+    };
+    // The lake sits in the hollow east of the hill, its origin 700 m along and 250 m in.
+    let offset = [700.0, 0.0, 250.0];
+    asset.manifest.stack = vec![
+        layer(StackSource::Generator {
+            graph: "land.terraingen.ron".into(),
+        }),
+        layer(StackSource::Water {
+            body: "tarn.water.ron".into(),
+            offset,
+        }),
+    ];
+    let mut ctx = context(&manifest, &asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+    let spacing = WORLD / (TILES.0 * CELL_RESOLUTION) as f32;
+    let ground = |x: f32, z: f32| {
+        let (gx, gz) = ((x / spacing).round() as u32, (z / spacing).round() as u32);
+        let tx = (gx / CELL_RESOLUTION).min(TILES.0 - 1);
+        let tz = (gz / CELL_RESOLUTION).min(TILES.1 - 1);
+        f32::from(
+            asset
+                .tile(tx, tz)
+                .height(gx - tx * CELL_RESOLUTION, gz - tz * CELL_RESOLUTION),
+        ) / 65535.0
+            * RANGE
+    };
+    let shore = [
+        (-80.0f32, -60.0f32),
+        (90.0, -70.0),
+        (100.0, 60.0),
+        (-70.0, 80.0),
+    ];
+    let mut worst: f32 = 0.0;
+    for i in 0..4 {
+        let (a, b) = (shore[i], shore[(i + 1) % 4]);
+        for k in 0..20 {
+            let t = k as f32 / 20.0;
+            let (x, z) = (
+                a.0 + (b.0 - a.0) * t + offset[0],
+                a.1 + (b.1 - a.1) * t + offset[2],
+            );
+            worst = worst.max((ground(x, z) - 30.0).abs());
+        }
+    }
+    // Within a sample's spacing of slope: the bank rises half a metre a metre.
+    assert!(worst < 0.6, "the shore misses the water by {worst} m");
+    assert!(
+        (ground(offset[0] + 10.0, offset[2] + 10.0) - 22.0).abs() < 0.1,
+        "the bed in the middle"
+    );
+}

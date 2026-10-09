@@ -81,12 +81,19 @@ pub fn load(asset_root: &Path, path: &str) -> Result<Arc<Environment>, String> {
 }
 
 /// Records the sky the renderer was given, and gives it to the renderer.
-pub(crate) fn install(world: &mut World, path: Option<String>, environment: Option<Arc<Environment>>) {
+pub(crate) fn install(
+    world: &mut World,
+    path: Option<String>,
+    environment: Option<Arc<Environment>>,
+) {
     if let Some(renderer) = world.resource_mut::<Renderer>() {
         renderer.set_environment(environment.as_deref());
     }
     world.insert_resource(crate::game::LoadedSky(path.clone()));
-    world.insert_resource(CurrentSky { path: path.clone(), environment });
+    world.insert_resource(CurrentSky {
+        path: path.clone(),
+        environment,
+    });
     if let Some(scene) = world.resource_mut::<crate::game::SceneEnvironment>() {
         scene.0.skybox = path;
     }
@@ -112,7 +119,9 @@ pub fn sky_blend(world: &mut World, path: Option<&str>, seconds: f32) -> Result<
         Some(path) => Some(load(&root(world), path)?),
         None => None,
     };
-    let from = world.resource::<CurrentSky>().and_then(|s| s.environment.clone());
+    let from = world
+        .resource::<CurrentSky>()
+        .and_then(|s| s.environment.clone());
     world.insert_resource(SkyBlend {
         from,
         to,
@@ -154,7 +163,11 @@ pub fn environment_hash(environment: &Environment) -> u64 {
     for cube in std::iter::once(&environment.skybox).chain(&environment.specular) {
         cube.texels.iter().flatten().for_each(|&v| eat(v));
     }
-    environment.irradiance.iter().flatten().for_each(|&v| eat(v));
+    environment
+        .irradiance
+        .iter()
+        .flatten()
+        .for_each(|&v| eat(v));
     hash
 }
 
@@ -194,7 +207,9 @@ pub fn update_sky(world: &mut World) {
 /// Starts the blend a profile's `sky` asks for, unless the sky is already that one or on its
 /// way to it.
 pub(crate) fn follow_profile(world: &mut World, wanted: Option<&str>) {
-    let current = world.resource::<CurrentSky>().and_then(|s| s.path.as_deref());
+    let current = world
+        .resource::<CurrentSky>()
+        .and_then(|s| s.path.as_deref());
     let arriving = world.resource::<SkyBlend>().map(|b| b.to_path.as_deref());
     let heading = arriving.unwrap_or(current);
     if heading == wanted {

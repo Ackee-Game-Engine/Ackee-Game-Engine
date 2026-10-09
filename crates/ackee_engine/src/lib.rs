@@ -76,6 +76,7 @@ pub mod terrain_physics;
 pub mod terrain_streaming;
 pub mod testing;
 pub mod texture_settings;
+pub mod water;
 pub mod weather;
 pub mod wind;
 
@@ -105,9 +106,10 @@ pub use ackee_render::animation;
 pub use ackee_report as report;
 pub use ackee_scene as scene;
 pub use ackee_script_host as script_host;
-pub use ackee_terrain as terrain;
 pub use ackee_terragen as terragen;
+pub use ackee_terrain as terrain;
 pub use ackee_vfs as vfs;
+pub use ackee_water as water_core;
 
 /// The types most games need.
 pub mod prelude {

@@ -602,6 +602,7 @@ fn stack_json(stack: &[StackLayer]) -> Value {
                     StackSource::Spline { spline } => ("spline", json!(spline)),
                     StackSource::Rules { rules } => ("rules", json!(rules)),
                     StackSource::Scatter { scatter } => ("scatter", json!(scatter)),
+                    StackSource::Water { body, .. } => ("water", json!(body)),
                 };
                 json!({
                     "name": layer.name,

@@ -21,6 +21,7 @@ members = [
     "crates/ackee_ragdoll",
     "crates/ackee_terrain",
     "crates/ackee_terragen",
+    "crates/ackee_water",
     "crates/ackee_nav",
     "crates/ackee_net",
     "crates/ackee_graph",
@@ -111,6 +112,7 @@ ackee_physics = { path = "crates/ackee_physics" }
 ackee_ragdoll = { path = "crates/ackee_ragdoll" }
 ackee_terrain = { path = "crates/ackee_terrain" }
 ackee_terragen = { path = "crates/ackee_terragen" }
+ackee_water = { path = "crates/ackee_water" }
 ackee_nav = { path = "crates/ackee_nav" }
 ackee_net = { path = "crates/ackee_net" }
 ackee_graph = { path = "crates/ackee_graph" }

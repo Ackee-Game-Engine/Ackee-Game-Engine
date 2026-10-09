@@ -561,7 +561,8 @@ fn cook_one(
             // A sky asset (Phase 50): cooked to its lighting here, under its own name, so a
             // scene that names it loads the cooked environment from the pack.
             let text = utf8(name, &bytes)?;
-            let asset = ackee_asset::sky::SkyAsset::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            let asset =
+                ackee_asset::sky::SkyAsset::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
             let source = ackee_asset::sky::load_source(&asset, path)
                 .map_err(|e| format!("`{name}`: {e}"))?;
             let sky = ackee_asset::sky::cook(&asset, &source);
@@ -1270,7 +1271,11 @@ fn build_stacked_terrains(options: &CookOptions) -> Result<(), String> {
     let placements: Vec<TerrainPlacement> = options
         .scene
         .as_deref()
-        .and_then(|scene| std::fs::read_to_string(scene).ok().map(|text| (scene, text)))
+        .and_then(|scene| {
+            std::fs::read_to_string(scene)
+                .ok()
+                .map(|text| (scene, text))
+        })
         .and_then(|(scene, text)| SceneFile::parse(&text, scene).ok())
         .and_then(|scene| scene.resolve_prefabs(root).ok())
         .map(|scene| terrain_placements(&scene.entities, root))
@@ -1732,7 +1737,10 @@ fn collect(
             } else if extension == "nav" {
                 skipped.push((name, "navigation is baked by the cook"));
             } else if extension == "delta" {
-                skipped.push((name, "terrain layer deltas are authoring files; the tiles hold what they make"));
+                skipped.push((
+                    name,
+                    "terrain layer deltas are authoring files; the tiles hold what they make",
+                ));
             } else if extension == "bin" {
                 skipped.push((name, "glTF buffers are part of the cooked models"));
             } else {

@@ -57,12 +57,16 @@ impl Trail {
             age: 0.0,
         };
         // The newest point is the head itself until it is far enough from the one before it
-        // to be left there; a trail of one point starts its first segment at once.
-        let left_behind = match self.points.get(1) {
-            Some(before) => before.position.distance(head) >= desc.min_distance.max(0.0),
-            None => true,
+        // to be left there, and then the next head starts from it; a trail of one point starts
+        // its first segment at once. The head is measured where the last update put it, not
+        // where it is going now, or the point left behind would be one short of the distance.
+        let left_behind = match (self.points.front(), self.points.get(1)) {
+            (Some(last), Some(before)) => {
+                before.position.distance(last.position) >= desc.min_distance.max(0.0)
+            }
+            _ => true,
         };
-        if left_behind || self.points.is_empty() {
+        if left_behind {
             self.points.push_front(fresh);
         } else {
             self.points[0] = fresh;

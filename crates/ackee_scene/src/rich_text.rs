@@ -86,7 +86,7 @@ pub fn parse(text: &str) -> Vec<Span> {
             sizes.last().copied(),
         );
         let tail = &rest[at..];
-        if tail.starts_with("[[") {
+        if let Some(after) = tail.strip_prefix("[[") {
             push_text(
                 &mut spans,
                 "[",
@@ -94,7 +94,7 @@ pub fn parse(text: &str) -> Vec<Span> {
                 bold > 0,
                 sizes.last().copied(),
             );
-            rest = &tail[2..];
+            rest = after;
             continue;
         }
         let Some(end) = tail.find(']') else {

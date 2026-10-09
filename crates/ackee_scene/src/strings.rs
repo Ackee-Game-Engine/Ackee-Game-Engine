@@ -355,22 +355,42 @@ impl Strings {
     }
 }
 
-/// The string keys a source file asks for: the first argument of every `text_get("…"` (C++,
-/// graphs), `.text_get("…"` and `text!("…"` (Rust), and the `key: "…"` of a graph's `text_get`
-/// node, in order of first appearance. What `ackee strings extract` gathers.
+/// The string keys a source file asks for, in order of first appearance: the first argument of
+/// the SDKs' `text("…"` and `text_count("…"` (Rust's `ctx.text`, C++'s `text`), of
+/// `text_get("…"` (the C API) and `text!("…"`, and the `key: "…"` of a graph's `text_get` node.
+/// What `ackee strings extract` gathers.
 pub fn extract_keys(source: &str) -> Vec<String> {
-    let mut keys: Vec<String> = Vec::new();
-    for marker in ["text_get(\"", "text!(\"", "text_get\", key: \""] {
-        let mut rest = source;
-        while let Some(at) = rest.find(marker) {
-            let tail = &rest[at + marker.len()..];
+    // A marker and whether it must start a name (so `ui_text("` is not `text("`).
+    const MARKERS: [(&str, bool); 5] = [
+        ("text(\"", true),
+        ("text_count(\"", true),
+        ("text_get(\"", true),
+        ("text!(\"", true),
+        ("text_get\", key: \"", false),
+    ];
+    let mut found: Vec<(usize, &str)> = Vec::new();
+    for (marker, starts_name) in MARKERS {
+        let mut from = 0;
+        while let Some(at) = source[from..].find(marker).map(|at| at + from) {
+            from = at + marker.len();
+            let before = source[..at].chars().next_back();
+            if starts_name && before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let tail = &source[from..];
             if let Some(end) = tail.find('"') {
                 let key = &tail[..end];
-                if !key.is_empty() && !key.contains('\\') && !keys.iter().any(|k| k == key) {
-                    keys.push(key.to_owned());
+                if !key.is_empty() && !key.contains('\\') {
+                    found.push((at, key));
                 }
             }
-            rest = &rest[at + marker.len()..];
+        }
+    }
+    found.sort_by_key(|(at, _)| *at);
+    let mut keys: Vec<String> = Vec::new();
+    for (_, key) in found {
+        if !keys.iter().any(|k| k == key) {
+            keys.push(key.to_owned());
         }
     }
     keys
@@ -463,14 +483,16 @@ mod tests {
     #[test]
     fn keys_are_extracted_from_both_languages_and_graphs() {
         let source = r#"
-            let a = ctx.text_get("menu.start", &[]);
+            let a = ctx.text("menu.start", &[]);
             ui_text(pos, 30, text_get("menu.quit", {}));
             (type: "text_get", key: "hud.coins")
-            ctx.text_get("menu.start", &[]);
+            ctx.text_count("hud.lives", 3);
+            ctx.ui_text("not.a.key");
+            ctx.text("menu.start", &[]);
         "#;
         assert_eq!(
             extract_keys(source),
-            ["menu.start", "menu.quit", "hud.coins"]
+            ["menu.start", "menu.quit", "hud.coins", "hud.lives"]
         );
     }
 }

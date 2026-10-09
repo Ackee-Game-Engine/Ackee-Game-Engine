@@ -1,0 +1,116 @@
+# Strings, captions and accessibility
+
+Phase 59 gave games what store accessibility reviews and translators ask for: string tables
+with plural rules, captions, colour-vision filters, a UI scale, and settings for reduced motion
+and hold-to-toggle. Everything a player chooses lives in their settings, so an options menu
+sets it with the settings calls every game already has.
+
+## String tables
+
+A game's strings live in `strings/<locale>.ron` under its asset directory: one table per
+locale, mapping a key to its text, or to its plural forms.
+
+```ron
+// strings/en.ron
+{
+    "menu.play": "Play",
+    "hud.greet": "Hello, {name}!",
+    "hud.coins": (one: "{count} coin", other: "{count} coins"),
+}
+```
+
+```ron
+// strings/pl.ron
+{
+    "menu.play": "Graj",
+    "hud.coins": (one: "{count} moneta", few: "{count} monety", many: "{count} monet", other: "{count} monety"),
+}
+```
+
+`{name}` is filled from the arguments, and `{{` and `}}` are braces. A plural entry needs
+`other`; it may also give `zero`, `one`, `two`, `few` and `many`, chosen by the locale's CLDR
+rules from the argument named `count`. The rules cover English and the Germanic languages,
+Catalan, Galician and Italian, Spanish, French and Portuguese, Polish, Russian and Ukrainian,
+Arabic, Hindi and Bengali. Every other language always takes `other`, which is right for
+Japanese, Chinese and Korean; a game in another language with plurals needs its rule added.
+
+```rust
+// Rust
+let play = ctx.text("menu.play", &[]);
+let greeting = ctx.text("hud.greet", &[("name", &player_name)]);
+let coins = ctx.text_count("hud.coins", coins as i64);
+```
+
+```cpp
+// C++
+const std::string play = text("menu.play");
+const std::string greeting = text("hud.greet", {{"name", player_name}});
+const std::string coins = text_count("hud.coins", coin_count);
+```
+
+A key is looked up in the run's locale (`pt-BR`), then its language (`pt`), then the project's
+default locale (`en` when it has an English table). A key no table has answers with itself, so
+a missing string shows on screen as its key rather than as nothing.
+
+The locale is, in order:
+
+1. `ACKEE_LOCALE`, for tests and parity runs;
+2. `--locale pt-BR` on the command line, or Steam's `-language brazilian`;
+3. the environment's (`LC_ALL`, `LC_MESSAGES`, `LANG`);
+4. the project's default.
+
+`locale()` says which it is.
+
+`ackee strings extract [project-dir]` reads the project's code, graphs and scenes for the keys
+they ask for (`text("…"`, `text_count("…"`, `text_get("…"` and a graph's `text_get` node) and
+adds those the default locale lacks to its table, so a translator has every key in one file.
+`ackee cook` warns about every table that lacks keys the default locale has.
+
+## Captions
+
+`captions.ron` beside the scene names the line each sound says. Whenever the sound plays, its
+caption shows for the time given:
+
+```ron
+{
+    "audio/ada_greeting.ogg": (speaker: Some("Ada"), text: "dialogue.ada.greeting", seconds: 2.5),
+    "audio/door_creak.ogg": (text: "[door creaks]", seconds: 1.5),
+}
+```
+
+`text` is a string key or the line itself. Gameplay shows its own with `show_caption(speaker,
+text, seconds)`. Captions are drawn at the bottom of the screen, newest last, in the player's
+size and on a box of the player's opacity. A game report lists every caption shown, captions
+on or off.
+
+## Player settings
+
+| Setting | Meaning |
+| --- | --- |
+| `accessibility.captions` | 1 (the default) shows captions, 0 hides them |
+| `accessibility.caption_size` | caption text size in UI units (default 28) |
+| `accessibility.caption_background` | the caption box's opacity, 0 to 1 (default 0.6) |
+| `accessibility.color_vision` | 0 normal, 1 protanopia, 2 deuteranopia, 3 tritanopia |
+| `accessibility.color_vision_simulate` | 1 shows what the deficiency sees instead of correcting for it |
+| `accessibility.color_vision_strength` | 0 to 1 (default 1) |
+| `accessibility.ui_scale` | every canvas's scale (default 1, from 0.5 to 2) |
+| `accessibility.reduce_motion` | 1 asks the game for less motion |
+| `accessibility.hold_to_toggle` | 1 asks the game to turn holds into toggles |
+
+The colour-vision filter is the last step of post-processing. It corrects with the daltonize
+method, built on Machado, Oliveira and Fernandes's 2009 simulation matrices at full severity:
+what the player cannot tell apart is moved to where they can. With `simulate` it shows the
+simulation itself, so a designer can see the game as a player with the deficiency would. The
+UI scale is described in [In-game UI](ui.md#the-ui-scale).
+
+The engine does nothing with `reduce_motion` and `hold_to_toggle` by itself. They are there for
+the game to read (`setting("accessibility.reduce_motion")`) where it shakes the camera, flashes
+the screen or asks the player to hold a button.
+
+## Not yet
+
+- Right-to-left text and complex-script shaping (Arabic, Hebrew, the Indic scripts) wait for
+  rustybuzz and a bidirectional pass. Until then their strings load and fill but lay out left to
+  right, letter by letter.
+- There is no screen-reader output of the focused widget yet.
+- The editor has no colour-vision preview. A designer can use the `simulate` setting in a run.

@@ -27,6 +27,7 @@ pub use pads::check_pads;
 pub use timekeeper::{Timekeeping, check_timekeeper};
 #[allow(unused_imports)]
 pub use two_d::check_two_d;
+#[allow(unused_imports)]
 pub use ui::{check_ui, check_widgets};
 #[allow(unused_imports)]
 pub use weather::{check_weather, check_weather_map};

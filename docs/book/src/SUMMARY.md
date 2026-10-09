@@ -49,6 +49,7 @@
 - [Platform services](platform-services.md)
 - [Visual scripting](visual-scripting.md)
 - [In-game UI](ui.md)
+  - [Strings, captions and accessibility](accessibility.md)
 
 # Tools
 

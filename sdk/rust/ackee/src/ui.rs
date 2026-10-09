@@ -224,8 +224,8 @@ impl Context<'_> {
         })
     }
 
-    /// Shows a caption for `seconds`: `text` a string key or the line itself, `speaker` (a key,
-    /// a name, or empty) before it. False for an empty line or a time that isn't positive. A
+    /// Shows a caption for `seconds`: `text` a string key or the line itself, `speaker` (a
+    /// name, or empty) before it. False for an empty line or a time that isn't positive. A
     /// player with captions off sees none; the report still lists it.
     pub fn show_caption(&mut self, speaker: &str, text: &str, seconds: f32) -> bool {
         // SAFETY: both strings are valid for their lengths.

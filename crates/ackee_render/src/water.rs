@@ -68,6 +68,7 @@ pub(crate) struct WaterUniform {
     counts: [u32; 4],
     rain: [f32; 4],
     detail: [f32; 4],
+    ripple: [f32; 4],
     inv_view_proj: [[f32; 4]; 4],
     waves: [WaveGpu; MAX_WAVES],
 }
@@ -80,6 +81,7 @@ impl WaterUniform {
         origin: Vec3,
         camera: Vec3,
         inv_view_proj: Mat4,
+        ripple: [f32; 4],
     ) -> Self {
         let mut waves = [WaveGpu::default(); MAX_WAVES];
         for (gpu, wave) in waves.iter_mut().zip(&surface.waves.waves) {
@@ -136,6 +138,7 @@ impl WaterUniform {
                 0.0,
             ],
             detail: detail_constants(&surface.waves),
+            ripple,
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             waves,
         }
@@ -168,6 +171,215 @@ fn vertex_data(mesh: &SurfaceMesh) -> Vec<[f32; 5]> {
         .collect()
 }
 
+/// Cells along each side of the ripple field (Phase 52e).
+pub const RIPPLE_CELLS: u32 = 256;
+/// Metres a ripple cell spans: the field is 64 m across, centred on the camera.
+pub const RIPPLE_CELL: f32 = 0.25;
+/// The most movers the field takes impulses from at once.
+pub const MAX_MOVERS: usize = 32;
+/// How fast a ripple runs, m/s (well inside the step's stability limit at 20 frames a second).
+const RIPPLE_SPEED: f32 = 3.0;
+/// What a step keeps of a cell's velocity: ripples die out over a few seconds.
+const RIPPLE_DAMPING: f32 = 0.985;
+/// Frames without a mover after which the field stops, and is cleared when it starts again.
+const RIPPLE_QUIET_FRAMES: u32 = 600;
+
+/// Something moving in the water that makes ripples (Phase 52e): a floating body, a swimmer.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RippleMover {
+    pub position: Vec3,
+    pub velocity: Vec3,
+    /// How wide a disturbance it makes, metres.
+    pub radius: f32,
+}
+
+/// The movers in the water this frame. A world resource the engine fills; the renderer reads
+/// it. Visual only: nothing reads the ripples back.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WaterMovers(pub Vec<RippleMover>);
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
+struct RippleStep {
+    // xy: cells the field moved by since the last step (where each cell reads its old self)
+    shift: [i32; 4],
+    // x: seconds; y: speed; z: damping; w: how many movers
+    params: [f32; 4],
+    // xy: world XZ of the field's corner; z: metres a cell
+    origin: [f32; 4],
+    // xy: world XZ; z: radius; w: how hard it pushes
+    movers: [[f32; 4]; MAX_MOVERS],
+}
+
+/// The ripple field (Full): a height and velocity per cell around the camera, stepped by the
+/// wave equation once a frame on the GPU and kicked by the movers.
+struct Ripples {
+    textures: [(wgpu::Texture, wgpu::TextureView); 2],
+    /// Which texture holds the latest state.
+    current: usize,
+    /// The field's corner, in cells.
+    origin: Option<[i32; 2]>,
+    pipeline: wgpu::ComputePipeline,
+    uniform: wgpu::Buffer,
+    last_time: Option<f64>,
+    quiet: u32,
+    /// The step this frame asks for, uploaded and waiting for [`WaterRenderer::step_ripples`].
+    pending: bool,
+}
+
+impl Ripples {
+    fn new(device: &wgpu::Device, module: &wgpu::ShaderModule) -> Self {
+        let texture = |label| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: RIPPLE_CELLS,
+                    height: RIPPLE_CELLS,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            (texture, view)
+        };
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ackee water ripples"),
+            layout: None,
+            module,
+            entry_point: Some("cs_ripples"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee water ripple step"),
+            size: size_of::<RippleStep>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            textures: [texture("ackee water ripples a"), texture("ackee water ripples b")],
+            current: 0,
+            origin: None,
+            pipeline,
+            uniform,
+            last_time: None,
+            quiet: RIPPLE_QUIET_FRAMES,
+            pending: false,
+        }
+    }
+
+    /// Moves the field onto the camera and uploads this frame's step; returns what the water
+    /// shader needs to read it: the corner's world XZ, the field's width and whether it is on.
+    fn prepare(
+        &mut self,
+        queue: &wgpu::Queue,
+        movers: &[RippleMover],
+        camera: Vec3,
+        time: f64,
+    ) -> [f32; 4] {
+        let half = RIPPLE_CELLS as i32 / 2;
+        let wanted = [
+            (camera.x / RIPPLE_CELL).floor() as i32 - half,
+            (camera.z / RIPPLE_CELL).floor() as i32 - half,
+        ];
+        let corner = [wanted[0] as f32 * RIPPLE_CELL, wanted[1] as f32 * RIPPLE_CELL];
+        let extent = RIPPLE_CELL * RIPPLE_CELLS as f32;
+        let reach = extent * 0.5;
+        let near: Vec<&RippleMover> = movers
+            .iter()
+            .filter(|m| (m.position.x - camera.x).abs() < reach && (m.position.z - camera.z).abs() < reach)
+            .take(MAX_MOVERS)
+            .collect();
+        let was_quiet = self.quiet >= RIPPLE_QUIET_FRAMES;
+        self.quiet = if near.is_empty() {
+            self.quiet.saturating_add(1)
+        } else {
+            0
+        };
+        let dt = self
+            .last_time
+            .map_or(0.0, |last| (time - last).clamp(0.0, 0.05) as f32);
+        self.last_time = Some(time);
+        let active = self.quiet < RIPPLE_QUIET_FRAMES;
+        self.pending = active && dt > 0.0;
+        if self.pending {
+            // A field waking from quiet starts from still water: every cell reads outside it.
+            let shift = match self.origin {
+                Some(origin) if !was_quiet => [wanted[0] - origin[0], wanted[1] - origin[1]],
+                _ => [RIPPLE_CELLS as i32 * 4, 0],
+            };
+            let mut step = RippleStep {
+                shift: [shift[0], shift[1], 0, 0],
+                params: [dt, RIPPLE_SPEED, RIPPLE_DAMPING, near.len() as f32],
+                origin: [corner[0], corner[1], RIPPLE_CELL, 0.0],
+                movers: [[0.0; 4]; MAX_MOVERS],
+            };
+            for (slot, mover) in step.movers.iter_mut().zip(&near) {
+                // A mover pushes the harder the faster it goes, and a little when it only bobs.
+                let speed = Vec3::new(mover.velocity.x, 0.0, mover.velocity.z).length();
+                let strength = 0.3 + 0.8 * speed + 0.5 * mover.velocity.y.abs();
+                *slot = [mover.position.x, mover.position.z, mover.radius.max(0.2), strength];
+            }
+            queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&step));
+            self.origin = Some(wanted);
+        }
+        [corner[0], corner[1], extent, if active { 1.0 } else { 0.0 }]
+    }
+
+    fn step(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+        if !std::mem::take(&mut self.pending) {
+            return;
+        }
+        let next = 1 - self.current;
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee water ripple step"),
+            layout: &self.pipeline.get_bind_group_layout(3),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[self.current].1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[next].1),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("ackee water ripples"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(3, &group, &[]);
+        pass.dispatch_workgroups(RIPPLE_CELLS / 8, RIPPLE_CELLS / 8, 1);
+        drop(pass);
+        self.current = next;
+    }
+}
+
+/// An `f16`'s value.
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let mantissa = f32::from(bits & 0x3ff);
+    sign * match exponent {
+        0 => mantissa * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        e => (1.0 + mantissa / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
 /// A water body as the frame draws it.
 #[derive(Debug, Clone)]
 pub struct WaterDraw {
@@ -196,6 +408,10 @@ pub struct WaterRenderer {
     bodies: Vec<BodyGpu>,
     /// The lit scene, copied for refraction (Full).
     scene_copy: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// The ripple field (Full).
+    ripples: Option<Ripples>,
+    /// This frame's ripple constants for the bodies' uniforms.
+    ripple: [f32; 4],
 }
 
 impl std::fmt::Debug for WaterRenderer {
@@ -248,10 +464,13 @@ impl WaterRenderer {
             entries.push(texture_entry(2, wgpu::TextureSampleType::Depth));
             entries.push(wgpu::BindGroupLayoutEntry {
                 binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             });
+            let mut ripples = texture_entry(4, wgpu::TextureSampleType::Float { filterable: true });
+            ripples.visibility = wgpu::ShaderStages::VERTEX_FRAGMENT;
+            entries.push(ripples);
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee water layout"),
@@ -345,6 +564,7 @@ impl WaterRenderer {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
+        let ripples = refraction.then(|| Ripples::new(device, &module));
         Self {
             refraction,
             layout,
@@ -354,6 +574,8 @@ impl WaterRenderer {
             sampler,
             bodies: Vec::new(),
             scene_copy: None,
+            ripples,
+            ripple: [0.0; 4],
         }
     }
 
@@ -368,17 +590,23 @@ impl WaterRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         draws: &[WaterDraw],
+        movers: &[RippleMover],
         camera: Vec3,
         view_proj: Mat4,
     ) {
         use wgpu::util::DeviceExt;
         let inverse = view_proj.inverse();
+        let time = draws.first().map_or(0.0, |d| d.surface.time);
+        self.ripple = match (&mut self.ripples, draws.is_empty()) {
+            (Some(ripples), false) => ripples.prepare(queue, movers, camera, time),
+            _ => [0.0; 4],
+        };
         self.bodies.truncate(draws.len());
         self.underwater = draws
             .iter()
             .position(|draw| camera_underwater(draw, camera));
         for (i, draw) in draws.iter().enumerate() {
-            let uniform = WaterUniform::new(&draw.surface, draw.origin, camera, inverse);
+            let uniform = WaterUniform::new(&draw.surface, draw.origin, camera, inverse, self.ripple);
             let current = self
                 .bodies
                 .get(i)
@@ -426,6 +654,47 @@ impl WaterRenderer {
     /// Whether there is anything to draw.
     pub fn is_empty(&self) -> bool {
         self.bodies.is_empty()
+    }
+
+    /// Steps the ripple field once, if this frame asked for it (Full). Before [`Self::draw`].
+    pub fn step_ripples(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(ripples) = &mut self.ripples {
+            ripples.step(device, encoder);
+        }
+    }
+
+    /// The ripple field's heights, row by row from its −X, −Z corner (for tests and tools);
+    /// `None` on Downlevel, which has none.
+    pub fn read_ripples(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<f32>> {
+        let ripples = self.ripples.as_ref()?;
+        let texture = &ripples.textures[ripples.current].0;
+        let row = RIPPLE_CELLS * 8;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee water ripples readback"),
+            size: u64::from(row * RIPPLE_CELLS),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("the ripples readback is mapped");
+        let halves: &[u16] = bytemuck::cast_slice(&data);
+        Some(halves.chunks(4).map(|texel| half_to_f32(texel[0])).collect())
     }
 
     /// Copies the lit scene for refraction (Full), making the copy when the scene's size or
@@ -496,6 +765,13 @@ impl WaterRenderer {
                         binding: 3,
                         resource: wgpu::BindingResource::Sampler(&self.sampler),
                     });
+                    let ripples = self.ripples.as_ref()?;
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(
+                            &ripples.textures[ripples.current].1,
+                        ),
+                    });
                 }
                 Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("ackee water group"),
@@ -565,7 +841,7 @@ pub fn gpu_heights(
         label: Some("ackee water heights"),
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(shader)),
     });
-    let uniform = WaterUniform::new(surface, Vec3::ZERO, Vec3::ZERO, Mat4::IDENTITY);
+    let uniform = WaterUniform::new(surface, Vec3::ZERO, Vec3::ZERO, Mat4::IDENTITY, [0.0; 4]);
     let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("ackee water heights uniform"),
         contents: bytemuck::bytes_of(&uniform),

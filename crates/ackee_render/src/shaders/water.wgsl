@@ -44,6 +44,8 @@ struct WaterUniform {
     // x: how strong the ripples over the waves are; y: the way the waves mostly run, radians
     // from +X towards +Z; z: the waves' significant height, metres
     detail: vec4<f32>,
+    // The ripple field (Full): xy, its corner's world XZ; z, how wide it is; w, 1 when it runs
+    ripple: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     waves: array<WaterWave, 32>,
 }
@@ -53,6 +55,7 @@ struct WaterUniform {
 @group(1) @binding(1) var water_scene: texture_2d<f32>;
 @group(1) @binding(2) var water_depth: texture_depth_2d;
 @group(1) @binding(3) var water_sampler: sampler;
+@group(1) @binding(4) var water_ripples: texture_2d<f32>;
 #endif
 
 struct WaterSurface {
@@ -184,6 +187,20 @@ fn caustics(p: vec2<f32>, t: f32) -> f32 {
     return light / 3.0;
 }
 
+#ifdef WATER_REFRACTION
+// Where a world point falls in the ripple field, or outside 0..1 where the field is not.
+fn ripple_uv(world_xz: vec2<f32>) -> vec2<f32> {
+    if water.ripple.w < 0.5 {
+        return vec2<f32>(-1.0);
+    }
+    return (world_xz - water.ripple.xy) / water.ripple.z;
+}
+
+fn ripple_inside(uv: vec2<f32>) -> bool {
+    return all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
+}
+#endif
+
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -201,7 +218,14 @@ fn vs_water(@location(0) position: vec3<f32>, @location(1) flow: vec2<f32>) -> V
         rest += water.snap.xy;
     }
     let surface = water_surface(rest);
-    let world = water.origin.xyz + vec3<f32>(surface.displaced.x, position.y + surface.displaced.y, surface.displaced.z);
+    var world = water.origin.xyz + vec3<f32>(surface.displaced.x, position.y + surface.displaced.y, surface.displaced.z);
+#ifdef WATER_REFRACTION
+    // The ripples and wakes lift the surface too (visual only: the CPU never sees them).
+    let ripple = ripple_uv(world.xz);
+    if ripple_inside(ripple) {
+        world.y += textureSampleLevel(water_ripples, water_sampler, ripple, 0.0).x;
+    }
+#endif
     var out: VertexOut;
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.world = world;
@@ -252,6 +276,22 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
         n = normalize(n - vec3<f32>(ripple.x, 0.0, ripple.y));
     }
 #endif
+#ifdef WATER_REFRACTION
+    // Ripples and wakes: their slope bends the normal, and where they stand tall they foam.
+    var ripple_foam = 0.0;
+    let ripple = ripple_uv(in.world.xz);
+    if ripple_inside(ripple) {
+        let texel = 1.0 / vec2<f32>(textureDimensions(water_ripples));
+        let h = textureSampleLevel(water_ripples, water_sampler, ripple, 0.0).x;
+        let hx = textureSampleLevel(water_ripples, water_sampler, ripple + vec2<f32>(texel.x, 0.0), 0.0).x
+            - textureSampleLevel(water_ripples, water_sampler, ripple - vec2<f32>(texel.x, 0.0), 0.0).x;
+        let hz = textureSampleLevel(water_ripples, water_sampler, ripple + vec2<f32>(0.0, texel.y), 0.0).x
+            - textureSampleLevel(water_ripples, water_sampler, ripple - vec2<f32>(0.0, texel.y), 0.0).x;
+        let cell = water.ripple.z * texel.x;
+        n = normalize(n - vec3<f32>(hx, 0.0, hz) / (2.0 * cell));
+        ripple_foam = clamp(abs(h) * 8.0 - 0.15, 0.0, 1.0);
+    }
+#endif
     // Rain rings, likewise.
     let near = clamp(1.0 - range / 40.0, 0.0, 1.0);
     if water.rain.x > 0.0 && near > 0.0 {
@@ -297,7 +337,7 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
         + crest_glow(in, v, l);
     // Foam along the shore, where the water is shallow.
     let shore = clamp(1.0 - thickness / 0.6, 0.0, 1.0) * water.scattering.w;
-    let foam = max(fold, shore);
+    let foam = max(max(fold, shore), ripple_foam * water.scattering.w);
     let colour = mix(refracted, reflected, fresnel) + glint;
     let lit_foam = (sh_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * max(frame.environment.x, 0.0) + frame.ambient_color.rgb + frame.light_color.rgb * max(l.y, 0.0)) * 0.8;
     return vec4<f32>(mix(colour, lit_foam, foam), 1.0);
@@ -352,6 +392,65 @@ fn fs_underwater(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let opacity = 1.0 - (transmittance.r + transmittance.g + transmittance.b) / 3.0;
     return vec4<f32>(haze, opacity);
 }
+
+#ifdef WATER_REFRACTION
+// The ripple field's step (Phase 52e, Full): a height and a velocity per cell around the
+// camera, moved on by the wave equation, kicked down where the movers are and faded at the
+// field's edge so nothing reflects off it. Each cell reads its old self `shift` cells over,
+// which is how the field follows the camera.
+struct RippleStep {
+    shift: vec4<i32>,
+    // x: seconds; y: speed; z: damping; w: how many movers
+    params: vec4<f32>,
+    // xy: world XZ of the corner; z: metres a cell
+    origin: vec4<f32>,
+    // xy: world XZ; z: radius; w: how hard it pushes
+    movers: array<vec4<f32>, 32>,
+}
+
+@group(3) @binding(0) var<uniform> ripple_step: RippleStep;
+@group(3) @binding(1) var ripple_prev: texture_2d<f32>;
+@group(3) @binding(2) var ripple_next: texture_storage_2d<rgba16float, write>;
+
+fn ripple_load(q: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
+    if any(q < vec2<i32>(0)) || any(q >= size) {
+        return vec2<f32>(0.0);
+    }
+    return textureLoad(ripple_prev, q, 0).xy;
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_ripples(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = vec2<i32>(textureDimensions(ripple_prev));
+    let p = vec2<i32>(id.xy);
+    if any(p >= size) {
+        return;
+    }
+    let src = p + ripple_step.shift.xy;
+    let c = ripple_load(src, size);
+    let laplacian = ripple_load(src + vec2<i32>(1, 0), size).x + ripple_load(src - vec2<i32>(1, 0), size).x
+        + ripple_load(src + vec2<i32>(0, 1), size).x + ripple_load(src - vec2<i32>(0, 1), size).x
+        - 4.0 * c.x;
+    let dt = ripple_step.params.x;
+    let speed = ripple_step.params.y;
+    let cell = ripple_step.origin.z;
+    var v = (c.y + speed * speed * laplacian / (cell * cell) * dt) * ripple_step.params.z;
+    let world = ripple_step.origin.xy + (vec2<f32>(p) + 0.5) * cell;
+    let count = u32(ripple_step.params.w);
+    for (var i = 0u; i < min(count, 32u); i++) {
+        let m = ripple_step.movers[i];
+        let d = distance(world, m.xy);
+        if d < m.z {
+            let f = 1.0 - d / m.z;
+            v -= m.w * f * f * dt * 4.0;
+        }
+    }
+    let edge = f32(min(min(p.x, p.y), min(size.x - 1 - p.x, size.y - 1 - p.y)));
+    let fade = clamp(edge / 16.0, 0.0, 1.0);
+    let h = (c.x + v * dt) * fade;
+    textureStore(ripple_next, p, vec4<f32>(h, v * fade, 0.0, 0.0));
+}
+#endif
 
 // The CPU check (water.rs's tests): the surface's height over each point, as the GPU has it.
 @group(2) @binding(0) var<storage, read> probe_points: array<vec2<f32>>;

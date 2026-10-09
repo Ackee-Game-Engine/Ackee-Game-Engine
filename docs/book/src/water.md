@@ -120,6 +120,10 @@ dims what it sees through by Beer–Lambert absorption over the water it crosses
 with what the water scatters, lights the ground under the water with caustics, reflects the
 surroundings by Fresnel, lets the sun shine through high crests, adds foam where crests fold and
 along the shore, and lays three bands of ripples over the waves, carried along a river's flow.
+Around the camera (64 m) on Full, a ripple field run on the GPU carries the wakes of floating
+bodies and swimmers: the surface rises and falls with it and foams where it stands tall. It is
+visual only, like the ripples over the waves.
+
 On **Downlevel** the water is blended over the scene, as opaque as its depth makes it, with the
 same reflections, glint and foam.
 
@@ -134,8 +138,6 @@ up to half a metre under the surface: wading depth stays ground.
 
 - FFT cascades: the visual detail over the waves is three bands of fixed short waves rather than
   Tessendorf FFT patches.
-- Ripples and wakes: the camera-local shallow-water simulation that would take impulses from
-  movers is not built.
 - Spline handles dragged in the viewport: the outline is drawn there and edited in the
   inspector.
 - Physics sensor events on entering and leaving water: `in_water` answers the question instead.

@@ -1976,6 +1976,8 @@ pub(crate) struct FrameContent {
     trails: crate::trails::TrailDraws,
     /// Water bodies (Phase 52c), where their entities stand.
     water: Vec<crate::water::WaterDraw>,
+    /// What moves in the water and makes ripples (Phase 52e).
+    water_movers: Vec<crate::water::RippleMover>,
     /// The UI's commands, copied before the canvas is cleared for the next frame.
     ui: Option<ackee_scene::ui::UiCanvas>,
     /// The images the UI names, resolved to their views while the texture pool was at hand.
@@ -8361,6 +8363,13 @@ impl Renderer {
         self.frame.published().camera_underwater
     }
 
+    /// The water's ripple field (Phase 52e), heights row by row from its −X, −Z corner, for
+    /// tests and tools; `None` on Downlevel, which has none.
+    pub fn water_ripples(&mut self) -> Option<Vec<f32>> {
+        let frame = self.frame.sync_mut();
+        frame.water.read_ripples(&frame.device, &frame.queue)
+    }
+
     pub fn device(&self) -> &wgpu::Device {
         &self.assets.device
     }
@@ -12986,6 +12995,10 @@ impl Renderer {
                     .unwrap_or(Vec3::ZERO),
             })
             .collect();
+        let water_movers = world
+            .resource::<crate::water::WaterMovers>()
+            .map(|movers| movers.0.clone())
+            .unwrap_or_default();
         let content = FrameContent {
             appearances: self.assets.appearances.clone(),
             meshes,
@@ -13054,6 +13067,7 @@ impl Renderer {
             particle_meshes,
             trails,
             water,
+            water_movers,
             ui,
             ui_images,
             ui_fonts,
@@ -16197,6 +16211,7 @@ impl RenderFrame {
             &self.device,
             &self.queue,
             &content.water,
+            &content.water_movers,
             camera_position,
             draw_view_proj,
         );
@@ -18085,6 +18100,7 @@ impl RenderFrame {
         if water_drawn {
             let scene = post.hdr_texture.as_ref();
             graph.add_pass("water", &[hdr, depth], &[hdr], move |ctx| {
+                water.step_ripples(device, ctx.encoder);
                 if let Some(scene) = scene {
                     water.copy_scene(device, ctx.encoder, scene);
                 }

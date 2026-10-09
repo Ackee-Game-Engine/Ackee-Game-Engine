@@ -346,10 +346,72 @@ fn update_underwater_audio(world: &mut World) {
     );
 }
 
+/// Where each mover was at the last frame's water time, for its velocity.
+#[derive(Debug, Clone, Default)]
+struct MoverHistory {
+    time: f64,
+    positions: std::collections::BTreeMap<u64, Vec3>,
+}
+
+/// What is moving in the water this frame, for the renderer's ripples and wakes (Phase 52e):
+/// every floating body touching the water and every swimmer swimming, with its velocity from
+/// where it was a frame ago. Visual only.
+fn update_movers(world: &mut World) {
+    let Some(physics) = world.resource::<Physics>() else {
+        return;
+    };
+    let time = physics.water_time();
+    let mut found: Vec<(u64, Vec3, f32)> = Vec::new();
+    for (entity, floating) in world.query_ref::<(Entity, &Floating)>() {
+        if physics.submerged(entity).is_some_and(|s| s > 0.0)
+            && let Some(t) = world_transform(world, entity)
+        {
+            let reach = floating
+                .buoyancy
+                .pontoons
+                .iter()
+                .map(|p| (p[0] * p[0] + p[2] * p[2]).sqrt())
+                .fold(0.5f32, f32::max);
+            found.push((entity.to_bits(), t.translation, reach * 0.8));
+        }
+    }
+    for (entity, _) in world.query_ref::<(Entity, &Swimmer)>() {
+        if physics.is_swimming(entity)
+            && let Some(t) = world_transform(world, entity)
+        {
+            found.push((entity.to_bits(), t.translation, 0.6));
+        }
+    }
+    found.sort_by_key(|(bits, _, _)| *bits);
+    let history = world.remove_resource::<MoverHistory>().unwrap_or_default();
+    let dt = (time - history.time) as f32;
+    let movers = found
+        .iter()
+        .map(|(bits, position, radius)| {
+            let velocity = match history.positions.get(bits) {
+                Some(before) if dt > 1e-4 => (*position - *before) / dt,
+                _ => Vec3::ZERO,
+            };
+            ackee_render::water::RippleMover {
+                position: *position,
+                velocity,
+                radius: *radius,
+            }
+        })
+        .collect();
+    world.insert_resource(MoverHistory {
+        time,
+        positions: found.iter().map(|(b, p, _)| (*b, *p)).collect(),
+    });
+    world.insert_resource(ackee_render::water::WaterMovers(movers));
+}
+
 /// Moves every water surface's waves to the physics' water clock, so what is drawn is what
-/// floats, and muffles the mix while the listener is under. A system, after the physics.
+/// floats; hands the renderer what moves in the water; and muffles the mix while the
+/// listener is under. A system, after the physics.
 pub fn update_surfaces(world: &mut World) {
     attach_surfaces(world);
+    update_movers(world);
     update_underwater_audio(world);
     let time = world.resource::<Physics>().map_or(0.0, Physics::water_time);
     let wind = weather_wind(world);

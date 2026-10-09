@@ -57,7 +57,9 @@ blended on Downlevel.
 
 The roadmap's FFT cascades are replaced for now by the fixed ripple bands: the same role
 (choppiness and normal detail the queries never see) at a fraction of the work, with no FFT
-pass to schedule. The camera-local shallow-water ripples and wakes (52e) are not built.
+pass to schedule. Wakes come from a camera-local ripple field on the GPU (a height and a
+velocity per cell, stepped by the wave equation and kicked under every floating body and
+swimmer the engine reports), which nothing on the CPU reads.
 
 ### Shores, snow and navigation read the same field
 
@@ -80,5 +82,5 @@ second body, so there is one set of waves; a river laid into the sea runs above 
   calm lake stays a lake.
 - The island, buggy and seasons samples' seas are ocean bodies; the seasons sea follows its
   weather.
-- What is not built (FFT cascades, ripples and wakes, viewport spline handles, sensor events)
+- What is not built (FFT cascades, viewport spline handles, sensor events)
   is listed in the roadmap's as-built notes.

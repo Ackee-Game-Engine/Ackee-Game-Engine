@@ -6,7 +6,9 @@
 use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
-use ackee_render::water::{WaterSurface, check_shader, gpu_heights};
+use ackee_render::water::{
+    RIPPLE_CELL, RIPPLE_CELLS, RippleMover, WaterMovers, WaterSurface, check_shader, gpu_heights,
+};
 use ackee_render::{
     Camera, DirectionalLight, Exposure, MaterialDesc, MeshRenderer, PostSettings, RenderError,
     Renderer, Tier,
@@ -226,4 +228,62 @@ fn crossing_the_surface_fogs_the_frame_exactly_when_the_camera_is_under_it() {
             );
         }
     }
+}
+
+#[test]
+fn a_boat_leaves_a_wake_and_still_water_has_no_ripples() {
+    let _guard = gpu_lock();
+    if let Some(mut renderer) = headless_renderer(Tier::Downlevel) {
+        let world = pond(&mut renderer);
+        render(&mut renderer, &world);
+        assert!(renderer.water_ripples().is_none(), "Downlevel has no ripples");
+    }
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    let mut world = pond(&mut renderer);
+    let lake = add(
+        &mut world,
+        "(shape: Lake(shore: [(-100.0, -100.0), (100.0, -100.0), (100.0, 100.0), (-100.0, 100.0)]), depth: 3.0)",
+    );
+    let frame = |world: &mut World, renderer: &mut Renderer, n: u32| {
+        world.get_mut::<WaterSurface>(lake).unwrap().time = f64::from(n) / 60.0;
+        render(renderer, world)
+    };
+    // Still water with nothing moving in it: the field never runs.
+    for n in 0..30 {
+        frame(&mut world, &mut renderer, n);
+    }
+    let still = renderer.water_ripples().unwrap();
+    assert!(still.iter().all(|h| *h == 0.0), "no movers, no ripples");
+    // A boat crossing in front of the camera along +X at 4 m/s for two seconds.
+    for n in 30..150 {
+        let x = -8.0 + (n - 30) as f32 * 4.0 / 60.0;
+        world.insert_resource(WaterMovers(vec![RippleMover {
+            position: Vec3::new(x, 0.0, -10.0),
+            velocity: Vec3::new(4.0, 0.0, 0.0),
+            radius: 1.2,
+        }]));
+        frame(&mut world, &mut renderer, n);
+    }
+    let field = renderer.water_ripples().unwrap();
+    assert_eq!(field.len(), (RIPPLE_CELLS * RIPPLE_CELLS) as usize);
+    // The camera is at (0, 6, 12): the field's corner is half its width behind it.
+    let half = RIPPLE_CELLS as f32 * RIPPLE_CELL * 0.5;
+    let corner = [
+        (0.0f32 / RIPPLE_CELL).floor() * RIPPLE_CELL - half,
+        (12.0f32 / RIPPLE_CELL).floor() * RIPPLE_CELL - half,
+    ];
+    let at = |x: f32, z: f32| {
+        let i = ((x - corner[0]) / RIPPLE_CELL) as usize;
+        let j = ((z - corner[1]) / RIPPLE_CELL) as usize;
+        field[j * RIPPLE_CELLS as usize + i]
+    };
+    // Behind the boat, along where it went, the water still moves: the wake.
+    let wake = (-16..0)
+        .map(|k| at(k as f32 * 0.5, -10.0).abs())
+        .fold(0.0f32, f32::max);
+    assert!(wake > 1e-3, "the boat left a wake: {wake}");
+    // Thirty metres off, where no ripple could have run in two seconds, the water is still.
+    assert_eq!(at(25.0, 30.0), 0.0, "the ripples stay near the boat");
 }

@@ -231,6 +231,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(frameworks());
     natives.extend(world_origin());
     natives.extend(two_d());
+    natives.extend(ui_and_accessibility());
     natives
 }
 
@@ -5951,4 +5952,316 @@ fn two_d() -> Vec<Native> {
         )
         .at("2D|Lights", &["light2d_set"]),
     ]
+}
+
+// ----- UI and accessibility (ABI 1.40) --------------------------------------------------------
+
+fn v2(value: &PropertyValue) -> AckeeVec2 {
+    let [x, y, ..] = vec(value);
+    AckeeVec2 { x, y }
+}
+
+fn ui_and_accessibility() -> Vec<Native> {
+    vec![
+        context(
+            "ui_rounded_rect",
+            IMPURE,
+            &[
+                ("rect", TypeDesc::Vec4),
+                ("radius", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+            ],
+            None,
+            |host, _, args| {
+                // SAFETY: the values are readable for the call.
+                unsafe {
+                    (HOST_API.ui_rounded_rect)(
+                        host,
+                        &rect(&args[0]),
+                        float(&args[1]),
+                        &color(&args[2]),
+                    )
+                };
+                Ok(None)
+            },
+        )
+        .at("UI|Draw", &["ui_rounded_rect"]),
+        context(
+            "ui_border",
+            IMPURE,
+            &[
+                ("rect", TypeDesc::Vec4),
+                ("width", TypeDesc::F32),
+                ("radius", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+            ],
+            None,
+            |host, _, args| {
+                // SAFETY: the values are readable for the call.
+                unsafe {
+                    (HOST_API.ui_border)(
+                        host,
+                        &rect(&args[0]),
+                        float(&args[1]),
+                        float(&args[2]),
+                        &color(&args[3]),
+                    )
+                };
+                Ok(None)
+            },
+        )
+        .at("UI|Draw", &["ui_border"]),
+        context(
+            "ui_linear_gradient",
+            IMPURE,
+            &[
+                ("rect", TypeDesc::Vec4),
+                ("angle", TypeDesc::F32),
+                ("from", TypeDesc::Color),
+                ("to", TypeDesc::Color),
+            ],
+            None,
+            |host, _, args| {
+                // SAFETY: the values are readable for the call.
+                unsafe {
+                    (HOST_API.ui_linear_gradient)(
+                        host,
+                        &rect(&args[0]),
+                        float(&args[1]),
+                        &color(&args[2]),
+                        &color(&args[3]),
+                    )
+                };
+                Ok(None)
+            },
+        )
+        .at("UI|Draw", &["ui_linear_gradient"]),
+        context(
+            "ui_radial_gradient",
+            IMPURE,
+            &[
+                ("rect", TypeDesc::Vec4),
+                ("inner", TypeDesc::Color),
+                ("outer", TypeDesc::Color),
+            ],
+            None,
+            |host, _, args| {
+                // SAFETY: the values are readable for the call.
+                unsafe {
+                    (HOST_API.ui_radial_gradient)(
+                        host,
+                        &rect(&args[0]),
+                        &color(&args[1]),
+                        &color(&args[2]),
+                    )
+                };
+                Ok(None)
+            },
+        )
+        .at("UI|Draw", &["ui_radial_gradient"]),
+        context(
+            "ui_nine_slice",
+            IMPURE,
+            &[
+                ("rect", TypeDesc::Vec4),
+                ("path", TypeDesc::Asset),
+                ("slice", TypeDesc::Vec4),
+                ("borders", TypeDesc::Vec4),
+                ("color", TypeDesc::Color),
+            ],
+            None,
+            |host, _, args| {
+                let path = text(&args[1]);
+                // SAFETY: the values and the path are readable for the call.
+                unsafe {
+                    (HOST_API.ui_nine_slice)(
+                        host,
+                        &rect(&args[0]),
+                        path.as_ptr().cast(),
+                        path.len(),
+                        &rect(&args[2]),
+                        &rect(&args[3]),
+                        &color(&args[4]),
+                    )
+                };
+                Ok(None)
+            },
+        )
+        .at("UI|Draw", &["ui_nine_slice"]),
+        context(
+            "ui_quad",
+            IMPURE,
+            &[
+                ("center", TypeDesc::Vec2),
+                ("size", TypeDesc::Vec2),
+                ("rotation", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+                ("path", TypeDesc::Asset),
+                ("uv", TypeDesc::Vec4),
+            ],
+            None,
+            |host, _, args| {
+                let path = text(&args[4]);
+                // SAFETY: the values and the path are readable for the call.
+                unsafe {
+                    (HOST_API.ui_quad)(
+                        host,
+                        &v2(&args[0]),
+                        &v2(&args[1]),
+                        float(&args[2]),
+                        &color(&args[3]),
+                        path.as_ptr().cast(),
+                        path.len(),
+                        &rect(&args[5]),
+                    )
+                };
+                Ok(None)
+            },
+        )
+        .at("UI|Draw", &["ui_quad"]),
+        context(
+            "ui_rich_text",
+            IMPURE,
+            &[
+                ("position", TypeDesc::Vec2),
+                ("size", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+                ("align", TypeDesc::U32),
+                ("text", TypeDesc::String),
+            ],
+            None,
+            |host, _, args| {
+                let value = text(&args[4]);
+                // SAFETY: the values and the text are readable for the call.
+                unsafe {
+                    (HOST_API.ui_rich_text)(
+                        host,
+                        &v2(&args[0]),
+                        float(&args[1]),
+                        &color(&args[2]),
+                        unsigned(&args[3]),
+                        0,
+                        0,
+                        value.as_ptr().cast(),
+                        value.len(),
+                    )
+                };
+                Ok(None)
+            },
+        )
+        .at("UI|Draw", &["ui_rich_text"]),
+        context(
+            "text_get",
+            PURE,
+            &[("key", TypeDesc::String), ("count", TypeDesc::I32)],
+            Some(TypeDesc::String),
+            |host, _, args| {
+                let key = text(&args[0]);
+                let count = int(&args[1]).to_string();
+                let (name, value) = ("count", count.as_str());
+                let pair = [
+                    AckeeStr {
+                        data: name.as_ptr().cast(),
+                        length: name.len(),
+                    },
+                    AckeeStr {
+                        data: value.as_ptr().cast(),
+                        length: value.len(),
+                    },
+                ];
+                let answer = read_text(|out, capacity| {
+                    // SAFETY: the key and the pair are readable, `out` holds `capacity` bytes.
+                    unsafe {
+                        (HOST_API.text_get)(
+                            host,
+                            key.as_ptr().cast(),
+                            key.len(),
+                            pair.as_ptr(),
+                            1,
+                            out,
+                            capacity,
+                        )
+                    }
+                });
+                Ok(Some(PropertyValue::String(answer)))
+            },
+        )
+        .at("Text|Strings", &["text_get"]),
+        context("locale", PURE, &[], Some(TypeDesc::String), |host, _, _| {
+            // SAFETY: `out` holds `capacity` bytes.
+            let locale =
+                read_text(|out, capacity| unsafe { (HOST_API.locale_get)(host, out, capacity) });
+            Ok(Some(PropertyValue::String(locale)))
+        })
+        .at("Text|Strings", &["locale_get"]),
+        context(
+            "show_caption",
+            IMPURE,
+            &[
+                ("speaker", TypeDesc::String),
+                ("text", TypeDesc::String),
+                ("seconds", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (speaker, value) = (text(&args[0]), text(&args[1]));
+                // SAFETY: both strings are readable for the call.
+                let shown = unsafe {
+                    (HOST_API.caption_show)(
+                        host,
+                        speaker.as_ptr().cast(),
+                        speaker.len(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(shown)))
+            },
+        )
+        .at("Accessibility|Captions", &["caption_show"]),
+        context(
+            "ui_world_target",
+            IMPURE,
+            &[("canvas", TypeDesc::Entity)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let entity = match &args[0] {
+                    PropertyValue::Entity(0) => AckeeEntity::default(),
+                    other => target_raw(other),
+                };
+                // SAFETY: `host` is live.
+                let set = unsafe { (HOST_API.ui_world_target)(host, entity) };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("UI|World", &["ui_world_target"]),
+        context(
+            "ui_world_hit",
+            PURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "ui_world_hit",
+                &[("hit", TypeDesc::Bool), ("position", TypeDesc::Vec2)],
+            )),
+            |host, me, args| {
+                let mut out = AckeeVec2::default();
+                // SAFETY: `out` is writable.
+                let hit = unsafe { (HOST_API.ui_world_hit)(host, target(me, &args[0]), &mut out) };
+                Ok(Some(results(vec![
+                    ("hit", PropertyValue::Bool(hit)),
+                    ("position", out_v2(out)),
+                ])))
+            },
+        )
+        .at("UI|World", &["ui_world_hit"]),
+    ]
+}
+
+/// An entity pin as the ABI's entity, without the "0 is me" rule `target` applies.
+fn target_raw(value: &PropertyValue) -> AckeeEntity {
+    match value {
+        PropertyValue::Entity(bits) => to_abi_entity(ackee_ecs::Entity::from_bits(*bits)),
+        _ => AckeeEntity::default(),
+    }
 }

@@ -208,6 +208,68 @@ type Bounds = [f32; 4];
 impl UiBuilder<'_> {
     /// The vertices of `canvas`, drawing only the images `has_image` says are there.
     pub fn build(&mut self, canvas: &UiCanvas, has_image: impl Fn(&str) -> bool) -> UiMesh {
+        let mut mesh = UiMesh::default();
+        // World canvases first (Phase 59c), so the screen's UI is drawn over them.
+        for draw in &canvas.world {
+            self.world_canvas(&mut mesh, draw, &has_image);
+        }
+        let screen = self.build_inner(canvas, &has_image);
+        append(&mut mesh, screen);
+        mesh
+    }
+
+    /// A world canvas: built in its own UI units as if it were a screen of them, and each
+    /// vertex taken from there through its matrix to the screen's clip space. A triangle
+    /// with a vertex behind the camera is dropped.
+    fn world_canvas(
+        &mut self,
+        mesh: &mut UiMesh,
+        draw: &ackee_scene::ui::WorldDraw,
+        has_image: &dyn Fn(&str) -> bool,
+    ) {
+        let width = draw.units[0].max(1.0).ceil();
+        let saved = self.size;
+        self.size = (width as u32, UI_HEIGHT as u32);
+        let local = self.build_inner(
+            &UiCanvas {
+                commands: draw.commands.clone(),
+                ..Default::default()
+            },
+            has_image,
+        );
+        self.size = saved;
+        let to_clip = ackee_core::math::Mat4::from_cols_array_2d(&draw.to_clip);
+        let mut placed = UiMesh::default();
+        for (texture, range) in &local.batches {
+            let start = placed.vertices.len() as u32;
+            for triangle in local.vertices[range.start as usize..range.end as usize].chunks_exact(3)
+            {
+                let projected: Option<Vec<UiVertex>> = triangle
+                    .iter()
+                    .map(|v| {
+                        // Back from the canvas's own clip space to its UI units, then out.
+                        let x = (v.position[0] + 1.0) * 0.5 * width;
+                        let y = (1.0 - v.position[1]) * 0.5 * UI_HEIGHT;
+                        let p = to_clip * ackee_core::math::Vec4::new(x, y, 0.0, 1.0);
+                        (p.w > 1e-4).then(|| UiVertex {
+                            position: [p.x / p.w, p.y / p.w],
+                            ..*v
+                        })
+                    })
+                    .collect();
+                if let Some(projected) = projected {
+                    placed.vertices.extend(projected);
+                }
+            }
+            let end = placed.vertices.len() as u32;
+            if end > start {
+                placed.batches.push((texture.clone(), start..end));
+            }
+        }
+        append(mesh, placed);
+    }
+
+    fn build_inner(&mut self, canvas: &UiCanvas, has_image: &dyn Fn(&str) -> bool) -> UiMesh {
         let (width, height) = self.size;
         let scale = height as f32 / UI_HEIGHT * canvas.scale();
         let (w, h) = (width as f32, height as f32);
@@ -296,7 +358,7 @@ impl UiBuilder<'_> {
                         (*font, *bold_font),
                         text,
                         scale,
-                        &has_image,
+                        has_image,
                     );
                 }
                 UiCommand::NineSlice {
@@ -641,6 +703,19 @@ impl UiBuilder<'_> {
                 x += span_width;
             }
             top += tallest;
+        }
+    }
+}
+
+/// `more` after `mesh`, batches merged where they meet on one texture.
+fn append(mesh: &mut UiMesh, more: UiMesh) {
+    let offset = mesh.vertices.len() as u32;
+    mesh.vertices.extend(more.vertices);
+    for (texture, range) in more.batches {
+        let range = range.start + offset..range.end + offset;
+        match mesh.batches.last_mut() {
+            Some((last, r)) if *last == texture && r.end == range.start => r.end = range.end,
+            _ => mesh.batches.push((texture, range)),
         }
     }
 }
@@ -1015,7 +1090,7 @@ impl UiRenderer {
         textures: &HashMap<String, wgpu::TextureView>,
         (width, height): (u32, u32),
     ) {
-        if canvas.commands.is_empty() {
+        if canvas.commands.is_empty() && canvas.world.is_empty() {
             return;
         }
         // Only between frames: a glyph drawn earlier in this frame keeps its place.
@@ -1715,5 +1790,68 @@ mod tests {
         }
         .build(&canvas, |_| false);
         assert_eq!(mesh.vertices.len(), 6 * "[Space]".len());
+    }
+
+    #[test]
+    fn a_world_canvas_lands_where_its_quad_is_on_screen() {
+        use ackee_core::math::{Mat4, Vec3};
+        let fonts = UiFonts::default();
+        let mut atlas = GlyphAtlas::default();
+        // A 4 x 2 world-unit canvas of 400 x 200 units, at the origin, seen by an
+        // orthographic camera showing -4..4 across and -2.25..2.25 up.
+        let view_proj = {
+            #[allow(deprecated)]
+            let p = Mat4::orthographic_rh(-4.0, 4.0, -2.25, 2.25, -10.0, 10.0);
+            p
+        };
+        let to_clip = view_proj * ackee_scene::ui::canvas_to_local([4.0, 2.0], [400.0, 200.0]);
+        let mut canvas = UiCanvas::default();
+        canvas.world.push(ackee_scene::ui::WorldDraw {
+            to_clip: to_clip.to_cols_array_2d(),
+            units: [400.0, 200.0],
+            commands: vec![UiCommand::Rect {
+                rect: [0.0, 0.0, 400.0, 200.0],
+                color: [1.0; 4],
+            }],
+        });
+        canvas.rect([0.0, 0.0, 10.0, 10.0], [0.5; 4]);
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        // The canvas fills half the screen's width and 2 / 4.5 of its height, centred.
+        let xs: Vec<f32> = mesh.vertices[..6].iter().map(|v| pixels(v)[0]).collect();
+        let ys: Vec<f32> = mesh.vertices[..6].iter().map(|v| pixels(v)[1]).collect();
+        let (min_x, max_x) = (
+            xs.iter().cloned().fold(f32::MAX, f32::min),
+            xs.iter().cloned().fold(f32::MIN, f32::max),
+        );
+        let (min_y, max_y) = (
+            ys.iter().cloned().fold(f32::MAX, f32::min),
+            ys.iter().cloned().fold(f32::MIN, f32::max),
+        );
+        assert!(
+            (min_x - 320.0).abs() < 0.01 && (max_x - 960.0).abs() < 0.01,
+            "{min_x}..{max_x}"
+        );
+        assert!(
+            (min_y - 200.0).abs() < 0.01 && (max_y - 520.0).abs() < 0.01,
+            "{min_y}..{max_y}"
+        );
+        // The screen's own UI comes after, on top.
+        assert_eq!(mesh.vertices.len(), 12);
+        assert_eq!(mesh.vertices[6].color, [0.5; 4]);
+        // A canvas behind a perspective camera is not drawn at all.
+        #[allow(deprecated)]
+        let behind = Mat4::perspective_rh(1.0, 16.0 / 9.0, 0.1, 100.0)
+            * Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0))
+            * ackee_scene::ui::canvas_to_local([4.0, 2.0], [400.0, 200.0]);
+        let mut canvas = UiCanvas::default();
+        canvas.world.push(ackee_scene::ui::WorldDraw {
+            to_clip: behind.to_cols_array_2d(),
+            units: [400.0, 200.0],
+            commands: vec![UiCommand::Rect {
+                rect: [0.0, 0.0, 400.0, 200.0],
+                color: [1.0; 4],
+            }],
+        });
+        assert!(build(&canvas, &fonts, &mut atlas).vertices.is_empty());
     }
 }

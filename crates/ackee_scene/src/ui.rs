@@ -158,6 +158,94 @@ pub struct UiCanvas {
     /// times larger, so a layout made against [`UiCanvas::screen_size`] grows with it. Zero
     /// (the default) is one.
     pub ui_scale: f32,
+    /// The world canvases this frame draws (Phase 59c), placed by the renderer: drawn before
+    /// the screen's own commands, so the screen's UI is on top.
+    pub world: Vec<WorldDraw>,
+}
+
+/// A canvas on a quad in the scene (Phase 59c): nameplates, health bars, terminals.
+///
+/// Gameplay draws into it in its own UI units (`units` across and down, (0, 0) at its top
+/// left), and it is shown `size` world units across on the entity's XY plane, centred on the
+/// entity, or facing the camera with `billboard`. It is drawn over the scene (not depth
+/// tested) and cleared each frame, like the screen's canvas.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WorldCanvas {
+    pub size: [f32; 2],
+    pub units: [f32; 2],
+    pub billboard: bool,
+    pub commands: Vec<UiCommand>,
+}
+
+impl ackee_ecs::Component for WorldCanvas {}
+
+/// A world canvas as a scene describes it (see [`WorldCanvas`]).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct WorldCanvasDesc {
+    /// World units across and down.
+    pub size: [f32; 2],
+    /// UI units across and down.
+    pub units: [f32; 2],
+    pub billboard: bool,
+}
+
+impl Default for WorldCanvasDesc {
+    fn default() -> Self {
+        Self {
+            size: [2.0, 0.5],
+            units: [400.0, 100.0],
+            billboard: false,
+        }
+    }
+}
+
+/// A world canvas as one frame draws it: its commands and the matrix from its UI units to
+/// clip space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldDraw {
+    /// Column-major, as `Mat4::to_cols_array_2d` gives it.
+    pub to_clip: [[f32; 4]; 4],
+    pub units: [f32; 2],
+    pub commands: Vec<UiCommand>,
+}
+
+/// The matrix from a world canvas's UI units to its entity's space: the quad `size` across,
+/// centred, y up.
+pub fn canvas_to_local(size: [f32; 2], units: [f32; 2]) -> ackee_core::math::Mat4 {
+    use ackee_core::math::{Mat4, Vec3};
+    Mat4::from_translation(Vec3::new(-size[0] * 0.5, size[1] * 0.5, 0.0))
+        * Mat4::from_scale(Vec3::new(
+            size[0] / units[0].max(1e-3),
+            -size[1] / units[1].max(1e-3),
+            1.0,
+        ))
+}
+
+/// Where a ray meets a world canvas, in its UI units: `None` when it misses the quad or runs
+/// along it. `model` is the canvas's placement (the entity's, or the billboard's).
+pub fn world_canvas_hit(
+    model: ackee_core::math::Mat4,
+    size: [f32; 2],
+    units: [f32; 2],
+    origin: ackee_core::math::Vec3,
+    direction: ackee_core::math::Vec3,
+) -> Option<[f32; 2]> {
+    let to_world = model * canvas_to_local(size, units);
+    let to_canvas = to_world.inverse();
+    let (o, d) = (
+        to_canvas.transform_point3(origin),
+        to_canvas.transform_vector3(direction),
+    );
+    if d.z.abs() < 1e-9 {
+        return None;
+    }
+    let t = -o.z / d.z;
+    if t < 0.0 {
+        return None;
+    }
+    let p = o + d * t;
+    ((0.0..=units[0]).contains(&p.x) && (0.0..=units[1]).contains(&p.y)).then_some([p.x, p.y])
 }
 
 impl UiCanvas {
@@ -332,5 +420,66 @@ impl UiCanvas {
                 UI_HEIGHT / self.scale(),
             ]
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ackee_core::math::{Mat4, Quat, Vec3};
+
+    #[test]
+    fn a_ray_finds_where_it_meets_a_turned_world_canvas() {
+        // A canvas 2 x 1 world units, 200 x 100 UI units, turned a quarter about y and moved
+        // to x = 5: its face looks along +x.
+        let model = Mat4::from_rotation_translation(
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            Vec3::new(5.0, 0.0, 0.0),
+        );
+        // A ray from the left along +x hits its middle.
+        let hit = world_canvas_hit(
+            model,
+            [2.0, 1.0],
+            [200.0, 100.0],
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::X,
+        )
+        .unwrap();
+        assert!(
+            (hit[0] - 100.0).abs() < 1e-3 && (hit[1] - 50.0).abs() < 1e-3,
+            "{hit:?}"
+        );
+        // Up a quarter of a metre is a quarter of the canvas up.
+        let hit = world_canvas_hit(
+            model,
+            [2.0, 1.0],
+            [200.0, 100.0],
+            Vec3::new(0.0, 0.25, 0.0),
+            Vec3::X,
+        )
+        .unwrap();
+        assert!((hit[1] - 25.0).abs() < 1e-3);
+        // Past its edge, along it, or behind the ray: no hit.
+        assert!(
+            world_canvas_hit(
+                model,
+                [2.0, 1.0],
+                [200.0, 100.0],
+                Vec3::new(0.0, 2.0, 0.0),
+                Vec3::X
+            )
+            .is_none()
+        );
+        assert!(world_canvas_hit(model, [2.0, 1.0], [200.0, 100.0], Vec3::ZERO, Vec3::Z).is_none());
+        assert!(
+            world_canvas_hit(
+                model,
+                [2.0, 1.0],
+                [200.0, 100.0],
+                Vec3::new(9.0, 0.0, 0.0),
+                Vec3::X
+            )
+            .is_none()
+        );
     }
 }

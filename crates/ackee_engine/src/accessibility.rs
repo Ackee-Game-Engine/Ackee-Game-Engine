@@ -160,6 +160,19 @@ pub fn update_accessibility(world: &mut World) {
         })
         .unwrap_or_default();
     let mut captions = world.remove_resource::<Captions>().expect("checked above");
+    // Gameplay's own (ABI 1.40), in the order it asked.
+    let requested = world
+        .resource_mut::<ackee_script_host::CaptionRequests>()
+        .map(|r| std::mem::take(&mut r.0))
+        .unwrap_or_default();
+    for (speaker, text, seconds) in requested {
+        captions.show(
+            world.resource_mut::<ackee_scene::strings::Strings>(),
+            speaker,
+            &text,
+            seconds,
+        );
+    }
     captions.seen += played.len();
     for path in played {
         let found = captions

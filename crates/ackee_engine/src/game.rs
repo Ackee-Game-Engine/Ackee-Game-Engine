@@ -1607,6 +1607,10 @@ pub fn prepare_ui_images(world: &mut World) {
 /// Clears the UI commands drawn this frame and records the screen size in UI units.
 pub fn end_ui_frame(world: &mut World) {
     let size = world.resource::<Renderer>().map(Renderer::size);
+    // World canvases are drawn afresh each frame too (Phase 59c).
+    for (_, canvas) in world.query::<(ackee_ecs::Entity, &mut ackee_scene::ui::WorldCanvas)>() {
+        canvas.commands.clear();
+    }
     if let Some(canvas) = world.resource_mut::<UiCanvas>() {
         canvas.commands.clear();
         if let Some((width, height)) = size {

@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 39;
+pub const ACKEE_API_VERSION_MINOR: u32 = 40;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -166,6 +166,9 @@ pub const ACKEE_WORLD_ORIGIN_MINOR: u32 = 38;
 /// The first minor version with the 2D calls, [`AckeeApi::body2d_velocity`] to
 /// [`AckeeApi::light2d_set`] (Phase 58).
 pub const ACKEE_TWO_D_MINOR: u32 = 39;
+/// The first minor version with the UI and accessibility calls, [`AckeeApi::ui_rounded_rect`]
+/// to [`AckeeApi::ui_world_hit`] (Phase 59).
+pub const ACKEE_UI_MINOR: u32 = 40;
 /// [`AckeeApi::tile_get`]'s answer for an empty cell, or a map or layer that isn't there.
 pub const ACKEE_NO_TILE: u32 = u32::MAX;
 /// [`AckeeApi::character2d_move`]'s answer: the entity is a 2D character and moved.
@@ -3488,6 +3491,108 @@ pub struct AckeeApi {
         intensity: f32,
         radius: f32,
     ) -> bool,
+
+    // ----- ABI 1.40 -------------------------------------------------------------------------
+    // UI and accessibility (Phase 59): the new draws, rich text, strings in the run's
+    // locale, captions, and canvases in the world.
+    /// A rectangle with corners rounded to `radius` UI units.
+    pub ui_rounded_rect: unsafe extern "C" fn(
+        host: *mut c_void,
+        rect: *const AckeeRect,
+        radius: f32,
+        color: *const AckeeColor,
+    ),
+    /// A rectangle's outline `width` thick, inside its edge, corners rounded to `radius`.
+    pub ui_border: unsafe extern "C" fn(
+        host: *mut c_void,
+        rect: *const AckeeRect,
+        width: f32,
+        radius: f32,
+        color: *const AckeeColor,
+    ),
+    /// A rectangle filled from `from` to `to` along `angle` (radians; 0 left to right).
+    pub ui_linear_gradient: unsafe extern "C" fn(
+        host: *mut c_void,
+        rect: *const AckeeRect,
+        angle: f32,
+        from: *const AckeeColor,
+        to: *const AckeeColor,
+    ),
+    /// The ellipse in a rectangle, `inner` at its centre and `outer` at its edge.
+    pub ui_radial_gradient: unsafe extern "C" fn(
+        host: *mut c_void,
+        rect: *const AckeeRect,
+        inner: *const AckeeColor,
+        outer: *const AckeeColor,
+    ),
+    /// An image as a nine-slice: `slice` its borders as fractions of the image (left, top,
+    /// right, bottom in `x`, `y`, `width`, `height`), drawn `borders` UI units wide.
+    pub ui_nine_slice: unsafe extern "C" fn(
+        host: *mut c_void,
+        rect: *const AckeeRect,
+        path: *const c_char,
+        path_length: usize,
+        slice: *const AckeeRect,
+        borders: *const AckeeRect,
+        color: *const AckeeColor,
+    ),
+    /// A quad turned `rotation` radians clockwise about its centre: solid, or with a `path`
+    /// (length 0 for none) showing its `uv` rectangle.
+    pub ui_quad: unsafe extern "C" fn(
+        host: *mut c_void,
+        center: *const AckeeVec2,
+        size: *const AckeeVec2,
+        rotation: f32,
+        color: *const AckeeColor,
+        path: *const c_char,
+        path_length: usize,
+        uv: *const AckeeRect,
+    ),
+    /// Text with inline spans (`[color=#rrggbb]`, `[b]`, `[size=N]`, `[img=path]`,
+    /// `[icon=Action]`); `font` and `bold_font` are `ui_font` ids, 0 the default.
+    pub ui_rich_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        position: *const AckeeVec2,
+        size: f32,
+        color: *const AckeeColor,
+        align: u32,
+        font: u32,
+        bold_font: u32,
+        text: *const c_char,
+        length: usize,
+    ),
+    /// A string in the run's locale, filled from `arg_count` name and value pairs in `args`
+    /// (`args[2i]` the name, `args[2i + 1]` the value; a plural entry reads `count`). Writes
+    /// up to `capacity` bytes and returns the full length; a missing key answers with itself.
+    pub text_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        key: *const c_char,
+        key_length: usize,
+        args: *const AckeeStr,
+        arg_count: usize,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// The run's locale (`pt-BR`), written as `text_get` writes.
+    pub locale_get:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+    /// Shows a caption for `seconds`: `text` a string key or the line; `speaker` may be empty.
+    pub caption_show: unsafe extern "C" fn(
+        host: *mut c_void,
+        speaker: *const c_char,
+        speaker_length: usize,
+        text: *const c_char,
+        text_length: usize,
+        seconds: f32,
+    ) -> bool,
+    /// Sends the `ui_*` draws that follow to the entity's world canvas, or back to the screen
+    /// with the null entity. False when the entity has no world canvas. The screen again at
+    /// the end of every callback.
+    pub ui_world_target: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// Where the mouse's ray from the active camera meets the entity's world canvas, in its UI
+    /// units. False when it doesn't.
+    pub ui_world_hit:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, out: *mut AckeeVec2) -> bool,
 }
 
 /// Where the world's origin is (ABI 1.38).
@@ -4003,7 +4108,8 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, tag_add) == ACKEE_API_1_36_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, world_origin_get) == ACKEE_API_1_37_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, body2d_velocity) == ACKEE_API_1_38_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_38_SIZE + 10 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, ui_rounded_rect) == ACKEE_API_1_39_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_39_SIZE + 12 * 8);
     assert!(size_of::<AckeeWorldOrigin>() == 32);
     assert!(size_of::<AckeeTableRef>() == 48);
     assert!(size_of::<AckeeTableCell>() == 24);
@@ -4105,6 +4211,10 @@ pub const ACKEE_API_1_37_SIZE: usize = 2536;
 /// The size of [`AckeeApi`] as ABI 1.38 laid it out, which is where the 1.39 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_38_SIZE: usize = 2552;
+
+/// The size of [`AckeeApi`] as ABI 1.39 laid it out, which is where the 1.40 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_39_SIZE: usize = 2632;
 
 #[cfg(test)]
 mod tests {

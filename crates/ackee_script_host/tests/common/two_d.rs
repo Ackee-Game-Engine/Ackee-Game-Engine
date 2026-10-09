@@ -5,7 +5,9 @@ use ackee_2d::skeleton::{Bone, Clip, Local, Skeleton};
 use ackee_2d::tilemap::{TileLayer, Tilemap};
 use ackee_2d::tileset::{AutotileRule, Terrain, TileSet};
 use ackee_ecs::World;
-use ackee_physics2d::{Body2dDesc, Collider2d, Collider2dDesc, Physics2d, RigidBody2d, Shape2dDesc};
+use ackee_physics2d::{
+    Body2dDesc, Collider2d, Collider2dDesc, Physics2d, RigidBody2d, Shape2dDesc,
+};
 use ackee_reflect::PropertyValue;
 use ackee_render::two_d::{Light2d, Skeleton2d, Tilemap2d};
 use ackee_scene::Transform;
@@ -17,7 +19,10 @@ use ackee_script_host::ScriptHost;
 pub fn check_two_d(host: &mut ScriptHost, world: &mut World, type_name: &str) {
     let mut physics = Physics2d::default();
     let floor = world.spawn_bundle((Transform::default(),));
-    physics.set_static_chains(floor, &[vec![[-50.0, -1.0], [50.0, -1.0], [50.0, 0.0], [-50.0, 0.0]]]);
+    physics.set_static_chains(
+        floor,
+        &[vec![[-50.0, -1.0], [50.0, -1.0], [50.0, 0.0], [-50.0, 0.0]]],
+    );
     world.insert_resource(physics);
     let set = TileSet {
         sheet: "tiles.png".into(),
@@ -87,18 +92,37 @@ pub fn check_two_d(host: &mut ScriptHost, world: &mut World, type_name: &str) {
     assert_eq!(get("found"), PropertyValue::Bool(true), "{type_name}");
     assert_eq!(get("speed"), PropertyValue::F32(3.0), "{type_name}");
     assert_eq!(get("pushed"), PropertyValue::Bool(true), "{type_name}");
-    assert_eq!(get("hit_distance"), PropertyValue::F32(10.0), "{type_name}: down to the floor's top");
-    assert_eq!(get("hit_other"), PropertyValue::Bool(true), "{type_name}: the floor's owner");
-    assert_eq!(get("moved"), PropertyValue::Bool(false), "{type_name}: not a 2D character");
+    assert_eq!(
+        get("hit_distance"),
+        PropertyValue::F32(10.0),
+        "{type_name}: down to the floor's top"
+    );
+    assert_eq!(
+        get("hit_other"),
+        PropertyValue::Bool(true),
+        "{type_name}: the floor's owner"
+    );
+    assert_eq!(
+        get("moved"),
+        PropertyValue::Bool(false),
+        "{type_name}: not a 2D character"
+    );
     assert_eq!(get("tile"), PropertyValue::I32(1), "{type_name}");
     assert_eq!(get("empty"), PropertyValue::Bool(true), "{type_name}");
     assert_eq!(get("tile_set"), PropertyValue::Bool(true), "{type_name}");
-    assert_eq!(get("terrain"), PropertyValue::I32(16), "{type_name}: a lone water cell");
+    assert_eq!(
+        get("terrain"),
+        PropertyValue::I32(16),
+        "{type_name}: a lone water cell"
+    );
     assert_eq!(get("played"), PropertyValue::Bool(true), "{type_name}");
     assert_eq!(get("lit"), PropertyValue::Bool(true), "{type_name}");
     let state = world.get::<Tilemap2d>(entity).unwrap();
     assert_eq!(state.map.layer("ground").unwrap().get(1, 0), 2);
     assert!(state.dirty, "{type_name}: the map is drawn again");
-    assert_eq!(world.get::<Skeleton2d>(entity).unwrap().clip.as_deref(), Some("walk"));
+    assert_eq!(
+        world.get::<Skeleton2d>(entity).unwrap().clip.as_deref(),
+        Some("walk")
+    );
     assert_eq!(world.get::<Light2d>(entity).unwrap().radius, 7.0);
 }

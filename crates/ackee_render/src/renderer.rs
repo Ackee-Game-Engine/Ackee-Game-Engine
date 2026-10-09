@@ -12804,7 +12804,43 @@ impl Renderer {
         let keeps = |bounds: Option<Aabb>| bounds.is_none_or(|bounds| rooms.keeps(graph, &bounds));
         let keeps_near =
             |at: Vec3, reach: f32| rooms.keeps(graph, &crate::rooms::sphere_bounds(at, reach));
-        let (ui, ui_images, ui_fonts) = self.extract_ui(world);
+        let (mut ui, ui_images, ui_fonts) = self.extract_ui(world);
+        // World canvases (Phase 59c), placed by their entities or facing the camera.
+        let world_draws: Vec<ackee_scene::ui::WorldDraw> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &ackee_scene::ui::WorldCanvas,
+            )>()
+            .filter(|(e, .., canvas)| {
+                !self.assets.hidden.contains(e) && !canvas.commands.is_empty()
+            })
+            .map(|(_, t, g, i, canvas)| {
+                let placed = render_transform(t, g, i, alpha);
+                let model = match canvas.billboard {
+                    true => Mat4::from_cols(
+                        (view.right * placed.scale.x).extend(0.0),
+                        (view.up * placed.scale.y).extend(0.0),
+                        (-view.forward).extend(0.0),
+                        placed.translation.extend(1.0),
+                    ),
+                    false => placed.matrix(),
+                };
+                ackee_scene::ui::WorldDraw {
+                    to_clip: (view.view_proj
+                        * model
+                        * ackee_scene::ui::canvas_to_local(canvas.size, canvas.units))
+                    .to_cols_array_2d(),
+                    units: canvas.units,
+                    commands: canvas.commands.clone(),
+                }
+            })
+            .collect();
+        if !world_draws.is_empty() {
+            ui.get_or_insert_with(Default::default).world = world_draws;
+        }
         let skinned: Vec<SkinnedEntry> = world
             .query_ref::<(
                 Entity,

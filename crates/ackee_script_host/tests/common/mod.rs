@@ -25,11 +25,11 @@ pub use pads::check_pads;
 #[allow(unused_imports)]
 pub use timekeeper::{Timekeeping, check_timekeeper};
 #[allow(unused_imports)]
+pub use two_d::check_two_d;
+#[allow(unused_imports)]
 pub use weather::{check_weather, check_weather_map};
 #[allow(unused_imports)]
 pub use world_origin::check_world_origin;
-#[allow(unused_imports)]
-pub use two_d::check_two_d;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

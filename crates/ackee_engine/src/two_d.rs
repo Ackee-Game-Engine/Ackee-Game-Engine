@@ -118,6 +118,17 @@ pub fn spawn_sections(
             );
         }
     }
+    if let Some(canvas) = desc.world_canvas {
+        let _ = world.insert(
+            entity,
+            ackee_scene::ui::WorldCanvas {
+                size: canvas.size,
+                units: canvas.units,
+                billboard: canvas.billboard,
+                commands: Vec::new(),
+            },
+        );
+    }
     if let Some(light) = desc.light_2d {
         let _ = world.insert(
             entity,

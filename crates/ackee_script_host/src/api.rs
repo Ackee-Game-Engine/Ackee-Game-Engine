@@ -337,6 +337,18 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     input_rebind_reset: crate::api_frameworks::input_rebind_reset,
     world_origin_get: crate::api_world_origin::world_origin_get,
     world_origin_rebase: crate::api_world_origin::world_origin_rebase,
+    ui_rounded_rect: crate::api_ui::ui_rounded_rect,
+    ui_border: crate::api_ui::ui_border,
+    ui_linear_gradient: crate::api_ui::ui_linear_gradient,
+    ui_radial_gradient: crate::api_ui::ui_radial_gradient,
+    ui_nine_slice: crate::api_ui::ui_nine_slice,
+    ui_quad: crate::api_ui::ui_quad,
+    ui_rich_text: crate::api_ui::ui_rich_text,
+    text_get: crate::api_ui::text_get,
+    locale_get: crate::api_ui::locale_get,
+    caption_show: crate::api_ui::caption_show,
+    ui_world_target: crate::api_ui::ui_world_target,
+    ui_world_hit: crate::api_ui::ui_world_hit,
     body2d_velocity: crate::api_two_d::body2d_velocity,
     body2d_set_velocity: crate::api_two_d::body2d_set_velocity,
     body2d_impulse: crate::api_two_d::body2d_impulse,
@@ -390,6 +402,9 @@ pub(crate) struct HostState {
     pub(crate) refused: Vec<String>,
     /// The type whose callback is running, for that message.
     pub(crate) current_type: Option<String>,
+    /// Where `ui_*` draws go (ABI 1.40): the calling entity and the world canvas it chose;
+    /// the screen for any other caller.
+    pub(crate) ui_target: Option<(Entity, Entity)>,
 }
 
 impl HostState {
@@ -407,6 +422,7 @@ impl HostState {
             parallel: false,
             refused: Vec::new(),
             current_type: None,
+            ui_target: None,
         }
     }
 

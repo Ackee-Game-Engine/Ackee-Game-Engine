@@ -13,7 +13,7 @@ use ackee_script_api::*;
 
 use ackee_render::text::{UiFonts, measure};
 
-use crate::api::{with_host, with_host_parallel_safe};
+use crate::api::{HostState, with_host, with_host_parallel_safe};
 use crate::api_gameplay::text;
 use crate::from_abi_entity;
 
@@ -33,16 +33,37 @@ fn canvas(world: &mut World) -> &mut UiCanvas {
     world.resource_mut::<UiCanvas>().expect("inserted above")
 }
 
+/// Draws through `f` onto the canvas the caller targets (ABI 1.40): the screen's, or the
+/// world canvas of the entity it chose with `ui_world_target`.
+pub(crate) fn draw(state: &HostState, world: &mut World, f: impl FnOnce(&mut UiCanvas)) {
+    let target = state
+        .ui_target
+        .filter(|(caller, _)| state.current_entity() == Some(*caller))
+        .map(|(_, canvas)| canvas);
+    if let Some(entity) = target
+        && let Some(world_canvas) = world.get_mut::<ackee_scene::ui::WorldCanvas>(entity)
+    {
+        let mut scratch = UiCanvas {
+            size: world_canvas.units,
+            ..Default::default()
+        };
+        f(&mut scratch);
+        world_canvas.commands.extend(scratch.commands);
+        return;
+    }
+    f(canvas(world));
+}
+
 /// # Safety
 /// `color` must be null or point to a readable `AckeeColor`.
-unsafe fn color(color: *const AckeeColor) -> [f32; 4] {
+pub(crate) unsafe fn color(color: *const AckeeColor) -> [f32; 4] {
     // SAFETY: caller contract.
     unsafe { color.as_ref() }.map_or([1.0; 4], |c| [c.r, c.g, c.b, c.a])
 }
 
 /// # Safety
 /// `rect` must be null or point to a readable `AckeeRect`.
-unsafe fn rect(rect: *const AckeeRect) -> Option<[f32; 4]> {
+pub(crate) unsafe fn rect(rect: *const AckeeRect) -> Option<[f32; 4]> {
     // SAFETY: caller contract.
     unsafe { rect.as_ref() }.map(|r| [r.x, r.y, r.width, r.height])
 }
@@ -58,7 +79,9 @@ pub(crate) unsafe extern "C" fn mouse_position(host: *mut c_void, out: *mut Acke
         if cursor.x < 0.0 || cursor.y < 0.0 || cursor.x > window.x || cursor.y > window.y {
             return false;
         }
-        let units = cursor * (ackee_scene::ui::UI_HEIGHT / window.y.max(1.0));
+        // In the UI units the canvas draws in, the player's UI scale included (Phase 59e).
+        let scale = world.resource::<UiCanvas>().map_or(1.0, UiCanvas::scale);
+        let units = cursor * (ackee_scene::ui::UI_HEIGHT / (window.y.max(1.0) * scale));
         if !out.is_null() {
             // SAFETY: the module passes a writable `AckeeVec2`.
             unsafe {
@@ -127,7 +150,9 @@ pub(crate) unsafe extern "C" fn ui_rect(
     let (Some(area), tint) = (unsafe { rect(area) }, unsafe { color(tint) }) else {
         return;
     };
-    with_host(host, (), |_, world| canvas(world).rect(area, tint));
+    with_host(host, (), |state, world| {
+        draw(state, world, |c| c.rect(area, tint))
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -145,8 +170,10 @@ pub(crate) unsafe extern "C" fn ui_text(
     let (Some(value), tint) = (unsafe { text(value, length) }, unsafe { color(tint) }) else {
         return;
     };
-    with_host(host, (), |_, world| {
-        canvas(world).text([x, y], size, tint, TextAlign::from_raw(align), value);
+    with_host(host, (), |state, world| {
+        draw(state, world, |c| {
+            c.text([x, y], size, tint, TextAlign::from_raw(align), value)
+        });
     });
 }
 
@@ -197,16 +224,18 @@ pub(crate) unsafe extern "C" fn ui_text_box(
     let (Some(value), tint) = (unsafe { text(value, length) }, unsafe { color(tint) }) else {
         return;
     };
-    with_host(host, (), |_, world| {
-        canvas(world).text_box(
-            [x, y],
-            size,
-            tint,
-            TextAlign::from_raw(align),
-            font,
-            max_width,
-            value,
-        );
+    with_host(host, (), |state, world| {
+        draw(state, world, |c| {
+            c.text_box(
+                [x, y],
+                size,
+                tint,
+                TextAlign::from_raw(align),
+                font,
+                max_width,
+                value,
+            )
+        });
     });
 }
 
@@ -243,7 +272,9 @@ pub(crate) unsafe extern "C" fn ui_measure_text(
 pub(crate) unsafe extern "C" fn ui_set_clip(host: *mut c_void, area: *const AckeeRect) {
     // SAFETY: the module passes null or a readable rectangle.
     let area = unsafe { rect(area) };
-    with_host(host, (), |_, world| canvas(world).set_clip(area));
+    with_host(host, (), |state, world| {
+        draw(state, world, |c| c.set_clip(area))
+    });
 }
 
 pub(crate) unsafe extern "C" fn ui_image(
@@ -259,8 +290,8 @@ pub(crate) unsafe extern "C" fn ui_image(
     }) else {
         return ACKEE_ERROR;
     };
-    with_host(host, ACKEE_ERROR, |_, world| {
-        canvas(world).image(area, tint, path);
+    with_host(host, ACKEE_ERROR, |state, world| {
+        draw(state, world, |c| c.image(area, tint, path));
         ACKEE_OK
     })
 }

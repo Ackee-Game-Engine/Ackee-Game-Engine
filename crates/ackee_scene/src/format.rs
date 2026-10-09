@@ -1326,6 +1326,9 @@ pub struct EntityDesc {
     /// A 2D skeleton from DragonBones JSON (Phase 58d).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skeleton_2d: Option<ackee_2d::skeleton::Skeleton2dDesc>,
+    /// A UI canvas on a quad in the scene (Phase 59c): gameplay draws into it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_canvas: Option<crate::ui::WorldCanvasDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -5880,7 +5883,8 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         tilemap,
         physics_2d,
         light_2d,
-        skeleton_2d
+        skeleton_2d,
+        world_canvas
     );
     for component in &instance.components {
         match merged
@@ -7341,6 +7345,7 @@ mod tests {
             physics_2d: Some(Default::default()),
             light_2d: Some(Default::default()),
             skeleton_2d: Some(Default::default()),
+            world_canvas: Some(Default::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

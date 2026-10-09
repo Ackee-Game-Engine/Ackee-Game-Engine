@@ -1064,6 +1064,7 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         physics_2d,
         light_2d,
         skeleton_2d,
+        world_canvas,
         components,
         children,
         level,

@@ -104,6 +104,7 @@ pub const SECTIONS: &[&str] = &[
     "physics_2d",
     "light_2d",
     "skeleton_2d",
+    "world_canvas",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[

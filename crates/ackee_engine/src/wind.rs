@@ -515,9 +515,14 @@ mod tests {
             tick: 2_600,
             ..fronts
         };
-        assert_eq!(
+        // Within rounding: 100 m / 10 m/s / (1/60 s) is 599.99994 ticks in f32, not 600.
+        let (downwind, here) = (
             later.gust(Vec3::new(100.0, 0.0, 0.0)),
-            fronts.gust(Vec3::ZERO)
+            fronts.gust(Vec3::ZERO),
+        );
+        assert!(
+            (downwind - here).abs() <= 1e-4 * here.abs(),
+            "{downwind} {here}"
         );
         assert_ne!(
             fronts.gust(Vec3::new(100.0, 0.0, 0.0)),

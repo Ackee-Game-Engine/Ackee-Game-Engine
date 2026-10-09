@@ -1575,6 +1575,10 @@ fn bindings_path(assets: &GameAssets) -> PathBuf {
 /// Moves the input contexts' triggers on by the frame (Phase 54d), and writes the player's
 /// bindings when gameplay changed them. Real time: a hold is as long paused as not.
 pub fn update_input_contexts(world: &mut World) {
+    // A world without input (a headless test, a tool) has no contexts to move on.
+    if !world.contains_resource::<InputMap>() {
+        return;
+    }
     let seconds = world.resource::<Time>().map_or(0.0, Time::real_delta_secs);
     let replaying = world.resource::<InputReplay>().is_some();
     let path = world.resource::<GameAssets>().map(bindings_path);

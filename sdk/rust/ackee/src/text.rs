@@ -196,7 +196,7 @@ impl Context<'_> {
 
 /// Text the engine writes into a buffer and says the full length of: read with a small buffer,
 /// and again with one big enough when it was not.
-fn read_text(read: impl Fn(&mut [u8]) -> usize) -> String {
+pub(crate) fn read_text(read: impl Fn(&mut [u8]) -> usize) -> String {
     let mut buffer = vec![0u8; 64];
     let length = read(&mut buffer);
     if length > buffer.len() {

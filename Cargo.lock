@@ -490,6 +490,7 @@ dependencies = [
  "ackee_core",
  "ackee_ecs",
  "ackee_engine",
+ "ackee_gameplay",
  "ackee_graph",
  "ackee_nav",
  "ackee_net",

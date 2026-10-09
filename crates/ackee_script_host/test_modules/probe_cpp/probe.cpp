@@ -860,6 +860,60 @@ public:
 };
 ACKEE_REGISTER(CppSkywatcher);
 
+// Every ABI 1.37 call from gameplay code, like `Ruler` in the Rust probe.
+class CppRuler : public ackee::Component {
+    ACKEE_COMPONENT(CppRuler)
+public:
+    ACKEE_PROPERTY(bool, has_status) = false;
+    ACKEE_PROPERTY(float, speed) = 0.0f;
+    ACKEE_PROPERTY(float, health_hit) = 0.0f;
+    ACKEE_PROPERTY(float, health_rolled) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, effect_id) = 0;
+    ACKEE_PROPERTY(float, damage) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, label_length) = 0;
+    ACKEE_PROPERTY(std::int32_t, rows) = 0;
+    ACKEE_PROPERTY(std::int32_t, slots) = 0;
+    ACKEE_PROPERTY(float, slot_yaw) = 0.0f;
+    ACKEE_PROPERTY(bool, claimed) = false;
+    ACKEE_PROPERTY(bool, pushed) = false;
+    ACKEE_PROPERTY(float, steer) = 0.0f;
+    ACKEE_PROPERTY(bool, rebound) = false;
+
+    void rule() {
+        const ackee::Entity me = entity();
+        add_tag(me, "Status.Burning");
+        has_status = has_tag(me, "Status") && !has_tag(me, "Weapon");
+        set_attribute_base(me, "health", 90.0f);
+        const auto haste = apply_effect(me, "effects/haste.effect.ron");
+        effect_id = haste ? static_cast<std::int32_t>(*haste) : -1;
+        speed = attribute(me, "speed").value_or(-1.0f);
+        const auto hit = apply_effect(me, "effects/hit.effect.ron", true);
+        health_hit = attribute(me, "health").value_or(-1.0f);
+        if (hit) {
+            settle_effect(me, *hit, false);
+        }
+        health_rolled = attribute(me, "health").value_or(-1.0f);
+        const std::string_view table = "tables/weapons.table.ron";
+        const auto cell = table_cell(table, "rifle", "damage");
+        damage = cell ? static_cast<float>(cell->number) : -1.0f;
+        const auto label = table_cell(table, "rifle", "label");
+        label_length = label && label->kind == ackee::CellKind::Text ? static_cast<std::int32_t>(label->text.size()) : -1;
+        rows = static_cast<std::int32_t>(table_rows(table).size());
+        const auto found = find_smart_slots("Furniture, !Status.Broken", ackee::Vec3{}, 10.0f);
+        slots = static_cast<std::int32_t>(found.size());
+        if (!found.empty()) {
+            slot_yaw = found.front().yaw;
+            claimed = claim_slot(found.front().object, found.front().slot, me);
+        }
+        pushed = push_input_context("Vehicle");
+        steer = input_vector("Steer").x;
+        rebound = rebind_action("", "Jump");
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(rule))
+};
+ACKEE_REGISTER(CppRuler);
+
 // Every ABI 1.36 call from gameplay code, like `Forecaster` in the Rust probe.
 class CppForecaster : public ackee::Component {
     ACKEE_COMPONENT(CppForecaster)

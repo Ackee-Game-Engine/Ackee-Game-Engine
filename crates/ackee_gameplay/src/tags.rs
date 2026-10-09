@@ -181,6 +181,23 @@ impl TagQuery {
     pub fn is_empty(&self) -> bool {
         self.all.is_empty() && self.any.is_empty() && self.none.is_empty()
     }
+
+    /// A query written as text, the form the SDKs pass: tags separated by commas, each one
+    /// required, `?` before one that is one of several (any), `!` before one that must be
+    /// absent. `"Interaction.Sit, ?Furniture.Chair, ?Furniture.Bench, !Status.Broken"`.
+    pub fn parse(text: &str) -> Self {
+        let mut query = Self::default();
+        for term in text.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            if let Some(tag) = term.strip_prefix('!') {
+                query.none.push(tag.trim().to_owned());
+            } else if let Some(tag) = term.strip_prefix('?') {
+                query.any.push(tag.trim().to_owned());
+            } else {
+                query.all.push(term.to_owned());
+            }
+        }
+        query
+    }
 }
 
 #[cfg(test)]

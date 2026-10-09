@@ -1089,6 +1089,7 @@ ackee::module!(
         Skywatcher,
         Forager,
         Forecaster,
+        Ruler,
         Diver,
         Shipper,
         Heard,
@@ -1134,6 +1135,7 @@ ackee::module!(
         Skywatcher,
         Forager,
         Forecaster,
+        Ruler,
         Diver,
         Shipper,
         Heard,
@@ -2554,6 +2556,84 @@ impl Diver {
 }
 
 impl Behaviour for Diver {}
+
+/// Every ABI 1.37 call from gameplay code (Phase 54): a tag and its parent, a base set and two
+/// effects laid over it (one a prediction the server rejects), a table's cells and rows, a smart
+/// object found and claimed, an input context pushed and its stick read, and an action rebound.
+/// `CppRuler` in the C++ probe does the same, and both must read the same numbers.
+#[derive(Component, Debug, Default)]
+pub struct Ruler {
+    #[property]
+    has_status: bool,
+    #[property]
+    speed: f32,
+    #[property]
+    health_hit: f32,
+    #[property]
+    health_rolled: f32,
+    #[property]
+    effect_id: i32,
+    #[property]
+    damage: f32,
+    #[property]
+    label_length: i32,
+    #[property]
+    rows: i32,
+    #[property]
+    slots: i32,
+    #[property]
+    slot_yaw: f32,
+    #[property]
+    claimed: bool,
+    #[property]
+    pushed: bool,
+    #[property]
+    steer: f32,
+    #[property]
+    rebound: bool,
+}
+
+#[ackee::functions]
+impl Ruler {
+    #[function]
+    fn rule(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        ctx.add_tag(me, "Status.Burning");
+        self.has_status = ctx.has_tag(me, "Status") && !ctx.has_tag(me, "Weapon");
+        ctx.set_attribute_base(me, "health", 90.0);
+        self.effect_id = ctx
+            .apply_effect(me, "effects/haste.effect.ron", false)
+            .map_or(-1, |id| id as i32);
+        self.speed = ctx.attribute(me, "speed").unwrap_or(-1.0);
+        let hit = ctx.apply_effect(me, "effects/hit.effect.ron", true);
+        self.health_hit = ctx.attribute(me, "health").unwrap_or(-1.0);
+        if let Some(hit) = hit {
+            ctx.settle_effect(me, hit, false);
+        }
+        self.health_rolled = ctx.attribute(me, "health").unwrap_or(-1.0);
+        let table = "tables/weapons.table.ron";
+        self.damage = ctx
+            .table_cell(table, "rifle", "damage")
+            .and_then(|c| c.as_f64())
+            .map_or(-1.0, |v| v as f32);
+        self.label_length = ctx
+            .table_cell(table, "rifle", "label")
+            .and_then(|c| c.as_text().map(str::len))
+            .map_or(-1, |n| n as i32);
+        self.rows = ctx.table_rows(table).len() as i32;
+        let slots = ctx.find_smart_slots("Furniture, !Status.Broken", ackee::Vec3::ZERO, 10.0);
+        self.slots = slots.len() as i32;
+        if let Some(slot) = slots.first() {
+            self.slot_yaw = slot.yaw;
+            self.claimed = ctx.claim_slot(slot.object, slot.slot, me);
+        }
+        self.pushed = ctx.push_input_context("Vehicle");
+        self.steer = ctx.input_vector("Steer").x;
+        self.rebound = ctx.rebind_action("", "Jump");
+    }
+}
+
+impl Behaviour for Ruler {}
 
 /// Every ABI 1.36 call from gameplay code (Phase 53): the weather at two places, a storm
 /// spawned and read back, the forecast stopped and refused, and the season. `CppForecaster` in

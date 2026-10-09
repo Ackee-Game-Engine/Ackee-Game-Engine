@@ -37,7 +37,9 @@ mod error;
 pub mod faces;
 pub mod frame_pacing;
 pub mod game;
-pub mod gameplay;
+/// Gameplay frameworks (Phase 54): the components, libraries and systems live in `ackee_scene`,
+/// where the script host reaches them too.
+pub use ackee_scene::gameplay;
 pub mod hair;
 pub mod impact_sounds;
 pub mod import_report;

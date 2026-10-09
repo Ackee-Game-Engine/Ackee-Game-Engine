@@ -2164,6 +2164,135 @@ bool fake_env_query(void*, AckeeEntity, const char* path, std::size_t length, Ac
     return true;
 }
 
+// ABI 1.37: gameplay frameworks.
+struct FrameworksProbe : ackee::Component {
+    using ackee::Component::add_tag;
+    using ackee::Component::apply_effect;
+    using ackee::Component::attribute;
+    using ackee::Component::attribute_base;
+    using ackee::Component::claim_slot;
+    using ackee::Component::find_smart_slots;
+    using ackee::Component::has_gameplay_frameworks;
+    using ackee::Component::has_tag;
+    using ackee::Component::input_vector;
+    using ackee::Component::pop_input_context;
+    using ackee::Component::push_input_context;
+    using ackee::Component::rebind_action;
+    using ackee::Component::release_slot;
+    using ackee::Component::remove_effect;
+    using ackee::Component::remove_tag;
+    using ackee::Component::reset_binding;
+    using ackee::Component::set_attribute_base;
+    using ackee::Component::settle_effect;
+    using ackee::Component::table_cell;
+    using ackee::Component::table_rows;
+};
+
+struct FakeFrameworks {
+    std::vector<std::string> tags;
+    float health = 100.0f;
+    std::string context;
+    std::string rebound;
+} g_frameworks;
+bool fake_tag_add(void*, AckeeEntity, const char* tag, std::size_t length) {
+    g_frameworks.tags.emplace_back(tag, length);
+    return true;
+}
+bool fake_tag_remove(void*, AckeeEntity, const char* tag, std::size_t length) {
+    const std::string name(tag, length);
+    const auto found = std::find(g_frameworks.tags.begin(), g_frameworks.tags.end(), name);
+    if (found == g_frameworks.tags.end()) {
+        return false;
+    }
+    g_frameworks.tags.erase(found);
+    return true;
+}
+bool fake_tag_has(void*, AckeeEntity, const char* tag, std::size_t length) {
+    const std::string query(tag, length);
+    for (const std::string& t : g_frameworks.tags) {
+        if (t == query || t.starts_with(query + ".")) {
+            return true;
+        }
+    }
+    return false;
+}
+bool fake_attribute_get(void*, AckeeEntity, const char* name, std::size_t length, float* out) {
+    if (std::string_view(name, length) != "health") {
+        return false;
+    }
+    *out = g_frameworks.health * 0.5f;
+    return true;
+}
+bool fake_attribute_base(void*, AckeeEntity, const char* name, std::size_t length, float* out) {
+    if (std::string_view(name, length) != "health") {
+        return false;
+    }
+    *out = g_frameworks.health;
+    return true;
+}
+bool fake_attribute_set_base(void*, AckeeEntity, const char*, std::size_t, float value) {
+    g_frameworks.health = value;
+    return true;
+}
+std::uint64_t fake_effect_apply(void*, AckeeEntity, const char*, std::size_t, bool predicted) {
+    return predicted ? 8 : 7;
+}
+bool fake_effect_remove(void*, AckeeEntity, std::uint64_t id) { return id == 7; }
+bool fake_effect_settle(void*, AckeeEntity, std::uint64_t id, bool) { return id == 8; }
+bool fake_table_get(void*, const AckeeTableRef* ref, AckeeTableCell* out) {
+    const std::string_view column(ref->column, ref->column_length);
+    *out = AckeeTableCell{};
+    if (column == "damage") {
+        *out = AckeeTableCell{ACKEE_CELL_FLOAT, 0, 12, 12.5};
+    } else if (column == "label") {
+        out->kind = ACKEE_CELL_TEXT;
+    } else {
+        return false;
+    }
+    return true;
+}
+std::uint32_t fake_table_text(void*, const AckeeTableRef*, char* out, std::uint32_t capacity) {
+    const std::string_view text = "Rifle, \"M4\"";
+    if (out != nullptr) {
+        std::copy_n(text.data(), std::min<std::size_t>(capacity, text.size()), out);
+    }
+    return static_cast<std::uint32_t>(text.size());
+}
+std::uint32_t fake_table_rows(void*, const char*, std::size_t) { return 2; }
+std::uint32_t fake_table_row_key(void*, const char*, std::size_t, std::uint32_t index, char* out,
+                                 std::uint32_t capacity) {
+    const std::string_view key = index == 0 ? "rifle" : "pistol";
+    if (out != nullptr) {
+        std::copy_n(key.data(), std::min<std::size_t>(capacity, key.size()), out);
+    }
+    return static_cast<std::uint32_t>(key.size());
+}
+std::uint32_t fake_smart_object_find(void*, const char*, std::size_t, AckeeVec3, float, AckeeSmartSlot* out,
+                                     std::uint32_t capacity) {
+    if (out != nullptr && capacity >= 1) {
+        out[0] = AckeeSmartSlot{AckeeEntity{9, 1}, 1, AckeeVec3{2.0f, 0.0f, 0.5f}, 90.0f, 2.06f};
+    }
+    return 1;
+}
+bool fake_smart_object_claim(void*, AckeeEntity object, std::uint32_t slot, AckeeEntity) {
+    return object.index == 9 && slot == 1;
+}
+bool fake_smart_object_release(void*, AckeeEntity, std::uint32_t, AckeeEntity) { return true; }
+bool fake_input_context_push(void*, const char* name, std::size_t length) {
+    g_frameworks.context = std::string(name, length);
+    return true;
+}
+bool fake_input_context_pop(void*, const char* name, std::size_t length) {
+    return g_frameworks.context == std::string_view(name, length);
+}
+AckeeVec2 fake_input_vector(void*, const char*, std::size_t) { return AckeeVec2{-0.5f, 0.5f}; }
+bool fake_input_rebind(void*, const char* context, std::size_t context_length, const char* action,
+                       std::size_t action_length) {
+    g_frameworks.rebound = std::string(context, context_length) + "/" + std::string(action, action_length);
+    return true;
+}
+bool fake_input_rebind_reset(void*, const char*, std::size_t, const char*, std::size_t) { return true; }
+
 // ABI 1.36: the weather over the world.
 struct WeatherMapProbe : ackee::Component {
     using ackee::Component::has_weather_map;
@@ -2639,6 +2768,27 @@ const AckeeApi g_api{
     fake_weather_storms,
     fake_weather_forecast_set,
     fake_season_get,
+    fake_tag_add,
+    fake_tag_remove,
+    fake_tag_has,
+    fake_attribute_get,
+    fake_attribute_base,
+    fake_attribute_set_base,
+    fake_effect_apply,
+    fake_effect_remove,
+    fake_effect_settle,
+    fake_table_get,
+    fake_table_text,
+    fake_table_rows,
+    fake_table_row_key,
+    fake_smart_object_find,
+    fake_smart_object_claim,
+    fake_smart_object_release,
+    fake_input_context_push,
+    fake_input_context_pop,
+    fake_input_vector,
+    fake_input_rebind,
+    fake_input_rebind_reset,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3455,6 +3605,60 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.37: gameplay frameworks, here and on 1.36.
+    {
+        FrameworksProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity me{AckeeEntity{7, 3}};
+        check(probe.has_gameplay_frameworks(), "the fake host is ABI 1.37 or newer");
+        check(probe.add_tag(me, "Status.Burning") && probe.has_tag(me, "Status") && !probe.has_tag(me, "Weapon") &&
+                  probe.remove_tag(me, "Status.Burning") && !probe.has_tag(me, "Status"),
+              "tags");
+        check(probe.set_attribute_base(me, "health", 80.0f) && probe.attribute_base(me, "health") == 80.0f &&
+                  probe.attribute(me, "health") == 40.0f && !probe.attribute(me, "mana"),
+              "attributes");
+        check(probe.apply_effect(me, "effects/burn.effect.ron") == std::uint64_t{7} &&
+                  probe.apply_effect(me, "effects/hit.effect.ron", true) == std::uint64_t{8} &&
+                  probe.remove_effect(me, 7) && probe.settle_effect(me, 8, false),
+              "effects");
+        const auto damage = probe.table_cell("tables/weapons.table.ron", "rifle", "damage");
+        const auto label = probe.table_cell("tables/weapons.table.ron", "rifle", "label");
+        const auto rows = probe.table_rows("tables/weapons.table.ron");
+        check(damage && damage->kind == ackee::CellKind::Float && damage->number == 12.5 && label &&
+                  label->text == "Rifle, \"M4\"" && rows.size() == 2 && rows[1] == "pistol" &&
+                  !probe.table_cell("tables/weapons.table.ron", "rifle", "weight"),
+              "tables");
+        const auto slots = probe.find_smart_slots("Interaction.Sit, !Status.Broken", ackee::Vec3{}, 5.0f);
+        check(slots.size() == 1 && slots[0].object.index() == 9 && slots[0].slot == 1 && slots[0].yaw == 90.0f &&
+                  probe.claim_slot(slots[0].object, slots[0].slot, me) &&
+                  probe.release_slot(slots[0].object, slots[0].slot, me),
+              "smart objects");
+        check(probe.push_input_context("Vehicle") && probe.pop_input_context("Vehicle") &&
+                  probe.input_vector("Move") == ackee::Vec2{-0.5f, 0.5f} && probe.rebind_action("OnFoot", "Interact") &&
+                  g_frameworks.rebound == "OnFoot/Interact" && probe.reset_binding("", "Jump"),
+              "input contexts");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_GAMEPLAY_MINOR - 1;
+        old_api.tag_add = nullptr;
+        old_api.tag_has = nullptr;
+        old_api.attribute_get = nullptr;
+        old_api.effect_apply = nullptr;
+        old_api.table_get = nullptr;
+        old_api.smart_object_find = nullptr;
+        old_api.input_context_push = nullptr;
+        old_api.input_vector = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_gameplay_frameworks() && !probe.add_tag(me, "A") && !probe.has_tag(me, "A") &&
+                  !probe.attribute(me, "health") && !probe.apply_effect(me, "x") &&
+                  !probe.table_cell("t", "k", "c") && probe.find_smart_slots("", ackee::Vec3{}, 1.0f).empty() &&
+                  !probe.push_input_context("Vehicle") && probe.input_vector("Move") == ackee::Vec2{},
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

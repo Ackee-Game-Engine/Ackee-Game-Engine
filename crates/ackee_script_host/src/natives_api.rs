@@ -14,10 +14,11 @@ use ackee_script_api::{
     ACKEE_ASSET_FAILED, ACKEE_ASSET_READY, ACKEE_OK, AckeeCharacterMove, AckeeColor,
     AckeeDisplayMode, AckeeEntity, AckeeFootState, AckeeMonitor, AckeeNavHit, AckeeNavPoint,
     AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeRayHit, AckeeRect, AckeeScatterPoint,
-    AckeeShape, AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2,
-    AckeeSeason, AckeeStormCell, AckeeVec3, AckeeVehicleInput, AckeeVehicleState, AckeeVehicleWheel,
-    AckeeWeatherSample, AckeeWindowMode,
+    AckeeSeason, AckeeShape, AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStormCell,
+    AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3, AckeeVehicleInput, AckeeVehicleState,
+    AckeeVehicleWheel, AckeeWeatherSample, AckeeWindowMode,
 };
+use ackee_script_api::{AckeeSmartSlot, AckeeTableCell, AckeeTableRef};
 
 use crate::api::HOST_API;
 use crate::natives::{Native, latent, latent_cancel, results};
@@ -226,6 +227,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(terrain_gen());
     natives.extend(water());
     natives.extend(weather_map());
+    natives.extend(frameworks());
     natives
 }
 
@@ -4828,7 +4830,15 @@ fn weather_map() -> Vec<Native> {
                 let mut out = AckeeWeatherSample::default();
                 // SAFETY: `out` is writable.
                 let found = unsafe {
-                    (HOST_API.weather_at)(host, AckeeVec3 { x: p.x, y: p.y, z: p.z }, &mut out)
+                    (HOST_API.weather_at)(
+                        host,
+                        AckeeVec3 {
+                            x: p.x,
+                            y: p.y,
+                            z: p.z,
+                        },
+                        &mut out,
+                    )
                 };
                 Ok(Some(results(vec![
                     ("found", PropertyValue::Bool(found)),
@@ -5131,5 +5141,488 @@ fn vehicles() -> Vec<Native> {
             },
         )
         .at("Physics|Vehicles", &["vehicle_wheel"]),
+    ]
+}
+
+// ----- Gameplay frameworks (ABI 1.37) ---------------------------------------------------------
+
+/// An effect id from an `i64` pin.
+fn effect_id(value: &PropertyValue) -> u64 {
+    match value {
+        PropertyValue::I64(v) => *v as u64,
+        other => wide(other),
+    }
+}
+
+/// Calls an API function taking an entity and a name.
+///
+/// # Safety
+/// `host` must be a live callback's host pointer.
+unsafe fn entity_named<T>(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    name: &str,
+    f: unsafe extern "C" fn(*mut c_void, AckeeEntity, *const c_char, usize) -> T,
+) -> T {
+    // SAFETY: the name is valid for the call and `host` is live (caller contract).
+    unsafe { f(host, entity, name.as_ptr().cast(), name.len()) }
+}
+
+/// A table cell's reference, borrowing the pins' strings.
+fn table_ref<'a>(path: &'a str, key: &'a str, column: &'a str) -> AckeeTableRef {
+    AckeeTableRef {
+        path: path.as_ptr().cast(),
+        path_length: path.len(),
+        key: key.as_ptr().cast(),
+        key_length: key.len(),
+        column: column.as_ptr().cast(),
+        column_length: column.len(),
+    }
+}
+
+fn frameworks() -> Vec<Native> {
+    vec![
+        context(
+            "add_tag",
+            IMPURE,
+            &[entity(), ("tag", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let answer = unsafe {
+                    entity_named(host, target(me, &args[0]), text(&args[1]), HOST_API.tag_add)
+                };
+                Ok(Some(PropertyValue::Bool(answer)))
+            },
+        )
+        .at("Gameplay|Tags", &["tag_add"]),
+        context(
+            "remove_tag",
+            IMPURE,
+            &[entity(), ("tag", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let answer = unsafe {
+                    entity_named(
+                        host,
+                        target(me, &args[0]),
+                        text(&args[1]),
+                        HOST_API.tag_remove,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(answer)))
+            },
+        )
+        .at("Gameplay|Tags", &["tag_remove"]),
+        context(
+            "has_tag",
+            PURE,
+            &[entity(), ("tag", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let answer = unsafe {
+                    entity_named(host, target(me, &args[0]), text(&args[1]), HOST_API.tag_has)
+                };
+                Ok(Some(PropertyValue::Bool(answer)))
+            },
+        )
+        .at("Gameplay|Tags", &["tag_has"]),
+        context(
+            "get_attribute",
+            PURE,
+            &[entity(), ("attribute", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "get_attribute",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::F32)],
+            )),
+            |host, me, args| {
+                let name = text(&args[1]);
+                let mut out = 0.0f32;
+                // SAFETY: the name is valid for the call and `out` is writable.
+                let found = unsafe {
+                    (HOST_API.attribute_get)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &mut out,
+                    )
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("value", PropertyValue::F32(out)),
+                ])))
+            },
+        )
+        .at("Gameplay|Attributes", &["attribute_get"]),
+        context(
+            "get_attribute_base",
+            PURE,
+            &[entity(), ("attribute", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "get_attribute_base",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::F32)],
+            )),
+            |host, me, args| {
+                let name = text(&args[1]);
+                let mut out = 0.0f32;
+                // SAFETY: the name is valid for the call and `out` is writable.
+                let found = unsafe {
+                    (HOST_API.attribute_base)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &mut out,
+                    )
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("value", PropertyValue::F32(out)),
+                ])))
+            },
+        )
+        .at("Gameplay|Attributes", &["attribute_base"]),
+        context(
+            "set_attribute_base",
+            IMPURE,
+            &[
+                entity(),
+                ("attribute", TypeDesc::String),
+                ("value", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is valid for the call and `host` is live.
+                let set = unsafe {
+                    (HOST_API.attribute_set_base)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Gameplay|Attributes", &["attribute_set_base"]),
+        context(
+            "apply_effect",
+            IMPURE,
+            &[
+                entity(),
+                ("effect", TypeDesc::Asset),
+                ("predicted", TypeDesc::Bool),
+            ],
+            Some(TypeDesc::I64),
+            |host, me, args| {
+                let path = text(&args[1]);
+                // SAFETY: the path is valid for the call and `host` is live.
+                let id = unsafe {
+                    (HOST_API.effect_apply)(
+                        host,
+                        target(me, &args[0]),
+                        path.as_ptr().cast(),
+                        path.len(),
+                        boolean(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::I64(id as i64)))
+            },
+        )
+        .at("Gameplay|Effects", &["effect_apply"]),
+        context(
+            "remove_effect",
+            IMPURE,
+            &[entity(), ("effect", TypeDesc::I64)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: `host` is live.
+                let removed = unsafe {
+                    (HOST_API.effect_remove)(host, target(me, &args[0]), effect_id(&args[1]))
+                };
+                Ok(Some(PropertyValue::Bool(removed)))
+            },
+        )
+        .at("Gameplay|Effects", &["effect_remove"]),
+        context(
+            "settle_effect",
+            IMPURE,
+            &[
+                entity(),
+                ("effect", TypeDesc::I64),
+                ("accepted", TypeDesc::Bool),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: `host` is live.
+                let settled = unsafe {
+                    (HOST_API.effect_settle)(
+                        host,
+                        target(me, &args[0]),
+                        effect_id(&args[1]),
+                        boolean(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(settled)))
+            },
+        )
+        .at("Gameplay|Effects", &["effect_settle"]),
+        context(
+            "table_number",
+            PURE,
+            &[
+                ("table", TypeDesc::Asset),
+                ("row", TypeDesc::String),
+                ("column", TypeDesc::String),
+            ],
+            Some(crate::natives::outputs_struct(
+                "table_number",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("value", TypeDesc::F64),
+                    ("whole", TypeDesc::I64),
+                ],
+            )),
+            |host, _, args| {
+                let cell = table_ref(text(&args[0]), text(&args[1]), text(&args[2]));
+                let mut out = AckeeTableCell::default();
+                // SAFETY: `cell` borrows the pins' strings and `out` is writable.
+                let found = unsafe { (HOST_API.table_get)(host, &cell, &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found && out.kind != 4)),
+                    ("value", PropertyValue::F64(out.float_value)),
+                    ("whole", PropertyValue::I64(out.int_value)),
+                ])))
+            },
+        )
+        .at("Gameplay|Tables", &["table_get"]),
+        context(
+            "table_text",
+            PURE,
+            &[
+                ("table", TypeDesc::Asset),
+                ("row", TypeDesc::String),
+                ("column", TypeDesc::String),
+            ],
+            Some(TypeDesc::String),
+            |host, _, args| {
+                let cell = table_ref(text(&args[0]), text(&args[1]), text(&args[2]));
+                let value = read_text(|out, capacity| {
+                    // SAFETY: `cell` borrows the pins' strings; `out` holds `capacity` bytes.
+                    unsafe { (HOST_API.table_text)(host, &cell, out, capacity as u32) as usize }
+                });
+                Ok(Some(PropertyValue::String(value)))
+            },
+        )
+        .at("Gameplay|Tables", &["table_text"]),
+        context(
+            "table_rows",
+            PURE,
+            &[("table", TypeDesc::Asset)],
+            Some(TypeDesc::Array(Box::new(TypeDesc::String))),
+            |host, _, args| {
+                let path = text(&args[0]);
+                // SAFETY: `host` is live.
+                let count = unsafe { by_name(host, path, HOST_API.table_rows) };
+                let keys = (0..count)
+                    .map(|index| {
+                        PropertyValue::String(read_text(|out, capacity| {
+                            // SAFETY: the path is valid; `out` holds `capacity` bytes.
+                            unsafe {
+                                (HOST_API.table_row_key)(
+                                    host,
+                                    path.as_ptr().cast(),
+                                    path.len(),
+                                    index,
+                                    out,
+                                    capacity as u32,
+                                ) as usize
+                            }
+                        }))
+                    })
+                    .collect();
+                Ok(Some(PropertyValue::Array(keys)))
+            },
+        )
+        .at("Gameplay|Tables", &["table_rows", "table_row_key"]),
+        context(
+            "find_smart_object",
+            PURE,
+            &[
+                ("query", TypeDesc::String),
+                ("location", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+            ],
+            Some(crate::natives::outputs_struct(
+                "find_smart_object",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("object", TypeDesc::Entity),
+                    ("slot", TypeDesc::I32),
+                    ("position", TypeDesc::Vec3),
+                    ("yaw", TypeDesc::F32),
+                ],
+            )),
+            |host, _, args| {
+                let query = text(&args[0]);
+                let mut out = AckeeSmartSlot::default();
+                // SAFETY: the query is valid for the call and `out` holds one slot.
+                let count = unsafe {
+                    (HOST_API.smart_object_find)(
+                        host,
+                        query.as_ptr().cast(),
+                        query.len(),
+                        v3(&args[1]),
+                        float(&args[2]),
+                        &mut out,
+                        1,
+                    )
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(count > 0)),
+                    (
+                        "object",
+                        if count > 0 {
+                            out_entity(out.object)
+                        } else {
+                            PropertyValue::Entity(0)
+                        },
+                    ),
+                    ("slot", PropertyValue::I32(out.slot as i32)),
+                    ("position", out_v3(out.position)),
+                    ("yaw", PropertyValue::F32(out.yaw)),
+                ])))
+            },
+        )
+        .at("Gameplay|Smart Objects", &["smart_object_find"]),
+        context(
+            "claim_slot",
+            IMPURE,
+            &[
+                ("object", TypeDesc::Entity),
+                ("slot", TypeDesc::I32),
+                entity(),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: `host` is live.
+                let claimed = unsafe {
+                    (HOST_API.smart_object_claim)(
+                        host,
+                        target(me, &args[0]),
+                        unsigned(&args[1]),
+                        target(me, &args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(claimed)))
+            },
+        )
+        .at("Gameplay|Smart Objects", &["smart_object_claim"]),
+        context(
+            "release_slot",
+            IMPURE,
+            &[
+                ("object", TypeDesc::Entity),
+                ("slot", TypeDesc::I32),
+                entity(),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: `host` is live.
+                let released = unsafe {
+                    (HOST_API.smart_object_release)(
+                        host,
+                        target(me, &args[0]),
+                        unsigned(&args[1]),
+                        target(me, &args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(released)))
+            },
+        )
+        .at("Gameplay|Smart Objects", &["smart_object_release"]),
+        context(
+            "push_input_context",
+            IMPURE,
+            &[("context", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: `host` is live.
+                let done = unsafe { by_name(host, text(&args[0]), HOST_API.input_context_push) };
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Input|Contexts", &["input_context_push"]),
+        context(
+            "pop_input_context",
+            IMPURE,
+            &[("context", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: `host` is live.
+                let done = unsafe { by_name(host, text(&args[0]), HOST_API.input_context_pop) };
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Input|Contexts", &["input_context_pop"]),
+        context(
+            "input_vector",
+            PURE,
+            &[("name", TypeDesc::String)],
+            Some(TypeDesc::Vec2),
+            |host, _, args| {
+                // SAFETY: `host` is live.
+                let v = unsafe { by_name(host, text(&args[0]), HOST_API.input_vector) };
+                Ok(Some(out_v2(v)))
+            },
+        )
+        .at("Input|Contexts", &["input_vector"]),
+        context(
+            "rebind_action",
+            IMPURE,
+            &[("context", TypeDesc::String), ("action", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (context, action) = (text(&args[0]), text(&args[1]));
+                // SAFETY: the strings are valid for the call and `host` is live.
+                let done = unsafe {
+                    (HOST_API.input_rebind)(
+                        host,
+                        context.as_ptr().cast(),
+                        context.len(),
+                        action.as_ptr().cast(),
+                        action.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Input|Contexts", &["input_rebind"]),
+        context(
+            "reset_binding",
+            IMPURE,
+            &[("context", TypeDesc::String), ("action", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (context, action) = (text(&args[0]), text(&args[1]));
+                // SAFETY: the strings are valid for the call and `host` is live.
+                let done = unsafe {
+                    (HOST_API.input_rebind_reset)(
+                        host,
+                        context.as_ptr().cast(),
+                        context.len(),
+                        action.as_ptr().cast(),
+                        action.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Input|Contexts", &["input_rebind_reset"]),
     ]
 }

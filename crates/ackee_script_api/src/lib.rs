@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 36;
+pub const ACKEE_API_VERSION_MINOR: u32 = 37;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -156,6 +156,21 @@ pub const ACKEE_WATER_MINOR: u32 = 35;
 /// The first minor version with [`AckeeApi::weather_at`] to [`AckeeApi::season_get`]: the
 /// weather over the world, storms, forecasts and seasons (Phase 53).
 pub const ACKEE_WEATHER_MAP_MINOR: u32 = 36;
+/// The first minor version with [`AckeeApi::tag_add`] to [`AckeeApi::input_rebind_reset`]:
+/// gameplay tags, attributes and effects, data tables, smart objects and input contexts
+/// (Phase 54).
+pub const ACKEE_GAMEPLAY_MINOR: u32 = 37;
+
+/// [`AckeeTableCell::kind`]: there is no such cell.
+pub const ACKEE_CELL_NONE: u32 = 0;
+/// A whole number, in [`AckeeTableCell::int_value`] (and `float_value`).
+pub const ACKEE_CELL_INT: u32 = 1;
+/// A number, in [`AckeeTableCell::float_value`].
+pub const ACKEE_CELL_FLOAT: u32 = 2;
+/// True or false, as 1 or 0 in both values.
+pub const ACKEE_CELL_BOOL: u32 = 3;
+/// Text (or an asset path): read it with [`AckeeApi::table_text`].
+pub const ACKEE_CELL_TEXT: u32 = 4;
 
 /// [`AckeeWeatherSample::kind`] (with `ACKEE_PRECIPITATION_RAIN` and `_SNOW` from ABI 1.15):
 /// sleet, half-melted snow.
@@ -3217,6 +3232,196 @@ pub struct AckeeApi {
     ) -> bool,
     /// The season the date and the latitude make. False without weather.
     pub season_get: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeSeason) -> bool,
+
+    // ----- ABI 1.37 -------------------------------------------------------------------------
+    // Gameplay frameworks (Phase 54). Every name, path and query is UTF-8 and not terminated.
+    /// Gives an entity a gameplay tag (`Status.Burning`). True if it was new.
+    pub tag_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        tag: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Takes a tag of the entity's own away. True if it had it.
+    pub tag_remove: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        tag: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Whether the entity carries the tag or one under it (`Status` matches
+    /// `Status.Burning`), its own or one its effects grant.
+    pub tag_has: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        tag: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// An attribute's value now, with every modifier on it in the fixed order: base, plus the
+    /// adds, times the multiplies, unless an override applies. False if the entity has no such
+    /// attribute.
+    pub attribute_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        out: *mut f32,
+    ) -> bool,
+    /// An attribute's base, before modifiers.
+    pub attribute_base: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        out: *mut f32,
+    ) -> bool,
+    /// Sets an attribute's base, within its bounds.
+    pub attribute_set_base: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        value: f32,
+    ) -> bool,
+    /// Applies the `*.effect.ron` at `path` to an entity, returning its id (0 if the entity has
+    /// no attributes or the effect does not load). `predicted` marks a client's guess, which
+    /// [`AckeeApi::effect_settle`] keeps or rolls back.
+    pub effect_apply: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+        predicted: bool,
+    ) -> u64,
+    /// Takes an effect away, and its modifiers.
+    pub effect_remove: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, id: u64) -> bool,
+    /// The server's word on a predicted effect: kept, or taken away with what it did to bases
+    /// undone.
+    pub effect_settle: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        id: u64,
+        accepted: bool,
+    ) -> bool,
+    /// One cell of the `*.table.ron` at `path`, by row key and column. False (and a kind of
+    /// `ACKEE_CELL_NONE`) if there is none.
+    pub table_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        cell: *const AckeeTableRef,
+        out: *mut AckeeTableCell,
+    ) -> bool,
+    /// A text cell's text: up to `capacity` bytes written to `out`, not terminated. Returns
+    /// its whole length in bytes (0 for a cell that is not text).
+    pub table_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        cell: *const AckeeTableRef,
+        out: *mut c_char,
+        capacity: u32,
+    ) -> u32,
+    /// How many rows the table at `path` has (0 if it does not load).
+    pub table_rows: unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u32,
+    /// The key of the table's row `index`: up to `capacity` bytes written to `out`. Returns
+    /// the key's whole length (0 past the last row).
+    pub table_row_key: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        index: u32,
+        out: *mut c_char,
+        capacity: u32,
+    ) -> u32,
+    /// The free smart-object slots within `radius` of `near` whose tags (with their object's)
+    /// match `query` (tags separated by commas; `?` before one of several, `!` before one that
+    /// must be absent), nearest first: up to `capacity` written to `out`. Returns how many
+    /// there are in all.
+    pub smart_object_find: unsafe extern "C" fn(
+        host: *mut c_void,
+        query: *const c_char,
+        length: usize,
+        near: AckeeVec3,
+        radius: f32,
+        out: *mut AckeeSmartSlot,
+        capacity: u32,
+    ) -> u32,
+    /// Claims a slot for `user`. False if someone else has it.
+    pub smart_object_claim: unsafe extern "C" fn(
+        host: *mut c_void,
+        object: AckeeEntity,
+        slot: u32,
+        user: AckeeEntity,
+    ) -> bool,
+    /// Lets a slot go, if `user` has it.
+    pub smart_object_release: unsafe extern "C" fn(
+        host: *mut c_void,
+        object: AckeeEntity,
+        slot: u32,
+        user: AckeeEntity,
+    ) -> bool,
+    /// Makes an input context active (again, at the top of its priority). False if the input
+    /// map has no such context.
+    pub input_context_push:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> bool,
+    /// Makes an input context inactive. False if it was not active.
+    pub input_context_pop:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> bool,
+    /// A context's two-axis input after its modifiers; zero when no active context has it.
+    pub input_vector:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> AckeeVec2,
+    /// Rebinds an action to whatever key, mouse button or pad button was pressed this frame,
+    /// the player's own binding from then on, saved for their next run. `context` empty for the
+    /// map's own actions. False if nothing was pressed.
+    pub input_rebind: unsafe extern "C" fn(
+        host: *mut c_void,
+        context: *const c_char,
+        context_length: usize,
+        action: *const c_char,
+        action_length: usize,
+    ) -> bool,
+    /// Puts an action back to the input map's bindings. False if it had not been changed.
+    pub input_rebind_reset: unsafe extern "C" fn(
+        host: *mut c_void,
+        context: *const c_char,
+        context_length: usize,
+        action: *const c_char,
+        action_length: usize,
+    ) -> bool,
+}
+
+/// Which cell of which table (ABI 1.37): each a UTF-8 string and its length in bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeTableRef {
+    pub path: *const c_char,
+    pub path_length: usize,
+    pub key: *const c_char,
+    pub key_length: usize,
+    pub column: *const c_char,
+    pub column_length: usize,
+}
+
+/// A table cell (ABI 1.37).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTableCell {
+    /// `ACKEE_CELL_*`.
+    pub kind: u32,
+    pub reserved: u32,
+    pub int_value: i64,
+    pub float_value: f64,
+}
+
+/// A free smart-object slot (ABI 1.37).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeSmartSlot {
+    pub object: AckeeEntity,
+    pub slot: u32,
+    /// Where its user stands, in the world.
+    pub position: AckeeVec3,
+    /// Which way they face: degrees about +Y in the world.
+    pub yaw: f32,
+    /// From the point asked about.
+    pub distance: f32,
 }
 
 /// The weather at one place (ABI 1.36).
@@ -3680,7 +3885,11 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, terrain_biome_at) == ACKEE_API_1_33_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, water_height_at) == ACKEE_API_1_34_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, weather_at) == ACKEE_API_1_35_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_35_SIZE + 5 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, tag_add) == ACKEE_API_1_36_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_36_SIZE + 21 * 8);
+    assert!(size_of::<AckeeTableRef>() == 48);
+    assert!(size_of::<AckeeTableCell>() == 24);
+    assert!(size_of::<AckeeSmartSlot>() == 32);
     assert!(size_of::<AckeeWeatherSample>() == 44);
     assert!(size_of::<AckeeStormCell>() == 36);
     assert!(size_of::<AckeeStorm>() == 24);
@@ -3766,6 +3975,10 @@ pub const ACKEE_API_1_34_SIZE: usize = 2288;
 /// module built against 1.35 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_35_SIZE: usize = 2328;
+
+/// The size of [`AckeeApi`] as ABI 1.36 laid it out, which is where the 1.37 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_36_SIZE: usize = 2368;
 
 #[cfg(test)]
 mod tests {

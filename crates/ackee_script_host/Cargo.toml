@@ -12,6 +12,7 @@ publish = false
 ackee_audio.workspace = true
 ackee_core.workspace = true
 ackee_ecs.workspace = true
+ackee_gameplay.workspace = true
 ackee_graph.workspace = true
 ackee_nav.workspace = true
 ackee_net.workspace = true
@@ -40,6 +41,8 @@ ackee_terrain.workspace = true
 ackee_water.workspace = true
 # The graphics settings' tests make a headless renderer.
 pollster.workspace = true
+# The input map the ABI 1.37 tests give the probes.
+ron.workspace = true
 # Linked into the static-module tests (the other tests load it as a library).
 probe_rust = { path = "test_modules/probe_rust" }
 

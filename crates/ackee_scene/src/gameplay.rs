@@ -1,4 +1,4 @@
-//! Gameplay frameworks in a game (Phase 54): the components `ackee_gameplay`'s rules live in,
+//! Gameplay frameworks in a world (Phase 54): the components `ackee_gameplay`'s rules live in,
 //! the libraries of effect and table assets, the fixed-step systems, and what gameplay asks.
 //!
 //! - `tags` sections become [`GameplayTags`]; an entity's tags are its own and those its
@@ -20,7 +20,7 @@ use ackee_gameplay::effects::{EffectDesc, Effects};
 use ackee_gameplay::smart_objects::{SmartObject, SmartObjectDesc};
 use ackee_gameplay::tables::DataTable;
 use ackee_gameplay::tags::{TagQuery, TagRegistry, TagSet};
-use ackee_scene::hierarchy::world_transform;
+use crate::hierarchy::world_transform;
 
 pub use ackee_gameplay as rules;
 
@@ -142,7 +142,7 @@ fn check_tags<'a>(world: &World, tags: impl IntoIterator<Item = &'a str>, what: 
 }
 
 /// The components a scene entity's sections ask for.
-pub fn spawn_sections(world: &mut World, entity: Entity, desc: &ackee_scene::format::EntityDesc) {
+pub fn spawn_sections(world: &mut World, entity: Entity, desc: &crate::format::EntityDesc) {
     if let Some(tags) = &desc.tags {
         check_tags(world, tags.iter().map(String::as_str), "an entity's tags");
         let _ = world.insert(entity, GameplayTags(TagSet::of(tags.iter().cloned())));
@@ -174,7 +174,7 @@ pub fn spawn_sections(world: &mut World, entity: Entity, desc: &ackee_scene::for
 }
 
 /// What a save writes of an entity's gameplay state: its own tags and its attributes' bases.
-pub fn capture(world: &World, entity: Entity, desc: &mut ackee_scene::format::EntityDesc) {
+pub fn capture(world: &World, entity: Entity, desc: &mut crate::format::EntityDesc) {
     if let Some(tags) = world.get::<GameplayTags>(entity) {
         desc.tags = Some(tags.0.iter().map(str::to_owned).collect());
     }
@@ -393,6 +393,8 @@ pub struct FoundSlot {
     pub object: Entity,
     pub slot: usize,
     pub position: Vec3,
+    /// Which way its user faces: degrees about +Y in the world.
+    pub yaw: f32,
     pub distance: f32,
 }
 
@@ -405,14 +407,17 @@ pub fn find_slots(world: &World, query: &TagQuery, near: Vec3, radius: f32) -> V
             continue;
         };
         for slot in object.0.free_slots(query) {
-            let offset = Vec3::from_array(object.0.desc.slots[slot].offset);
-            let position = t.translation + t.rotation * offset;
+            let desc = &object.0.desc.slots[slot];
+            let position = t.translation + t.rotation * Vec3::from_array(desc.offset);
+            let facing = t.rotation * Vec3::Z;
+            let yaw = desc.yaw + facing.x.atan2(facing.z).to_degrees();
             let distance = position.distance(near);
             if distance <= radius {
                 found.push(FoundSlot {
                     object: entity,
                     slot,
                     position,
+                    yaw,
                     distance,
                 });
             }
@@ -486,7 +491,7 @@ mod tests {
     fn a_claimed_slot_is_freed_when_its_user_despawns_in_a_world() {
         let mut world = World::new();
         let chair = world.spawn_bundle((
-            ackee_scene::Transform::from_xyz(2.0, 0.0, 0.0),
+            crate::Transform::from_xyz(2.0, 0.0, 0.0),
             SmartObjectComponent(SmartObject::new(SmartObjectDesc {
                 tags: vec!["Furniture.Chair".into()],
                 slots: vec![Default::default()],
@@ -516,10 +521,10 @@ mod tests {
         let entity = world.spawn();
         assert!(add_tag(&mut world, entity, "Status.Burning"));
         assert!(has_tag(&world, entity, "Status"));
-        let mut desc = ackee_scene::format::EntityDesc::default();
+        let mut desc = crate::format::EntityDesc::default();
         capture(&world, entity, &mut desc);
         let text = ron::to_string(&desc).unwrap();
-        let back: ackee_scene::format::EntityDesc = ron::from_str(&text).unwrap();
+        let back: crate::format::EntityDesc = ron::from_str(&text).unwrap();
         let mut again = World::new();
         let restored = again.spawn();
         spawn_sections(&mut again, restored, &back);

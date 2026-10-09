@@ -59,6 +59,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.Ruler",
             "probe_rust.SavesFirst",
             "probe_rust.SavesSecond",
             "probe_rust.Screener",
@@ -656,6 +657,18 @@ fn frozen_abi_1_33_module_still_loads() {
     host.unload_all(&mut world);
 }
 
+/// ABI 1.37: gameplay frameworks from Rust gameplay code. The C++ half is
+/// `cpp_frameworks_from_gameplay_code`; both go through `common::check_frameworks`.
+#[test]
+fn frameworks_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_frameworks(&mut host, &mut world, "probe_rust.Ruler");
+    host.unload_all(&mut world);
+}
+
 /// ABI 1.36: the weather over the world from Rust gameplay code. The C++ half is
 /// `cpp_weather_map_from_gameplay_code`; both go through `common::check_weather_map`.
 #[test]
@@ -665,6 +678,31 @@ fn weather_map_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_weather_map(&mut host, &mut world, "probe_rust.Forecaster");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.36 (Phase 53's weather map) loads on a newer host and finds
+/// `season_get` where 1.36 put it (Phase 54f).
+#[test]
+fn frozen_abi_1_36_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_36())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_36");
+    let ty = "probe_abi_1_36.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_36"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("wet"), Some(PropertyValue::Bool(false)), "no water");
+    assert_eq!(get("season_found"), Some(PropertyValue::Bool(false)), "no weather");
     host.unload_all(&mut world);
 }
 
@@ -1105,6 +1143,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Probe",
             "probe_rust.Puppet",
             "probe_rust.Rig",
+            "probe_rust.Ruler",
             "probe_rust.SavesFirst",
             "probe_rust.SavesSecond",
             "probe_rust.Screener",

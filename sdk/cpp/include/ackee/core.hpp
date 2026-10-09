@@ -707,6 +707,35 @@ struct SeasonInfo {
     float warmth = 0.0f;
 };
 
+/// What kind of value a data-table cell holds (ABI 1.37).
+enum class CellKind : std::uint32_t {
+    Int = ACKEE_CELL_INT,
+    Float = ACKEE_CELL_FLOAT,
+    Bool = ACKEE_CELL_BOOL,
+    Text = ACKEE_CELL_TEXT,
+};
+
+/// A data-table cell (ABI 1.37). A number is in both `whole` and `number`; a bool is 1 or 0 in
+/// both; text (or an asset path) is in `text`.
+struct TableCell {
+    CellKind kind = CellKind::Int;
+    std::int64_t whole = 0;
+    double number = 0.0;
+    std::string text;
+};
+
+/// A free smart-object slot (ABI 1.37).
+struct SmartSlot {
+    Entity object{};
+    std::uint32_t slot = 0;
+    /// Where its user stands, in the world.
+    Vec3 position{};
+    /// Which way they face: degrees about +Y in the world.
+    float yaw = 0.0f;
+    /// From the point asked about.
+    float distance = 0.0f;
+};
+
 /// A point an environment query found, and its score (ABI 1.31).
 struct QueryItem {
     Vec3 position;
@@ -2110,6 +2139,164 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.37: gameplay frameworks ------------------------------------------------------
+    //
+    // Gameplay tags, attributes and the effects that change them, data tables, smart objects
+    // and input contexts. The rules live in the engine, so every language reads the same
+    // numbers.
+
+    /// Whether the host has the ABI 1.37 calls.
+    [[nodiscard]] bool has_gameplay_frameworks() const { return api().abi_minor >= ACKEE_GAMEPLAY_MINOR; }
+    /// Gives an entity a gameplay tag (`Status.Burning`). Whether it was new.
+    bool add_tag(Entity e, std::string_view tag) {
+        return has_gameplay_frameworks() && api().tag_add(context().host, e.raw(), tag.data(), tag.size());
+    }
+    /// Takes a tag of the entity's own away. Whether it had it.
+    bool remove_tag(Entity e, std::string_view tag) {
+        return has_gameplay_frameworks() && api().tag_remove(context().host, e.raw(), tag.data(), tag.size());
+    }
+    /// Whether the entity carries `tag` or one under it (`Status` matches `Status.Burning`),
+    /// its own or one its effects grant.
+    [[nodiscard]] bool has_tag(Entity e, std::string_view tag) const {
+        return has_gameplay_frameworks() && api().tag_has(context().host, e.raw(), tag.data(), tag.size());
+    }
+    /// An attribute's value now, with every modifier on it. Empty if the entity has no such
+    /// attribute.
+    [[nodiscard]] std::optional<float> attribute(Entity e, std::string_view name) const {
+        float out = 0.0f;
+        if (has_gameplay_frameworks() && api().attribute_get(context().host, e.raw(), name.data(), name.size(), &out)) {
+            return out;
+        }
+        return std::nullopt;
+    }
+    /// An attribute's base, before modifiers.
+    [[nodiscard]] std::optional<float> attribute_base(Entity e, std::string_view name) const {
+        float out = 0.0f;
+        if (has_gameplay_frameworks() && api().attribute_base(context().host, e.raw(), name.data(), name.size(), &out)) {
+            return out;
+        }
+        return std::nullopt;
+    }
+    /// Sets an attribute's base, within its bounds.
+    bool set_attribute_base(Entity e, std::string_view name, float value) {
+        return has_gameplay_frameworks() &&
+               api().attribute_set_base(context().host, e.raw(), name.data(), name.size(), value);
+    }
+    /// Applies the `*.effect.ron` at `path`; its id. `predicted` marks a client's guess that
+    /// settle_effect keeps or rolls back.
+    std::optional<std::uint64_t> apply_effect(Entity e, std::string_view path, bool predicted = false) {
+        if (!has_gameplay_frameworks()) {
+            return std::nullopt;
+        }
+        const std::uint64_t id = api().effect_apply(context().host, e.raw(), path.data(), path.size(), predicted);
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return id;
+    }
+    /// Takes an effect away, and its modifiers.
+    bool remove_effect(Entity e, std::uint64_t id) {
+        return has_gameplay_frameworks() && api().effect_remove(context().host, e.raw(), id);
+    }
+    /// The server's word on a predicted effect: kept, or rolled back with what it did undone.
+    bool settle_effect(Entity e, std::uint64_t id, bool accepted) {
+        return has_gameplay_frameworks() && api().effect_settle(context().host, e.raw(), id, accepted);
+    }
+    /// One cell of the `*.table.ron` at `path`, by row key and column.
+    [[nodiscard]] std::optional<TableCell> table_cell(std::string_view path, std::string_view key,
+                                                      std::string_view column) const {
+        if (!has_gameplay_frameworks()) {
+            return std::nullopt;
+        }
+        const AckeeTableRef ref{path.data(), path.size(), key.data(), key.size(), column.data(), column.size()};
+        AckeeTableCell out{};
+        if (!api().table_get(context().host, &ref, &out)) {
+            return std::nullopt;
+        }
+        TableCell cell;
+        cell.kind = static_cast<CellKind>(out.kind);
+        cell.whole = out.int_value;
+        cell.number = out.float_value;
+        if (cell.kind == CellKind::Text) {
+            const std::uint32_t length = api().table_text(context().host, &ref, nullptr, 0);
+            cell.text.resize(length);
+            api().table_text(context().host, &ref, cell.text.data(), length);
+        }
+        return cell;
+    }
+    /// The table's row keys, in order.
+    [[nodiscard]] std::vector<std::string> table_rows(std::string_view path) const {
+        std::vector<std::string> keys;
+        if (!has_gameplay_frameworks()) {
+            return keys;
+        }
+        const std::uint32_t count = api().table_rows(context().host, path.data(), path.size());
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::uint32_t length = api().table_row_key(context().host, path.data(), path.size(), i, nullptr, 0);
+            std::string key(length, '\0');
+            api().table_row_key(context().host, path.data(), path.size(), i, key.data(), length);
+            keys.push_back(std::move(key));
+        }
+        return keys;
+    }
+    /// The free smart-object slots within `radius` of `near` whose tags match `query` (tags
+    /// separated by commas; `?` before one of several, `!` before one that must be absent),
+    /// nearest first.
+    [[nodiscard]] std::vector<SmartSlot> find_smart_slots(std::string_view query, Vec3 near, float radius) const {
+        std::vector<SmartSlot> result;
+        if (!has_gameplay_frameworks()) {
+            return result;
+        }
+        const AckeeVec3 at{near.x, near.y, near.z};
+        const std::uint32_t count =
+            api().smart_object_find(context().host, query.data(), query.size(), at, radius, nullptr, 0);
+        std::vector<AckeeSmartSlot> raw(count);
+        const std::uint32_t written =
+            api().smart_object_find(context().host, query.data(), query.size(), at, radius, raw.data(), count);
+        raw.resize(written < count ? written : count);
+        for (const AckeeSmartSlot& s : raw) {
+            result.push_back(SmartSlot{Entity{s.object}, s.slot, Vec3{s.position.x, s.position.y, s.position.z},
+                                       s.yaw, s.distance});
+        }
+        return result;
+    }
+    /// Claims a slot for `user`. False if someone else has it.
+    bool claim_slot(Entity object, std::uint32_t slot, Entity user) {
+        return has_gameplay_frameworks() && api().smart_object_claim(context().host, object.raw(), slot, user.raw());
+    }
+    /// Lets a slot go, if `user` has it.
+    bool release_slot(Entity object, std::uint32_t slot, Entity user) {
+        return has_gameplay_frameworks() &&
+               api().smart_object_release(context().host, object.raw(), slot, user.raw());
+    }
+    /// Makes an input context active (again, at the top of its priority).
+    bool push_input_context(std::string_view name) {
+        return has_gameplay_frameworks() && api().input_context_push(context().host, name.data(), name.size());
+    }
+    /// Makes an input context inactive.
+    bool pop_input_context(std::string_view name) {
+        return has_gameplay_frameworks() && api().input_context_pop(context().host, name.data(), name.size());
+    }
+    /// A context's two-axis input after its modifiers; zero when no active context has it.
+    [[nodiscard]] Vec2 input_vector(std::string_view name) const {
+        if (!has_gameplay_frameworks()) {
+            return Vec2{};
+        }
+        const AckeeVec2 v = api().input_vector(context().host, name.data(), name.size());
+        return Vec2{v.x, v.y};
+    }
+    /// Rebinds an action (`context` "" for the input map's own) to whatever was pressed this
+    /// frame: the player's binding from then on, saved for their next run.
+    bool rebind_action(std::string_view context_name, std::string_view action) {
+        return has_gameplay_frameworks() && api().input_rebind(context().host, context_name.data(), context_name.size(),
+                                                               action.data(), action.size());
+    }
+    /// Puts an action back to the input map's bindings.
+    bool reset_binding(std::string_view context_name, std::string_view action) {
+        return has_gameplay_frameworks() && api().input_rebind_reset(context().host, context_name.data(),
+                                                                     context_name.size(), action.data(), action.size());
     }
 
     // ----- ABI 1.35: water ------------------------------------------------------------------

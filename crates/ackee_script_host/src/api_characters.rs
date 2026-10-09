@@ -47,7 +47,7 @@ fn status(host: *mut c_void, f: impl FnOnce(&dyn CharacterApi, &mut World) -> bo
 ///
 /// # Safety
 /// `out` must be null or writable for `capacity` bytes.
-unsafe fn write_text(value: &str, out: *mut c_char, capacity: usize) -> usize {
+pub(crate) unsafe fn write_text(value: &str, out: *mut c_char, capacity: usize) -> usize {
     let bytes = value.as_bytes();
     if !out.is_null() {
         let count = bytes.len().min(capacity);

@@ -8,6 +8,7 @@ pub mod added;
 pub mod ai;
 pub mod character;
 pub mod format;
+pub mod gameplay;
 pub mod hierarchy;
 pub mod ids;
 pub mod navigation;

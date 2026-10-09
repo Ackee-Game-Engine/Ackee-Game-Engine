@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 36
+#define ACKEE_API_VERSION_MINOR 37
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -119,6 +119,26 @@
 // The first minor version with [`AckeeApi::weather_at`] to [`AckeeApi::season_get`]: the
 // weather over the world, storms, forecasts and seasons (Phase 53).
 #define ACKEE_WEATHER_MAP_MINOR 36
+
+// The first minor version with [`AckeeApi::tag_add`] to [`AckeeApi::input_rebind_reset`]:
+// gameplay tags, attributes and effects, data tables, smart objects and input contexts
+// (Phase 54).
+#define ACKEE_GAMEPLAY_MINOR 37
+
+// [`AckeeTableCell::kind`]: there is no such cell.
+#define ACKEE_CELL_NONE 0
+
+// A whole number, in [`AckeeTableCell::int_value`] (and `float_value`).
+#define ACKEE_CELL_INT 1
+
+// A number, in [`AckeeTableCell::float_value`].
+#define ACKEE_CELL_FLOAT 2
+
+// True or false, as 1 or 0 in both values.
+#define ACKEE_CELL_BOOL 3
+
+// Text (or an asset path): read it with [`AckeeApi::table_text`].
+#define ACKEE_CELL_TEXT 4
 
 // [`AckeeWeatherSample::kind`] (with `ACKEE_PRECIPITATION_RAIN` and `_SNOW` from ABI 1.15):
 // sleet, half-melted snow.
@@ -797,6 +817,9 @@
 // module built against 1.35 reads nothing past it.
 #define ACKEE_API_1_35_SIZE 2328
 
+// The size of [`AckeeApi`] as ABI 1.36 laid it out, which is where the 1.37 entries begin.
+#define ACKEE_API_1_36_SIZE 2368
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1216,6 +1239,37 @@ typedef struct {
     // −1 midwinter to 1 midsummer.
     float warmth;
 } AckeeSeason;
+
+// Which cell of which table (ABI 1.37): each a UTF-8 string and its length in bytes.
+typedef struct {
+    const char *path;
+    size_t path_length;
+    const char *key;
+    size_t key_length;
+    const char *column;
+    size_t column_length;
+} AckeeTableRef;
+
+// A table cell (ABI 1.37).
+typedef struct {
+    // `ACKEE_CELL_*`.
+    uint32_t kind;
+    uint32_t reserved;
+    int64_t int_value;
+    double float_value;
+} AckeeTableCell;
+
+// A free smart-object slot (ABI 1.37).
+typedef struct {
+    AckeeEntity object;
+    uint32_t slot;
+    // Where its user stands, in the world.
+    AckeeVec3 position;
+    // Which way they face: degrees about +Y in the world.
+    float yaw;
+    // From the point asked about.
+    float distance;
+} AckeeSmartSlot;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -2750,6 +2804,98 @@ typedef struct {
     bool (*weather_forecast_set)(void *host, const char *path, size_t length);
     // The season the date and the latitude make. False without weather.
     bool (*season_get)(void *host, AckeeSeason *out);
+    // Gives an entity a gameplay tag (`Status.Burning`). True if it was new.
+    bool (*tag_add)(void *host, AckeeEntity entity, const char *tag, size_t length);
+    // Takes a tag of the entity's own away. True if it had it.
+    bool (*tag_remove)(void *host, AckeeEntity entity, const char *tag, size_t length);
+    // Whether the entity carries the tag or one under it (`Status` matches
+    // `Status.Burning`), its own or one its effects grant.
+    bool (*tag_has)(void *host, AckeeEntity entity, const char *tag, size_t length);
+    // An attribute's value now, with every modifier on it in the fixed order: base, plus the
+    // adds, times the multiplies, unless an override applies. False if the entity has no such
+    // attribute.
+    bool (*attribute_get)(void *host,
+                          AckeeEntity entity,
+                          const char *name,
+                          size_t length,
+                          float *out);
+    // An attribute's base, before modifiers.
+    bool (*attribute_base)(void *host,
+                           AckeeEntity entity,
+                           const char *name,
+                           size_t length,
+                           float *out);
+    // Sets an attribute's base, within its bounds.
+    bool (*attribute_set_base)(void *host,
+                               AckeeEntity entity,
+                               const char *name,
+                               size_t length,
+                               float value);
+    // Applies the `*.effect.ron` at `path` to an entity, returning its id (0 if the entity has
+    // no attributes or the effect does not load). `predicted` marks a client's guess, which
+    // [`AckeeApi::effect_settle`] keeps or rolls back.
+    uint64_t (*effect_apply)(void *host,
+                             AckeeEntity entity,
+                             const char *path,
+                             size_t length,
+                             bool predicted);
+    // Takes an effect away, and its modifiers.
+    bool (*effect_remove)(void *host, AckeeEntity entity, uint64_t id);
+    // The server's word on a predicted effect: kept, or taken away with what it did to bases
+    // undone.
+    bool (*effect_settle)(void *host, AckeeEntity entity, uint64_t id, bool accepted);
+    // One cell of the `*.table.ron` at `path`, by row key and column. False (and a kind of
+    // `ACKEE_CELL_NONE`) if there is none.
+    bool (*table_get)(void *host, const AckeeTableRef *cell, AckeeTableCell *out);
+    // A text cell's text: up to `capacity` bytes written to `out`, not terminated. Returns
+    // its whole length in bytes (0 for a cell that is not text).
+    uint32_t (*table_text)(void *host, const AckeeTableRef *cell, char *out, uint32_t capacity);
+    // How many rows the table at `path` has (0 if it does not load).
+    uint32_t (*table_rows)(void *host, const char *path, size_t length);
+    // The key of the table's row `index`: up to `capacity` bytes written to `out`. Returns
+    // the key's whole length (0 past the last row).
+    uint32_t (*table_row_key)(void *host,
+                              const char *path,
+                              size_t length,
+                              uint32_t index,
+                              char *out,
+                              uint32_t capacity);
+    // The free smart-object slots within `radius` of `near` whose tags (with their object's)
+    // match `query` (tags separated by commas; `?` before one of several, `!` before one that
+    // must be absent), nearest first: up to `capacity` written to `out`. Returns how many
+    // there are in all.
+    uint32_t (*smart_object_find)(void *host,
+                                  const char *query,
+                                  size_t length,
+                                  AckeeVec3 near,
+                                  float radius,
+                                  AckeeSmartSlot *out,
+                                  uint32_t capacity);
+    // Claims a slot for `user`. False if someone else has it.
+    bool (*smart_object_claim)(void *host, AckeeEntity object, uint32_t slot, AckeeEntity user);
+    // Lets a slot go, if `user` has it.
+    bool (*smart_object_release)(void *host, AckeeEntity object, uint32_t slot, AckeeEntity user);
+    // Makes an input context active (again, at the top of its priority). False if the input
+    // map has no such context.
+    bool (*input_context_push)(void *host, const char *name, size_t length);
+    // Makes an input context inactive. False if it was not active.
+    bool (*input_context_pop)(void *host, const char *name, size_t length);
+    // A context's two-axis input after its modifiers; zero when no active context has it.
+    AckeeVec2 (*input_vector)(void *host, const char *name, size_t length);
+    // Rebinds an action to whatever key, mouse button or pad button was pressed this frame,
+    // the player's own binding from then on, saved for their next run. `context` empty for the
+    // map's own actions. False if nothing was pressed.
+    bool (*input_rebind)(void *host,
+                         const char *context,
+                         size_t context_length,
+                         const char *action,
+                         size_t action_length);
+    // Puts an action back to the input map's bindings. False if it had not been changed.
+    bool (*input_rebind_reset)(void *host,
+                               const char *context,
+                               size_t context_length,
+                               const char *action,
+                               size_t action_length);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

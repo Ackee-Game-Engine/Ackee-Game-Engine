@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod characters;
+mod frameworks;
 mod front_of_house;
 mod inventory;
 mod pads;
@@ -11,6 +12,8 @@ mod weather;
 
 #[allow(unused_imports)]
 pub use characters::{FeetRun, check_character, check_feet};
+#[allow(unused_imports)]
+pub use frameworks::check_frameworks;
 #[allow(unused_imports)]
 pub use front_of_house::{FrontOfHouse, check_front_of_house};
 #[allow(unused_imports)]
@@ -1815,6 +1818,28 @@ pub fn check_water(
         (1025.0, 0.3),
         "{type_name}"
     );
+}
+
+/// Builds the frozen ABI 1.36 probe module and returns its path.
+pub fn probe_abi_1_36() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_36");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_36", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_36 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_36"))
+    })
+    .clone()
 }
 
 /// Builds the frozen ABI 1.35 probe module and returns its path.

@@ -48,6 +48,7 @@ mod debug;
 mod display;
 pub mod ease;
 mod functions;
+mod gameplay;
 mod hierarchy;
 mod key;
 pub mod mathf;
@@ -88,6 +89,7 @@ pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
 pub use functions::OwnedValue;
+pub use gameplay::{SmartSlot, TableCell};
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};

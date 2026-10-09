@@ -1031,6 +1031,22 @@ impl Audio {
         self.send(Command::Listener(listener));
     }
 
+    /// Moves the listener and every positional sound by `-delta`, velocities untouched: a
+    /// floating origin's rebase (Phase 55c), which nobody hears.
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        let handles: Vec<SoundHandle> = self.spatial.keys().copied().collect();
+        for handle in handles {
+            if let Some(position) = self.spatial.get(&handle).map(|s| s.position) {
+                self.set_position(handle, position - delta);
+            }
+        }
+        let listener = Listener {
+            position: self.listener.position - delta,
+            ..self.listener
+        };
+        self.set_listener(listener);
+    }
+
     /// Where positional sounds are heard from.
     pub fn listener(&self) -> Listener {
         self.listener

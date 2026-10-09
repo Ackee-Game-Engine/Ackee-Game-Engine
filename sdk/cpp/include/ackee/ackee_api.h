@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 37
+#define ACKEE_API_VERSION_MINOR 38
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -124,6 +124,10 @@
 // gameplay tags, attributes and effects, data tables, smart objects and input contexts
 // (Phase 54).
 #define ACKEE_GAMEPLAY_MINOR 37
+
+// The first minor version with [`AckeeApi::world_origin_get`] and
+// [`AckeeApi::world_origin_rebase`]: a floating origin (Phase 55).
+#define ACKEE_WORLD_ORIGIN_MINOR 38
 
 // [`AckeeTableCell::kind`]: there is no such cell.
 #define ACKEE_CELL_NONE 0
@@ -820,6 +824,9 @@
 // The size of [`AckeeApi`] as ABI 1.36 laid it out, which is where the 1.37 entries begin.
 #define ACKEE_API_1_36_SIZE 2368
 
+// The size of [`AckeeApi`] as ABI 1.37 laid it out, which is where the 1.38 entries begin.
+#define ACKEE_API_1_37_SIZE 2536
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1270,6 +1277,16 @@ typedef struct {
     // From the point asked about.
     float distance;
 } AckeeSmartSlot;
+
+// Where the world's origin is (ABI 1.38).
+typedef struct {
+    // Absolute metres.
+    double x;
+    double y;
+    double z;
+    // Rebases so far: a module that cached an absolute position looks again when it changes.
+    uint64_t epoch;
+} AckeeWorldOrigin;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -2896,6 +2913,14 @@ typedef struct {
                                size_t context_length,
                                const char *action,
                                size_t action_length);
+    // Where the world's origin is, absolute metres, and how many times it has moved. Always
+    // answers (an origin that never moved is zero, epoch 0); true when the scene has a
+    // floating origin or it has moved.
+    bool (*world_origin_get)(void *host, AckeeWorldOrigin *out);
+    // Moves the world, at the end of the frame, so its origin is at this absolute position
+    // (rounded to whole 4 m): before a teleport across a large world. False in networked
+    // play, where the origin stays still.
+    bool (*world_origin_rebase)(void *host, double x, double y, double z);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

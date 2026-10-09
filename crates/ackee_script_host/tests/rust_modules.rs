@@ -72,6 +72,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Surveyor",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
+            "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
         ]
     );
@@ -657,6 +658,43 @@ fn frozen_abi_1_33_module_still_loads() {
     host.unload_all(&mut world);
 }
 
+/// ABI 1.38: a floating origin from Rust gameplay code. The C++ half is
+/// `cpp_world_origin_from_gameplay_code`; both go through `common::check_world_origin`.
+#[test]
+fn world_origin_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_world_origin(&mut host, &mut world, "probe_rust.Wayfarer");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.37 (Phase 54's gameplay frameworks) loads on a newer host and
+/// finds `tag_has` where 1.37 put it (Phase 55c).
+#[test]
+fn frozen_abi_1_37_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_37())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_37");
+    let ty = "probe_abi_1_37.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_37"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("season_found"), Some(PropertyValue::Bool(false)), "no weather");
+    assert_eq!(get("tagged"), Some(PropertyValue::Bool(false)), "no tags");
+    host.unload_all(&mut world);
+}
+
 /// ABI 1.37: gameplay frameworks from Rust gameplay code. The C++ half is
 /// `cpp_frameworks_from_gameplay_code`; both go through `common::check_frameworks`.
 #[test]
@@ -1160,6 +1198,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Surveyor",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
+            "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
         ]
     );

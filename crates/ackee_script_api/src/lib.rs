@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 37;
+pub const ACKEE_API_VERSION_MINOR: u32 = 38;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -160,6 +160,9 @@ pub const ACKEE_WEATHER_MAP_MINOR: u32 = 36;
 /// gameplay tags, attributes and effects, data tables, smart objects and input contexts
 /// (Phase 54).
 pub const ACKEE_GAMEPLAY_MINOR: u32 = 37;
+/// The first minor version with [`AckeeApi::world_origin_get`] and
+/// [`AckeeApi::world_origin_rebase`]: a floating origin (Phase 55).
+pub const ACKEE_WORLD_ORIGIN_MINOR: u32 = 38;
 
 /// [`AckeeTableCell::kind`]: there is no such cell.
 pub const ACKEE_CELL_NONE: u32 = 0;
@@ -3381,6 +3384,32 @@ pub struct AckeeApi {
         action: *const c_char,
         action_length: usize,
     ) -> bool,
+
+    // ----- ABI 1.38 -------------------------------------------------------------------------
+    // A floating origin (Phase 55). Positions everywhere else stay `f32`, relative to the
+    // origin; these say where the origin is.
+    /// Where the world's origin is, absolute metres, and how many times it has moved. Always
+    /// answers (an origin that never moved is zero, epoch 0); true when the scene has a
+    /// floating origin or it has moved.
+    pub world_origin_get:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeWorldOrigin) -> bool,
+    /// Moves the world, at the end of the frame, so its origin is at this absolute position
+    /// (rounded to whole 4 m): before a teleport across a large world. False in networked
+    /// play, where the origin stays still.
+    pub world_origin_rebase:
+        unsafe extern "C" fn(host: *mut c_void, x: f64, y: f64, z: f64) -> bool,
+}
+
+/// Where the world's origin is (ABI 1.38).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeWorldOrigin {
+    /// Absolute metres.
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    /// Rebases so far: a module that cached an absolute position looks again when it changes.
+    pub epoch: u64,
 }
 
 /// Which cell of which table (ABI 1.37): each a UTF-8 string and its length in bytes.
@@ -3882,7 +3911,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, water_height_at) == ACKEE_API_1_34_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, weather_at) == ACKEE_API_1_35_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, tag_add) == ACKEE_API_1_36_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_36_SIZE + 21 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, world_origin_get) == ACKEE_API_1_37_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_37_SIZE + 2 * 8);
+    assert!(size_of::<AckeeWorldOrigin>() == 32);
     assert!(size_of::<AckeeTableRef>() == 48);
     assert!(size_of::<AckeeTableCell>() == 24);
     assert!(size_of::<AckeeSmartSlot>() == 32);
@@ -3975,6 +4006,10 @@ pub const ACKEE_API_1_35_SIZE: usize = 2328;
 /// The size of [`AckeeApi`] as ABI 1.36 laid it out, which is where the 1.37 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_36_SIZE: usize = 2368;
+
+/// The size of [`AckeeApi`] as ABI 1.37 laid it out, which is where the 1.38 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_37_SIZE: usize = 2536;
 
 #[cfg(test)]
 mod tests {

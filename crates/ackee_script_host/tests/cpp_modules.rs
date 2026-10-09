@@ -70,6 +70,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppSurveyor",
             "probe_cpp20.CppThruster",
             "probe_cpp20.CppTimekeeper",
+            "probe_cpp20.CppWayfarer",
             "probe_cpp20.CppWeather",
             "probe_cpp23.CppActor",
             "probe_cpp23.CppAgent",
@@ -104,6 +105,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppSurveyor",
             "probe_cpp23.CppThruster",
             "probe_cpp23.CppTimekeeper",
+            "probe_cpp23.CppWayfarer",
             "probe_cpp23.CppWeather"
         ]
     );
@@ -643,6 +645,21 @@ fn cpp_agents_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_agents(&mut host, &mut world, &format!("{target}.CppAgent"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.38: a floating origin from C++ gameplay code, through the same check the Rust probe
+/// runs (`world_origin_from_gameplay_code`).
+#[test]
+fn cpp_world_origin_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_world_origin(&mut host, &mut world, &format!("{target}.CppWayfarer"));
         host.unload_all(&mut world);
     }
 }

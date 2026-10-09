@@ -193,7 +193,13 @@ fn rebase_cost() -> f64 {
 /// positions would every frame: milliseconds.
 fn camera_relative_cost() -> f64 {
     let positions: Vec<[f64; 3]> = (0..10_000)
-        .map(|i| [32_000.0 + f64::from(i % 100) * 1.2, 0.5, f64::from(i / 100) * 1.2])
+        .map(|i| {
+            [
+                32_000.0 + f64::from(i % 100) * 1.2,
+                0.5,
+                f64::from(i / 100) * 1.2,
+            ]
+        })
         .collect();
     let camera = [32_050.0f64, 1.7, 60.0];
     let started = Instant::now();
@@ -243,7 +249,11 @@ fn far_from_the_origin() {
     println!("10,000 camera-relative matrices from f64: {relative:.3} ms, every frame");
     // At the origin the character walks evenly and stands still, and the stack holds.
     let (step, height, creep, _) = rows[0];
-    assert!(step == 0.0 && height == 0.0 && creep < 1e-3, "{:?}", rows[0]);
+    assert!(
+        step == 0.0 && height == 0.0 && creep < 1e-3,
+        "{:?}",
+        rows[0]
+    );
     // A vertex at the camera is exact at the origin and visibly off at 32 km.
     assert!(close_up(0.0).1 < 0.01 && close_up(32_000.0).1 > 0.5);
 }

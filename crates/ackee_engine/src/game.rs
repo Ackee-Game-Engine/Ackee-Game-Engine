@@ -405,6 +405,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::PreUpdate,
+            // The world moves back under a camera that strayed (Phase 55c), before anything
+            // this frame reads where things are.
+            system(crate::world_origin::update_world_origin)
+                .after(INPUT_REPLAY)
+                .before(PHYSICS_FRAME)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::PreUpdate,
             system(|world: &mut World| {
                 if let Some(physics) = world.resource_mut::<Physics>() {
                     physics.begin_frame();
@@ -1685,6 +1694,10 @@ pub fn process_requests(world: &mut World) {
             ackee_core::log::error!(%error, "cannot change the sky");
         }
     }
+    // Gameplay's own rebase (ABI 1.38), after everything it asked for this frame.
+    if let Some(target) = requests.world_origin {
+        crate::world_origin::rebase_to(world, target);
+    }
     for prefab in requests.prefabs {
         // A prefab still preloading is waited for rather than decoded a second time, so what
         // this frame spawns never depends on how fast the disk was (Phase 32b).
@@ -1885,6 +1898,8 @@ pub fn spawn_scene(
         .0
         .extend(scene.globals.clone());
     let navigation = scene.environment.navigation.clone();
+    // Where the world's origin is (Phase 55c): where a save left it, or at the origin.
+    crate::world_origin::install(world, scene.environment.floating_origin, scene.world_origin);
     apply_environment_in(world, scene.environment, asset_root);
     // Reserve the scene's runtime ids first, so entities spawned before the ones that
     // carry them don't take them.
@@ -6757,6 +6772,11 @@ pub fn capture_scene(world: &World) -> SceneFile {
             .unwrap_or_default(),
         // A save has the sub-levels that were in the world as added scenes, above.
         sub_levels: Vec::new(),
+        // Its entities are where they are relative to the origin as it is now (Phase 55c).
+        world_origin: world
+            .resource::<crate::world_origin::WorldOrigin>()
+            .filter(|origin| origin.moved())
+            .map(|origin| origin.offset),
     }
 }
 
@@ -6819,6 +6839,10 @@ pub struct GameReport {
     /// drive is held to this as tightly as the physics steps it. Left out of the JSON when no
     /// entity is a vehicle.
     pub vehicles: std::collections::BTreeMap<String, u64>,
+    /// Where the world's origin had moved to (Phase 55c): the positions above are relative to
+    /// it, so a run far from the origin reports what a run at it does and says how far it
+    /// went. Left out of the JSON while the origin has not moved.
+    pub world_origin: Option<[f64; 3]>,
 }
 
 impl GameReport {
@@ -6897,6 +6921,10 @@ impl GameReport {
                     one_shots.chain(a.event_lines(&root)).collect()
                 })
                 .unwrap_or_default(),
+            world_origin: world
+                .resource::<crate::world_origin::WorldOrigin>()
+                .filter(|origin| origin.moved())
+                .map(|origin| origin.offset),
         }
     }
 
@@ -6962,8 +6990,12 @@ impl GameReport {
                 .map(|(k, v)| format!("    {k:?}: {v}"))
                 .collect(),
         );
+        // And where the origin had moved to (Phase 55c), on the same terms.
+        let world_origin = self.world_origin.map_or_else(String::new, |[x, y, z]| {
+            format!(",\n  \"world_origin\": [{x}, {y}, {z}]")
+        });
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -6977,7 +7009,8 @@ impl GameReport {
             achievements,
             stats,
             leaderboards,
-            vehicles
+            vehicles,
+            world_origin
         )
     }
 }

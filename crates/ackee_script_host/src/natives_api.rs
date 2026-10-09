@@ -18,7 +18,7 @@ use ackee_script_api::{
     AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3, AckeeVehicleInput, AckeeVehicleState,
     AckeeVehicleWheel, AckeeWeatherSample, AckeeWindowMode,
 };
-use ackee_script_api::{AckeeSmartSlot, AckeeTableCell, AckeeTableRef};
+use ackee_script_api::{AckeeSmartSlot, AckeeTableCell, AckeeTableRef, AckeeWorldOrigin};
 
 use crate::api::HOST_API;
 use crate::natives::{Native, latent, latent_cancel, results};
@@ -228,6 +228,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(water());
     natives.extend(weather_map());
     natives.extend(frameworks());
+    natives.extend(world_origin());
     natives
 }
 
@@ -5624,5 +5625,63 @@ fn frameworks() -> Vec<Native> {
             },
         )
         .at("Input|Contexts", &["input_rebind_reset"]),
+    ]
+}
+
+// ----- A floating origin (ABI 1.38) -----------------------------------------------------------
+
+fn world_origin() -> Vec<Native> {
+    vec![
+        context(
+            "world_origin",
+            PURE,
+            &[],
+            Some(crate::natives::outputs_struct(
+                "world_origin",
+                &[
+                    ("floating", TypeDesc::Bool),
+                    ("x", TypeDesc::F64),
+                    ("y", TypeDesc::F64),
+                    ("z", TypeDesc::F64),
+                    ("epoch", TypeDesc::I64),
+                ],
+            )),
+            |host, _, _| {
+                let mut out = AckeeWorldOrigin::default();
+                // SAFETY: `out` is writable.
+                let floating = unsafe { (HOST_API.world_origin_get)(host, &mut out) };
+                Ok(Some(results(vec![
+                    ("floating", PropertyValue::Bool(floating)),
+                    ("x", PropertyValue::F64(out.x)),
+                    ("y", PropertyValue::F64(out.y)),
+                    ("z", PropertyValue::F64(out.z)),
+                    ("epoch", PropertyValue::I64(out.epoch as i64)),
+                ])))
+            },
+        )
+        .at("World|Origin", &["world_origin_get"]),
+        context(
+            "rebase_world_origin",
+            IMPURE,
+            &[
+                ("x", TypeDesc::F64),
+                ("y", TypeDesc::F64),
+                ("z", TypeDesc::F64),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: `host` is live.
+                let asked = unsafe {
+                    (HOST_API.world_origin_rebase)(
+                        host,
+                        number(&args[0]),
+                        number(&args[1]),
+                        number(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(asked)))
+            },
+        )
+        .at("World|Origin", &["world_origin_rebase"]),
     ]
 }

@@ -1090,6 +1090,7 @@ ackee::module!(
         Forager,
         Forecaster,
         Ruler,
+        Wayfarer,
         Diver,
         Shipper,
         Heard,
@@ -1136,6 +1137,7 @@ ackee::module!(
         Forager,
         Forecaster,
         Ruler,
+        Wayfarer,
         Diver,
         Shipper,
         Heard,
@@ -2558,6 +2560,37 @@ impl Diver {
 }
 
 impl Behaviour for Diver {}
+
+/// Every ABI 1.38 call from gameplay code (Phase 55): where the origin is, and a rebase asked
+/// for before a long teleport. `CppWayfarer` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Wayfarer {
+    #[property]
+    floating: bool,
+    #[property]
+    origin_x: f64,
+    #[property]
+    epoch: i32,
+    #[property]
+    absolute_x: f64,
+    #[property]
+    asked: bool,
+}
+
+#[ackee::functions]
+impl Wayfarer {
+    #[function]
+    fn travel(&mut self, ctx: &mut Context<'_>) {
+        let origin = ctx.world_origin();
+        self.floating = origin.floating;
+        self.origin_x = origin.x;
+        self.epoch = origin.epoch as i32;
+        self.absolute_x = origin.absolute(ackee::Vec3::new(10.0, 0.0, 0.0))[0];
+        self.asked = ctx.rebase_world_origin([8192.0, 0.0, 0.0]);
+    }
+}
+
+impl Behaviour for Wayfarer {}
 
 /// Every ABI 1.37 call from gameplay code (Phase 54): a tag and its parent, a base set and two
 /// effects laid over it (one a prediction the server rejects), a table's cells and rows, a smart

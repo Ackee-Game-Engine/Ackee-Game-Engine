@@ -55,9 +55,22 @@ pub fn spawn_added(
     asset_root: &Path,
     namespace: u64,
 ) -> Result<Vec<Entity>, String> {
-    let scene = scene
+    let mut scene = scene
         .resolve_prefabs(asset_root)
         .map_err(|e| e.to_string())?;
+    // A scene's positions are absolute; where the origin has moved (Phase 55c) they are put
+    // relative to it, in f64 so a scene far out arrives where it belongs.
+    if let Some(origin) = world
+        .resource::<crate::world_origin::WorldOrigin>()
+        .filter(|origin| origin.moved())
+        .copied()
+    {
+        for desc in &mut scene.entities {
+            let t = &mut desc.transform.translation;
+            let local = origin.local([f64::from(t[0]), f64::from(t[1]), f64::from(t[2])]);
+            *t = local.to_array();
+        }
+    }
     if world.resource::<Globals>().is_none() {
         world.insert_resource(Globals::default());
     }

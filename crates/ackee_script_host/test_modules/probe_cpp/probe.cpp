@@ -860,6 +860,29 @@ public:
 };
 ACKEE_REGISTER(CppSkywatcher);
 
+// Every ABI 1.38 call from gameplay code, like `Wayfarer` in the Rust probe.
+class CppWayfarer : public ackee::Component {
+    ACKEE_COMPONENT(CppWayfarer)
+public:
+    ACKEE_PROPERTY(bool, floating) = false;
+    ACKEE_PROPERTY(double, origin_x) = 0.0;
+    ACKEE_PROPERTY(std::int32_t, epoch) = 0;
+    ACKEE_PROPERTY(double, absolute_x) = 0.0;
+    ACKEE_PROPERTY(bool, asked) = false;
+
+    void travel() {
+        const ackee::WorldOrigin origin = world_origin();
+        floating = origin.floating;
+        origin_x = origin.x;
+        epoch = static_cast<std::int32_t>(origin.epoch);
+        absolute_x = origin.x + 10.0;
+        asked = rebase_world_origin(8192.0, 0.0, 0.0);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(travel))
+};
+ACKEE_REGISTER(CppWayfarer);
+
 // Every ABI 1.37 call from gameplay code, like `Ruler` in the Rust probe.
 class CppRuler : public ackee::Component {
     ACKEE_COMPONENT(CppRuler)

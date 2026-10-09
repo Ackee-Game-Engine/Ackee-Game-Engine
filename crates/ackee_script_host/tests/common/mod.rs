@@ -9,6 +9,7 @@ mod inventory;
 mod pads;
 mod timekeeper;
 mod weather;
+mod world_origin;
 
 #[allow(unused_imports)]
 pub use characters::{FeetRun, check_character, check_feet};
@@ -24,6 +25,8 @@ pub use pads::check_pads;
 pub use timekeeper::{Timekeeping, check_timekeeper};
 #[allow(unused_imports)]
 pub use weather::{check_weather, check_weather_map};
+#[allow(unused_imports)]
+pub use world_origin::check_world_origin;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1818,6 +1821,28 @@ pub fn check_water(
         (1025.0, 0.3),
         "{type_name}"
     );
+}
+
+/// Builds the frozen ABI 1.37 probe module and returns its path.
+pub fn probe_abi_1_37() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_37");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_37", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_37 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_37"))
+    })
+    .clone()
 }
 
 /// Builds the frozen ABI 1.36 probe module and returns its path.

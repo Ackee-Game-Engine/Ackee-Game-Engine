@@ -83,6 +83,7 @@ pub mod water;
 pub mod weather;
 pub mod weather_map;
 pub mod wind;
+pub mod world_origin;
 
 pub use app::{App, AppExit, Plugin, Simulation};
 pub use error::EngineError;

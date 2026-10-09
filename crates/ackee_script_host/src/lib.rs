@@ -50,6 +50,7 @@ mod api_vehicles;
 mod api_water;
 mod api_weather;
 mod api_weather_map;
+mod api_world_origin;
 mod bindings;
 mod error;
 mod graph;

@@ -4527,7 +4527,6 @@ impl RenderFrame {
         }
         self.water.shift_origin(delta);
     }
-
 }
 
 impl Renderer {

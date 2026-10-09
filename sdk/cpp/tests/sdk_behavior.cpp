@@ -2164,6 +2164,23 @@ bool fake_env_query(void*, AckeeEntity, const char* path, std::size_t length, Ac
     return true;
 }
 
+// ABI 1.38: a floating origin.
+struct OriginProbe : ackee::Component {
+    using ackee::Component::has_world_origin;
+    using ackee::Component::rebase_world_origin;
+    using ackee::Component::world_origin;
+};
+
+double g_rebased_x = 0.0;
+bool fake_world_origin_get(void*, AckeeWorldOrigin* out) {
+    *out = AckeeWorldOrigin{30720.0, 0.0, -2048.0, 15};
+    return true;
+}
+bool fake_world_origin_rebase(void*, double x, double, double) {
+    g_rebased_x = x;
+    return true;
+}
+
 // ABI 1.37: gameplay frameworks.
 struct FrameworksProbe : ackee::Component {
     using ackee::Component::add_tag;
@@ -2789,6 +2806,8 @@ const AckeeApi g_api{
     fake_input_vector,
     fake_input_rebind,
     fake_input_rebind_reset,
+    fake_world_origin_get,
+    fake_world_origin_rebase,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3605,6 +3624,28 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.38: a floating origin, here and on 1.37.
+    {
+        OriginProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const auto origin = probe.world_origin();
+        check(probe.has_world_origin() && origin.floating && origin.x == 30720.0 && origin.z == -2048.0 &&
+                  origin.epoch == 15,
+              "the origin");
+        check(probe.rebase_world_origin(40960.0, 0.0, 0.0) && g_rebased_x == 40960.0, "a rebase asked for");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_WORLD_ORIGIN_MINOR - 1;
+        old_api.world_origin_get = nullptr;
+        old_api.world_origin_rebase = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_world_origin() && probe.world_origin().x == 0.0 && !probe.world_origin().floating &&
+                  !probe.rebase_world_origin(1.0, 2.0, 3.0),
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

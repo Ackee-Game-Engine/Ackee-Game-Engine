@@ -257,6 +257,18 @@ impl Default for SurfaceGrid {
 }
 
 impl SurfaceGrid {
+    /// Moves the grid with the world by `-delta` (a floating origin's rebase, Phase 55c): its
+    /// cells stay where they were on the ground. A rebase steps by whole multiples of 4 m
+    /// (`world_origin` rounds it so), which are whole cells.
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        let cells = [delta.x / self.cell_size, delta.z / self.cell_size];
+        debug_assert!(cells.iter().all(|c| c.fract() == 0.0), "{delta}");
+        self.base[0] -= cells[0].round() as i32;
+        self.base[1] -= cells[1].round() as i32;
+    }
+}
+
+impl SurfaceGrid {
     /// A window centred on the origin, every cell at the weather's global state.
     pub fn new(weather: &Precipitation, settings: SurfaceSettings) -> Self {
         let cells = WINDOW_CELLS;

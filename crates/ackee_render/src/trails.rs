@@ -31,6 +31,13 @@ pub struct Trail {
 }
 
 impl Trail {
+    /// Moves every point by `-delta` (a floating origin's rebase, Phase 55c).
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        for point in &mut self.points {
+            point.position -= delta;
+        }
+    }
+
     /// Ages the points by `delta` seconds, drops the ones older than the trail's lifetime and,
     /// while `recording`, moves the head to `head` -- leaving a point behind where it has gone
     /// [`TrailDesc::min_distance`] from the last one.

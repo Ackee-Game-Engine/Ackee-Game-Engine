@@ -335,6 +335,8 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     input_vector: crate::api_frameworks::input_vector,
     input_rebind: crate::api_frameworks::input_rebind,
     input_rebind_reset: crate::api_frameworks::input_rebind_reset,
+    world_origin_get: crate::api_world_origin::world_origin_get,
+    world_origin_rebase: crate::api_world_origin::world_origin_rebase,
 };
 
 /// What a callback asked of the host that waits until it returns (ABI 1.25).

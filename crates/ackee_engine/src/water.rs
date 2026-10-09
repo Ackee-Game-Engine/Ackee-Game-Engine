@@ -90,6 +90,18 @@ pub fn field(world: &World) -> WaterField {
     field
 }
 
+/// Moves the water the physics was last handed with the world (a floating origin's rebase,
+/// Phase 55c), so the next sync finds the bodies where it expects them and the sea goes on as
+/// it was rather than starting over.
+pub(crate) fn shift_built(world: &mut World, delta: Vec3) {
+    if let Some(built) = world
+        .resource::<WaterFieldBuilt>()
+        .map(|b| b.0.shifted(delta))
+    {
+        world.insert_resource(WaterFieldBuilt(Arc::new(built)));
+    }
+}
+
 /// Hands the physics the water bodies when they changed. A system, before the physics step.
 pub fn sync_water(world: &mut World) {
     if world.resource::<Physics>().is_none() {

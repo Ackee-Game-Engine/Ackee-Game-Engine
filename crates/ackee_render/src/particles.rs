@@ -169,6 +169,19 @@ pub struct ParticleEmitter {
 impl Component for ParticleEmitter {}
 
 impl ParticleEmitter {
+    /// Moves the live particles and their trails by `-delta` (a floating origin's rebase,
+    /// Phase 55c): each was born somewhere in the world and keeps flying from there.
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        for particle in &mut self.particles {
+            particle.position -= delta;
+        }
+        for trail in &mut self.trails {
+            trail.shift_origin(delta);
+        }
+    }
+}
+
+impl ParticleEmitter {
     pub fn new(desc: ParticlesDesc, texture: Option<Handle<GpuTexture>>, seed: u64) -> Self {
         Self {
             emitting: desc.emitting,

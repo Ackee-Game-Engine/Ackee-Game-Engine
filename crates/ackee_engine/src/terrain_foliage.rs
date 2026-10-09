@@ -512,6 +512,25 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
     }
 }
 
+/// Drops every terrain's foliage patches, so they grow again where the world now is (a
+/// floating origin's rebase, Phase 55c: a patch's instances are world-space). How many.
+pub fn regrow_everywhere(world: &mut World) -> usize {
+    let terrains: Vec<(Entity, Vec<(u32, u32)>)> = world
+        .query_ref::<(Entity, &TerrainFoliage)>()
+        .map(|(entity, foliage)| {
+            let mut tiles: Vec<(u32, u32)> =
+                foliage.uploaded.iter().map(|key| key_tile(*key)).collect();
+            tiles.sort_unstable();
+            tiles.dedup();
+            (entity, tiles)
+        })
+        .collect();
+    terrains
+        .into_iter()
+        .map(|(entity, tiles)| regrow_tiles(world, entity, &tiles))
+        .sum()
+}
+
 /// Drops a terrain's foliage patches on these tiles, so they grow again from the tiles' current
 /// data (after an editor changes them). Returns how many patches were dropped.
 pub fn regrow_tiles(world: &mut World, entity: Entity, tiles: &[(u32, u32)]) -> usize {

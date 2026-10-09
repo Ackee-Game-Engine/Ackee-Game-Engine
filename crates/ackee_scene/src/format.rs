@@ -47,6 +47,10 @@ pub struct SceneFile {
     /// gameplay to add them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sub_levels: Vec<SubLevelDesc>,
+    /// Where the world's origin had moved to when a save was written (Phase 55c): its
+    /// entities' positions are relative to it. Left out, the origin never moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_origin: Option<[f64; 3]>,
 }
 
 /// A sub-level of a persistent scene.
@@ -223,8 +227,38 @@ pub struct EnvironmentDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub navigation: Option<crate::navigation::NavigationDesc>,
+    /// A floating origin (Phase 55c): the world is moved under the camera when it strays this
+    /// far from the origin, so that what is near the camera is always near `(0, 0, 0)` and
+    /// `f32` is as fine there as anywhere. Left out, the world never moves, which is what every
+    /// scene written before there was one is.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub floating_origin: Option<FloatingOriginDesc>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
+}
+
+/// When and by how much the world moves under the camera (Phase 55c).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FloatingOriginDesc {
+    /// How far (metres, along X or Z) the camera goes from the origin before the world moves.
+    pub threshold: f32,
+    /// The world moves by whole multiples of this (metres), so grids snapped to it — the
+    /// surface grid, the ripples, the voxel and probe cascades — stay snapped.
+    pub step: f32,
+    /// Moves the height too, for flight and space.
+    pub vertical: bool,
+}
+
+impl Default for FloatingOriginDesc {
+    fn default() -> Self {
+        Self {
+            threshold: 2048.0,
+            step: 1024.0,
+            vertical: false,
+        }
+    }
 }
 
 /// Scene-wide settings for virtual geometry ([`MeshDesc::Virtual`]).
@@ -1025,6 +1059,7 @@ impl Default for EnvironmentDesc {
             volumetric_clouds: None,
             parameters: BTreeMap::new(),
             navigation: None,
+            floating_origin: None,
             seed: 1,
         }
     }
@@ -5678,6 +5713,7 @@ impl SceneFile {
             entities: Vec::new(),
             added_scenes: Vec::new(),
             sub_levels: self.sub_levels.clone(),
+            world_origin: self.world_origin,
         }
     }
 }

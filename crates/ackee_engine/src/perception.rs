@@ -70,6 +70,13 @@ pub struct Perceiver {
 impl Component for Perceiver {}
 
 impl Perceiver {
+    /// Moves what it remembers by `-delta` (a floating origin's rebase, Phase 55c).
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        for stimulus in self.memory.values_mut() {
+            stimulus.location -= delta;
+        }
+    }
+
     pub fn new(desc: PerceptionDesc) -> Self {
         Self {
             desc,

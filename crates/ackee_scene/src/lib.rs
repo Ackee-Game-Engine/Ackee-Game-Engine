@@ -24,6 +24,7 @@ pub mod volume;
 pub mod water;
 pub mod weather;
 pub mod weather_map;
+pub mod world_origin;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;
@@ -114,6 +115,9 @@ pub struct EngineRequests {
     pub audio: Vec<AudioRequest>,
     /// Changes to the sky (ABI 1.33), in the order they were asked for.
     pub sky: Vec<SkyRequest>,
+    /// Move the world so its origin is here, absolute metres (ABI 1.38's
+    /// `world_origin_rebase`): gameplay's own rebase, for a teleport across a large world.
+    pub world_origin: Option<[f64; 3]>,
 }
 
 /// A change to the sky asked for by gameplay (Phase 50h), applied by the engine at the end of

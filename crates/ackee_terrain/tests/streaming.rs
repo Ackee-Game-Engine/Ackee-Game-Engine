@@ -354,5 +354,9 @@ fn a_sparse_terrain_streams_only_the_tiles_it_has() {
     let reads = source.reads.load(Ordering::SeqCst);
     let update = streamer.update(&[empty]);
     assert!(update.loaded.is_empty());
-    assert_eq!(source.reads.load(Ordering::SeqCst), reads, "no read of an absent tile");
+    assert_eq!(
+        source.reads.load(Ordering::SeqCst),
+        reads,
+        "no read of an absent tile"
+    );
 }

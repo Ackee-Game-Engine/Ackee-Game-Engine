@@ -75,6 +75,7 @@ mod vehicles;
 mod water;
 mod weather;
 mod weather_map;
+mod world_origin;
 
 use std::ffi::CStr;
 
@@ -114,6 +115,7 @@ pub use transform::Transform;
 pub use vehicles::{VehicleInput, VehicleState, VehicleWheel};
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
 pub use weather_map::{PrecipitationKind, Season, SeasonInfo, Storm, StormCell, WeatherSample};
+pub use world_origin::WorldOrigin;
 
 /// Raw C ABI types, for advanced use.
 pub mod ffi {

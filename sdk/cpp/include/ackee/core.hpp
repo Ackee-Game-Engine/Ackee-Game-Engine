@@ -707,6 +707,18 @@ struct SeasonInfo {
     float warmth = 0.0f;
 };
 
+/// Where the world's origin is (ABI 1.38): positions everywhere else are relative to it.
+struct WorldOrigin {
+    /// Absolute metres.
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+    /// Rebases so far.
+    std::uint64_t epoch = 0;
+    /// Whether the scene has a floating origin (or the origin has moved).
+    bool floating = false;
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -2139,6 +2151,30 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.38: a floating origin ---------------------------------------------------------
+
+    /// Whether the host has the ABI 1.38 calls.
+    [[nodiscard]] bool has_world_origin() const { return api().abi_minor >= ACKEE_WORLD_ORIGIN_MINOR; }
+    /// Where the world's origin is. An older host, or a world that never moved, is at zero.
+    [[nodiscard]] WorldOrigin world_origin() const {
+        WorldOrigin origin;
+        if (!has_world_origin()) {
+            return origin;
+        }
+        AckeeWorldOrigin out{};
+        origin.floating = api().world_origin_get(context().host, &out);
+        origin.x = out.x;
+        origin.y = out.y;
+        origin.z = out.z;
+        origin.epoch = out.epoch;
+        return origin;
+    }
+    /// Moves the world at the end of the frame so its origin is here (absolute metres, rounded
+    /// to whole 4 m): before a teleport across a large world. False in networked play.
+    bool rebase_world_origin(double x, double y, double z) {
+        return has_world_origin() && api().world_origin_rebase(context().host, x, y, z);
     }
 
     // ----- ABI 1.37: gameplay frameworks ------------------------------------------------------

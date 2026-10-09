@@ -7,6 +7,11 @@ with shadows, nine-slices and 2D skeletons. The 2D camera, sprites and sheets ar
 The plane is the world's XY: x right, y up. A 2D entity keeps an ordinary transform, and 2D
 systems read and write its x, its y and its angle about z.
 
+The platformer (`samples/platformer_rust` and `samples/platformer_cpp`) puts all of it together.
+It has a level painted by rule, a skeletal hero who runs and jumps as a 2D character and
+takes coins by emptying their tiles, a crate, and lights. Its C++ and Rust runs give the same
+report. Its assets come from `cargo run -p ackee_2d --example make_platformer_assets`.
+
 ## Tile sets
 
 A tile set is a `*.tileset.ron` file beside its sheet. It cuts the sheet into tiles and says
@@ -55,7 +60,10 @@ How a map is stored and drawn:
 - **Cells.** Cells are `(x, y)`, with rows growing downward from the entity. They may be
   negative.
 - **Chunks.** Cells are stored in chunks of 32 × 32, as runs of tile indices; `65535` is an
-  empty cell. The editor and MCP write the chunks, so you rarely type them by hand.
+  empty cell. You rarely type them by hand. MCP's `tilemap.paint` paints them with a brush,
+  a rectangle, a fill, a terrain or the rule-aware eraser, and `tilemap.read` reads them back.
+  A generator writes them through `ackee_2d`, as the platformer's does. The editor has no
+  painting UI yet: the painter it will use is `ackee_editor_core::tile_painter`.
 - **Drawing.** A map draws chunk by chunk through the sprite batches, on both tiers. Only the
   chunks on screen are drawn, so a map of a million cells costs what its visible part costs.
 - **Layer order.** Layers draw in the order of their `layer`, as sprites do.
@@ -69,6 +77,20 @@ outlines are the static colliders of 2D physics and the occluders of 2D lights.
 A layer with **`navigation`** marks its colliding tiles as walls of a navigation grid
 (`ackee_2d::navgrid::NavGrid::from_tilemap`). Paths across the grid use A* over eight
 neighbours and never cut a blocked corner.
+
+## In gameplay (ABI 1.39)
+
+Both SDKs give a module these calls:
+
+- a 2D body's velocity and impulse;
+- rays in the plane;
+- character moves (moved, grounded);
+- tiles read, set (`None` erases and retiles the neighbours) and painted by terrain;
+- skeleton clips;
+- a 2D light's colour, intensity and radius.
+
+Graph nodes give the same calls under **2D**. A tile change redraws the map, rebuilds its
+outline and updates its colliders.
 
 ## 2D physics
 

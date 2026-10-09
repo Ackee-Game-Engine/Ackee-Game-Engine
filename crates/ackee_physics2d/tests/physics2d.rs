@@ -138,7 +138,7 @@ fn a_character_walks_the_outline_and_stops_at_the_wall() {
     assert!((y - 0.6).abs() < 0.05, "standing on the floor: {y}");
     // Walk right into the two-tile wall at x 10.
     for _ in 0..300 {
-        physics.move_character(&mut world, character, [4.0 * DT, -1.0 * DT], DT);
+        physics.move_character(&mut world, character, [4.0 * DT, -DT], DT);
         physics.step(&mut world, DT);
     }
     let x = world.get::<Transform>(character).unwrap().translation.x;

@@ -154,7 +154,7 @@ pub fn spawn_sections(
         );
     }
     if let Some(desc2d) = &desc.skeleton_2d {
-        let loaded = ackee_vfs::read_to_string(&asset_root.join(&desc2d.file))
+        let loaded = ackee_vfs::read_to_string(asset_root.join(&desc2d.file))
             .map_err(|e| e.to_string())
             .and_then(|json| Skeleton::from_dragonbones(&json));
         match loaded {

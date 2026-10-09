@@ -186,8 +186,8 @@ impl Lighting2d {
                 continue;
             }
             let falloff = (1.0 - d / l.radius).powi(2) * l.intensity;
-            for c in 0..3 {
-                light[c] += l.color[c] * falloff;
+            for (channel, color) in light.iter_mut().zip(l.color) {
+                *channel += color * falloff;
             }
         }
         light

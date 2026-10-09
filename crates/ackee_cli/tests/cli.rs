@@ -321,7 +321,7 @@ fn cook_packs_a_games_assets() {
     );
     assert!(out.status.success(), "{}", text(&out));
     assert!(
-        text(&out).contains("5 textures, 4 sounds"),
+        text(&out).contains("6 textures, 4 sounds"),
         "{}",
         text(&out)
     );

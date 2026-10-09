@@ -170,9 +170,12 @@ fn a_walk_through_the_volumes_replays_byte_identically_with_a_slow_disk() {
     // The east gate's box begins at x 40: in from then, and kept within its margin.
     let east_in = (0..FRAMES).find(|&f| has(f, "east robot")).unwrap();
     assert!((40..=42).contains(&east_in), "east in on frame {east_in}");
-    assert!(has(79, "east robot") && has(100, "east robot"));
+    // The walk goes on to x 80, past the box's far side (x 60) and out of its margin there
+    // too: let go after x 75, and added again once the player is back in the box.
+    assert!(has(75, "east robot") && !has(76, "east robot"));
+    assert!(!has(99, "east robot") && has(100, "east robot"));
     // Out once the player is more than 15 m from its box (x 25) on the way back.
-    let east_out = (east_in..FRAMES).find(|&f| !has(f, "east robot")).unwrap();
+    let east_out = (100..FRAMES).find(|&f| !has(f, "east robot")).unwrap();
     assert!(
         (134..=137).contains(&east_out),
         "east out on frame {east_out}"

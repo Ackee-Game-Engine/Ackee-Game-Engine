@@ -282,9 +282,18 @@ fn the_beds_are_started_and_driven_from_the_weather() {
         .iter()
         .filter(|line| line.starts_with("loop "))
         .collect();
+    // The beds are sound containers that loop (Phase 40d): each starts as a `container` line
+    // and is then driven by its `loop` volume lines like any loop.
+    let containers: Vec<&String> = observed
+        .report
+        .sounds
+        .iter()
+        .filter(|line| line.starts_with("container "))
+        .collect();
     let started: Vec<&&String> = loops
         .iter()
         .filter(|line| line.contains(" start "))
+        .chain(containers.iter())
         .collect();
     assert_eq!(
         started.len(),
@@ -310,7 +319,7 @@ fn the_beds_are_started_and_driven_from_the_weather() {
     );
     // And the snow bed is the blizzard's: nothing before the last five seconds falls as snow, so
     // a line of its own above silence is the blizzard being heard rather than only drawn.
-    let snow = handle_of(&loops, "snow_bed.wav");
+    let snow = handle_of(&started, "snow_bed.wav");
     let loudest = loops
         .iter()
         .filter_map(|line| volume_of(line, &snow))
@@ -323,12 +332,12 @@ fn the_beds_are_started_and_driven_from_the_weather() {
 
 /// The handle the report gave the loop started from `file`, out of its
 /// `loop <handle> start <bus> <path> <volume>` line.
-fn handle_of(loops: &[&String], file: &str) -> String {
-    loops
+fn handle_of(started: &[&&String], file: &str) -> String {
+    started
         .iter()
-        .find(|line| line.contains(" start ") && line.contains(file))
+        .find(|line| line.contains(file))
         .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or_else(|| panic!("{file} is never started: {loops:?}"))
+        .unwrap_or_else(|| panic!("{file} is never started: {started:?}"))
         .to_owned()
 }
 

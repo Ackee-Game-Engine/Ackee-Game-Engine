@@ -152,8 +152,9 @@ fn rays_hit_the_floor_and_bodies() {
     let hit = physics
         .raycast([0.5, 5.0], [0.0, -1.0], 10.0, None)
         .unwrap();
+    // The floor is the owner entity's collider, not a box's.
     assert!(
-        (hit.point[1] - 0.0).abs() < 1e-4 && hit.entity.is_none(),
+        (hit.point[1] - 0.0).abs() < 1e-4 && hit.entity.is_none_or(|e| !boxes.contains(&e)),
         "{hit:?}"
     );
     assert!((hit.normal[1] - 1.0).abs() < 1e-4);

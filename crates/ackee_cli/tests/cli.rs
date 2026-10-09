@@ -1852,7 +1852,10 @@ files = [\"prefabs/**\"]
     write("level.ron", &level(&["a", "c"]));
     write("prefabs/a.ron", "(name: Some(\"A2\"), mesh: Some(Cube))");
     std::fs::remove_file(project.join("prefabs/b.ron")).unwrap();
-    write("prefabs/c.ron", "(name: Some(\"C\"), mesh: Some(Capsule))");
+    write(
+        "prefabs/c.ron",
+        "(name: Some(\"C\"), mesh: Some(Capsule(radius: 0.4, half_height: 0.5)))",
+    );
     let said = package("v2", &["--patch", "v1"]);
     assert!(said.contains("removed"), "{said}");
     let v2 = dir.join("v2");
@@ -1866,10 +1869,12 @@ files = [\"prefabs/**\"]
     assert!(names.contains(&("prefabs/a.ron", false)), "{names:?}");
     assert!(names.contains(&("prefabs/c.ron", false)), "{names:?}");
     assert!(names.contains(&("prefabs/b.ron", true)), "{names:?}");
-    let patched_config = std::fs::read_to_string(v2.join("patch/game.toml")).unwrap();
-    assert!(
-        patched_config.contains("packs = [\"layered_prefabs.ackpak\", \"layered_patch1.ackpak\"]"),
-        "{patched_config}"
+    // Read as the launcher reads it: the writer puts a long list of packs on several lines.
+    let patched_config =
+        ackee_project::launcher::LauncherConfig::load(&v2.join("patch/game.toml")).unwrap();
+    assert_eq!(
+        patched_config.game.packs,
+        ["layered_prefabs.ackpak", "layered_patch1.ackpak"]
     );
 
     let shown = |packs: &[Pack]| -> Vec<(String, Vec<u8>)> {

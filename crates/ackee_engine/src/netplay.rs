@@ -1041,6 +1041,9 @@ fn server_receive(world: &mut World) {
                 }
                 resync.push(new);
                 events.rejoined.push((old.0 as u32, new.0 as u32));
+                if let Some(voice) = world.resource_mut::<crate::voice_chat::VoiceChat>() {
+                    voice.renumber(old.0 as u32, new.0 as u32);
+                }
             }
             SessionEvent::Left { peer, reason } => {
                 ackee_core::log::info!(%peer, %reason, "client left");
@@ -1050,6 +1053,9 @@ fn server_receive(world: &mut World) {
                 session.strikes.remove(&peer);
                 session.kicked.remove(&peer);
                 left.push(peer);
+                if let Some(voice) = world.resource_mut::<crate::voice_chat::VoiceChat>() {
+                    voice.forget(peer.0 as u32);
+                }
             }
             SessionEvent::Refused {
                 peer,
@@ -1127,6 +1133,11 @@ fn server_receive(world: &mut World) {
                 Ok(wire::RPC) => {
                     calls.extend(rpc::server_accept(&mut session, world, peer, &bytes));
                 }
+                Ok(wire::VOICE_MUTE) => {
+                    if !crate::voice_chat::server_accept(world, peer, &bytes) {
+                        session.strike(peer, Offense::Malformed);
+                    }
+                }
                 Ok(_) => {
                     session.strike(peer, Offense::Unexpected);
                 }
@@ -1144,6 +1155,11 @@ fn server_receive(world: &mut World) {
                 }
                 Ok(wire::RPC) => {
                     calls.extend(rpc::server_accept(&mut session, world, peer, &bytes));
+                }
+                Ok(wire::VOICE) => {
+                    if !crate::voice_chat::server_accept(world, peer, &bytes) {
+                        session.strike(peer, Offense::Malformed);
+                    }
                 }
                 Ok(wire::ACK) => match decode_ack(&bytes) {
                     Some(tick) => session.snapshots.ack(peer, tick),
@@ -1386,6 +1402,9 @@ fn server_send(world: &mut World) {
     weather::send_if_due(world, &mut session);
     // The added scenes, whenever the server's list changes (Phase 43e).
     scenes::send_if_changed(world, &mut session);
+    // Voices, to whoever should hear them (Phase 61c).
+    let joined = session.session.clients();
+    crate::voice_chat::server_send(world, &mut session.session, &joined);
     // Tell each client how far ahead its commands run.
     for peer in session.session.clients() {
         let buffered = session
@@ -1644,6 +1663,12 @@ fn client_receive(world: &mut World) {
         }
         if wire::kind(&bytes) == Some(wire::RPC) {
             unreliable_calls.push(bytes);
+            continue;
+        }
+        if wire::kind(&bytes) == Some(wire::VOICE_FROM) {
+            if !crate::voice_chat::client_receive(world, &bytes) {
+                session.stats.rejected += 1;
+            }
             continue;
         }
         if let Some(ack) = InputAck::decode(&bytes)
@@ -2289,6 +2314,12 @@ fn client_send(world: &mut World) {
         return;
     }
     ragdoll::discard_commands(world);
+    let Some(mut session) = world.remove_resource::<ClientSession>() else {
+        return;
+    };
+    // Voices and mutes (Phase 61c).
+    crate::voice_chat::client_send(world, &mut session.session);
+    world.insert_resource(session);
     let Some(session) = world.resource_mut::<ClientSession>() else {
         return;
     };

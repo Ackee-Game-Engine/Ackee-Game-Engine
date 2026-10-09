@@ -475,6 +475,7 @@ fn a_timed_out_client_rejoins_its_seat_within_the_grace() {
         &hub,
         NetConfig {
             rejoin_grace: Duration::from_secs(3),
+            voice_chat: false,
             max_clients: 2,
             ..Default::default()
         },
@@ -575,6 +576,7 @@ fn server_with(hub: &LoopbackHub, grace: Duration) -> NetServer {
         hub,
         NetConfig {
             rejoin_grace: grace,
+            voice_chat: false,
             ..Default::default()
         },
     )

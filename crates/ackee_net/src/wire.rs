@@ -31,6 +31,13 @@ pub const WEATHER: u8 = 13;
 /// The scenes the server has added to the level, whole: each one's namespace and path
 /// (reliable ordered, Phase 43e).
 pub const SCENES: u8 = 14;
+/// A client's voice: one numbered Opus frame (unreliable, Phase 61c).
+pub const VOICE: u8 = 15;
+/// A voice the server forwards: the speaker's id, then the frame (unreliable, Phase 61c).
+pub const VOICE_FROM: u8 = 16;
+/// A client muted or unmuted a speaker, so the server stops forwarding them (reliable
+/// ordered, Phase 61c).
+pub const VOICE_MUTE: u8 = 17;
 
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {
@@ -49,6 +56,9 @@ pub fn max_from_client(kind: u8) -> Option<usize> {
         ACK => Some(32),
         INPUT => Some(1024),
         RPC => Some(crate::rpc::MAX_RPC_BYTES),
+        // A frame number and an Opus frame of at most 400 bytes; a speaker and a flag.
+        VOICE => Some(403),
+        VOICE_MUTE => Some(6),
         _ => None,
     }
 }
@@ -71,6 +81,7 @@ pub fn max_from_server(kind: u8) -> Option<usize> {
         WEATHER => Some(2048),
         // At most `MAX_SENT_SCENES` paths of at most 255 bytes each, with their namespaces.
         SCENES => Some(20_000),
+        VOICE_FROM => Some(407),
         _ => None,
     }
 }
@@ -95,17 +106,17 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_direction_and_a_limit() {
-        for kind in [HELLO, ACK, INPUT, RPC] {
+        for kind in [HELLO, ACK, INPUT, RPC, VOICE, VOICE_MUTE] {
             assert!(max_from_client(kind).is_some(), "clients send {kind}");
         }
         for kind in [
             WELCOME, REFUSED, SPAWN, DESPAWN, SNAPSHOT, INPUT_ACK, OWNER, RPC, RAGDOLL, WEATHER,
-            SCENES,
+            SCENES, VOICE_FROM,
         ] {
             assert!(max_from_server(kind).is_some(), "servers send {kind}");
         }
         for kind in [
-            0, 15, 200, 255, WELCOME, SPAWN, SNAPSHOT, OWNER, RAGDOLL, WEATHER, SCENES,
+            0, 18, 200, 255, WELCOME, SPAWN, SNAPSHOT, OWNER, RAGDOLL, WEATHER, SCENES, VOICE_FROM,
         ] {
             assert!(
                 max_from_client(kind).is_none(),
@@ -113,6 +124,7 @@ mod tests {
             );
         }
         assert!(max_from_server(HELLO).is_none() && max_from_server(ACK).is_none());
+        assert!(max_from_server(VOICE).is_none() && max_from_server(VOICE_MUTE).is_none());
     }
 
     #[test]

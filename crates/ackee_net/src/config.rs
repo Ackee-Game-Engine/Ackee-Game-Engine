@@ -25,6 +25,9 @@ pub struct NetConfig {
     /// How long a server keeps a dropped client's seat, its entities and its owner, for it to
     /// rejoin (Phase 61a); zero lets clients go at once.
     pub rejoin_grace: Duration,
+    /// Whether players' microphones are opened for voice chat (Phase 61c). Voices from
+    /// others are played either way; a game can feed its own samples without a microphone.
+    pub voice_chat: bool,
 }
 
 impl Default for NetConfig {
@@ -35,6 +38,7 @@ impl Default for NetConfig {
             port: 7777,
             max_clients: 16,
             rejoin_grace: Duration::from_secs(30),
+            voice_chat: false,
         }
     }
 }

@@ -24,6 +24,7 @@ use ackee_engine::prelude::*;
 use ackee_engine::ragdoll::{Ragdoll, RagdollMode};
 use ackee_engine::reflect::PropertyValue;
 use ackee_engine::scene::Name;
+use ackee_engine::voice_chat::VoiceChat;
 use ackee_project::Project;
 
 const PLAYER: &str = "net_arena.Player";
@@ -527,4 +528,92 @@ fn a_client_cut_for_ten_seconds_rejoins_with_its_score_and_character() {
     assert!(moved.length() > 1.0, "{moved}");
     let seen = position(b.world(), b_again) - position(server.world(), b_on_server);
     assert!(seen.length() < 0.5, "{seen}");
+}
+
+/// A second of a loud tone, as a microphone at 48 kHz would hear it frame by frame.
+fn speak(game: &mut Simulation, frame: usize) {
+    let start = frame * 800;
+    let samples: Vec<f32> = (start..start + 800)
+        .map(|i| 0.3 * (i as f32 * 300.0 * std::f32::consts::TAU / 48_000.0).sin())
+        .collect();
+    game.world_mut()
+        .resource_mut::<VoiceChat>()
+        .unwrap()
+        .feed(&samples);
+}
+
+fn voice(game: &Simulation) -> &VoiceChat {
+    game.world().resource::<VoiceChat>().unwrap()
+}
+
+/// Phase 61c: what one client's microphone hears reaches the other through the server, as
+/// Opus, and is played; not back to the speaker. Muting the speaker stops the server sending
+/// it; proximity voice holds back a speaker out of range.
+#[test]
+fn a_clients_voice_reaches_the_other_and_stops_when_muted() {
+    let module = support::rust_module("net_arena_rust");
+    let hub = LoopbackHub::with_seed(29);
+    let mut server = game(&module, "voice_server");
+    let mut a = game(&module, "voice_a");
+    let mut b = game(&module, "voice_b");
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(a.world_mut(), hub.client()).unwrap();
+    start_client(b.world_mut(), hub.client()).unwrap();
+    step(&mut [&mut server, &mut a, &mut b], 60);
+
+    for frame in 0..60 {
+        speak(&mut a, frame);
+        step(&mut [&mut server, &mut a, &mut b], 1);
+    }
+    step(&mut [&mut server, &mut a, &mut b], 10);
+    let (sent, heard) = (voice(&a).stats.sent, voice(&b).stats.received);
+    assert!(sent >= 45, "a second is fifty frames: {sent}");
+    assert!(heard + 2 >= sent, "B heard A: {heard} of {sent}");
+    assert_eq!(voice(&b).speakers(), vec![1], "only A spoke");
+    let (played, lost, _) = voice(&b).decoder_stats(1).unwrap();
+    assert!(played >= 40 && lost <= 2, "played {played}, lost {lost}");
+    assert!(voice(&b).talking(1));
+    assert_eq!(voice(&b).mix_of(1), Some((1.0, 0.0)), "no range: full, centred");
+    assert!(voice(&a).speakers().is_empty(), "nobody hears themselves");
+    assert_eq!(voice(&server).stats.routed, sent);
+
+    // B mutes A: the server stops sending A to B.
+    b.world_mut()
+        .resource_mut::<VoiceChat>()
+        .unwrap()
+        .mute_player(1, true);
+    step(&mut [&mut server, &mut a, &mut b], 10);
+    for frame in 60..90 {
+        speak(&mut a, frame);
+        step(&mut [&mut server, &mut a, &mut b], 1);
+    }
+    step(&mut [&mut server, &mut a, &mut b], 10);
+    assert_eq!(voice(&b).stats.received, heard, "muted");
+    assert_eq!(voice(&server).stats.routed, sent, "held back at the server");
+
+    // Unmuted, but out of range: proximity voice holds A back too.
+    b.world_mut()
+        .resource_mut::<VoiceChat>()
+        .unwrap()
+        .mute_player(1, false);
+    server.world_mut().resource_mut::<VoiceChat>().unwrap().range = Some(0.25);
+    step(&mut [&mut server, &mut a, &mut b], 10);
+    for frame in 90..120 {
+        speak(&mut a, frame);
+        step(&mut [&mut server, &mut a, &mut b], 1);
+    }
+    step(&mut [&mut server, &mut a, &mut b], 10);
+    assert_eq!(voice(&b).stats.received, heard, "out of range");
+    server.world_mut().resource_mut::<VoiceChat>().unwrap().range = None;
+    for frame in 120..150 {
+        speak(&mut a, frame);
+        step(&mut [&mut server, &mut a, &mut b], 1);
+    }
+    step(&mut [&mut server, &mut a, &mut b], 10);
+    assert!(voice(&b).stats.received > heard + 20, "heard again");
 }

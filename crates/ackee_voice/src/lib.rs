@@ -20,6 +20,7 @@
 //! Voice is outside game reports and replays: what players say is not part of the simulation.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Mutex, PoisonError};
 
 /// Samples a second.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -34,6 +35,11 @@ pub const PLAYOUT_FRAMES: usize = 2;
 pub const LOOPBACK_LATENCY: f32 = FRAME_SECONDS * (PLAYOUT_FRAMES as f32 + 2.0);
 /// Lost frames concealed in a row before a listener gives up on a speaker and waits again.
 const MAX_CONCEALED: u32 = 5;
+
+/// The value inside a lock that only `&mut` reaches.
+fn exclusive<T>(lock: &mut Mutex<T>) -> &mut T {
+    lock.get_mut().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// When a microphone sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -141,7 +147,9 @@ impl VoiceActivity {
 
 /// A player's microphone into packets.
 pub struct VoiceEncoder {
-    encoder: opus::Encoder,
+    /// Behind a lock only so a game can hold it in a shared resource: Opus's state is `Send`
+    /// and not `Sync`. It is only reached through `&mut self`, so it is never locked.
+    encoder: Mutex<opus::Encoder>,
     settings: VoiceSettings,
     activity: VoiceActivity,
     pending: Vec<f32>,
@@ -175,7 +183,7 @@ impl VoiceEncoder {
         let _ = encoder.set_inband_fec(true);
         let _ = encoder.set_packet_loss_perc(10);
         Ok(Self {
-            encoder,
+            encoder: Mutex::new(encoder),
             activity: VoiceActivity::new(settings.threshold_db, settings.hangover),
             settings,
             pending: Vec::with_capacity(FRAME * 2),
@@ -193,8 +201,7 @@ impl VoiceEncoder {
     /// Changes how the microphone sends; the encoder keeps its numbering.
     pub fn set_settings(&mut self, settings: VoiceSettings) {
         if settings.bitrate != self.settings.bitrate {
-            let _ = self
-                .encoder
+            let _ = exclusive(&mut self.encoder)
                 .set_bitrate(opus::Bitrate::Bits(settings.bitrate.clamp(6_000, 128_000)));
         }
         self.activity = VoiceActivity::new(settings.threshold_db, settings.hangover);
@@ -244,7 +251,7 @@ impl VoiceEncoder {
                 continue;
             }
             let mut out = vec![0u8; 1275];
-            match self.encoder.encode_float(&frame, &mut out) {
+            match exclusive(&mut self.encoder).encode_float(&frame, &mut out) {
                 Ok(length) => {
                     out.truncate(length);
                     packets.push(VoicePacket {
@@ -262,7 +269,8 @@ impl VoiceEncoder {
 
 /// One speaker's packets into audio, through a jitter buffer.
 pub struct VoiceDecoder {
-    decoder: opus::Decoder,
+    /// Behind a lock for the same reason as the encoder's.
+    decoder: Mutex<opus::Decoder>,
     /// Packets waiting, by their number unwrapped past 65,535.
     waiting: BTreeMap<u64, Vec<u8>>,
     /// The number of the next frame to play, while playing.
@@ -292,8 +300,10 @@ impl std::fmt::Debug for VoiceDecoder {
 impl VoiceDecoder {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
-            decoder: opus::Decoder::new(SAMPLE_RATE, opus::Channels::Mono)
-                .map_err(|e| format!("cannot start an Opus decoder: {e}"))?,
+            decoder: Mutex::new(
+                opus::Decoder::new(SAMPLE_RATE, opus::Channels::Mono)
+                    .map_err(|e| format!("cannot start an Opus decoder: {e}"))?,
+            ),
             waiting: BTreeMap::new(),
             next: None,
             last: None,
@@ -364,7 +374,7 @@ impl VoiceDecoder {
             return;
         };
         if let Some(payload) = self.waiting.remove(&next) {
-            if self.decoder.decode_float(&payload, &mut pcm, false).is_ok() {
+            if exclusive(&mut self.decoder).decode_float(&payload, &mut pcm, false).is_ok() {
                 self.played += 1;
             }
             self.concealed = 0;
@@ -376,8 +386,8 @@ impl VoiceDecoder {
         } else {
             // Lost: the next packet's coarse copy of it if that is here, else Opus's guess.
             let decoded = match self.waiting.get(&(next + 1)) {
-                Some(following) => self.decoder.decode_float(following, &mut pcm, true),
-                None => self.decoder.decode_float(&[], &mut pcm, false),
+                Some(following) => exclusive(&mut self.decoder).decode_float(following, &mut pcm, true),
+                None => exclusive(&mut self.decoder).decode_float(&[], &mut pcm, false),
             };
             if decoded.is_err() {
                 pcm.fill(0.0);

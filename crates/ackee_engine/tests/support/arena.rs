@@ -55,6 +55,7 @@ pub fn project_net() -> NetConfig {
         port: net.port,
         max_clients: net.max_clients,
         rejoin_grace: std::time::Duration::from_secs(u64::from(net.rejoin_grace)),
+        voice_chat: net.voice_chat,
     }
 }
 

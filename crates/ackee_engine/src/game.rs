@@ -967,6 +967,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::netplay::net_send)
                 .label(NET_SEND)
                 .after(TRANSFORMS),
+        )
+        // Voice chat: the microphone into packets before they are sent, and the voices heard
+        // into their streams, from where the speakers stand now (Phase 61c).
+        .add_system(
+            Stage::PostUpdate,
+            system(crate::voice_chat::update_voice)
+                .after(TRANSFORMS)
+                .before(NET_SEND),
         );
     if hot_reload {
         schedule.add_system(

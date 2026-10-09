@@ -355,6 +355,7 @@ impl PhysicsLayersSection {
 /// port = 7777         # the server's UDP port
 /// max_clients = 16
 /// rejoin_grace = 30   # seconds a dropped client's seat is kept for it to rejoin
+/// voice_chat = false  # open players' microphones for voice chat
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -366,6 +367,8 @@ pub struct NetSection {
     /// Seconds a server keeps a dropped client's seat for it to rejoin (Phase 61a); 0 lets it
     /// go at once.
     pub rejoin_grace: u32,
+    /// Whether players' microphones are opened for voice chat (Phase 61c).
+    pub voice_chat: bool,
 }
 
 impl Default for NetSection {
@@ -376,6 +379,7 @@ impl Default for NetSection {
             port: 7777,
             max_clients: 16,
             rejoin_grace: 30,
+            voice_chat: false,
         }
     }
 }
@@ -1494,6 +1498,8 @@ compressor = { ratio = 3 }
                 snapshot_rate: 15,
                 port: 9000,
                 max_clients: 4,
+                rejoin_grace: 30,
+                voice_chat: false,
             }
         );
 

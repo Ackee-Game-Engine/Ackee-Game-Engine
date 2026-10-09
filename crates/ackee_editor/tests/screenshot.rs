@@ -346,7 +346,7 @@ fn the_debugger_draws_a_paused_graph() {
             GraphBreakpoint {
                 graph: "demo_graph.ScoreManager".into(),
                 section: GraphSection::EventGraph("EventGraph".into()),
-                node: 4,
+                node: 6,
             },
             true,
         );

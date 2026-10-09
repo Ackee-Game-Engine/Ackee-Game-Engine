@@ -1423,7 +1423,7 @@ fn graph_breakpoints_pause_play_step_and_resume() {
     let set_score = GraphBreakpoint {
         graph: "demo_graph.ScoreManager".into(),
         section: GraphSection::EventGraph("EventGraph".into()),
-        node: 4,
+        node: 6,
     };
     let mut editor = open();
     editor.set_graph_breakpoint(set_score.clone(), true);
@@ -1445,7 +1445,7 @@ fn graph_breakpoints_pause_play_step_and_resume() {
     assert_eq!(pause.stack.len(), 1);
     assert_eq!(
         (pause.stack[0].section.clone(), pause.stack[0].node),
-        (event.clone(), NodeId(4))
+        (event.clone(), NodeId(6))
     );
     // Paused play doesn't advance.
     editor.update(frame);
@@ -1455,9 +1455,9 @@ fn graph_breakpoints_pause_play_step_and_resume() {
     editor.graph_step(StepMode::Over);
     assert_eq!(editor.state(), PlayState::Paused);
     let stopped = editor.graph_pause().expect("still paused").stack[0].node;
-    assert_eq!(stopped, NodeId(11));
+    assert_eq!(stopped, NodeId(13));
     assert_eq!(
-        editor.graph_pin_value(&event, NodeId(3), "Result"),
+        editor.graph_pin_value(&event, NodeId(5), "Result"),
         Some(PropertyValue::F32(0.0))
     );
 
@@ -1469,7 +1469,7 @@ fn graph_breakpoints_pause_play_step_and_resume() {
     let manager = editor.graph_pause().unwrap().entity;
     let trace = editor.graph_trace(manager, "demo_graph.ScoreManager");
     assert!(
-        trace.iter().any(|t| t.node == NodeId(11)) && trace.iter().any(|t| t.node == NodeId(4)),
+        trace.iter().any(|t| t.node == NodeId(13)) && trace.iter().any(|t| t.node == NodeId(6)),
         "{trace:?}"
     );
 

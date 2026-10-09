@@ -63,7 +63,13 @@ pub fn render(
                 let mut sum = Vec3::ZERO;
                 for _ in 0..samples.max(1) {
                     let jitter = (rng.next_f32(), rng.next_f32());
-                    sum += radiance(scene, camera.position, camera.ray(x, y, jitter), bounces, &mut rng);
+                    sum += radiance(
+                        scene,
+                        camera.position,
+                        camera.ray(x, y, jitter),
+                        bounces,
+                        &mut rng,
+                    );
                 }
                 sum / samples.max(1) as f32
             })
@@ -73,7 +79,13 @@ pub fn render(
 
 /// What one path along `direction` brings back: [`crate::tracer`]'s path, without the probe's
 /// bookkeeping.
-pub fn radiance(scene: &BakeScene, origin: Vec3, direction: Vec3, bounces: u32, rng: &mut Rng) -> Vec3 {
+pub fn radiance(
+    scene: &BakeScene,
+    origin: Vec3,
+    direction: Vec3,
+    bounces: u32,
+    rng: &mut Rng,
+) -> Vec3 {
     const SURFACE_OFFSET: f32 = 1e-3;
     let mut radiance = Vec3::ZERO;
     let mut throughput = Vec3::ONE;

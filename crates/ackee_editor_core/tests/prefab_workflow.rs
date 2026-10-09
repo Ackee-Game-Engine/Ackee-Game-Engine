@@ -76,31 +76,63 @@ fn an_instances_overrides_apply_and_revert_one_at_a_time_with_undo() {
     );
 
     // Revert the colour: the prefab's shows through; undo brings the red back.
-    editor.revert_override(red(&editor), &section("material")).unwrap();
-    assert_eq!(editor.prefab_overrides(red(&editor)).unwrap(), vec![section("collider")]);
+    editor
+        .revert_override(red(&editor), &section("material"))
+        .unwrap();
+    assert_eq!(
+        editor.prefab_overrides(red(&editor)).unwrap(),
+        vec![section("collider")]
+    );
     let shown = editor.description(red(&editor)).unwrap();
     assert_eq!(shown.material.unwrap().base_color, [0.6, 0.4, 0.2, 1.0]);
     editor.undo().unwrap();
     assert_eq!(
-        editor.description(red(&editor)).unwrap().material.unwrap().base_color,
+        editor
+            .description(red(&editor))
+            .unwrap()
+            .material
+            .unwrap()
+            .base_color,
         [0.9, 0.1, 0.1, 1.0]
     );
 
     // Apply the collider: the prefab file gets it, the instance stops overriding it, and it
     // still has it, now inherited. Undo takes the file and the instance back together.
     let before = std::fs::read_to_string(dir.join("prefabs/crate.ron")).unwrap();
-    editor.apply_override(red(&editor), &section("collider")).unwrap();
-    assert!(prefab_file(&dir).collider.is_some(), "written to the prefab");
-    assert_eq!(prefab_file(&dir).mesh, Some(MeshDesc::Cube), "the rest kept");
-    assert_eq!(editor.prefab_overrides(red(&editor)).unwrap(), vec![section("material")]);
-    assert!(editor.description(red(&editor)).unwrap().collider.is_some(), "inherited now");
+    editor
+        .apply_override(red(&editor), &section("collider"))
+        .unwrap();
+    assert!(
+        prefab_file(&dir).collider.is_some(),
+        "written to the prefab"
+    );
+    assert_eq!(
+        prefab_file(&dir).mesh,
+        Some(MeshDesc::Cube),
+        "the rest kept"
+    );
+    assert_eq!(
+        editor.prefab_overrides(red(&editor)).unwrap(),
+        vec![section("material")]
+    );
+    assert!(
+        editor.description(red(&editor)).unwrap().collider.is_some(),
+        "inherited now"
+    );
     editor.undo().unwrap();
-    assert_eq!(std::fs::read_to_string(dir.join("prefabs/crate.ron")).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("prefabs/crate.ron")).unwrap(),
+        before
+    );
     assert_eq!(
         editor.prefab_overrides(red(&editor)).unwrap(),
         vec![section("collider"), section("material")]
     );
-    assert!(editor.revert_override(red(&editor), &PrefabOverride::Component("x.Y".into())).is_err());
+    assert!(
+        editor
+            .revert_override(red(&editor), &PrefabOverride::Component("x.Y".into()))
+            .is_err()
+    );
 }
 
 #[test]
@@ -175,8 +207,16 @@ fn a_variant_of_a_variant_resolves_its_components_in_order() {
     assert_eq!(resolved.mesh, Some(MeshDesc::Cube));
     assert_eq!(resolved.material.unwrap().base_color, [0.0, 0.0, 1.0, 1.0]);
     assert!(resolved.point_light.is_some());
-    let types: Vec<&str> = resolved.components.iter().map(|c| c.type_name.as_str()).collect();
-    assert_eq!(types, ["game.Stats", "game.Glow"], "the base's components first");
+    let types: Vec<&str> = resolved
+        .components
+        .iter()
+        .map(|c| c.type_name.as_str())
+        .collect();
+    assert_eq!(
+        types,
+        ["game.Stats", "game.Glow"],
+        "the base's components first"
+    );
     let stats = &resolved.components[0].properties;
     let number = |key: &str| match stats[key] {
         ackee_engine::scene::format::PropertyLiteral::Number(n) => n,

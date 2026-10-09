@@ -3794,7 +3794,12 @@ pub fn render_assets(world: &World) -> RenderAssets {
     let name = |path: &Path| path.to_string_lossy().replace('\\', "/");
     let mut textures: Vec<(String, Handle<GpuTexture>)> = Vec::new();
     textures.extend(cache.textures.iter().map(|(p, h)| (name(p), *h)));
-    textures.extend(cache.material_textures.iter().map(|((p, _), h)| (name(p), *h)));
+    textures.extend(
+        cache
+            .material_textures
+            .iter()
+            .map(|((p, _), h)| (name(p), *h)),
+    );
     textures.extend(
         cache
             .model_textures

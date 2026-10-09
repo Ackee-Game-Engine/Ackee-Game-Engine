@@ -214,8 +214,13 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.add_scene` (latent) | `path`: asset | `handle`: u32 | `scene_add`, `scene_added_state` |
+| `native.change_scene` | `path`: asset | `Result`: bool | `scene_change` |
 | `native.load_scene` | `path`: asset |  | `scene_load` |
 | `native.reload_scene` |  |  | `scene_reload` |
+| `native.remove_scene` | `handle`: u32 | `Result`: bool | `scene_remove` |
+| `native.scene_added` (pure) | `handle`: u32 | `Result`: bool | `scene_added_state` |
+| `native.scene_change_progress` (pure) |  | `Result`: f32 | `scene_change_progress` |
 
 ## Input / Actions
 

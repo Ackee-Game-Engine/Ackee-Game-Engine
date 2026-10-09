@@ -29,7 +29,7 @@ use ackee_scene::format::{
     SceneFile, TransformDesc, VirtualRasterDesc,
 };
 use ackee_scene::texture_settings::TextureSettings;
-use ackee_scene::ui::{UiCanvas, UiCommand};
+use ackee_scene::ui::UiCanvas;
 use ackee_scene::{
     EngineRequests, EntityMap, GameRandom, Globals, Name, PrefabSource, Rng, SceneEntity, SceneId,
     Transform,
@@ -784,6 +784,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // Accessibility (Phase 59e): the player's filter and UI scale, and captions drawn
+            // after gameplay's own UI.
+            system(crate::accessibility::update_accessibility)
+                .after(SCRIPTS)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
             // Tilemaps drawn again when their tiles change or turn a frame, and 2D skeletons
             // posed (Phase 58), after gameplay has changed them this frame.
             system(crate::two_d::update_2d).after(SCRIPTS),
@@ -907,8 +915,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // After gameplay has drawn this frame's UI, so its icons resolve and its images
+            // load in the frame that asks for them.
             system(prepare_ui_images)
                 .label(UI_IMAGES)
+                .after(SCRIPTS)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -1501,18 +1512,73 @@ pub fn update_trails(world: &mut (impl WorldView + ackee_scene::hierarchy::Hiera
     }
 }
 
+/// Turns rich text's `[icon=Action]` into the glyph of the button the action is bound to on
+/// the device the player last touched (Phase 59b).
+pub fn resolve_ui_icons(world: &mut World) {
+    let has_icons = world.resource::<UiCanvas>().is_some_and(|canvas| {
+        canvas.commands.iter().any(|c| {
+            matches!(c, ackee_scene::ui::UiCommand::RichText { text, .. } if text.contains("[icon="))
+        })
+    });
+    if !has_icons {
+        return;
+    }
+    let device = world
+        .resource::<Input>()
+        .map(|input| input.last_device())
+        .unwrap_or_default();
+    let glyph = |action: &str| -> Option<(String, String)> {
+        let map = world.resource::<InputMap>()?;
+        let bindings = map.action_bindings(None, action);
+        let on_device = |b: &&ackee_platform::Binding| match device {
+            ackee_platform::InputDevice::Gamepad => matches!(
+                b,
+                ackee_platform::Binding::PadButton(_) | ackee_platform::Binding::PadAxis { .. }
+            ),
+            ackee_platform::InputDevice::KeyboardMouse => !matches!(
+                b,
+                ackee_platform::Binding::PadButton(_) | ackee_platform::Binding::PadAxis { .. }
+            ),
+        };
+        let binding = bindings.iter().find(on_device).or(bindings.first())?;
+        Some(ackee_scene::rich_text::glyph_for(&binding.name()))
+    };
+    let resolved: Vec<Option<String>> = world
+        .resource::<UiCanvas>()
+        .map(|canvas| {
+            canvas
+                .commands
+                .iter()
+                .map(|c| match c {
+                    ackee_scene::ui::UiCommand::RichText { text, .. }
+                        if text.contains("[icon=") =>
+                    {
+                        Some(ackee_scene::rich_text::resolve_icons(text, glyph))
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(canvas) = world.resource_mut::<UiCanvas>() {
+        for (command, new) in canvas.commands.iter_mut().zip(resolved) {
+            if let (ackee_scene::ui::UiCommand::RichText { text, .. }, Some(new)) = (command, new) {
+                *text = new;
+            }
+        }
+    }
+}
+
 /// Loads the textures that this frame's UI images use.
 pub fn prepare_ui_images(world: &mut World) {
+    resolve_ui_icons(world);
     let Some(canvas) = world.resource::<UiCanvas>() else {
         return;
     };
     let paths: Vec<String> = canvas
         .commands
         .iter()
-        .filter_map(|command| match command {
-            UiCommand::Image { path, .. } => Some(path.clone()),
-            _ => None,
-        })
+        .flat_map(|command| command.image_paths())
         .collect();
     if paths.is_empty() || ackee_render::is_headless(world) {
         return;
@@ -1544,7 +1610,7 @@ pub fn end_ui_frame(world: &mut World) {
     if let Some(canvas) = world.resource_mut::<UiCanvas>() {
         canvas.commands.clear();
         if let Some((width, height)) = size {
-            let height_units = ackee_scene::ui::UI_HEIGHT;
+            let height_units = ackee_scene::ui::UI_HEIGHT / canvas.scale();
             canvas.size = [
                 height_units * width as f32 / height.max(1) as f32,
                 height_units,
@@ -1914,6 +1980,10 @@ pub fn spawn_scene(
         .0
         .extend(scene.globals.clone());
     let navigation = scene.environment.navigation.clone();
+    // The game's strings (Phase 59d), the first time a scene spawns.
+    crate::strings::install(world, asset_root);
+    // And its captions and the player's accessibility settings (Phase 59e).
+    crate::accessibility::install(world, asset_root);
     // Where the world's origin is (Phase 55c): where a save left it, or at the origin.
     crate::world_origin::install(world, scene.environment.floating_origin, scene.world_origin);
     apply_environment_in(world, scene.environment, asset_root);
@@ -2224,6 +2294,8 @@ pub(crate) fn grading_from(
         },
         lut,
         dither: grading.dither,
+        // The player's colour-vision filter is the renderer's to add.
+        vision: ackee_render::color_vision::IDENTITY,
     }
 }
 
@@ -6871,6 +6943,9 @@ pub struct GameReport {
     /// A hash of every named tilemap's cells (Phase 58a), so tiles gameplay changed compare
     /// too. Left out of the JSON when no entity has a tilemap.
     pub tilemaps: std::collections::BTreeMap<String, u64>,
+    /// Every caption shown (Phase 59e), `Speaker: line`, in order. Left out of the JSON when
+    /// none was.
+    pub captions: Vec<String>,
 }
 
 impl GameReport {
@@ -6960,6 +7035,10 @@ impl GameReport {
                 .query_ref::<(&Name, &crate::two_d::Tilemap2d)>()
                 .map(|(name, map)| (name.0.clone(), map.map.hash()))
                 .collect(),
+            captions: world
+                .resource::<crate::accessibility::Captions>()
+                .map(|c| c.shown.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -7040,8 +7119,16 @@ impl GameReport {
                 .map(|(k, v)| format!("    {k:?}: {v}"))
                 .collect(),
         );
+        // And the captions shown (Phase 59e), on the same terms.
+        let captions = match self.captions.is_empty() {
+            true => String::new(),
+            false => {
+                let lines: Vec<String> = self.captions.iter().map(|c| format!("{c:?}")).collect();
+                format!(",\n  \"captions\": [{}]", lines.join(", "))
+            }
+        };
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7058,7 +7145,8 @@ impl GameReport {
             vehicles,
             world_origin,
             physics_2d,
-            tilemaps
+            tilemaps,
+            captions
         )
     }
 }

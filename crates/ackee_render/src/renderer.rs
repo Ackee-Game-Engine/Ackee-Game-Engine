@@ -4030,6 +4030,8 @@ pub(crate) struct RenderAssets {
     appearance_tick: Option<u64>,
     /// Whether rooms and portals cull what their walls hide ([`Renderer::set_room_culling`]).
     room_culling: bool,
+    /// The player's colour-vision filter (Phase 59e), put on every grade.
+    color_vision: crate::color_vision::Matrix,
     /// What the last frame's room culling came to ([`Renderer::room_report`]). Behind a lock
     /// because the extraction that writes it only reads the renderer.
     room_report: std::sync::Mutex<crate::rooms::RoomReport>,
@@ -5627,6 +5629,7 @@ impl Renderer {
                 appearance_tick: None,
                 scene_shadows: shadow_settings,
                 room_culling: true,
+                color_vision: crate::color_vision::IDENTITY,
                 room_report: std::sync::Mutex::default(),
                 room_graph: std::sync::Mutex::default(),
                 room_members: std::sync::Mutex::default(),
@@ -9158,10 +9161,28 @@ impl Renderer {
     /// Sets the grade. A lookup table is uploaded with the next frame, and a new grade is held
     /// (in an `Arc` every frame shares) only when it differs from the last, so this is cheap to
     /// call with the same grade and not a per-frame call with a new one.
-    pub fn set_grading(&mut self, grading: crate::grading::ColorGrading) {
+    pub fn set_grading(&mut self, mut grading: crate::grading::ColorGrading) {
+        // The player's colour-vision filter rides on every grade (Phase 59e).
+        grading.vision = self.assets.color_vision;
         if *self.assets.settings.grading != grading {
             self.assets.settings.grading = std::sync::Arc::new(grading);
         }
+    }
+
+    /// The colour-vision filter's matrix ([`crate::color_vision`]), applied to every grade
+    /// from now on; the identity turns it off.
+    pub fn set_color_vision(&mut self, matrix: crate::color_vision::Matrix) {
+        if self.assets.color_vision == matrix {
+            return;
+        }
+        self.assets.color_vision = matrix;
+        let grading = (*self.assets.settings.grading).clone();
+        self.set_grading(grading);
+    }
+
+    /// The colour-vision matrix in force.
+    pub fn color_vision(&self) -> crate::color_vision::Matrix {
+        self.assets.color_vision
     }
 
     /// The slot a global material parameter has, giving it one if it has none.

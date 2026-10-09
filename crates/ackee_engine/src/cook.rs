@@ -142,6 +142,8 @@ impl Default for CookOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CookKind {
+    /// A locale's strings (`strings/<locale>.ron`, Phase 59d), checked and stored as they are.
+    Strings,
     /// A tile set (`*.tileset.ron`, Phase 58a), checked and stored as it is.
     TileSet,
     Model,
@@ -203,6 +205,7 @@ pub enum CookKind {
 impl CookKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Strings => "strings",
             Self::TileSet => "tile set",
             Self::Model => "model",
             Self::ConvexHull => "convex hull",
@@ -270,6 +273,9 @@ pub struct CookReport {
     pub files: Vec<CookedFile>,
     /// Files left out, relative to the root, with the reason.
     pub skipped: Vec<(String, &'static str)>,
+    /// What the cook found worth saying that doesn't stop it: keys a locale's strings lack
+    /// (Phase 59d).
+    pub warnings: Vec<String>,
 }
 
 impl CookReport {
@@ -300,6 +306,35 @@ impl CookReport {
     pub fn geometry_pages(&self) -> usize {
         self.count(CookKind::VirtualGeometryPage)
     }
+}
+
+/// For each locale's strings, the keys the project's default locale has and it lacks.
+fn untranslated(root: &Path) -> Vec<String> {
+    let Ok(tables) = crate::strings::load_tables(root, &[]) else {
+        return Vec::new();
+    };
+    let strings = ackee_scene::strings::Strings {
+        default_locale: crate::strings::default_locale(&tables),
+        tables,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    for locale in strings
+        .tables
+        .keys()
+        .filter(|l| **l != strings.default_locale)
+    {
+        let missing = strings.untranslated(locale);
+        if !missing.is_empty() {
+            out.push(format!(
+                "strings/{locale}.ron lacks {} of {}'s keys: {}",
+                missing.len(),
+                strings.default_locale,
+                missing.join(", ")
+            ));
+        }
+    }
+    out
 }
 
 /// Cooks every asset under `options.root` into a pack.
@@ -385,6 +420,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 .map_err(|e| format!("cannot add `{}`: {e}", entry.name))?;
         }
     }
+    report.warnings.extend(untranslated(root));
     Ok((pack, report))
 }
 
@@ -683,6 +719,11 @@ fn cook_one(
             // Already parsed, and its model already checked, by `virtual_models`; stored so a
             // packaged game reads the same settings the cook did.
             (CookKind::ModelSettings, bytes, true)
+        }
+        "ron" if name.starts_with(&format!("{}/", ackee_scene::strings::STRINGS_DIR)) => {
+            let text = utf8(name, &bytes)?;
+            ackee_scene::strings::StringTable::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Strings, bytes, true)
         }
         "ron" if name.ends_with(ackee_2d::tileset::TILESET_SUFFIX) => {
             let text = utf8(name, &bytes)?;

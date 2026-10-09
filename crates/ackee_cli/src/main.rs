@@ -30,6 +30,7 @@ mod package;
 mod parity;
 mod paths;
 mod static_player;
+mod strings;
 mod templates;
 mod terrain;
 mod test_runner;
@@ -135,6 +136,10 @@ USAGE:
         current for the scene as it is now.
     ackee terrain generate|build|import|export|scatter ...
         Procedural terrain (see `ackee terrain` for each action).
+    ackee strings extract [project-dir]
+        Gather the string keys the project's code, graphs and scenes ask for (text_get) and
+        add the ones its default locale lacks to strings/<locale>.ron, each with its key
+        as its text, for translators.
     ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
@@ -204,6 +209,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "nav" => cmd_nav(rest),
         "terrain" => cmd_terrain(rest),
         "cook" => cmd_cook(rest),
+        "strings" => cmd_strings(rest),
         "package" => cmd_package(rest),
         "parity" => cmd_parity(rest),
         "test" => cmd_test(rest),
@@ -1067,6 +1073,30 @@ fn apply_tool_flags(parsed: &Parsed, project: &mut Project) -> Result<(), String
     Ok(())
 }
 
+fn cmd_strings(args: &[String]) -> Result<(), String> {
+    let (action, rest) = args
+        .split_first()
+        .ok_or("usage: ackee strings extract [project-dir]")?;
+    if action != "extract" {
+        return Err(format!(
+            "`ackee strings {action}` is not a command; try `ackee strings extract`"
+        ));
+    }
+    let parsed = parse(rest, &[], &[])?;
+    let project = Project::load(&parsed.project_dir()?)?;
+    let (path, added) = strings::extract(&project)?;
+    match added.len() {
+        0 => println!("{} has every key the project asks for", path.display()),
+        n => println!(
+            "added {n} key{} to {}: {}",
+            if n == 1 { "" } else { "s" },
+            path.display(),
+            added.join(", ")
+        ),
+    }
+    Ok(())
+}
+
 fn cmd_cook(args: &[String]) -> Result<(), String> {
     let parsed = parse(args, &["--gpu", "--cpu", "--verify"], &["--out"])?;
     let mut project = Project::load(&parsed.project_dir()?)?;
@@ -1077,6 +1107,9 @@ fn cmd_cook(args: &[String]) -> Result<(), String> {
     };
     let report = package::cook(&project, &out)?;
     println!("cooked {}", package::summary(&report, &out));
+    for warning in &report.warnings {
+        println!("warning: {warning}");
+    }
     Ok(())
 }
 

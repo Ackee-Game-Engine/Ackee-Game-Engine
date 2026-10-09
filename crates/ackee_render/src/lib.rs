@@ -23,6 +23,7 @@ pub mod cloth;
 mod cloth_pass;
 pub mod clouds;
 pub mod clustered;
+pub mod color_vision;
 mod components;
 pub mod ddgi;
 pub mod debug_lines;

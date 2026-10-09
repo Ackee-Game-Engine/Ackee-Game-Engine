@@ -209,7 +209,7 @@ impl UiBuilder<'_> {
     /// The vertices of `canvas`, drawing only the images `has_image` says are there.
     pub fn build(&mut self, canvas: &UiCanvas, has_image: impl Fn(&str) -> bool) -> UiMesh {
         let (width, height) = self.size;
-        let scale = height as f32 / UI_HEIGHT;
+        let scale = height as f32 / UI_HEIGHT * canvas.scale();
         let (w, h) = (width as f32, height as f32);
         let mut mesh = UiMesh::default();
         let solid = [2.0 / ATLAS_SIZE as f32; 4];
@@ -263,7 +263,179 @@ impl UiBuilder<'_> {
                     0,
                     0.0,
                     text,
+                    scale,
                 ),
+                UiCommand::RichText {
+                    position,
+                    size,
+                    color,
+                    align,
+                    font,
+                    bold_font,
+                    text,
+                } => {
+                    if !ackee_scene::rich_text::has_markup(text) {
+                        // Exactly the plain draw.
+                        self.text(
+                            &mut mesh,
+                            (w, h),
+                            clip,
+                            (*position, *size, *color, *align),
+                            *font,
+                            0.0,
+                            text,
+                            scale,
+                        );
+                        continue;
+                    }
+                    self.rich_text(
+                        &mut mesh,
+                        (w, h),
+                        clip,
+                        (*position, *size, *color, *align),
+                        (*font, *bold_font),
+                        text,
+                        scale,
+                        &has_image,
+                    );
+                }
+                UiCommand::NineSlice {
+                    rect,
+                    color,
+                    path,
+                    slice,
+                    borders,
+                } => {
+                    if !has_image(path) {
+                        continue;
+                    }
+                    for (quad, uv) in
+                        nine_slice(rect.map(|v| v * scale), *slice, borders.map(|v| v * scale))
+                    {
+                        push_quad(
+                            &mut mesh,
+                            (w, h),
+                            clip,
+                            UiTexture::Image(path.clone()),
+                            quad,
+                            uv,
+                            *color,
+                        );
+                    }
+                }
+                UiCommand::RoundedRect {
+                    rect,
+                    radius,
+                    color,
+                } => {
+                    let outline = rounded(rect.map(|v| v * scale), radius * scale);
+                    let points = outline
+                        .iter()
+                        .map(|&p| (p, [solid[0], solid[1]], *color))
+                        .collect();
+                    push_polygon(&mut mesh, (w, h), clip, UiTexture::Atlas(0), points);
+                }
+                UiCommand::Border {
+                    rect,
+                    width,
+                    radius,
+                    color,
+                } => {
+                    let [x, y, rw, rh] = rect.map(|v| v * scale);
+                    let width = (width * scale).min(rw * 0.5).min(rh * 0.5).max(0.0);
+                    let outer = rounded([x, y, rw, rh], radius * scale);
+                    let inner = rounded(
+                        [x + width, y + width, rw - 2.0 * width, rh - 2.0 * width],
+                        (radius * scale - width).max(0.0),
+                    );
+                    // The ring between the two outlines, a quad a segment; both have the same
+                    // number of points, at the same angles.
+                    for i in 0..outer.len() {
+                        let j = (i + 1) % outer.len();
+                        let points = [outer[i], outer[j], inner[j], inner[i]]
+                            .iter()
+                            .map(|&p| (p, [solid[0], solid[1]], *color))
+                            .collect();
+                        push_polygon(&mut mesh, (w, h), clip, UiTexture::Atlas(0), points);
+                    }
+                }
+                UiCommand::LinearGradient {
+                    rect,
+                    angle,
+                    from,
+                    to,
+                } => {
+                    let [x, y, rw, rh] = rect.map(|v| v * scale);
+                    let (dx, dy) = (angle.cos(), angle.sin());
+                    let corners = [[x, y], [x + rw, y], [x + rw, y + rh], [x, y + rh]];
+                    // Each corner's colour from where it falls along the direction, the
+                    // nearest corner `from` and the farthest `to`: linear across the quad, so
+                    // the triangles carry it exactly.
+                    let along: Vec<f32> = corners.iter().map(|c| c[0] * dx + c[1] * dy).collect();
+                    let (lo, hi) = along
+                        .iter()
+                        .fold((f32::MAX, f32::MIN), |(lo, hi), &a| (lo.min(a), hi.max(a)));
+                    let points = corners
+                        .iter()
+                        .zip(&along)
+                        .map(|(&c, &a)| {
+                            let t = if hi > lo { (a - lo) / (hi - lo) } else { 0.0 };
+                            (c, [solid[0], solid[1]], mix(*from, *to, t))
+                        })
+                        .collect();
+                    push_polygon(&mut mesh, (w, h), clip, UiTexture::Atlas(0), points);
+                }
+                UiCommand::RadialGradient { rect, inner, outer } => {
+                    let [x, y, rw, rh] = rect.map(|v| v * scale);
+                    let center = [x + rw * 0.5, y + rh * 0.5];
+                    let ring = ellipse(center, [rw * 0.5, rh * 0.5]);
+                    for i in 0..ring.len() {
+                        let j = (i + 1) % ring.len();
+                        let points = vec![
+                            (center, [solid[0], solid[1]], *inner),
+                            (ring[i], [solid[0], solid[1]], *outer),
+                            (ring[j], [solid[0], solid[1]], *outer),
+                        ];
+                        push_polygon(&mut mesh, (w, h), clip, UiTexture::Atlas(0), points);
+                    }
+                }
+                UiCommand::Quad {
+                    center,
+                    size,
+                    rotation,
+                    color,
+                    path,
+                    uv_rect,
+                } => {
+                    let texture = match path {
+                        Some(path) if has_image(path) => UiTexture::Image(path.clone()),
+                        Some(_) => continue,
+                        None => UiTexture::Atlas(0),
+                    };
+                    let uv = match path {
+                        Some(_) => *uv_rect,
+                        None => solid,
+                    };
+                    let (c, sn) = (rotation.cos(), rotation.sin());
+                    let (hx, hy) = (size[0] * scale * 0.5, size[1] * scale * 0.5);
+                    let [cx, cy] = center.map(|v| v * scale);
+                    let points = [
+                        (-hx, -hy, uv[0], uv[1]),
+                        (hx, -hy, uv[2], uv[1]),
+                        (hx, hy, uv[2], uv[3]),
+                        (-hx, hy, uv[0], uv[3]),
+                    ]
+                    .iter()
+                    .map(|&(px, py, u, v)| {
+                        (
+                            [cx + px * c - py * sn, cy + px * sn + py * c],
+                            [u, v],
+                            *color,
+                        )
+                    })
+                    .collect();
+                    push_polygon(&mut mesh, (w, h), clip, texture, points);
+                }
                 UiCommand::TextBox {
                     position,
                     size,
@@ -280,6 +452,7 @@ impl UiBuilder<'_> {
                     *font,
                     *max_width,
                     text,
+                    scale,
                 ),
             }
         }
@@ -302,8 +475,8 @@ impl UiBuilder<'_> {
         font: u32,
         max_width: f32,
         text: &str,
+        scale: f32,
     ) {
-        let scale = target.1 / UI_HEIGHT;
         let px = (size * scale).round().max(1.0) as u32;
         let lines = layout(self.fonts, font, size, text, max_width);
         let chain = self.fonts.chain(font);
@@ -375,6 +548,103 @@ impl UiBuilder<'_> {
     }
 }
 
+impl UiBuilder<'_> {
+    /// Rich text (Phase 59b): each line's spans measured, the line aligned as a whole, and
+    /// each span drawn at its place with the tops of differently sized spans set so their
+    /// baselines meet. An image span is a square as tall as its text; one that isn't there
+    /// draws its label in brackets.
+    #[allow(clippy::too_many_arguments)]
+    fn rich_text(
+        &mut self,
+        mesh: &mut UiMesh,
+        target: (f32, f32),
+        clip: Option<Bounds>,
+        (position, size, color, align): ([f32; 2], f32, [f32; 4], TextAlign),
+        (font, bold_font): (u32, u32),
+        text: &str,
+        scale: f32,
+        has_image: &dyn Fn(&str) -> bool,
+    ) {
+        let mut top = position[1];
+        for line in text.split('\n') {
+            let spans: Vec<ackee_scene::rich_text::Span> = ackee_scene::rich_text::parse(line)
+                .into_iter()
+                .map(|mut span| {
+                    if let Some((path, label)) = &span.image
+                        && !has_image(path)
+                    {
+                        span.text = format!("[{label}]");
+                        span.image = None;
+                    }
+                    span
+                })
+                .collect();
+            let tallest = spans
+                .iter()
+                .map(|s| s.size.unwrap_or(size))
+                .fold(size, f32::max);
+            let width = |span: &ackee_scene::rich_text::Span| {
+                let span_size = span.size.unwrap_or(size);
+                match &span.image {
+                    Some(_) => span_size,
+                    None => {
+                        let face = if span.bold { bold_font } else { font };
+                        crate::text::measure(self.fonts, face, span_size, &span.text, 0.0)[0]
+                    }
+                }
+            };
+            let widths: Vec<f32> = spans.iter().map(width).collect();
+            let total: f32 = widths.iter().sum();
+            let mut x = position[0]
+                - match align {
+                    TextAlign::Left => 0.0,
+                    TextAlign::Center => total * 0.5,
+                    TextAlign::Right => total,
+                };
+            for (span, span_width) in spans.iter().zip(widths) {
+                let span_size = span.size.unwrap_or(size);
+                // Baselines meet: a smaller span starts lower by the difference in ascent.
+                let y = top + (tallest - span_size) * 0.8;
+                let span_color = span.color.unwrap_or(color);
+                match &span.image {
+                    Some((path, _)) => {
+                        let rect = [
+                            x * scale,
+                            y * scale,
+                            (x + span_size) * scale,
+                            (y + span_size) * scale,
+                        ];
+                        push_quad(
+                            mesh,
+                            target,
+                            clip,
+                            UiTexture::Image(path.clone()),
+                            rect,
+                            [0.0, 0.0, 1.0, 1.0],
+                            span_color,
+                        );
+                    }
+                    None => {
+                        let face = if span.bold { bold_font } else { font };
+                        self.text(
+                            mesh,
+                            target,
+                            clip,
+                            ([x, y], span_size, span_color, TextAlign::Left),
+                            face,
+                            0.0,
+                            &span.text,
+                            scale,
+                        );
+                    }
+                }
+                x += span_width;
+            }
+            top += tallest;
+        }
+    }
+}
+
 /// Adds a quad over `rect` (pixels) sampling `uv`, cut to `clip`, to the batch for `texture`.
 fn push_quad(
     mesh: &mut UiMesh,
@@ -409,6 +679,148 @@ fn push_quad(
             uv: [u, v],
             color,
         });
+    }
+    let end = mesh.vertices.len() as u32;
+    match mesh.batches.last_mut() {
+        Some((last, range)) if *last == texture && range.end == start => range.end = end,
+        _ => mesh.batches.push((texture, start..end)),
+    }
+}
+
+/// Segments a quarter circle is drawn with.
+const ARC_SEGMENTS: usize = 8;
+
+fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// The outline of a rectangle `[x, y, width, height]` with corners rounded to `radius`
+/// (clamped to half its shorter side), clockwise on screen from the top-left corner's arc:
+/// always `4 * (ARC_SEGMENTS + 1)` points, so two outlines pair up point for point.
+pub(crate) fn rounded([x, y, w, h]: [f32; 4], radius: f32) -> Vec<[f32; 2]> {
+    let r = radius.max(0.0).min(w.max(0.0) * 0.5).min(h.max(0.0) * 0.5);
+    let corners = [
+        ([x + r, y + r], std::f32::consts::PI),
+        ([x + w - r, y + r], std::f32::consts::PI * 1.5),
+        ([x + w - r, y + h - r], 0.0),
+        ([x + r, y + h - r], std::f32::consts::FRAC_PI_2),
+    ];
+    let mut points = Vec::with_capacity(4 * (ARC_SEGMENTS + 1));
+    for (center, start) in corners {
+        for i in 0..=ARC_SEGMENTS {
+            let a = start + std::f32::consts::FRAC_PI_2 * i as f32 / ARC_SEGMENTS as f32;
+            points.push([center[0] + r * a.cos(), center[1] + r * a.sin()]);
+        }
+    }
+    points
+}
+
+/// Points around an ellipse, clockwise on screen.
+fn ellipse(center: [f32; 2], radii: [f32; 2]) -> Vec<[f32; 2]> {
+    let n = 4 * ARC_SEGMENTS;
+    (0..n)
+        .map(|i| {
+            let a = std::f32::consts::TAU * i as f32 / n as f32;
+            [
+                center[0] + radii[0] * a.cos(),
+                center[1] + radii[1] * a.sin(),
+            ]
+        })
+        .collect()
+}
+
+/// The nine quads of a nine-slice in pixels, with their texture coordinates: `slice` the
+/// image's borders as fractions, `borders` the drawn borders in pixels (shrunk in proportion
+/// where they would overlap).
+pub(crate) fn nine_slice(
+    rect: [f32; 4],
+    slice: [f32; 4],
+    borders: [f32; 4],
+) -> Vec<(Bounds, [f32; 4])> {
+    let [x, y, w, h] = rect;
+    let [l, t, r, b] = borders.map(|v| v.max(0.0));
+    let sx = if l + r > w && l + r > 0.0 {
+        w / (l + r)
+    } else {
+        1.0
+    };
+    let sy = if t + b > h && t + b > 0.0 {
+        h / (t + b)
+    } else {
+        1.0
+    };
+    let xs = [x, x + l * sx, x + w - r * sx, x + w];
+    let ys = [y, y + t * sy, y + h - b * sy, y + h];
+    let us = [0.0, slice[0], 1.0 - slice[2], 1.0];
+    let vs = [0.0, slice[1], 1.0 - slice[3], 1.0];
+    let mut quads = Vec::with_capacity(9);
+    for row in 0..3 {
+        for column in 0..3 {
+            let quad = [xs[column], ys[row], xs[column + 1], ys[row + 1]];
+            if quad[2] > quad[0] && quad[3] > quad[1] {
+                quads.push((quad, [us[column], vs[row], us[column + 1], vs[row + 1]]));
+            }
+        }
+    }
+    quads
+}
+
+/// A convex polygon of `(pixel, uv, colour)` points, clipped to `clip` (every attribute
+/// following the cut) and drawn as a fan.
+fn push_polygon(
+    mesh: &mut UiMesh,
+    (w, h): (f32, f32),
+    clip: Option<Bounds>,
+    texture: UiTexture,
+    points: Vec<([f32; 2], [f32; 2], [f32; 4])>,
+) {
+    let mut points = points;
+    if let Some([x0, y0, x1, y1]) = clip {
+        // Sutherland–Hodgman against the four edges, interpolating uv and colour.
+        let edges: [(usize, f32, bool); 4] =
+            [(0, x0, true), (0, x1, false), (1, y0, true), (1, y1, false)];
+        for (axis, at, keep_above) in edges {
+            let inside = |p: &([f32; 2], [f32; 2], [f32; 4])| {
+                if keep_above {
+                    p.0[axis] >= at
+                } else {
+                    p.0[axis] <= at
+                }
+            };
+            let mut out = Vec::with_capacity(points.len() + 2);
+            for i in 0..points.len() {
+                let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                let (ia, ib) = (inside(&a), inside(&b));
+                if ia {
+                    out.push(a);
+                }
+                if ia != ib {
+                    let t = (at - a.0[axis]) / (b.0[axis] - a.0[axis]);
+                    let lerp2 = |p: [f32; 2], q: [f32; 2]| {
+                        [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]
+                    };
+                    out.push((lerp2(a.0, b.0), lerp2(a.1, b.1), mix(a.2, b.2, t)));
+                }
+            }
+            points = out;
+            if points.len() < 3 {
+                return;
+            }
+        }
+    }
+    if points.len() < 3 {
+        return;
+    }
+    let start = mesh.vertices.len() as u32;
+    let clip_space = |x: f32, y: f32| [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0];
+    for i in 1..points.len() - 1 {
+        for p in [points[0], points[i], points[i + 1]] {
+            mesh.vertices.push(UiVertex {
+                position: clip_space(p.0[0], p.0[1]),
+                uv: p.1,
+                color: p.2,
+            });
+        }
     }
     let end = mesh.vertices.len() as u32;
     match mesh.batches.last_mut() {
@@ -1051,5 +1463,257 @@ mod tests {
             .count();
         assert_eq!(drawn_by_fallback, 2);
         assert_ne!(alone, with);
+    }
+    /// Twice the signed area of the mesh's triangles, in pixels (clockwise on screen is
+    /// positive, as the fans are wound).
+    fn area(mesh: &UiMesh) -> f32 {
+        mesh.vertices
+            .chunks_exact(3)
+            .map(|t| {
+                let [a, b, c] = [pixels(&t[0]), pixels(&t[1]), pixels(&t[2])];
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_rounded_rectangle_covers_its_area_less_its_corners() {
+        let fonts = UiFonts::default();
+        let mut atlas = GlyphAtlas::default();
+        let mut canvas = UiCanvas::default();
+        // 200 x 100 UI units with 20-unit corners: 200 * 100 - (4 - pi) * 20^2.
+        canvas.rounded_rect([100.0, 100.0, 200.0, 100.0], 20.0, [1.0; 4]);
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        let expected = 200.0 * 100.0 - (4.0 - std::f32::consts::PI) * 400.0;
+        assert!(
+            (area(&mesh) - expected).abs() / expected < 0.005,
+            "{} against {expected}",
+            area(&mesh)
+        );
+        // A radius larger than the shape makes a capsule, not a mess.
+        let mut canvas = UiCanvas::default();
+        canvas.rounded_rect([0.0, 0.0, 100.0, 40.0], 500.0, [1.0; 4]);
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        let capsule = 60.0 * 40.0 + std::f32::consts::PI * 400.0;
+        assert!((area(&mesh) - capsule).abs() / capsule < 0.01);
+    }
+
+    #[test]
+    fn a_border_is_a_ring_inside_its_rectangle() {
+        let fonts = UiFonts::default();
+        let mut atlas = GlyphAtlas::default();
+        let mut canvas = UiCanvas::default();
+        canvas.border([100.0, 100.0, 200.0, 100.0], 4.0, 0.0, [1.0; 4]);
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        let expected = 200.0 * 100.0 - 192.0 * 92.0;
+        assert!((area(&mesh) - expected).abs() < 1.0, "{}", area(&mesh));
+        for v in &mesh.vertices {
+            let [x, y] = pixels(v);
+            assert!((99.99..=300.01).contains(&x) && (99.99..=200.01).contains(&y));
+        }
+    }
+
+    #[test]
+    fn gradients_reach_their_colours_at_the_ends() {
+        let fonts = UiFonts::default();
+        let mut atlas = GlyphAtlas::default();
+        let mut canvas = UiCanvas::default();
+        let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+        canvas.linear_gradient([0.0, 0.0, 100.0, 50.0], 0.0, red, blue);
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        for v in &mesh.vertices {
+            let [x, _] = pixels(v);
+            let t = x / 100.0;
+            assert!(
+                (v.color[0] - (1.0 - t)).abs() < 1e-4 && (v.color[2] - t).abs() < 1e-4,
+                "{v:?}"
+            );
+        }
+        let mut canvas = UiCanvas::default();
+        canvas.radial_gradient([0.0, 0.0, 100.0, 100.0], red, blue);
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        for v in &mesh.vertices {
+            let [x, y] = pixels(v);
+            let at_centre = (x - 50.0).abs() < 1e-3 && (y - 50.0).abs() < 1e-3;
+            assert_eq!(v.color, if at_centre { red } else { blue });
+        }
+        let disc = std::f32::consts::PI * 2500.0;
+        assert!((area(&mesh) - disc).abs() / disc < 0.02);
+    }
+
+    #[test]
+    fn a_nine_slice_keeps_its_corners_as_it_stretches() {
+        let quads = nine_slice([0.0, 0.0, 300.0, 60.0], [0.25; 4], [16.0; 4]);
+        assert_eq!(quads.len(), 9);
+        assert_eq!(
+            quads[0],
+            ([0.0, 0.0, 16.0, 16.0], [0.0, 0.0, 0.25, 0.25]),
+            "a corner"
+        );
+        assert_eq!(
+            quads[4].0,
+            [16.0, 16.0, 284.0, 44.0],
+            "the middle stretches"
+        );
+        assert_eq!(quads[8].1, [0.75, 0.75, 1.0, 1.0]);
+        // Borders wider than the rectangle shrink to meet.
+        let thin = nine_slice([0.0, 0.0, 20.0, 60.0], [0.25; 4], [16.0; 4]);
+        assert_eq!(thin.len(), 6, "no middle column");
+        assert_eq!(thin[0].0, [0.0, 0.0, 10.0, 16.0]);
+    }
+
+    #[test]
+    fn a_turned_quad_and_a_clip_cut_cleanly() {
+        let fonts = UiFonts::default();
+        let mut atlas = GlyphAtlas::default();
+        let mut canvas = UiCanvas::default();
+        canvas.quad(
+            [200.0, 200.0],
+            [100.0, 100.0],
+            std::f32::consts::FRAC_PI_4,
+            [1.0; 4],
+            None,
+        );
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        assert!(
+            (area(&mesh) - 10_000.0).abs() < 1.0,
+            "turning keeps the area"
+        );
+        let reach = mesh
+            .vertices
+            .iter()
+            .map(|v| (pixels(v)[0] - 200.0).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            (reach - 50.0 * std::f32::consts::SQRT_2).abs() < 0.01,
+            "a corner points out: {reach}"
+        );
+        // Every new draw is cut by a clip rectangle, colours and texture coordinates following.
+        let mut canvas = UiCanvas::default();
+        canvas.set_clip(Some([0.0, 0.0, 200.0, 200.0]));
+        canvas.quad(
+            [200.0, 200.0],
+            [100.0, 100.0],
+            0.0,
+            [1.0; 4],
+            Some(("i.png".into(), [0.0, 0.0, 1.0, 1.0])),
+        );
+        canvas.rounded_rect([150.0, 150.0, 100.0, 100.0], 10.0, [1.0; 4]);
+        canvas.linear_gradient([150.0, 0.0, 100.0, 10.0], 0.0, [0.0; 4], [1.0; 4]);
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        for v in &mesh.vertices {
+            let [x, y] = pixels(v);
+            assert!(x <= 200.01 && y <= 200.01, "outside the clip: {x}, {y}");
+        }
+        assert!(
+            (area(&mesh)
+                - (2500.0 + (2500.0 - (1.0 - std::f32::consts::FRAC_PI_4) * 100.0) + 500.0))
+                .abs()
+                < 2.0,
+            "{}",
+            area(&mesh)
+        );
+        let image = mesh
+            .vertices
+            .iter()
+            .take(6)
+            .map(|v| v.uv[0])
+            .fold(0.0f32, f32::max);
+        assert!(
+            (image - 0.5).abs() < 1e-4,
+            "the image's right half is cut away"
+        );
+        // A gradient cut half way ends half way between its colours.
+        let cut = mesh
+            .vertices
+            .iter()
+            .rev()
+            .take(6)
+            .map(|v| v.color[0])
+            .fold(0.0f32, f32::max);
+        assert!((cut - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rich_text_without_markup_is_plain_text_and_spans_keep_their_style() {
+        let fonts = UiFonts::default();
+        let mut atlas = GlyphAtlas::default();
+        let mut plain = UiCanvas::default();
+        plain.text_box(
+            [100.0, 100.0],
+            24.0,
+            [1.0; 4],
+            TextAlign::Center,
+            0,
+            0.0,
+            "Press start",
+        );
+        let mut rich = UiCanvas::default();
+        rich.rich_text(
+            [100.0, 100.0],
+            24.0,
+            [1.0; 4],
+            TextAlign::Center,
+            0,
+            0,
+            "Press start",
+        );
+        assert_eq!(
+            build(&plain, &fonts, &mut atlas).vertices,
+            build(&rich, &fonts, &mut atlas).vertices
+        );
+
+        let mut canvas = UiCanvas::default();
+        canvas.rich_text(
+            [0.0, 0.0],
+            24.0,
+            [1.0; 4],
+            TextAlign::Left,
+            0,
+            0,
+            "a[color=#ff0000]b[/color]c[img=ui/coin.png]",
+        );
+        let mesh = UiBuilder {
+            fonts: &fonts,
+            atlas: &mut atlas,
+            size: (1280, 720),
+        }
+        .build(&canvas, |p| p == "ui/coin.png");
+        let red = mesh
+            .vertices
+            .iter()
+            .filter(|v| v.color == [1.0, 0.0, 0.0, 1.0])
+            .count();
+        assert_eq!(red, 6, "one red glyph");
+        assert!(
+            mesh.batches
+                .iter()
+                .any(|(t, _)| *t == UiTexture::Image("ui/coin.png".into()))
+        );
+        // Spans follow each other left to right.
+        let xs: Vec<f32> = mesh
+            .vertices
+            .chunks_exact(6)
+            .map(|q| pixels(&q[0])[0])
+            .collect();
+        assert!(xs.windows(2).all(|w| w[1] > w[0]), "{xs:?}");
+        // An icon whose image the game doesn't have is drawn as its label.
+        let mut canvas = UiCanvas::default();
+        canvas.rich_text(
+            [0.0, 0.0],
+            24.0,
+            [1.0; 4],
+            TextAlign::Left,
+            0,
+            0,
+            "[img=ui/glyphs/Space.png|Space]",
+        );
+        let mesh = UiBuilder {
+            fonts: &fonts,
+            atlas: &mut atlas,
+            size: (1280, 720),
+        }
+        .build(&canvas, |_| false);
+        assert_eq!(mesh.vertices.len(), 6 * "[Space]".len());
     }
 }

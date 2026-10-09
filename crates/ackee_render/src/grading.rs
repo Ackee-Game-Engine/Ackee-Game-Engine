@@ -250,6 +250,10 @@ pub struct ColorGrading {
     /// compare captures. A game that shows wide skies and soft gradients should turn it on;
     /// a scene that wants its exact bytes should not have to turn it off.
     pub dither: bool,
+    /// A colour-vision filter's matrix (Phase 59e, [`crate::color_vision`]), applied to the
+    /// graded colour last of all. The player's, not the scene's: the renderer puts it on
+    /// every grade it is given.
+    pub vision: crate::color_vision::Matrix,
 }
 
 impl Default for ColorGrading {
@@ -265,6 +269,7 @@ impl Default for ColorGrading {
             film: FilmEffects::default(),
             lut: None,
             dither: false,
+            vision: crate::color_vision::IDENTITY,
         }
     }
 }
@@ -473,8 +478,10 @@ pub(crate) struct GradingUniform {
     /// x: grain, y: grain size, z: the frame's seed, w: 1 to dither before quantizing
     pub grain: [f32; 4],
     /// x: the display encoding ([`DisplayOutput`]), y: SDR white in nits, z: the headroom the
-    /// tonemapper is driven over, w: unused
+    /// tonemapper is driven over, w: 1 when a colour-vision matrix is applied
     pub display: [f32; 4],
+    /// The colour-vision matrix's rows (Phase 59e).
+    pub vision: [[f32; 4]; 3],
 }
 
 impl GradingUniform {
@@ -537,8 +544,9 @@ impl GradingUniform {
                 } else {
                     1.0
                 },
-                0.0,
+                f32::from(u8::from(grading.vision != crate::color_vision::IDENTITY)),
             ],
+            vision: grading.vision.map(|[a, b, c]| [a, b, c, 0.0]),
         }
     }
 }

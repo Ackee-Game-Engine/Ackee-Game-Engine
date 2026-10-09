@@ -396,6 +396,7 @@ mod tests {
             }],
         };
         // An orthographic view of -10..10 on both axes.
+        #[allow(deprecated)]
         let view_proj = Mat4::orthographic_rh(-10.0, 10.0, -10.0, 10.0, -1.0, 1.0);
         let mut out = Vec::new();
         let culled = visible_tiles(&map, Mat4::IDENTITY, view_proj, &mut out);

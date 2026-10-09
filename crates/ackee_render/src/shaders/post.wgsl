@@ -150,8 +150,12 @@ struct Grading {
     // x: grain, y: grain size, z: the frame's seed, w: 1 to dither before quantizing
     grain: vec4<f32>,
     // x: the display encoding (DisplayOutput in grading.rs), y: SDR white in nits, z: the
-    // headroom the tonemapper is driven over
+    // headroom the tonemapper is driven over, w: 1 when a colour-vision matrix applies
     display: vec4<f32>,
+    // The colour-vision matrix's rows (color_vision.rs), applied last.
+    vision0: vec4<f32>,
+    vision1: vec4<f32>,
+    vision2: vec4<f32>,
 };
 
 @group(1) @binding(2) var<uniform> grading: Grading;
@@ -339,6 +343,17 @@ fn grade(input: vec3<f32>) -> vec3<f32> {
         let size = 32.0;
         let uvw = color * ((size - 1.0) / size) + 0.5 / size;
         color = textureSampleLevel(grade_lut, grade_lut_sampler, uvw, 0.0).rgb;
+    }
+    if grading.display.w > 0.5 {
+        color = clamp(
+            vec3<f32>(
+                dot(grading.vision0.xyz, color),
+                dot(grading.vision1.xyz, color),
+                dot(grading.vision2.xyz, color),
+            ),
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
     }
     return color;
 }

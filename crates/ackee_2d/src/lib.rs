@@ -11,6 +11,7 @@
 //! - [`nine_slice`]: a sprite whose corners keep their size as it stretches.
 //! - [`skeleton`]: 2D bones, slots and clips, read from DragonBones JSON.
 //! - [`light`]: what a 2D light sees past tile and sprite occluders.
+//! - [`physics`]: what a scene says about 2D bodies, colliders and joints.
 //!
 //! Everything here is deterministic: the same inputs give the same tiles, chains, paths and
 //! atlases on every machine and in both languages.
@@ -21,6 +22,7 @@ pub mod chains;
 pub mod light;
 pub mod navgrid;
 pub mod nine_slice;
+pub mod physics;
 pub mod skeleton;
 pub mod tilemap;
 pub mod tileset;

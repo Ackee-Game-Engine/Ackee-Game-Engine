@@ -175,7 +175,7 @@ fn a_lake_an_ocean_and_a_river_draw_on_both_tiers() {
         for (name, text) in cases {
             let water = add(&mut world, text);
             let wet = render(&mut renderer, &world);
-            let _ = wet.save_png(&out.join(format!("{name}_{tier:?}.png")));
+            let _ = wet.save_png(out.join(format!("{name}_{tier:?}.png")));
             let (d, w) = (mean_colour(&dry), mean_colour(&wet));
             // The water changes the lower half of the frame, and leans it blue against the
             // sandy floor.

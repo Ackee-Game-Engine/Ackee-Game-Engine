@@ -31,8 +31,8 @@ mod texture;
 pub mod virtual_geometry;
 
 pub use cooked_texture::{
-    CookedTexture, DEFAULT_STREAM_MIN_SIZE, MipSource, STREAM_TAIL_SIZE, StreamedTexture,
-    TextureData, TextureEncoding, TextureUsage,
+    CookedTexture, DEFAULT_STREAM_MIN_SIZE, GPU_BLOCK_PSNR, MipSource, STREAM_TAIL_SIZE,
+    StreamedTexture, TextureData, TextureEncoding, TextureUsage,
 };
 pub use extensions::{MaterialExtensions, TextureTransform};
 pub use gltf_export::export_glb;

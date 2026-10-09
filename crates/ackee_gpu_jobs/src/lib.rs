@@ -16,7 +16,7 @@
 //! GPU's result to the CPU's.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use wgpu::util::DeviceExt;
 
@@ -130,8 +130,25 @@ pub struct GpuJobs {
     /// For the tests: the device behaves as lost from the next job on.
     lose_next: bool,
     /// What tasks keep with the device between jobs (compiled pipelines), by type.
-    kept: std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any + Send>>,
+    kept: std::collections::HashMap<std::any::TypeId, Box<Kept>>,
 }
+
+/// `Send` on native targets, where the shared device sits behind a `Mutex` in a static, and
+/// nothing on wasm32, where wgpu's objects are not `Send` (as `ackee_render`'s `MaybeSend`).
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSend: Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + ?Sized> MaybeSend for T {}
+/// `Send` on native targets and nothing on wasm32 (see the native definition).
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSend {}
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSend for T {}
+
+#[cfg(not(target_arch = "wasm32"))]
+type Kept = dyn std::any::Any + Send;
+#[cfg(target_arch = "wasm32")]
+type Kept = dyn std::any::Any;
 
 impl std::fmt::Debug for GpuJobs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -263,12 +280,20 @@ impl GpuJobs {
     }
 
     /// The device every tool shares, made the first time it is asked for. The error is kept:
-    /// a machine without a GPU is asked once.
+    /// a machine without a GPU is asked once. On the web, where wgpu's device cannot be held in
+    /// a static (it is not `Send`) and a job cannot block on the GPU, there is none.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn shared() -> Result<Arc<Mutex<GpuJobs>>, String> {
-        static SHARED: OnceLock<Result<Arc<Mutex<GpuJobs>>, String>> = OnceLock::new();
+        static SHARED: std::sync::OnceLock<Result<Arc<Mutex<GpuJobs>>, String>> =
+            std::sync::OnceLock::new();
         SHARED
             .get_or_init(|| GpuJobs::new().map(|jobs| Arc::new(Mutex::new(jobs))))
             .clone()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn shared() -> Result<Arc<Mutex<GpuJobs>>, String> {
+        Err("the GPU tool jobs do not run on the web".to_string())
     }
 
     /// The GPU and backend, for messages: "NVIDIA GeForce RTX 4070 (Vulkan)".
@@ -462,7 +487,7 @@ impl GpuJobs {
     }
 
     /// What a task keeps with this device between jobs, made the first time it is asked for.
-    pub fn kept<T: std::any::Any + Send>(
+    pub fn kept<T: std::any::Any + MaybeSend>(
         &mut self,
         make: impl FnOnce(&wgpu::Device, &wgpu::Queue) -> T,
     ) -> &mut T {

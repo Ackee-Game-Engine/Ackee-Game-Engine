@@ -679,7 +679,7 @@ pub fn check_tree(asset: &GraphAsset) -> Vec<String> {
                 Decorator::Observer { key, .. } if key.is_empty() => {
                     problems.push(format!("{at}: the observer names no key"));
                 }
-                Decorator::Cooldown(s) | Decorator::TimeLimit(s) if !(*s >= 0.0) => {
+                Decorator::Cooldown(s) | Decorator::TimeLimit(s) if s.is_nan() || *s < 0.0 => {
                     problems.push(format!("{at}: a time can't be negative"));
                 }
                 _ => {}

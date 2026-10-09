@@ -304,7 +304,6 @@ pub fn update_perception(world: &mut World) {
         }
     }
     let seen: Vec<bool> = {
-        let physics = physics;
         let rays: Vec<(Vec3, Vec3, Entity, Entity, LayerMask)> = pairs
             .iter()
             .map(|&(a, t, mask)| {

@@ -3778,12 +3778,16 @@ struct RenderAssetCache {
     watched: HashMap<PathBuf, Option<SystemTime>>,
 }
 
+/// Textures and meshes by the file each was read from.
+pub type RenderAssets = (
+    Vec<(String, Handle<GpuTexture>)>,
+    Vec<(String, Handle<GpuMesh>)>,
+);
+
 /// The textures and meshes the world's scenes uploaded, each once, by the file it was read
 /// from (`file#index` for one of a model's images or primitives): what the memory profiler's
 /// tables by asset are made of (Phase 47b). Empty before anything was drawn.
-pub fn render_assets(
-    world: &World,
-) -> (Vec<(String, Handle<GpuTexture>)>, Vec<(String, Handle<GpuMesh>)>) {
+pub fn render_assets(world: &World) -> RenderAssets {
     let Some(cache) = world.resource::<RenderAssetCache>() else {
         return (Vec::new(), Vec::new());
     };

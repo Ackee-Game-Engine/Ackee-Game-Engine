@@ -776,13 +776,16 @@ impl Physics {
     }
 
     pub fn sync(&mut self, world: &mut World) {
-        let dead: Vec<Entity> = self
+        let mut dead: Vec<Entity> = self
             .records
             .keys()
             .chain(self.attached.keys())
             .copied()
             .filter(|e| !world.is_alive(*e))
             .collect();
+        // In entity order, not the maps': the order bodies and colliders leave rapier's arenas
+        // decides the handles the next ones get, and so the solver's order (Phase 62b).
+        dead.sort_by_key(|e| e.to_bits());
         for entity in dead {
             self.remove(entity);
         }

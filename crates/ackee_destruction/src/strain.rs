@@ -85,6 +85,30 @@ impl FractureState {
         broke
     }
 
+    /// Strains one connection by `amount`. Whether it broke now.
+    pub fn strain_connection(
+        &mut self,
+        collection: &GeometryCollection,
+        connection: usize,
+        amount: f32,
+    ) -> bool {
+        let (Some(c), Some(broken)) = (
+            collection.connections.get(connection),
+            self.broken.get(connection).copied(),
+        ) else {
+            return false;
+        };
+        if broken || amount.is_nan() || amount <= 0.0 {
+            return false;
+        }
+        self.damage[connection] += amount;
+        if self.damage[connection] >= c.strain_limit {
+            self.broken[connection] = true;
+            return true;
+        }
+        false
+    }
+
     /// Breaks connections by index, as a server said (in any order; unknown ones are skipped).
     pub fn break_connections(&mut self, connections: &[u32]) -> bool {
         let mut changed = false;

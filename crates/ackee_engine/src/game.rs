@@ -220,6 +220,9 @@ pub mod labels {
     pub const WATER: &str = "water";
     /// Fixed update: one physics step.
     pub const PHYSICS: &str = "physics";
+    /// Fixed update, after [`PHYSICS`]: contact forces damage destructibles, and broken ones
+    /// come apart into bodies (Phase 62b).
+    pub const DESTRUCTION: &str = "destruction";
     /// Update, after the particles: particles hit the physics scene (Phase 41c).
     pub const PARTICLE_COLLISION: &str = "particle_collision";
     /// Update, after the sockets: entity trails follow where their entities now are (Phase
@@ -731,6 +734,27 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 }
             })
             .label(PHYSICS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Destructibles are made of their pieces before the step that first sees them.
+            system(crate::destruction::activate_destructibles)
+                .after(GAMEPLAY_FRAMEWORKS)
+                .before(PHYSICS)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::destruction::update_destruction)
+                .label(DESTRUCTION)
+                .after(PHYSICS)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::soft_bodies::update_soft_bodies)
+                .after(DESTRUCTION)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -3533,10 +3557,29 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             },
         );
     }
-    if let Some(body) = desc.rigid_body {
+    // A soft body (Phase 62c) is its own physics: no rigid body or collider of its own.
+    if let Some(settings) = &desc.soft_body {
+        let _ = world.insert(
+            entity,
+            crate::soft_bodies::PendingSoftBody(settings.clone(), desc.mesh.clone()),
+        );
+    }
+    if let Some(body) = desc.rigid_body.filter(|_| desc.soft_body.is_none()) {
         let _ = world.insert(entity, RigidBody(body));
     }
-    if let Some(collider) = &desc.collider {
+    // A destructible's body is made of its pieces' colliders (Phase 62b): the entity's own
+    // collider is what they copy.
+    if let Some(section) = &desc.destructible {
+        let _ = world.insert(
+            entity,
+            crate::destruction::PendingDestructible(section.clone(), desc.collider.clone()),
+        );
+    }
+    if let Some(collider) = desc
+        .collider
+        .as_ref()
+        .filter(|_| desc.destructible.is_none() && desc.soft_body.is_none())
+    {
         let mut collider = collider.clone();
         if let Some(file) = &collider.material
             && let Some(material) = physics_material(world, &asset_root.join(file))
@@ -6814,6 +6857,7 @@ pub fn capture_scene(world: &World) -> SceneFile {
                 body.linear_velocity = velocity.to_array();
             }
             crate::gameplay::capture(world, entity, &mut desc);
+            crate::destruction::capture(world, entity, &mut desc);
             if let Some(host) = host {
                 for component in &mut desc.components {
                     let Ok(name) = host.resolve_type(&component.type_name) else {
@@ -6990,6 +7034,12 @@ pub struct GameReport {
     /// Every caption shown (Phase 59e), `Speaker: line`, in order. Left out of the JSON when
     /// none was.
     pub captions: Vec<String>,
+    /// A hash of every named destructible (Phase 62b): its fracture state and the pose of the
+    /// body each piece is on, to the bit. Left out of the JSON when there are none.
+    pub destruction: std::collections::BTreeMap<String, u64>,
+    /// A hash of every named soft body's particles (Phase 62c). Left out of the JSON when there
+    /// are none.
+    pub soft_bodies: std::collections::BTreeMap<String, u64>,
 }
 
 impl GameReport {
@@ -7083,6 +7133,8 @@ impl GameReport {
                 .resource::<crate::accessibility::Captions>()
                 .map(|c| c.shown.clone())
                 .unwrap_or_default(),
+            destruction: crate::destruction::destruction_hashes(world),
+            soft_bodies: crate::soft_bodies::soft_body_hashes(world),
         }
     }
 
@@ -7171,8 +7223,11 @@ impl GameReport {
                 format!(",\n  \"captions\": [{}]", lines.join(", "))
             }
         };
+        // And destruction and soft bodies (Phase 62), on the same terms.
+        let destruction = hashes("destruction", &self.destruction);
+        let soft_bodies = hashes("soft_bodies", &self.soft_bodies);
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7190,7 +7245,9 @@ impl GameReport {
             world_origin,
             physics_2d,
             tilemaps,
-            captions
+            captions,
+            destruction,
+            soft_bodies
         )
     }
 }

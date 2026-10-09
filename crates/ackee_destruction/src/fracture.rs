@@ -73,6 +73,22 @@ pub struct MeshInput {
     pub indices: Vec<u32>,
 }
 
+impl MeshInput {
+    /// The mesh with vertices that lie within a micrometre of each other moved onto the first
+    /// of them, so that a model whose seams were split for its texture or computed twice
+    /// around a sphere reads as closed.
+    pub fn welded(mut self) -> Self {
+        let mut first: std::collections::HashMap<[i64; 3], [f32; 3]> =
+            std::collections::HashMap::new();
+        for p in &mut self.positions {
+            let key = p.map(|x| (f64::from(x) * 1e6).round() as i64);
+            let snapped = *first.entry(key).or_insert(*p);
+            *p = snapped;
+        }
+        self
+    }
+}
+
 /// One piece of a broken mesh, in the mesh's own space.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Piece {

@@ -29,6 +29,7 @@ pub mod characters;
 pub mod cloth;
 pub mod connection_api;
 pub mod cook;
+pub mod destruction;
 mod display;
 #[cfg(windows)]
 mod display_windows;
@@ -74,6 +75,7 @@ mod scripting;
 pub mod sequences;
 pub mod simulation;
 pub mod sky;
+pub mod soft_bodies;
 pub mod sound_containers;
 pub mod sound_occlusion;
 pub mod strings;

@@ -1154,6 +1154,14 @@ fn server_receive(world: &mut World) {
         weather::send_to_joined(world, &mut session, &arrivals);
         // And the scenes added to the level, which it adds before anything else of them.
         scenes::send_to_joined(world, &mut session, &arrivals);
+        // And what has broken (Phase 62b).
+        for (id, broken) in crate::destruction::all_broken(world) {
+            for bytes in crate::destruction::encode_breaks(id, &broken) {
+                for &peer in &arrivals {
+                    send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
+                }
+            }
+        }
     }
     world.insert_resource(events);
     let mut calls = Vec::new();
@@ -1441,6 +1449,14 @@ fn server_send(world: &mut World) {
     weather::send_if_due(world, &mut session);
     // The added scenes, whenever the server's list changes (Phase 43e).
     scenes::send_if_changed(world, &mut session);
+    // What broke this step (Phase 62b).
+    for (id, broke) in crate::destruction::take_unsent(world) {
+        for bytes in crate::destruction::encode_breaks(id, &broke) {
+            for &peer in &clients {
+                send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
+            }
+        }
+    }
     // Who plays here, for a client to take over if the host leaves (Phase 61b).
     migration::send_plan(world, &mut session);
     // Voices, to whoever should hear them (Phase 61c).
@@ -1647,6 +1663,7 @@ fn client_receive(world: &mut World) {
         Ragdoll(Vec<u8>),
         Weather(Vec<u8>),
         Scenes(Vec<u8>),
+        Fracture(Vec<u8>),
     }
     let mut reliable = Vec::new();
     while let Some(bytes) = session
@@ -1677,6 +1694,7 @@ fn client_receive(world: &mut World) {
             Some(wire::RAGDOLL) => reliable.push(Reliable::Ragdoll(bytes)),
             Some(wire::WEATHER) => reliable.push(Reliable::Weather(bytes)),
             Some(wire::SCENES) => reliable.push(Reliable::Scenes(bytes)),
+            Some(wire::FRACTURE) => reliable.push(Reliable::Fracture(bytes)),
             Some(wire::MIGRATION) => match migration::decode_plan(&bytes) {
                 Some(plan) => session.migration_plan = plan,
                 None => ackee_core::log::warn!("bad migration message"),
@@ -1699,6 +1717,11 @@ fn client_receive(world: &mut World) {
             Reliable::Ragdoll(bytes) => ragdoll::apply(world, &mut session, &bytes),
             Reliable::Weather(bytes) => weather::apply(world, &mut session, &bytes),
             Reliable::Scenes(bytes) => scenes::apply(world, &mut session, &bytes),
+            Reliable::Fracture(bytes) => {
+                if !crate::destruction::apply_message(world, &bytes) {
+                    ackee_core::log::warn!("bad fracture message");
+                }
+            }
             Reliable::Rpc(bytes) => {
                 // The call runs gameplay code, which may use the session.
                 world.insert_resource(session);

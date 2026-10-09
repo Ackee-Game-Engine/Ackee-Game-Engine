@@ -146,6 +146,9 @@ pub enum CookKind {
     Strings,
     /// A tile set (`*.tileset.ron`, Phase 58a), checked and stored as it is.
     TileSet,
+    /// A fracture asset (`*.fracture.ron`, Phase 62a), stored with the geometry collection its
+    /// mesh breaks into (`<asset>.collection`).
+    Fracture,
     Model,
     ConvexHull,
     VirtualGeometry,
@@ -207,6 +210,7 @@ impl CookKind {
         match self {
             Self::Strings => "strings",
             Self::TileSet => "tile set",
+            Self::Fracture => "fracture",
             Self::Model => "model",
             Self::ConvexHull => "convex hull",
             Self::VirtualGeometry => "virtual geometry",
@@ -724,6 +728,25 @@ fn cook_one(
             let text = utf8(name, &bytes)?;
             ackee_scene::strings::StringTable::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
             (CookKind::Strings, bytes, true)
+        }
+        "ron" if name.ends_with(".fracture.ron") => {
+            // The asset root: the file's path less its name's components.
+            let depth = Path::new(name).components().count();
+            let root = path
+                .ancestors()
+                .nth(depth)
+                .ok_or_else(|| format!("`{name}`: no asset root above it"))?;
+            let (_, collection) = crate::destruction::build_collection(root, name)?;
+            out.push(CookedEntry {
+                name: crate::destruction::collection_name(name),
+                kind: CookKind::Fracture,
+                source_size: 0,
+                data: collection.to_ron().into_bytes(),
+                compress: true,
+                meshlets: (0, 0),
+                clusters: (0, 0),
+            });
+            (CookKind::Fracture, bytes, true)
         }
         "ron" if name.ends_with(ackee_2d::tileset::TILESET_SUFFIX) => {
             let text = utf8(name, &bytes)?;

@@ -221,6 +221,7 @@ dependencies = [
  "ackee_bake",
  "ackee_character",
  "ackee_core",
+ "ackee_destruction",
  "ackee_ecs",
  "ackee_gameplay",
  "ackee_geometry",
@@ -518,6 +519,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_2d",
  "ackee_core",
+ "ackee_destruction",
  "ackee_ecs",
  "ackee_gameplay",
  "ackee_reflect",

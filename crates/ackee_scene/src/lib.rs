@@ -7,6 +7,7 @@
 pub mod added;
 pub mod ai;
 pub mod character;
+pub mod destruction;
 pub mod format;
 pub mod gameplay;
 pub mod hierarchy;

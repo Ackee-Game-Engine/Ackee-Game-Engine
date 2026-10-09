@@ -1329,6 +1329,12 @@ pub struct EntityDesc {
     /// A UI canvas on a quad in the scene (Phase 59c): gameplay draws into it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_canvas: Option<crate::ui::WorldCanvasDesc>,
+    /// The body breaks into pieces (see [`crate::destruction::DestructibleDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destructible: Option<crate::destruction::DestructibleDesc>,
+    /// The mesh squashes and springs back (see [`crate::destruction::SoftBodyDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_body: Option<crate::destruction::SoftBodyDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -5884,7 +5890,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         physics_2d,
         light_2d,
         skeleton_2d,
-        world_canvas
+        world_canvas,
+        destructible,
+        soft_body
     );
     for component in &instance.components {
         match merged
@@ -7346,6 +7354,8 @@ mod tests {
             light_2d: Some(Default::default()),
             skeleton_2d: Some(Default::default()),
             world_canvas: Some(Default::default()),
+            destructible: Some(Default::default()),
+            soft_body: Some(Default::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

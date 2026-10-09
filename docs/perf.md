@@ -3500,3 +3500,34 @@ out would still not repeat a run near the origin.
 **The choice** ([ADR 0092](adr/0092-a-floating-origin.md)): origin rebasing. It is cheap, keeps
 every system in `f32` and the ABI's positions as they are, and is the only one of the two under
 which a scene played 30 km out is the same scene as at the origin.
+
+## Lights at scale: what to measure (Phase 56a)
+
+Not yet measured: the comparison is of a ray-traced pass, which needs the reference machine
+(RTX 4070, Ryzen 5 7600, Windows 11, Vulkan) or another GPU with ray queries, and the phase was
+built where the only GPU is llvmpipe, which has none. Nothing was built past the baseline's
+harness: the roadmap builds the stochastic pass only if it wins. The plan, so the run is the same
+whoever makes it:
+
+- **Scene.** `many_lights` (a floor, rows of boxes, seeded point and spot lights, all in view)
+  at 1000 lights, every one shadowed: `cargo run --release -p ackee_render --example
+  many_lights -- --lights 1000 --shadowed 1000 --width 3840 --height 2160 --frames 720`, the
+  first 360 frames left out. Then the night market at its 500 lights, every lantern shadowed.
+- **Baseline.** Clustered forward shading as built, which gives shadow maps to the nearest few
+  shadowed lights within `MAX_SHADOW_VIEWS` and none to the rest: record the median frame, the
+  GPU time of `GPU shadow maps` and `GPU forward`, and how many lights got a shadow. A
+  thousand shadowed lights is past the budget by design, so the baseline is also *wrong* — the
+  far lights leak through walls. The reference the two are held to is the baseline with every
+  light's shadow drawn: `MAX_SHADOW_VIEWS` raised for the run, at a small resolution and no
+  frame budget, since the engine has no path tracer to make one with.
+- **Candidate.** A stochastic direct-lighting pass on the Full tier with ray queries: per pixel,
+  32 lights drawn from the clustered list weighted by unshadowed contribution, resampled to one
+  or two by reservoirs (ReSTIR DI) with temporal and spatial reuse, a shadow ray each through the
+  ray scene, denoised by the reflections' denoiser (or Ray Reconstruction where DLSS runs).
+- **What to record.** Median frame and the pass's GPU time; noise as the mean and 99th
+  percentile difference from that reference (`compare_frames`) on a still frame; and
+  stability as the mean frame-to-frame difference over 120 frames of a still camera, then of a
+  slow pan.
+- **The rule.** Build the pass when, at 1000 shadowed lights, it is faster than the baseline at
+  the same resolution and nearer the reference on both a still and a moving camera. Downlevel,
+  and GPUs without ray queries, keep clustered shading whatever wins.

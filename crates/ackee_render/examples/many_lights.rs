@@ -6,8 +6,12 @@
 //!
 //! ```text
 //! cargo run --release -p ackee_render --example many_lights -- [--lights 1000] [--width 1920]
-//!     [--height 1080] [--frames 600] [--downlevel]
+//!     [--height 1080] [--frames 600] [--downlevel] [--shadowed 1000]
 //! ```
+//!
+//! `--shadowed` turns shadows on for the first that many lights: Phase 56a's baseline, the
+//! clustered path with shadow maps for every light that asks, against which a stochastic,
+//! ray-traced direct-lighting pass would be measured (`docs/perf.md`, *Lights at scale*).
 //!
 //! `--downlevel` renders on the WebGL2-level tier, whose budget is 256 lights. `WGPU_BACKEND`
 //! picks the backend (`vulkan`, `dx12`, `gl`).
@@ -29,6 +33,7 @@ struct Options {
     height: u32,
     frames: usize,
     downlevel: bool,
+    shadowed: usize,
 }
 
 fn options() -> Options {
@@ -38,6 +43,7 @@ fn options() -> Options {
         height: 1080,
         frames: 600,
         downlevel: false,
+        shadowed: 0,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -52,6 +58,7 @@ fn options() -> Options {
             "--height" => options.height = number() as u32,
             "--frames" => options.frames = number(),
             "--downlevel" => options.downlevel = true,
+            "--shadowed" => options.shadowed = number(),
             other => panic!("unknown argument {other}"),
         }
     }
@@ -70,7 +77,7 @@ impl Random {
     }
 }
 
-fn scene(renderer: &mut Renderer, count: usize) -> World {
+fn scene(renderer: &mut Renderer, count: usize, shadowed: usize) -> World {
     let floor = renderer.upload_mesh(&MeshData::plane(80.0, 1.0));
     let cube = renderer.upload_mesh(&MeshData::cube(1.0));
     let material = renderer.create_material(MaterialDesc {
@@ -140,7 +147,7 @@ fn scene(renderer: &mut Renderer, count: usize) -> World {
                     range,
                     inner_angle: 0.4,
                     outer_angle: 0.7,
-                    shadows: false,
+                    shadows: i < shadowed,
                     ..Default::default()
                 },
             ));
@@ -151,7 +158,7 @@ fn scene(renderer: &mut Renderer, count: usize) -> World {
                     color,
                     intensity: random.range(500.0, 3000.0),
                     range,
-                    shadows: false,
+                    shadows: i < shadowed,
                     ..Default::default()
                 },
             ));
@@ -175,7 +182,7 @@ fn main() {
         ambient_occlusion: Some(AmbientOcclusion::default()),
         ..Default::default()
     });
-    let world = scene(&mut renderer, options.lights);
+    let world = scene(&mut renderer, options.lights, options.shadowed);
     let frame = |renderer: &mut Renderer| {
         let start = Instant::now();
         renderer.render_world(&world).expect("frame renders");

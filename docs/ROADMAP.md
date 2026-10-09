@@ -2372,6 +2372,8 @@ Clustered forward shading handles hundreds of lights, but a shadowed light costs
 
 - [ ] **56a — Measure first.** On a scene of the night market's lanterns with a thousand shadowed lights, compare clustered lighting with shadow atlases against a stochastic ray-traced direct-lighting pass: a few light samples a pixel by reservoir resampling (ReSTIR DI), with shadow rays, denoised with the reflections' denoiser or Ray Reconstruction. Measure time, noise and stability. Write the result into `docs/perf.md` and an ADR, and build only if it wins on the RTX tier. Downlevel and GPUs without ray queries keep clustered shading.
 
+  *As built (2026-10-09).* **Not measured:** the comparison needs ray queries, and the only GPU where the phase was built is llvmpipe. The baseline's harness is in place (`many_lights --shadowed N` shadows the first N lights) and the plan — scene, candidate, what to record and the rule — is in [perf.md](perf.md#lights-at-scale-what-to-measure-phase-56a), so the run is the same whoever makes it. Nothing past the baseline is built, as the phase asks until a measurement says to.
+
 ## Phase 57: The GPU toolbelt. Milestone: "Cooked on the GPU"
 Phase 34 put the light baker's path tracer on the GPU. Its own headless device and the CPU stay the default, and the GPU path is held to the CPU. Every other heavy tool task still runs on CPU cores:
 - block compression to BC1–BC7 and BC6H (`ackee_asset/src/cooked_texture.rs`, through `block_compression` built without its wgpu feature);

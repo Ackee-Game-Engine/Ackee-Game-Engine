@@ -27,8 +27,8 @@ use ackee_engine::platform::Input;
 use ackee_engine::reflect::{FieldMeta, PropertyValue, TypeDesc};
 use ackee_engine::render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_engine::scene::format::{
-    CameraDesc, ComponentDesc, EntityDesc, EnvironmentDesc, LightDesc, MaterialDesc, MeshDesc,
-    PropertyLiteral, SceneFile, TransformDesc, WeatherDesc,
+    CameraDesc, ColliderDesc, ComponentDesc, EntityDesc, EnvironmentDesc, LightDesc, MaterialDesc,
+    MeshDesc, PropertyLiteral, SceneFile, ShapeDesc, TransformDesc, WeatherDesc,
 };
 use ackee_engine::scene::hierarchy;
 use ackee_engine::scene::ids::{self, RUNTIME_IDS_START};
@@ -2395,6 +2395,83 @@ impl Editor {
         })
     }
 
+    /// The fracture tool (Phase 62a): writes a `fractures/<name>.fracture.ron` for the entity's
+    /// shape (its box collider, its cube, or its glTF model) with `settings`, breaks it once to
+    /// check it and to say what it makes, and makes the entity destructible with it (an anchored
+    /// wall if its body is fixed). One undoable edit.
+    pub fn fracture(
+        &mut self,
+        entity: Entity,
+        settings: ackee_engine::scene::destruction::FractureSettings,
+    ) -> Result<FracturePreview, String> {
+        use ackee_engine::scene::destruction::{DestructibleDesc, FractureAsset, FractureMesh};
+        let desc = self
+            .description(entity)
+            .ok_or("the entity has no scene description")?;
+        let mesh = match (&desc.collider, &desc.mesh) {
+            (
+                Some(ColliderDesc {
+                    shape: ShapeDesc::Cuboid { half_extents },
+                    ..
+                }),
+                _,
+            ) => FractureMesh::Box {
+                half_extents: *half_extents,
+            },
+            (_, Some(MeshDesc::Cube)) => FractureMesh::Box {
+                half_extents: [0.5, 0.5, 0.5],
+            },
+            (_, Some(MeshDesc::Gltf(path))) => FractureMesh::Gltf(path.clone()),
+            _ => return Err("only a box collider, a cube or a glTF model can be fractured".into()),
+        };
+        let stem: String = desc
+            .name
+            .clone()
+            .unwrap_or_else(|| "entity".into())
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let relative = format!("fractures/{stem}.fracture.ron");
+        let asset = FractureAsset {
+            mesh,
+            settings,
+            interior_color: Some([0.55, 0.5, 0.45, 1.0]),
+        };
+        let path = self.asset_root.join(&relative);
+        std::fs::create_dir_all(path.parent().expect("under the asset root"))
+            .map_err(|e| format!("cannot write `{relative}`: {e}"))?;
+        let text = ron::ser::to_string_pretty(&asset, ron::ser::PrettyConfig::default())
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("cannot write `{relative}`: {e}"))?;
+        let (_, collection) =
+            ackee_engine::destruction::build_collection(&self.asset_root, &relative)?;
+        let anchored = desc
+            .rigid_body
+            .is_some_and(|b| b.kind == ackee_engine::scene::format::BodyKind::Fixed);
+        let fracture = relative.clone();
+        self.modify(entity, "Fracture", None, move |desc| {
+            let mut section = desc.destructible.clone().unwrap_or_default();
+            section.fracture = fracture;
+            section.anchored = anchored;
+            section.broken.clear();
+            desc.destructible = Some(DestructibleDesc { ..section });
+        })?;
+        Ok(FracturePreview {
+            asset: relative,
+            pieces: collection.pieces.len(),
+            connections: collection.connections.len(),
+            clusters: collection.clusters,
+            volume: collection.source_volume,
+            pieces_volume: collection.pieces_volume(),
+        })
+    }
+
     /// Uses a texture file (inside the asset directory) as the entity's base color.
     pub fn assign_texture(&mut self, entity: Entity, texture: &Path) -> Result<(), String> {
         let relative = ackee_project::relative_to(texture, &self.asset_root)
@@ -3888,6 +3965,19 @@ fn property_changes(
 
 /// The scene description of `transform`, keeping `previous`'s rotation angles (and
 /// `look_at`) when the rotation didn't change, so moving an entity doesn't rewrite them.
+/// What the fracture tool made (see [`Editor::fracture`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FracturePreview {
+    /// The fracture asset, relative to the asset root.
+    pub asset: String,
+    pub pieces: usize,
+    pub connections: usize,
+    pub clusters: u32,
+    /// The whole mesh's volume and its pieces' added up (they agree).
+    pub volume: f32,
+    pub pieces_volume: f32,
+}
+
 pub fn transform_desc(previous: &TransformDesc, transform: &Transform) -> TransformDesc {
     let round = |v: Vec3| v.to_array().map(|x| (x * 10_000.0).round() / 10_000.0);
     let old_rotation: Quat = previous.to_transform().rotation;

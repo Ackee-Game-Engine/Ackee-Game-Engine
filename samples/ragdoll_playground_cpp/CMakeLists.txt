@@ -15,4 +15,5 @@ ackee_add_module(ragdoll_playground_cpp SOURCES
     src/shooter.cpp
     src/dummy.cpp
     src/elevator.cpp
-    src/cannon.cpp)
+    src/cannon.cpp
+    src/wrecker.cpp)

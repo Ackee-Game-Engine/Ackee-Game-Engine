@@ -59,6 +59,8 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         desc.transform = TransformDesc::from_transform(&live);
     }
     let shown = desc.clone();
+    // The fracture tool's button asks; the request runs once the panel is drawn (Phase 62a).
+    let mut fracture_request: Option<ackee_engine::scene::destruction::FractureSettings> = None;
     let layer_names: Vec<String> = editor
         .collision_layers()
         .map(|layers| layers.names().to_vec())
@@ -511,6 +513,21 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.smart_object.is_some()),
                     |ui, object| crate::gameplay::smart_object_ui(ui, object, &root),
                 );
+                let request = &mut fracture_request;
+                optional(
+                    ui,
+                    "Destructible",
+                    &mut desc.destructible,
+                    !inherited(|t| t.destructible.is_some()),
+                    |ui, section| destructible_ui(ui, section, &root, request),
+                );
+                optional(
+                    ui,
+                    "Soft Body",
+                    &mut desc.soft_body,
+                    !inherited(|t| t.soft_body.is_some()),
+                    soft_body_ui,
+                );
             });
 
             // Everything about what the entity draws: the import report, the skeleton, the
@@ -538,6 +555,18 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
             });
         });
 
+    if let Some(settings) = fracture_request.filter(|_| editing) {
+        if let Some(preview) = state.report(editor.fracture(entity, settings)) {
+            state.push_notice(
+                format!(
+                    "`{}`: {} pieces, {} connections",
+                    preview.asset, preview.pieces, preview.connections
+                ),
+                false,
+            );
+        }
+        return;
+    }
     if desc == shown {
         return;
     }
@@ -986,6 +1015,101 @@ fn grid(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
         .spacing([10.0, 4.0])
         .striped(false)
         .show(ui, add);
+}
+
+/// A `destructible` section, and the fracture tool: a pattern and a seed, broken into a
+/// `fractures/<name>.fracture.ron` for the entity's shape (Phase 62a).
+fn destructible_ui(
+    ui: &mut Ui,
+    section: &mut ackee_engine::scene::destruction::DestructibleDesc,
+    root: &Path,
+    request: &mut Option<ackee_engine::scene::destruction::FractureSettings>,
+) {
+    use ackee_engine::scene::destruction::{FractureSettings, Pattern};
+    ui.horizontal(|ui| {
+        ui.label("Fracture");
+        asset_field(ui, &mut section.fracture, root);
+    });
+    ui.checkbox(&mut section.anchored, "Anchored (its bottom stays put)");
+    egui::Grid::new("destructible")
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            drag(
+                ui,
+                "Force threshold (N)",
+                &mut section.force_threshold,
+                10.0,
+            );
+            drag(
+                ui,
+                "Impact damage (per N)",
+                &mut section.impact_damage,
+                0.001,
+            );
+            drag(ui, "Debris lasts (s)", &mut section.debris_seconds, 0.5);
+        });
+    if !section.broken.is_empty() {
+        ui.label(format!(
+            "{} connections broken (from a save)",
+            section.broken.len()
+        ));
+    }
+    // The tool: how to break the entity's shape.
+    let id = ui.id().with("fracture tool");
+    let mut tool: (u32, u32, u64) = ui.data(|d| d.get_temp(id)).unwrap_or((16, 0, 1));
+    ui.horizontal(|ui| {
+        ui.label("Pieces");
+        ui.add(egui::DragValue::new(&mut tool.0).range(2..=256));
+        ui.label("Clusters");
+        ui.add(egui::DragValue::new(&mut tool.1).range(0..=32));
+        ui.label("Seed");
+        ui.add(egui::DragValue::new(&mut tool.2));
+    });
+    ui.data_mut(|d| d.insert_temp(id, tool));
+    if ui
+        .button("Fracture")
+        .on_hover_text("Write a fracture asset for this entity's shape and use it")
+        .clicked()
+    {
+        let pattern = match tool.1 {
+            0 => Pattern::Voronoi { pieces: tool.0 },
+            clusters => Pattern::Clustered {
+                clusters,
+                pieces: (tool.0 / clusters).max(1),
+            },
+        };
+        *request = Some(FractureSettings {
+            pattern,
+            seed: tool.2,
+            ..Default::default()
+        });
+    }
+}
+
+/// A `soft_body` section.
+fn soft_body_ui(ui: &mut Ui, soft: &mut ackee_engine::scene::destruction::SoftBodyDesc) {
+    egui::Grid::new("soft body")
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Cells across");
+            ui.add(egui::DragValue::new(&mut soft.resolution).range(1..=12));
+            ui.end_row();
+            drag(ui, "Mass (kg)", &mut soft.mass, 0.1);
+            drag(ui, "Edge compliance", &mut soft.edge_compliance, 0.0001);
+            drag(
+                ui,
+                "Volume compliance",
+                &mut soft.volume_compliance,
+                0.0000001,
+            );
+            drag(ui, "Damping", &mut soft.damping, 0.01);
+            drag(ui, "Friction", &mut soft.friction, 0.01);
+            ui.label("Substeps");
+            ui.add(egui::DragValue::new(&mut soft.substeps).range(1..=32));
+            ui.end_row();
+        });
 }
 
 fn drag(ui: &mut Ui, label: &str, value: &mut f32, speed: f32) {
@@ -2907,7 +3031,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 41] = [
+        let engine: [(&str, bool, AddComponent); 43] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -3004,6 +3128,12 @@ fn add_component_menu(
             }),
             ("Smart Object", desc.smart_object.is_some(), |d| {
                 d.smart_object = Some(Default::default())
+            }),
+            ("Destructible", desc.destructible.is_some(), |d| {
+                d.destructible = Some(Default::default())
+            }),
+            ("Soft Body", desc.soft_body.is_some(), |d| {
+                d.soft_body = Some(Default::default())
             }),
             ("Reverb Zone", desc.reverb_zone.is_some(), |d| {
                 d.reverb_zone = Some(ReverbZoneDesc::default())

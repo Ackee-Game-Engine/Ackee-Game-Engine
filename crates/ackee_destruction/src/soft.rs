@@ -47,9 +47,12 @@ pub struct SoftSettings {
     pub resolution: u32,
     /// Kilograms.
     pub mass: f32,
-    /// How much edges give (0 is rigid, as XPBD's compliance: metres per newton).
+    /// How much edges give (0 is rigid, as XPBD's compliance: metres per newton). It is
+    /// divided by the substep squared, so small numbers go a long way: 1e-4 is firm rubber,
+    /// 1e-2 jelly.
     pub edge_compliance: f32,
-    /// How much tetrahedra give their volume.
+    /// How much tetrahedra give their volume, on the same terms but far smaller still: keep it
+    /// at 0 (incompressible) or under 1e-7, or the body loses its volume under its own weight.
     pub volume_compliance: f32,
     /// Substeps per fixed step.
     pub substeps: u32,

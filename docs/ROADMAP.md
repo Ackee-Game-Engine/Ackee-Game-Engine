@@ -2577,10 +2577,58 @@ Split-screen stays rejected while there is one camera (the Bevy review), so this
   - Probes `Lifeline` and `CppLifeline` check both SDKs against a recording bridge, and a frozen `probe_abi_1_41` reads 1.41's `player_count`.
 
 ## Phase 62: Destruction and soft bodies. Milestone: "Breaking Point" *(planned, waits for a game that breaks things)*
-- [ ] **62a — Fracture at cook time.** A fracture tool in the editor and the cook: Voronoi, clustered and slice patterns, seeded and deterministic, with interior faces given their own material, writing a geometry collection (pieces, a connectivity graph with strain limits, and cluster levels). Tests: a seed gives the same pieces on every run and in both languages; pieces' volumes sum to the mesh's.
-- [ ] **62b — Breaking at run time.** A collection is one body until damage (impulses, contact force events and an explicit `damage_at`) exceeds a connection's strain. Pieces then break off as rapier bodies, cluster by cluster. Debris sleeps, fades and is pooled under a budget. Fracture state is in physics snapshots, saves and replication (the server breaks, clients follow). The navmesh tiles under a broken wall rebuild (Phase 27's tile rebuild). Tests: the same shot breaks the same pieces in a replay and on a client; the physics hash holds at one thread and many.
-- [ ] **62c — Soft bodies.** XPBD (as cloth already uses, `ackee_anim/src/xpbd.rs`) with tetrahedral volumes for props: jelly, cushions, tyres and fruit. Collision against rapier's colliders, and on the fixed step and in snapshots. Tests: a soft cube's volume is preserved within tolerance under load; a replay is identical.
-- [ ] **62d — ABI 1.42 and both SDKs**, graph nodes, and the ragdoll playground gaining a breakable wall and a soft crate.
+- [x] **62a — Fracture at cook time.** A fracture tool in the editor and the cook: Voronoi, clustered and slice patterns, seeded and deterministic, with interior faces given their own material, writing a geometry collection (pieces, a connectivity graph with strain limits, and cluster levels). Tests: a seed gives the same pieces on every run and in both languages; pieces' volumes sum to the mesh's.
+  *As built (2026-10-09, [ADR 0097](adr/0097-fracture-collections-and-soft-cages.md)).*
+  - **`ackee_destruction`** (no engine dependencies) clips a closed soup by planes in f64 and caps each cut. Rings are chained from the cut edges, triangulated by ear clipping with holes bridged, and a plane within a hair of a vertex moves off it.
+  - **Patterns:** Voronoi (sites found inside by winding number), clustered (Voronoi in Voronoi) and slices (up to 32 random planes).
+  - **The collection:** the pieces, with the surface first and the faces the breaks made after `interior_start`; connections found by probing beyond each cap, each with its area, point and strain limit (strength × area, × `cluster_strength` within a cluster); and a bit-exact hash. Open meshes are refused.
+  - **`*.fracture.ron`:** a box or glTF mesh, the settings, and an interior colour. `ackee cook` stores `<asset>.collection` beside it (`CookKind::Fracture`); loose runs break it on load.
+  - **Editor:** a Destructible section with a Fracture button (pieces, clusters, seed). It writes `fractures/<name>.fracture.ron`, checks it, and points the section at it, as one undoable edit.
+  - **Tested:**
+    - a seed gives identical collections and hashes, and another seed does not;
+    - every pattern's volumes sum to the mesh's within 1e-4, and every piece is connected;
+    - cluster-internal connections hold `cluster_strength` times harder;
+    - a collection round-trips through its file;
+    - the editor tool writes the same asset for the same seed, and one undo takes it back.
+  - **Both languages:** the playground's parity row breaks the same wall from C++ and from Rust, and their reports, with each destructible's hash, agree.
+- [x] **62b — Breaking at run time.** A collection is one body until damage (impulses, contact force events and an explicit `damage_at`) exceeds a connection's strain. Pieces then break off as rapier bodies, cluster by cluster. Debris sleeps, fades and is pooled under a budget. Fracture state is in physics snapshots, saves and replication (the server breaks, clients follow). The navmesh tiles under a broken wall rebuild (Phase 27's tile rebuild). Tests: the same shot breaks the same pieces in a replay and on a client; the physics hash holds at one thread and many.
+  *As built (2026-10-09).*
+  - **Structure.** `destruction::Destructible` puts each piece on a child entity with a convex hull collider, attached to the body that holds it, with its outside and its broken faces drawn as two meshes. The entity's own collider only gives the settings every piece copies.
+  - **Damage:**
+    - `damage_at` (a blow over a radius, falling off with distance, measured in each body's frame);
+    - `shatter`;
+    - contact forces on a piece above `force_threshold`, times `impact_damage` (pieces of one collection pressing on each other do not count).
+  - **Islands.** After the physics step, union-find over unbroken connections, in index order:
+    - the anchored island, or else the first, keeps the original body;
+    - the others get bodies of their own (fixed for another anchored island), with the old body's velocity plus a throw from the blow (0.03 m/s per unit of damage, at most 8 m/s).
+  - **Debris** fades after `debris_seconds` and keeps to a budget of 64 bodies, the oldest going first. A static body that loses pieces asks the navigation mesh to rebuild its box.
+  - **Network.** The server sends breaks as `wire::FRACTURE` (and everything broken so far to late joiners); clients apply them and move their own debris. Clients' blows do nothing.
+  - **Saves and reports.** Saves write the broken list into the section, and a load breaks it again. Reports hash each destructible's state and each piece's body pose (`destruction`).
+  - **Not done:** the fracture state is not in rapier's physics snapshots (client prediction does not predict breaks).
+  - **Fixed along the way:** physics removed dead bodies in hash-map order, which made despawning several in a frame change the solver's order between runs. It now removes them in entity order.
+  - **Tested** (`ackee_engine/tests/destruction.rs`):
+    - a blow breaks the top off a wall and it falls while the bottom stays;
+    - the same blow gives the same report twice and at `ACKEE_THREADS` 1 and 4;
+    - a save keeps the broken connections and a load parts the pieces again;
+    - an 80 kg ball at 40 m/s breaks the wall by contact force;
+    - over the loopback, the client breaks what the server broke, its own blows do nothing, and a late joiner is told.
+- [x] **62c — Soft bodies.** XPBD (as cloth already uses, `ackee_anim/src/xpbd.rs`) with tetrahedral volumes for props: jelly, cushions, tyres and fruit. Collision against rapier's colliders, and on the fixed step and in snapshots. Tests: a soft cube's volume is preserved within tolerance under load; a replay is identical.
+  *As built (2026-10-09).*
+  - **The cage.** `ackee_destruction::soft` lays a grid of cells (`resolution` across the longest side) over the mesh. Each cell inside the mesh becomes six Kuhn tetrahedra with shared corners, and the mesh's vertices are embedded barycentrically.
+  - **Stepping.** XPBD with substeps: edge-length and tetrahedron-volume constraints with compliance, damping, and per-particle forces.
+  - **Engine.** `soft_bodies` steps after destruction on the fixed step. Particles are pushed out of the physics colliders by point projection, with friction (one-way: rigid bodies do not feel them). The entity's transform follows the cage's centre and its mesh is rewritten each step. Hashes go in reports (`soft_bodies`).
+  - **Not done:** soft bodies are not in rapier's snapshots or replicated.
+  - **Tested:**
+    - a cube loaded with four times its weight keeps its volume within 5% and is bit-identical twice;
+    - a softer cube squashes more;
+    - in the engine, a crate lands on a collider and keeps 90–110% of its volume, the same every run;
+    - the playground's crate keeps its volume after being tossed.
+- [x] **62d — ABI 1.42 and both SDKs**, graph nodes, and the ragdoll playground gaining a breakable wall and a soft crate.
+  *As built (2026-10-09): ABI 1.43, as 1.42 went to Phase 61.*
+  - **ABI.** Eight calls: `destruction_damage_at`, `destructible_damage`, `destructible_shatter`, `destructible_state` (`AckeeDestructibleState`), `destructible_hash`, `soft_body_impulse`, `soft_body_volume` and `soft_body_set_compliance`. The engine answers through `DestructionApi`.
+  - **SDKs and graphs.** Both SDKs gain `DestructibleState`, and every call is a graph node under Physics.
+  - **Probes.** `Rubble` and `CppRubble` against a recording bridge, and a frozen `probe_abi_1_42`.
+  - **Sample.** The ragdoll playground's demolition corner: a clustered breakable wall that `Wrecker` strikes two seconds in, and a soft crate that `Jelly` tosses, reporting `wall_broken`, `pieces_off` and `jelly_volume`. The C++ and Rust samples write the same parity report.
 
 ## Phase 63: Rendering extras. Milestone: "Finishing Touches" *(planned, waits for a game that asks)*
 - [ ] **63a — Lens flares.** Flares from the sun and bright lights: ghosts and halo along the screen-centre line, occlusion read from the depth pyramid and fading through clouds, set per light or by a flare asset. Full and Downlevel. Tests: an occluded sun draws no flare; a scene without flares is unchanged.

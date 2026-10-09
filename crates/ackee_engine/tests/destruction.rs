@@ -330,3 +330,24 @@ fn a_soft_crate_lands_squashes_and_keeps_its_volume_the_same_every_run() {
     assert!(first.contains("\"soft_bodies\""), "{first}");
     assert_eq!(run().0, first, "the same every run");
 }
+
+/// The ragdoll playground's demolition corner (Phase 62d): its replay strikes the wall, which
+/// breaks; the soft crate lands, is tossed and keeps its volume. The parity test holds the C++
+/// sample to the same report.
+#[test]
+fn the_playground_wall_breaks_and_the_crate_keeps_its_volume() {
+    let assets = support::root().join("samples/ragdoll_playground_assets");
+    let report = support::simulate(
+        &support::rust_module("ragdoll_playground_rust"),
+        &assets,
+        ackee_engine::platform::InputRecording::load(&assets.join("replays/play.ron")).unwrap(),
+        480,
+        &support::scratch("destruction", "playground"),
+    );
+    assert!(report.globals["wall_broken"] > 0.0, "{:?}", report.globals);
+    assert!(report.globals["pieces_off"] > 0.0, "{:?}", report.globals);
+    let volume = report.globals["jelly_volume"];
+    assert!((900.0..=1100.0).contains(&volume), "{volume}");
+    assert!(report.destruction.contains_key("BreakableWall"));
+    assert!(report.soft_bodies.contains_key("SoftCrate"));
+}

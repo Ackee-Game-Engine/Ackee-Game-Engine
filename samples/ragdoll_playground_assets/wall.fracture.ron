@@ -1,0 +1,7 @@
+// The demolition corner's wall: a box the size of the BreakableWall's collider, broken into
+// clusters of pieces that part between clusters first.
+(
+    mesh: Box(half_extents: (1.5, 1.5, 0.15)),
+    settings: (pattern: Clustered(clusters: 4, pieces: 5), seed: 62, strength: 60.0, cluster_strength: 2.0),
+    interior_color: (0.55, 0.5, 0.45, 1.0),
+)

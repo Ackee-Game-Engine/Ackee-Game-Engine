@@ -10,6 +10,52 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 `Failed`, a tick or more later, and its outputs are set when it completes. See
 [Visual scripting](../visual-scripting.md#engine-functions) for how the nodes are used.
 
+## AI / Behaviour
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.behaviour_running` (pure) | `entity`: entity | `Result`: bool | `behaviour_running` |
+| `native.behaviour_task` (pure) | `entity`: entity | `Result`: string | `behaviour_task` |
+| `native.finish_behaviour_task` | `entity`: entity, `task`: string, `succeeded`: bool | `Result`: bool | `behaviour_finish_task` |
+| `native.set_behaviour_running` | `entity`: entity, `running`: bool | `Result`: bool | `behaviour_set_running` |
+| `native.start_behaviour` | `entity`: entity, `tree`: asset | `Result`: bool | `behaviour_start` |
+
+## AI / Blackboard
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.blackboard_bool` (pure) | `entity`: entity, `key`: string | `Result`: bool | `blackboard_get_bool` |
+| `native.blackboard_entity` (pure) | `entity`: entity, `key`: string | `Result`: entity | `blackboard_get_entity` |
+| `native.blackboard_float` (pure) | `entity`: entity, `key`: string | `Result`: f32 | `blackboard_get_float` |
+| `native.blackboard_int` (pure) | `entity`: entity, `key`: string | `Result`: i32 | `blackboard_get_int` |
+| `native.blackboard_is_set` (pure) | `entity`: entity, `key`: string | `Result`: bool | `blackboard_is_set` |
+| `native.blackboard_name` (pure) | `entity`: entity, `key`: string | `Result`: string | `blackboard_get_name` |
+| `native.blackboard_vector` (pure) | `entity`: entity, `key`: string | `Result`: vec3 | `blackboard_get_vector` |
+| `native.clear_blackboard_key` | `entity`: entity, `key`: string | `Result`: bool | `blackboard_clear` |
+| `native.set_blackboard_bool` | `entity`: entity, `key`: string, `value`: bool | `Result`: bool | `blackboard_set_bool` |
+| `native.set_blackboard_entity` | `entity`: entity, `key`: string, `value`: entity | `Result`: bool | `blackboard_set_entity` |
+| `native.set_blackboard_float` | `entity`: entity, `key`: string, `value`: f32 | `Result`: bool | `blackboard_set_float` |
+| `native.set_blackboard_int` | `entity`: entity, `key`: string, `value`: i32 | `Result`: bool | `blackboard_set_int` |
+| `native.set_blackboard_name` | `entity`: entity, `key`: string, `value`: string | `Result`: bool | `blackboard_set_name` |
+| `native.set_blackboard_vector` | `entity`: entity, `key`: string, `value`: vec3 | `Result`: bool | `blackboard_set_vector` |
+
+## AI / Perception
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.forget_perception` | `entity`: entity | `Result`: bool | `perception_forget` |
+| `native.perception_sense` (pure) | `entity`: entity, `source`: entity | `Result`: i32 | `perception_sense` |
+| `native.perception_target` (pure) | `entity`: entity | `Result`: entity | `perception_target` |
+| `native.report_damage` | `victim`: entity, `instigator`: entity, `amount`: f32 |  | `perception_damage` |
+| `native.report_noise` | `position`: vec3, `loudness`: f32, `instigator`: entity |  | `perception_noise` |
+
+## AI / Queries
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.env_query` (pure) | `entity`: entity, `query`: asset | `found`: bool, `points`: array<vec3>, `scores`: array<f32> | `env_query` |
+| `native.env_query_best` (pure) | `entity`: entity, `query`: asset | `found`: bool, `point`: vec3 | `env_query` |
+
 ## Animation
 
 | Node | Inputs | Outputs | ABI calls |
@@ -188,6 +234,46 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.quit` |  |  | `quit` |
 
+## Gameplay / Attributes
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.get_attribute` (pure) | `entity`: entity, `attribute`: string | `found`: bool, `value`: f32 | `attribute_get` |
+| `native.get_attribute_base` (pure) | `entity`: entity, `attribute`: string | `found`: bool, `value`: f32 | `attribute_base` |
+| `native.set_attribute_base` | `entity`: entity, `attribute`: string, `value`: f32 | `Result`: bool | `attribute_set_base` |
+
+## Gameplay / Effects
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.apply_effect` | `entity`: entity, `effect`: asset, `predicted`: bool | `Result`: i64 | `effect_apply` |
+| `native.remove_effect` | `entity`: entity, `effect`: i64 | `Result`: bool | `effect_remove` |
+| `native.settle_effect` | `entity`: entity, `effect`: i64, `accepted`: bool | `Result`: bool | `effect_settle` |
+
+## Gameplay / Smart Objects
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.claim_slot` | `object`: entity, `slot`: i32, `entity`: entity | `Result`: bool | `smart_object_claim` |
+| `native.find_smart_object` (pure) | `query`: string, `location`: vec3, `radius`: f32 | `found`: bool, `object`: entity, `slot`: i32, `position`: vec3, `yaw`: f32 | `smart_object_find` |
+| `native.release_slot` | `object`: entity, `slot`: i32, `entity`: entity | `Result`: bool | `smart_object_release` |
+
+## Gameplay / Tables
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.table_number` (pure) | `table`: asset, `row`: string, `column`: string | `found`: bool, `value`: f64, `whole`: i64 | `table_get` |
+| `native.table_rows` (pure) | `table`: asset | `Result`: array<string> | `table_rows`, `table_row_key` |
+| `native.table_text` (pure) | `table`: asset, `row`: string, `column`: string | `Result`: string | `table_text` |
+
+## Gameplay / Tags
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.add_tag` | `entity`: entity, `tag`: string | `Result`: bool | `tag_add` |
+| `native.has_tag` (pure) | `entity`: entity, `tag`: string | `Result`: bool | `tag_has` |
+| `native.remove_tag` | `entity`: entity, `tag`: string | `Result`: bool | `tag_remove` |
+
 ## Game / Assets
 
 | Node | Inputs | Outputs | ABI calls |
@@ -202,6 +288,30 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.global` (pure) | `name`: string | `Result`: f64 | `global_get` |
 | `native.set_global` | `name`: string, `value`: f64 |  | `global_set` |
 
+## Game / Lobbies
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.create_lobby` | `max_members`: u32, `public`: bool | `Result`: u64 | `lobby_create` |
+| `native.host_over_relay` |  | `Result`: bool | `net_host_relay` |
+| `native.invite_to_lobby` |  | `Result`: bool | `lobby_invite` |
+| `native.join_lobby` | `lobby`: u64 | `Result`: bool | `lobby_join` |
+| `native.join_over_relay` |  | `Result`: bool | `net_join_relay` |
+| `native.leave_lobby` |  |  | `lobby_leave` |
+| `native.take_lobby_invite` |  | `Result`: u64 | `lobby_take_invite` |
+
+## Game / Platform
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.achievement_unlocked` (pure) | `id`: string | `Result`: bool | `achievement_unlocked` |
+| `native.get_stat` (pure) | `name`: string | `Result`: f64 | `stat_get` |
+| `native.overlay_active` (pure) |  | `Result`: bool | `overlay_active` |
+| `native.set_presence` | `key`: string, `value`: string |  | `presence_set` |
+| `native.set_stat` | `name`: string, `value`: f64 | `Result`: bool | `stat_set` |
+| `native.submit_score` | `board`: string, `score`: i64 |  | `leaderboard_submit` |
+| `native.unlock_achievement` | `id`: string | `Result`: bool | `achievement_unlock` |
+
 ## Game / Saves
 
 | Node | Inputs | Outputs | ABI calls |
@@ -214,8 +324,13 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.add_scene` (latent) | `path`: asset | `handle`: u32 | `scene_add`, `scene_added_state` |
+| `native.change_scene` | `path`: asset | `Result`: bool | `scene_change` |
 | `native.load_scene` | `path`: asset |  | `scene_load` |
 | `native.reload_scene` |  |  | `scene_reload` |
+| `native.remove_scene` | `handle`: u32 | `Result`: bool | `scene_remove` |
+| `native.scene_added` (pure) | `handle`: u32 | `Result`: bool | `scene_added_state` |
+| `native.scene_change_progress` (pure) |  | `Result`: f32 | `scene_change_progress` |
 
 ## Input / Actions
 
@@ -226,6 +341,16 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.axis` (pure) | `name`: string | `Result`: f32 | `axis_value` |
 | `native.binding_name` (pure) | `action`: string, `device`: i32, `index`: i32 | `Result`: string | `input_binding_name` |
 | `native.last_input_device` (pure) |  | `Result`: i32 | `last_input_device` |
+
+## Input / Contexts
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.input_vector` (pure) | `name`: string | `Result`: vec2 | `input_vector` |
+| `native.pop_input_context` | `context`: string | `Result`: bool | `input_context_pop` |
+| `native.push_input_context` | `context`: string | `Result`: bool | `input_context_push` |
+| `native.rebind_action` | `context`: string, `action`: string | `Result`: bool | `input_rebind` |
+| `native.reset_binding` | `context`: string, `action`: string | `Result`: bool | `input_rebind_reset` |
 
 ## Input / Gamepad
 
@@ -365,6 +490,14 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.set_ragdoll_mode` | `entity`: entity, `mode`: i32, `root_bone`: string, `blend_seconds`: f32 |  | `ragdoll_set_mode` |
 | `native.set_ragdoll_strength` | `entity`: entity, `strength`: f32, `balance`: f32 |  | `ragdoll_set_strength` |
 
+## Physics / Vehicles
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.set_vehicle_input` | `entity`: entity, `throttle`: f32, `brake`: f32, `steer`: f32, `handbrake`: bool | `Result`: bool | `vehicle_set_input` |
+| `native.vehicle_state` (pure) | `entity`: entity | `found`: bool, `gear`: i32, `rpm`: f32, `speed`: f32, `steer`: f32, `wheels_on_ground`: i32 | `vehicle_state` |
+| `native.vehicle_wheel` (pure) | `entity`: entity, `wheel`: i32 | `found`: bool, `location`: vec3, `rotation`: quat, `contact`: bool, `sliding`: bool, `slip`: f32, `load`: f32 | `vehicle_wheel` |
+
 ## Rendering / Camera
 
 | Node | Inputs | Outputs | ABI calls |
@@ -378,6 +511,15 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.material_parameter` (pure) | `name`: string | `Result`: vec4 | `material_parameter_get` |
 | `native.set_material_parameter` | `name`: string, `value`: vec4 |  | `material_parameter_set` |
+
+## Rendering / Sky
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.sky_blend` | `sky`: asset, `seconds`: f32 | `Result`: bool | `sky_blend` |
+| `native.sky_exposure` | `ev`: f32 |  | `sky_exposure` |
+| `native.sky_rotation` | `degrees`: f32 |  | `sky_rotation` |
+| `native.sky_set` | `sky`: asset | `Result`: bool | `sky_set` |
 
 ## Sequences
 
@@ -439,6 +581,18 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.terrain_layer` (pure) | `x`: f32, `z`: f32 | `index`: i32, `name`: string | `terrain_layer_at` |
 | `native.terrain_normal` (pure) | `x`: f32, `z`: f32 | `found`: bool, `normal`: vec3 | `terrain_normal_at` |
 
+## Terrain / Biomes
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.terrain_biome_at` (pure) | `location`: vec3 | `found`: bool, `biome`: i32, `name`: string | `terrain_biome_at` |
+
+## Terrain / Scatter
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.terrain_scatter_near` (pure) | `layer`: string, `location`: vec3, `radius`: f32 | `count`: i32, `points`: array<vec3> | `terrain_scatter_near` |
+
 ## Time
 
 | Node | Inputs | Outputs | ABI calls |
@@ -493,6 +647,16 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.ui_measure_text` (pure) | `font`: u32, `size`: f32, `text`: string, `max_width`: f32 | `Result`: vec2 | `ui_measure_text` |
 | `native.ui_text_box` | `font`: u32, `position`: vec2, `size`: f32, `max_width`: f32, `color`: color, `align`: i32, `text`: string |  | `ui_text_box` |
 
+## Water
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.in_water` (pure) | `entity`: entity | `Result`: bool | `in_water` |
+| `native.set_buoyancy` | `entity`: entity, `density`: f32, `linear_drag`: f32, `angular_drag`: f32 | `Result`: bool | `buoyancy_set` |
+| `native.water_depth_at` (pure) | `location`: vec3 | `found`: bool, `depth`: f32 | `water_depth_at` |
+| `native.water_flow_at` (pure) | `location`: vec3 | `found`: bool, `flow`: vec3 | `water_flow_at` |
+| `native.water_height_at` (pure) | `location`: vec3 | `found`: bool, `height`: f32 | `water_height_at` |
+
 ## Weather
 
 | Node | Inputs | Outputs | ABI calls |
@@ -500,6 +664,16 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.weather_field` (pure) | `field`: WeatherField | `Result`: f32 | `weather_get` |
 | `native.weather_set_field` | `field`: WeatherField, `value`: f32, `seconds`: f32 |  | `weather_get`, `weather_set` |
 | `native.weather_set_preset` | `preset`: string, `seconds`: f32 |  | `weather_set_preset` |
+
+## Weather / Map
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.season` (pure) |  | `found`: bool, `season`: i32, `progress`: f32, `warmth`: f32 | `season_get` |
+| `native.set_forecast` | `forecast`: asset | `Result`: bool | `weather_forecast_set` |
+| `native.spawn_storm` | `location`: vec3, `radius`: f32, `precipitation`: f32, `lightning_rate`: f32, `wind`: f32, `seconds`: f32 | `Result`: i64 | `weather_storm_spawn` |
+| `native.storm_count` (pure) |  | `Result`: i32 | `weather_storms` |
+| `native.weather_at` (pure) | `location`: vec3 | `found`: bool, `cloud_cover`: f32, `cloud_type`: f32, `precipitation`: f32, `temperature`: f32, `humidity`: f32, `wind_direction`: f32, `wind_speed`: f32, `fog_density`: f32, `lightning_rate`: f32, `visibility`: f32, `kind`: i32 | `weather_at` |
 
 ## Weather / Time of Day
 
@@ -515,6 +689,13 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.set_wind` | `wind`: vec3 |  | `wind_set` |
 | `native.wind` (pure) |  | `Result`: vec3 | `wind_get` |
+
+## World / Origin
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.rebase_world_origin` | `x`: f64, `y`: f64, `z`: f64 | `Result`: bool | `world_origin_rebase` |
+| `native.world_origin` (pure) |  | `floating`: bool, `x`: f64, `y`: f64, `z`: f64, `epoch`: i64 | `world_origin_get` |
 
 ## ABI calls without a node
 
@@ -543,3 +724,5 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `crash_reports_pending` | consent to crash reports and telemetry is the player's, asked by the game's own settings screen (ADR 0074): it is not gameplay |
 | `event_bind` | graphs bind with `event.Bind.<Component>.<event>` nodes, which name the handler |
 | `event_unbind` | graphs unbind with `event.Unbind.<Component>.<event>` nodes |
+| `test_fail` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |
+| `test_pass` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |

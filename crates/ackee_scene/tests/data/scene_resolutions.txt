@@ -13,6 +13,7 @@ lights_assets/level.ron 744 a1cf856dcd9e9abe
 nav_tower_assets/level.ron 41 b1f6c9af723c7aa5
 net_arena_assets/level.ron 25 80cf1bee572dcb7c
 net_arena_assets/level_split.ron 9 f9d0edfb4b463c7d
+platformer_assets/level.ron 6 363b4787b59c7e09
 portrait_assets/level.ron 17 9c2a659d5671445c
 ragdoll_playground_assets/level.ron 22 9d4789655a31a767
 reach_assets/level.ron 6 f71ede6f9c37b6a2

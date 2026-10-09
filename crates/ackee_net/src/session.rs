@@ -349,7 +349,8 @@ pub struct NetServer {
     events: VecDeque<SessionEvent>,
     tick: u64,
     handshakes: RateLimiter,
-    /// Each joined or away client's seat, by its rejoin token (Phase 61a).
+    /// Each joined or away client's seat, by its rejoin token's [`token_hash`] (Phase 61a):
+    /// a seat adopted in a host migration is known only by the hash.
     seats: HashMap<u64, Seat>,
     /// Clients this side dropped: they lose their seat rather than keep it.
     dropped: std::collections::HashSet<PeerId>,
@@ -361,8 +362,20 @@ pub struct NetServer {
 #[derive(Debug, Clone)]
 struct Seat {
     peer: PeerId,
+    /// The client id a rejoin must name: the peer's own, or for a seat adopted in a host
+    /// migration, the id the client had under the old host.
+    claim: u64,
     /// Away this long, and why; `None` while connected.
     away: Option<(Duration, DisconnectReason)>,
+}
+
+/// What a server keeps of a rejoin token: enough to check one, not enough to forge it, so a
+/// host can hand every client's to the one that would succeed it (Phase 61b).
+pub fn token_hash(token: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    ("ackee rejoin", token).hash(&mut hasher);
+    hasher.finish()
 }
 
 impl NetServer {
@@ -399,6 +412,34 @@ impl NetServer {
         x ^= x << 17;
         self.tokens = x;
         x
+    }
+
+    /// Every joined client's id and its rejoin token's hash, by id: what a listen server
+    /// sends its clients so that one of them can take over (Phase 61b).
+    pub fn seat_hashes(&self) -> Vec<(PeerId, u64)> {
+        let mut seats: Vec<(PeerId, u64)> = self
+            .seats
+            .iter()
+            .filter(|(_, seat)| seat.away.is_none())
+            .map(|(hash, seat)| (seat.peer, *hash))
+            .collect();
+        seats.sort();
+        seats
+    }
+
+    /// Keeps a seat for a client of another server, as if it had dropped from this one
+    /// (Phase 61b): the client that rejoins naming `claim` with a token whose hash is
+    /// `token_hash` takes it, and until then the seat's peer is `placeholder`, which the
+    /// [`SessionEvent::Rejoined`] names as the old id. It is let go after the rejoin grace.
+    pub fn adopt_seat(&mut self, claim: u64, token_hash: u64, placeholder: PeerId) {
+        self.seats.insert(
+            token_hash,
+            Seat {
+                peer: placeholder,
+                claim,
+                away: Some((Duration::ZERO, DisconnectReason::Remote)),
+            },
+        );
     }
 
     /// The clients whose connection dropped and whose seats are kept for them to rejoin.
@@ -586,10 +627,11 @@ impl NetServer {
             }) => {
                 // A seat kept for the client that held it, with the token it was given.
                 let seat = rejoin.and_then(|rejoin| {
+                    let hash = token_hash(rejoin.token);
                     self.seats
-                        .get(&rejoin.token)
-                        .filter(|seat| seat.peer.0 == rejoin.client_id && seat.away.is_some())
-                        .map(|_| rejoin.token)
+                        .get(&hash)
+                        .filter(|seat| seat.claim == rejoin.client_id && seat.away.is_some())
+                        .map(|_| (hash, rejoin.token))
                 });
                 (
                     self.check(protocol, schema_hash, terrain_hash, seat.is_some()),
@@ -601,16 +643,24 @@ impl NetServer {
         match outcome {
             Ok(()) => {
                 let (token, rejoined_from) = match rejoin {
-                    Some(token) => {
-                        let seat = self.seats.get_mut(&token).expect("found above");
+                    Some((hash, token)) => {
+                        let seat = self.seats.get_mut(&hash).expect("found above");
                         let old = seat.peer;
                         seat.peer = peer;
+                        seat.claim = peer.0;
                         seat.away = None;
                         (token, Some(old))
                     }
                     None => {
                         let token = self.next_token();
-                        self.seats.insert(token, Seat { peer, away: None });
+                        self.seats.insert(
+                            token_hash(token),
+                            Seat {
+                                peer,
+                                claim: peer.0,
+                                away: None,
+                            },
+                        );
                         (token, None)
                     }
                 };

@@ -71,7 +71,7 @@ pub struct VoiceStats {
 }
 
 /// Voice chat's state on this machine.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct VoiceChat {
     /// When the microphone sends, at what bit rate.
     pub settings: VoiceSettings,
@@ -103,30 +103,6 @@ pub struct VoiceChat {
     /// On a server: who hears whom.
     pub(crate) router: VoiceRouter,
     pub stats: VoiceStats,
-}
-
-impl Default for VoiceChat {
-    fn default() -> Self {
-        Self {
-            settings: VoiceSettings::default(),
-            push_to_talk: false,
-            muted: false,
-            range: None,
-            disabled: false,
-            encoder: None,
-            capture: None,
-            tried_microphone: false,
-            fed: Vec::new(),
-            outgoing: Vec::new(),
-            inbox: Vec::new(),
-            speakers: BTreeMap::new(),
-            muted_players: BTreeSet::new(),
-            mute_changes: Vec::new(),
-            volumes: BTreeMap::new(),
-            router: VoiceRouter::default(),
-            stats: VoiceStats::default(),
-        }
-    }
 }
 
 impl VoiceChat {

@@ -88,10 +88,13 @@ impl ackee_ecs::Component for RemoteBody {}
 /// simulation does not fight them. (Prediction, a later milestone, exempts what the client
 /// simulates itself.)
 mod lag;
+mod migration;
 mod ragdoll;
 mod rpc;
 mod scenes;
 mod weather;
+
+pub use migration::{HostAgain, HostMigration, JoinSuccessor, OLD_HOST};
 
 pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
 
@@ -248,6 +251,10 @@ pub struct ServerSession {
     weather: weather::WeatherSync,
     /// The added scenes the clients were last told of (see the `scenes` module).
     scenes: scenes::ScenesSync,
+    /// The seats last sent to clients for host migration (Phase 61b).
+    migration_sent: Vec<(u64, u64)>,
+    /// How this host carries on as a client if it is ever one again; kept from a migration.
+    pub migration: Option<HostMigration>,
 }
 
 impl ServerSession {
@@ -364,6 +371,10 @@ pub struct ClientSession {
     terrain_hash: u64,
     /// How to connect again when the server is lost (Phase 61a); `None`, the session ends.
     pub reconnect: Option<Reconnect>,
+    /// How to carry on when a listen server's host leaves (Phase 61b).
+    pub migration: Option<HostMigration>,
+    /// The listen server's clients and their token hashes, as it last said.
+    migration_plan: Vec<(u64, u64)>,
 }
 
 /// Makes a new connection to the same server, for a client to rejoin with.
@@ -428,6 +439,11 @@ pub struct ConnectionEvents {
     pub rejoined: Vec<(u32, u32)>,
     /// On a client: the server was lost and it is trying to get back.
     pub lost: bool,
+    /// The listen server's host left and this machine took over as the host (Phase 61b).
+    pub became_host: bool,
+    /// On a client: the host left and another client is taking over; this one is
+    /// reconnecting to it (Phase 61b).
+    pub host_left: bool,
 }
 
 impl ClientSession {
@@ -644,6 +660,8 @@ pub fn start_server(
         teleport_marks: HashMap::new(),
         weather: weather::WeatherSync::default(),
         scenes: scenes::ScenesSync::default(),
+        migration_sent: Vec::new(),
+        migration: None,
     });
     world.insert_resource(role);
     release_time(world);
@@ -698,6 +716,8 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         schema_hash: hello_hash,
         terrain_hash,
         reconnect: None,
+        migration: None,
+        migration_plan: Vec::new(),
     });
     world.insert_resource(NetRole::Client);
     release_time(world);
@@ -726,6 +746,23 @@ pub fn start_client_rejoining(
     let mut reconnect = Reconnect::new(connect);
     reconnect.give_up = grace;
     session.reconnect = Some(reconnect);
+    Ok(())
+}
+
+/// Connects as [`start_client_rejoining`] does, to a listen server: when its host leaves, the
+/// client with the lowest id takes over from the world it holds and the others reconnect to
+/// it, as `migration` says how (Phase 61b).
+pub fn start_client_migrating(
+    world: &mut World,
+    transport: impl Transport + 'static,
+    connect: ConnectAgain,
+    migration: HostMigration,
+) -> Result<(), String> {
+    start_client_rejoining(world, transport, connect)?;
+    world
+        .resource_mut::<ClientSession>()
+        .expect("started above")
+        .migration = Some(migration);
     Ok(())
 }
 
@@ -1402,6 +1439,8 @@ fn server_send(world: &mut World) {
     weather::send_if_due(world, &mut session);
     // The added scenes, whenever the server's list changes (Phase 43e).
     scenes::send_if_changed(world, &mut session);
+    // Who plays here, for a client to take over if the host leaves (Phase 61b).
+    migration::send_plan(world, &mut session);
     // Voices, to whoever should hear them (Phase 61c).
     let joined = session.session.clients();
     crate::voice_chat::server_send(world, &mut session.session, &joined);
@@ -1449,7 +1488,13 @@ fn try_reconnect(session: &mut ClientSession, delta: Duration) {
         return;
     }
     reconnect.since_attempt = Duration::ZERO;
-    match (reconnect.connect)() {
+    // To the client that took over from a host that left, or back to the same server.
+    let attempt = match migration::connect(session) {
+        Some(attempt) => attempt,
+        None => (session.reconnect.as_mut().expect("checked above").connect)(),
+    };
+    let reconnect = session.reconnect.as_mut().expect("checked above");
+    match attempt {
         Ok(transport) => {
             let mut client = NetClient::new_boxed(transport, session.schema_hash)
                 .with_terrain_hash(session.terrain_hash);
@@ -1496,6 +1541,7 @@ fn client_receive(world: &mut World) {
         lost: session.reconnect.as_ref().is_some_and(Reconnect::trying),
         ..Default::default()
     };
+    let mut promote = false;
     while let Some(event) = session.session.poll_event() {
         match event {
             SessionEvent::Joined(_) => {
@@ -1540,6 +1586,16 @@ fn client_receive(world: &mut World) {
             SessionEvent::Left { reason, .. } => {
                 ackee_core::log::info!(%reason, "left the server");
                 world.remove_resource::<ackee_net::LocalClient>();
+                // A listen server's host that left: one client takes over, the others go to it.
+                if reason == ackee_net::transport::DisconnectReason::Remote
+                    && session.migration.is_some()
+                    && !session.migration_plan.is_empty()
+                {
+                    promote = migration::host_left(&mut session);
+                    events.host_left = !promote;
+                    events.lost = !promote;
+                    continue;
+                }
                 // A lost connection, not one this side ended: try to get back to the seat.
                 if let Some(reconnect) = session.reconnect.as_mut()
                     && reason != ackee_net::transport::DisconnectReason::Local
@@ -1562,6 +1618,10 @@ fn client_receive(world: &mut World) {
         }
     }
     world.insert_resource(events);
+    if promote {
+        migration::promote(world, session);
+        return;
+    }
     if let Some(clock) = session.remote_clock.as_mut() {
         clock.advance(delta.as_secs_f32());
     }
@@ -1614,6 +1674,10 @@ fn client_receive(world: &mut World) {
             Some(wire::RAGDOLL) => reliable.push(Reliable::Ragdoll(bytes)),
             Some(wire::WEATHER) => reliable.push(Reliable::Weather(bytes)),
             Some(wire::SCENES) => reliable.push(Reliable::Scenes(bytes)),
+            Some(wire::MIGRATION) => match migration::decode_plan(&bytes) {
+                Some(plan) => session.migration_plan = plan,
+                None => ackee_core::log::warn!("bad migration message"),
+            },
             _ => {}
         }
     }

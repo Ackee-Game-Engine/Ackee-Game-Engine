@@ -60,7 +60,7 @@ pub use role::{LocalClient, NetRole};
 pub use rpc::{RateLimiter, RpcCall, RpcDesc, RpcError, RpcKind, RpcSchema, RpcStats};
 pub use session::{
     ClientState, HANDSHAKE_TIMEOUT, LeaveReason, NetClient, NetServer, PROTOCOL_VERSION, Refusal,
-    Rejoin, SessionEvent,
+    Rejoin, SessionEvent, token_hash,
 };
 pub use snapshot::{
     Despawn, FieldChange, ReplicatedEntity, SnapshotClient, SnapshotError, SnapshotUpdate,

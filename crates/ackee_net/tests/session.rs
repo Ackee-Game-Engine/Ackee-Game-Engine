@@ -7,7 +7,7 @@ use std::time::Duration;
 use ackee_net::{
     Channel, ClientState, ConnectionState, DisconnectReason, HANDSHAKE_TIMEOUT, LeaveReason,
     LoopbackClient, LoopbackHub, NetClient, NetConfig, NetServer, NetworkConditions,
-    PROTOCOL_VERSION, PeerId, Refusal, Rejoin, SessionEvent, Transport,
+    PROTOCOL_VERSION, PeerId, Refusal, Rejoin, SessionEvent, Transport, token_hash,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -625,4 +625,60 @@ fn a_seat_is_let_go_after_the_grace() {
         server_events(&mut server)[..],
         [SessionEvent::Left { .. }]
     ));
+}
+
+/// Phase 61b: a server hands its clients' token hashes on; another server adopts the seats,
+/// and a client of the first takes its seat on the second with the ticket the first gave it,
+/// while a wrong token or a wrong id is a stranger.
+#[test]
+fn a_seat_adopted_from_another_server_is_taken_with_the_old_ticket() {
+    let first = LoopbackHub::new();
+    let mut old = server_with(&first, Duration::from_secs(3));
+    let mut clients = vec![
+        NetClient::new(first.client(), SCHEMA),
+        NetClient::new(first.client(), SCHEMA),
+    ];
+    steps(&mut old, &mut clients, 3);
+    let hashes = old.seat_hashes();
+    assert_eq!(
+        hashes.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+        vec![PeerId(1), PeerId(2)]
+    );
+    let ticket = clients[1].rejoin_ticket().unwrap();
+    assert_eq!(hashes[1].1, token_hash(ticket.token));
+    assert_ne!(hashes[1].1, ticket.token, "the hash is not the token");
+
+    let second = LoopbackHub::new();
+    let mut new = server_with(&second, Duration::from_secs(3));
+    let placeholder = PeerId(1 << 40);
+    new.adopt_seat(2, hashes[1].1, placeholder);
+    assert_eq!(new.away_clients(), vec![placeholder]);
+    // The wrong id with the right token, and the right id with a wrong token, are strangers.
+    let mut wrong = vec![
+        NetClient::new(second.client(), SCHEMA).with_rejoin(Rejoin {
+            client_id: 1,
+            token: ticket.token,
+        }),
+        NetClient::new(second.client(), SCHEMA).with_rejoin(Rejoin {
+            client_id: 2,
+            token: ticket.token ^ 1,
+        }),
+    ];
+    steps(&mut new, &mut wrong, 3);
+    assert!(
+        server_events(&mut new)
+            .iter()
+            .all(|e| matches!(e, SessionEvent::Joined(_)))
+    );
+    let mut back = vec![NetClient::new(second.client(), SCHEMA).with_rejoin(ticket)];
+    steps(&mut new, &mut back, 3);
+    let id = back[0].client_id().unwrap();
+    assert_eq!(
+        server_events(&mut new),
+        vec![SessionEvent::Rejoined {
+            old: placeholder,
+            new: id
+        }]
+    );
+    assert!(new.away_clients().is_empty());
 }

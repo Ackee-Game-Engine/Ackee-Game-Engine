@@ -38,6 +38,9 @@ pub const VOICE_FROM: u8 = 16;
 /// A client muted or unmuted a speaker, so the server stops forwarding them (reliable
 /// ordered, Phase 61c).
 pub const VOICE_MUTE: u8 = 17;
+/// A listen server's clients, each id with its rejoin token's hash, so the one that succeeds
+/// the host can keep the others' seats (reliable ordered, Phase 61b).
+pub const MIGRATION: u8 = 18;
 
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {
@@ -82,6 +85,8 @@ pub fn max_from_server(kind: u8) -> Option<usize> {
         // At most `MAX_SENT_SCENES` paths of at most 255 bytes each, with their namespaces.
         SCENES => Some(20_000),
         VOICE_FROM => Some(407),
+        // A count, then an id and a hash for each client a server may have.
+        MIGRATION => Some(3 + 16 * crate::NetConfig::MAX_CLIENTS as usize),
         _ => None,
     }
 }
@@ -111,12 +116,13 @@ mod tests {
         }
         for kind in [
             WELCOME, REFUSED, SPAWN, DESPAWN, SNAPSHOT, INPUT_ACK, OWNER, RPC, RAGDOLL, WEATHER,
-            SCENES, VOICE_FROM,
+            SCENES, VOICE_FROM, MIGRATION,
         ] {
             assert!(max_from_server(kind).is_some(), "servers send {kind}");
         }
         for kind in [
-            0, 18, 200, 255, WELCOME, SPAWN, SNAPSHOT, OWNER, RAGDOLL, WEATHER, SCENES, VOICE_FROM,
+            0, 19, 200, 255, WELCOME, SPAWN, SNAPSHOT, OWNER, RAGDOLL, WEATHER, SCENES, VOICE_FROM,
+            MIGRATION,
         ] {
             assert!(
                 max_from_client(kind).is_none(),

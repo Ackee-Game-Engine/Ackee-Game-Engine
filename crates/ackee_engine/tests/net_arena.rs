@@ -17,7 +17,8 @@ use ackee_engine::net::{
     RelayServer, Replicated, Transport,
 };
 use ackee_engine::netplay::{
-    ClientSession, ServerSession, start_client, start_client_rejoining, start_server, stop,
+    ClientSession, HostMigration, ServerSession, start_client, start_client_migrating,
+    start_client_rejoining, start_server, stop,
 };
 use ackee_engine::physics::CollisionLayers;
 use ackee_engine::prelude::*;
@@ -578,7 +579,11 @@ fn a_clients_voice_reaches_the_other_and_stops_when_muted() {
     let (played, lost, _) = voice(&b).decoder_stats(1).unwrap();
     assert!(played >= 40 && lost <= 2, "played {played}, lost {lost}");
     assert!(voice(&b).talking(1));
-    assert_eq!(voice(&b).mix_of(1), Some((1.0, 0.0)), "no range: full, centred");
+    assert_eq!(
+        voice(&b).mix_of(1),
+        Some((1.0, 0.0)),
+        "no range: full, centred"
+    );
     assert!(voice(&a).speakers().is_empty(), "nobody hears themselves");
     assert_eq!(voice(&server).stats.routed, sent);
 
@@ -601,7 +606,11 @@ fn a_clients_voice_reaches_the_other_and_stops_when_muted() {
         .resource_mut::<VoiceChat>()
         .unwrap()
         .mute_player(1, false);
-    server.world_mut().resource_mut::<VoiceChat>().unwrap().range = Some(0.25);
+    server
+        .world_mut()
+        .resource_mut::<VoiceChat>()
+        .unwrap()
+        .range = Some(0.25);
     step(&mut [&mut server, &mut a, &mut b], 10);
     for frame in 90..120 {
         speak(&mut a, frame);
@@ -609,11 +618,130 @@ fn a_clients_voice_reaches_the_other_and_stops_when_muted() {
     }
     step(&mut [&mut server, &mut a, &mut b], 10);
     assert_eq!(voice(&b).stats.received, heard, "out of range");
-    server.world_mut().resource_mut::<VoiceChat>().unwrap().range = None;
+    server
+        .world_mut()
+        .resource_mut::<VoiceChat>()
+        .unwrap()
+        .range = None;
     for frame in 120..150 {
         speak(&mut a, frame);
         step(&mut [&mut server, &mut a, &mut b], 1);
     }
     step(&mut [&mut server, &mut a, &mut b], 10);
     assert!(voice(&b).stats.received > heard + 20, "heard again");
+}
+
+/// A lobby's record of who hosts, as a platform's lobby would keep it.
+type Lobby = std::sync::Arc<std::sync::Mutex<Option<u64>>>;
+
+fn migration(hub: &LoopbackRelayHub, lobby: &Lobby) -> HostMigration {
+    let (host_hub, host_lobby) = (hub.clone(), lobby.clone());
+    let (join_hub, join_lobby) = (hub.clone(), lobby.clone());
+    HostMigration::new(
+        Box::new(move || {
+            let server = RelayServer::new(host_hub.endpoint());
+            *host_lobby.lock().unwrap() = Some(server.relay_id());
+            Ok(Box::new(server) as Box<dyn Transport>)
+        }),
+        Box::new(move |_successor| {
+            let host = join_lobby.lock().unwrap().ok_or("no host yet")?;
+            Ok(Box::new(RelayClient::new(join_hub.endpoint(), host)) as Box<dyn Transport>)
+        }),
+    )
+}
+
+fn host_player(world: &World) -> Entity {
+    players(world)
+        .into_iter()
+        .find(|(_, owner)| *owner == Owner::Server)
+        .unwrap()
+        .0
+}
+
+/// Phase 61b: in the net arena over the relay, the listen server's host quits mid-round. The
+/// client with the lowest id takes over from the world it holds, the other reconnects to it
+/// and takes its character back, the host's character goes as a departed player's does, and
+/// the round goes on with the score kept.
+#[test]
+fn the_host_quits_mid_round_and_the_round_goes_on() {
+    let module = support::rust_module("net_arena_rust");
+    let hub = LoopbackRelayHub::with_seed(31);
+    let lobby: Lobby = Default::default();
+    let mut host = game(&module, "migrate_host");
+    let mut a = game(&module, "migrate_a");
+    let mut b = game(&module, "migrate_b");
+    let server = RelayServer::new(hub.endpoint());
+    let first_host = server.relay_id();
+    *lobby.lock().unwrap() = Some(first_host);
+    start_server(host.world_mut(), server, NetRole::ListenServer).unwrap();
+    for game in [&mut a, &mut b] {
+        let again = hub.clone();
+        start_client_migrating(
+            game.world_mut(),
+            RelayClient::new(hub.endpoint(), first_host),
+            Box::new(move || {
+                Ok(Box::new(RelayClient::new(again.endpoint(), first_host)) as Box<dyn Transport>)
+            }),
+            migration(&hub, &lobby),
+        )
+        .unwrap();
+    }
+    step(&mut [&mut host, &mut a, &mut b], 120);
+    let id = |game: &Simulation| {
+        game.world()
+            .resource::<ClientSession>()
+            .unwrap()
+            .session
+            .client_id()
+            .unwrap()
+            .0
+    };
+    let (a_id, b_id) = (id(&a), id(&b));
+    assert!(a_id < b_id, "A succeeds");
+    assert_eq!(players(host.world()).len(), 3);
+
+    // B scores off A.
+    let b_on_b = player_of(b.world(), b_id);
+    let a_on_b = player_of(b.world(), a_id);
+    for _ in 0..4 {
+        step(&mut [&mut host, &mut a, &mut b], 12);
+        let at = position(b.world(), a_on_b) + Vec3::Y * 0.3;
+        fire_at(&mut b, b_on_b, at);
+    }
+    step(&mut [&mut host, &mut a, &mut b], 30);
+    assert_eq!(int(host.world(), player_of(host.world(), b_id), "score"), 1);
+
+    // The host quits.
+    stop(host.world_mut());
+    drop(host);
+    step(&mut [&mut a, &mut b], 180);
+
+    assert_eq!(
+        a.world().resource::<NetRole>(),
+        Some(&NetRole::ListenServer)
+    );
+    let session = a.world().resource::<ServerSession>().unwrap();
+    assert_eq!(session.migration.as_ref().unwrap().migrations, 1);
+    assert!(session.session.away_clients().is_empty(), "B took its seat");
+    let b_new = id(&b);
+    let session = b.world().resource::<ClientSession>().unwrap();
+    assert_eq!(session.reconnect.as_ref().unwrap().rejoins, 1);
+    assert_eq!(session.migration.as_ref().unwrap().successor, Some(a_id));
+    // Two players are left: A's, now the host's, and B's, with its score.
+    let owners: Vec<Owner> = players(a.world()).into_iter().map(|(_, o)| o).collect();
+    assert_eq!(owners.len(), 2, "{owners:?}");
+    assert!(owners.contains(&Owner::Server));
+    let b_on_a = player_of(a.world(), b_new);
+    assert_eq!(int(a.world(), b_on_a, "score"), 1);
+    assert_eq!(players(b.world()).len(), 2);
+    assert_eq!(int(b.world(), player_of(b.world(), b_new), "score"), 1);
+
+    // The round goes on: the new host walks, and B strafes on it.
+    let a_player = host_player(a.world());
+    let (from_a, from_b) = (position(a.world(), a_player), position(a.world(), b_on_a));
+    key(&mut a, KeyCode::KeyW, true);
+    key(&mut b, KeyCode::KeyA, true);
+    step(&mut [&mut a, &mut b], 60);
+    assert!((position(a.world(), a_player) - from_a).length() > 1.0);
+    assert!((position(a.world(), b_on_a) - from_b).length() > 1.0);
 }

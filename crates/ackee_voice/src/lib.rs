@@ -374,7 +374,10 @@ impl VoiceDecoder {
             return;
         };
         if let Some(payload) = self.waiting.remove(&next) {
-            if exclusive(&mut self.decoder).decode_float(&payload, &mut pcm, false).is_ok() {
+            if exclusive(&mut self.decoder)
+                .decode_float(&payload, &mut pcm, false)
+                .is_ok()
+            {
                 self.played += 1;
             }
             self.concealed = 0;
@@ -386,7 +389,9 @@ impl VoiceDecoder {
         } else {
             // Lost: the next packet's coarse copy of it if that is here, else Opus's guess.
             let decoded = match self.waiting.get(&(next + 1)) {
-                Some(following) => exclusive(&mut self.decoder).decode_float(following, &mut pcm, true),
+                Some(following) => {
+                    exclusive(&mut self.decoder).decode_float(following, &mut pcm, true)
+                }
                 None => exclusive(&mut self.decoder).decode_float(&[], &mut pcm, false),
             };
             if decoded.is_err() {

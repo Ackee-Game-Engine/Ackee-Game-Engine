@@ -424,6 +424,7 @@ dependencies = [
  "ackee_terrain",
  "ackee_upscale",
  "ackee_vfs",
+ "ackee_water",
  "ash",
  "bytemuck",
  "fontdue",

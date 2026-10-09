@@ -18,6 +18,7 @@ ackee_scene.workspace = true
 ackee_report.workspace = true
 ackee_terrain.workspace = true
 ackee_upscale.workspace = true
+ackee_water.workspace = true
 bytemuck.workspace = true
 fontdue = "0.9"
 pollster.workspace = true

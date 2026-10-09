@@ -147,3 +147,37 @@ pub fn in_water(world: &World, entity: Entity) -> bool {
         .at(at.x, at.z, physics.water_time())
         .is_some_and(|w| w.height > at.y)
 }
+
+/// Metres between a lake's, river's or pool's surface vertices.
+pub const SURFACE_SPACING: f32 = 2.0;
+
+/// Gives every water body's entity what the renderer draws of it, once.
+pub fn attach_surfaces(world: &mut World) {
+    let missing: Vec<(Entity, WaterBody)> = world
+        .query_ref::<(Entity, &WaterBodyComponent)>()
+        .filter(|(entity, _)| !world.has::<ackee_render::water::WaterSurface>(*entity))
+        .map(|(entity, water)| (entity, water.body.clone()))
+        .collect();
+    for (entity, body) in missing {
+        let _ = world.insert(
+            entity,
+            ackee_render::water::WaterSurface::new(body, SURFACE_SPACING),
+        );
+    }
+}
+
+/// Moves every water surface's waves to the physics' water clock, so what is drawn is what
+/// floats. A system, after the physics.
+pub fn update_surfaces(world: &mut World) {
+    attach_surfaces(world);
+    let time = world.resource::<Physics>().map_or(0.0, Physics::water_time);
+    let entities: Vec<Entity> = world
+        .query_ref::<(Entity, &ackee_render::water::WaterSurface)>()
+        .map(|(e, _)| e)
+        .collect();
+    for entity in entities {
+        if let Some(surface) = world.get_mut::<ackee_render::water::WaterSurface>(entity) {
+            surface.time = time;
+        }
+    }
+}

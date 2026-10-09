@@ -1,0 +1,543 @@
+//! Water surfaces (Phase 52c): each body's mesh, lifted on the GPU by the same Gerstner waves
+//! `ackee_water` evaluates for gameplay, and shaded in a pass of its own after the opaque
+//! scene (`shaders/water.wgsl`), in a bind group of its own.
+//!
+//! On the Full tier the pass first copies the lit scene, and the water refracts it, absorbs it
+//! over the depth it crosses (read from the depth buffer, bound read-only) and adds foam along
+//! the shore; the Downlevel tier blends the water over the scene, as opaque as the body's depth
+//! makes it. A scene without water records no pass at all.
+
+use std::sync::Arc;
+
+use ackee_core::math::{Mat4, Vec3};
+use ackee_ecs::Component;
+use ackee_water::mesh::SurfaceMesh;
+use ackee_water::{WaterBody, Waves};
+use bytemuck::{Pod, Zeroable};
+
+/// Waves the shader evaluates at most (`MAX_WAVES` in `water.wgsl`).
+pub const MAX_WAVES: usize = 32;
+
+/// What the renderer draws of a water body: the engine gives an entity one, and moves its
+/// clock on every frame.
+#[derive(Debug, Clone)]
+pub struct WaterSurface {
+    pub body: Arc<WaterBody>,
+    pub waves: Arc<Waves>,
+    pub mesh: Arc<SurfaceMesh>,
+    /// The waves' time, seconds: the physics' water clock, so what is drawn is what floats.
+    pub time: f64,
+}
+
+impl Component for WaterSurface {}
+
+impl WaterSurface {
+    pub fn new(body: WaterBody, spacing: f32) -> Self {
+        let mesh = ackee_water::mesh::surface_mesh(&body, spacing);
+        let waves = body.wave_set();
+        Self {
+            body: Arc::new(body),
+            waves: Arc::new(waves),
+            mesh: Arc::new(mesh),
+            time: 0.0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
+pub(crate) struct WaveGpu {
+    a: [f32; 4],
+    b: [f32; 4],
+}
+
+/// `WaterUniform` in `water.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct WaterUniform {
+    origin: [f32; 4],
+    snap: [f32; 4],
+    absorption: [f32; 4],
+    scattering: [f32; 4],
+    counts: [u32; 4],
+    inv_view_proj: [[f32; 4]; 4],
+    waves: [WaveGpu; MAX_WAVES],
+}
+
+impl WaterUniform {
+    /// A body's constants at a moment, its origin at `origin`, seen by a camera at `camera`
+    /// whose inverse view-projection is `inv_view_proj`.
+    pub(crate) fn new(
+        surface: &WaterSurface,
+        origin: Vec3,
+        camera: Vec3,
+        inv_view_proj: Mat4,
+    ) -> Self {
+        let mut waves = [WaveGpu::default(); MAX_WAVES];
+        for (gpu, wave) in waves.iter_mut().zip(&surface.waves.waves) {
+            // The phase at this time, reduced in f64 as the CPU reduces it.
+            let phase = (f64::from(wave.phase) - f64::from(wave.omega) * surface.time)
+                .rem_euclid(std::f64::consts::TAU);
+            *gpu = WaveGpu {
+                a: [wave.direction[0], wave.direction[1], wave.k, wave.omega],
+                b: [wave.amplitude, wave.steepness, phase as f32, 0.0],
+            };
+        }
+        // The camera-following mesh moves in whole steps of its inner spacing, so its vertices
+        // sample the same rest points while the camera moves within one.
+        let follows = surface.mesh.follows_camera;
+        let step = 1.0f32;
+        let snap = [
+            ((camera.x - origin.x) / step).floor() * step,
+            ((camera.z - origin.z) / step).floor() * step,
+        ];
+        let body = &surface.body;
+        Self {
+            origin: [
+                origin.x,
+                origin.y,
+                origin.z,
+                if follows { 1.0 } else { 0.0 },
+            ],
+            snap: [snap[0], snap[1], step, 0.0],
+            absorption: [
+                body.absorption[0],
+                body.absorption[1],
+                body.absorption[2],
+                body.depth,
+            ],
+            scattering: [
+                body.scattering[0],
+                body.scattering[1],
+                body.scattering[2],
+                1.0,
+            ],
+            counts: [surface.waves.waves.len().min(MAX_WAVES) as u32, 0, 0, 0],
+            inv_view_proj: inv_view_proj.to_cols_array_2d(),
+            waves,
+        }
+    }
+}
+
+/// A water body as the frame draws it.
+#[derive(Debug, Clone)]
+pub struct WaterDraw {
+    pub surface: WaterSurface,
+    pub origin: Vec3,
+}
+
+/// One body's GPU side, kept between frames while its mesh is the same.
+struct BodyGpu {
+    mesh: Arc<SurfaceMesh>,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+    uniform: wgpu::Buffer,
+}
+
+/// The water pipelines and the bodies' buffers.
+pub struct WaterRenderer {
+    refraction: bool,
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+    bodies: Vec<BodyGpu>,
+    /// The lit scene, copied for refraction (Full).
+    scene_copy: Option<(wgpu::Texture, wgpu::TextureView)>,
+}
+
+impl std::fmt::Debug for WaterRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WaterRenderer")
+            .field("refraction", &self.refraction)
+            .field("bodies", &self.bodies.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+impl WaterRenderer {
+    /// The pipelines for a tier: `refraction` when the shader was built with
+    /// `WATER_REFRACTION` (the Full tier).
+    pub fn new(
+        device: &wgpu::Device,
+        shader: &str,
+        refraction: bool,
+        frame_layout: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
+        let mut entries = vec![wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }];
+        if refraction {
+            entries.push(texture_entry(
+                1,
+                wgpu::TextureSampleType::Float { filterable: true },
+            ));
+            entries.push(texture_entry(2, wgpu::TextureSampleType::Depth));
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            });
+        }
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee water layout"),
+            entries: &entries,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee water shader"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(shader)),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee water pipeline layout"),
+            bind_group_layouts: &[Some(frame_layout), Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee water"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_water"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                // Seen from below too, when the camera is under the surface.
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::renderer::DEPTH_FORMAT,
+                // The depth buffer is bound for reading on the Full tier, so nothing writes it.
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_water"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: crate::post::HDR_FORMAT,
+                    blend: (!refraction).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ackee water sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        Self {
+            refraction,
+            layout,
+            pipeline,
+            sampler,
+            bodies: Vec::new(),
+            scene_copy: None,
+        }
+    }
+
+    /// Whether the water refracts a copy of the scene (Full) or blends over it (Downlevel).
+    pub fn refracts(&self) -> bool {
+        self.refraction
+    }
+
+    /// Uploads the frame's bodies: their meshes when new, their constants every frame.
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        draws: &[WaterDraw],
+        camera: Vec3,
+        view_proj: Mat4,
+    ) {
+        use wgpu::util::DeviceExt;
+        let inverse = view_proj.inverse();
+        self.bodies.truncate(draws.len());
+        for (i, draw) in draws.iter().enumerate() {
+            let uniform = WaterUniform::new(&draw.surface, draw.origin, camera, inverse);
+            let current = self
+                .bodies
+                .get(i)
+                .is_some_and(|b| Arc::ptr_eq(&b.mesh, &draw.surface.mesh));
+            if !current {
+                let mesh = &draw.surface.mesh;
+                let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ackee water vertices"),
+                    contents: bytemuck::cast_slice(&mesh.positions),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ackee water indices"),
+                    contents: bytemuck::cast_slice(&mesh.indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                let gpu_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ackee water uniform"),
+                    size: size_of::<WaterUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let body = BodyGpu {
+                    mesh: mesh.clone(),
+                    vertices,
+                    indices,
+                    count: mesh.indices.len() as u32,
+                    uniform: gpu_uniform,
+                };
+                if i < self.bodies.len() {
+                    self.bodies[i] = body;
+                } else {
+                    self.bodies.push(body);
+                }
+            }
+            queue.write_buffer(&self.bodies[i].uniform, 0, bytemuck::bytes_of(&uniform));
+        }
+    }
+
+    /// Whether there is anything to draw.
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+
+    /// Copies the lit scene for refraction (Full), making the copy when the scene's size or
+    /// format changed.
+    pub fn copy_scene(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::Texture,
+    ) {
+        if !self.refraction {
+            return;
+        }
+        let stale = self
+            .scene_copy
+            .as_ref()
+            .is_none_or(|(t, _)| t.size() != scene.size() || t.format() != scene.format());
+        if stale {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ackee water scene copy"),
+                size: scene.size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: scene.format(),
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            self.scene_copy = Some((texture, view));
+        }
+        let (copy, _) = self.scene_copy.as_ref().expect("made above");
+        encoder.copy_texture_to_texture(scene.as_image_copy(), copy.as_image_copy(), scene.size());
+    }
+
+    /// Draws every body into `color` over `depth` (bound read-only, and sampled on the Full
+    /// tier).
+    pub fn draw(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        frame_bind_group: &wgpu::BindGroup,
+        color: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) {
+        if self.bodies.is_empty() {
+            return;
+        }
+        let groups: Vec<wgpu::BindGroup> = self
+            .bodies
+            .iter()
+            .filter_map(|body| {
+                let mut entries = vec![wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: body.uniform.as_entire_binding(),
+                }];
+                if self.refraction {
+                    let (_, scene) = self.scene_copy.as_ref()?;
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(scene),
+                    });
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    });
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    });
+                }
+                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ackee water group"),
+                    layout: &self.layout,
+                    entries: &entries,
+                }))
+            })
+            .collect();
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ackee water"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                // Read-only, so the same depth can be sampled for the water's thickness.
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, frame_bind_group, &[]);
+        for (body, group) in self.bodies.iter().zip(&groups) {
+            pass.set_bind_group(1, group, &[]);
+            pass.set_vertex_buffer(0, body.vertices.slice(..));
+            pass.set_index_buffer(body.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..body.count, 0, 0..1);
+        }
+    }
+}
+
+/// The GPU's surface heights over points, through `cs_heights` (for tests): the same shader
+/// the water is drawn with.
+pub fn gpu_heights(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    shader: &str,
+    surface: &WaterSurface,
+    points: &[[f32; 2]],
+) -> Vec<f32> {
+    use wgpu::util::DeviceExt;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ackee water heights"),
+        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(shader)),
+    });
+    let uniform = WaterUniform::new(surface, Vec3::ZERO, Vec3::ZERO, Mat4::IDENTITY);
+    let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("ackee water heights uniform"),
+        contents: bytemuck::bytes_of(&uniform),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("ackee water heights points"),
+        contents: bytemuck::cast_slice(points),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let size = (points.len() * 4) as u64;
+    let output = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee water heights out"),
+        size,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee water heights readback"),
+        size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("ackee water heights"),
+        layout: None,
+        module: &module,
+        entry_point: Some("cs_heights"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let water_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(1),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform_buffer.as_entire_binding(),
+        }],
+    });
+    let probe_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(2),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: input.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: output.as_entire_binding(),
+            },
+        ],
+    });
+    let empty = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &empty, &[]);
+        pass.set_bind_group(1, &water_group, &[]);
+        pass.set_bind_group(2, &probe_group, &[]);
+        pass.dispatch_workgroups((points.len() as u32).div_ceil(64), 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, size);
+    queue.submit([encoder.finish()]);
+    let slice = readback.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let data = slice.get_mapped_range().expect("the heights are mapped");
+    bytemuck::cast_slice(&data).to_vec()
+}
+
+/// The water shader as the height check runs it (the Full tier's, refraction and all).
+pub fn check_shader() -> Result<String, crate::shader::ShaderError> {
+    crate::shader::ShaderSources::Builtin.build(
+        "water.wgsl",
+        &[crate::Tier::Full.define(), "WATER_REFRACTION"],
+    )
+}

@@ -621,6 +621,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .after(RAGDOLL_DRIVE)
             .before(PHYSICS),
         )
+        .add_system(Stage::PostUpdate, system(crate::water::update_surfaces))
         .add_system(
             Stage::FixedUpdate,
             system(crate::water::sync_water)
@@ -3315,7 +3316,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         // The collider's box, or a metre cube.
         let half = match desc.collider.as_ref().map(|c| &c.shape) {
             Some(ShapeDesc::Cuboid { half_extents }) => Vec3::from_array(*half_extents),
-            Some(ShapeDesc::Sphere { radius }) => Vec3::splat(*radius),
+            Some(ShapeDesc::Ball { radius }) => Vec3::splat(*radius),
             Some(ShapeDesc::Capsule {
                 radius,
                 half_height,

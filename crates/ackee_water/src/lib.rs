@@ -12,6 +12,7 @@
 pub mod body;
 pub mod buoyancy;
 pub mod field;
+pub mod mesh;
 pub mod waves;
 
 pub use body::{Sample, Shape, WaterBody};

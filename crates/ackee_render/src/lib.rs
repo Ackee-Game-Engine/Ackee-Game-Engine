@@ -94,6 +94,7 @@ pub mod voxel;
 mod vulkan_device;
 #[cfg(windows)]
 mod vulkan_raw;
+pub mod water;
 
 /// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
 pub use ackee_upscale::Quality as UpscalerQuality;
@@ -172,9 +173,9 @@ pub use renderer::{
     WIND_REFERENCE_SPEED, WindFrame,
 };
 pub use renderer::{
-    GeometryMemoryReport, GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback,
-    GpuMemoryReport, PassImage, Renderer, RendererInfo, TextureOptions, TextureStreamingStats, read_texture,
-    read_texture_async,
+    GeometryMemoryReport, GpuMemoryReport, GpuMesh, GpuTexture, Material, MaterialDesc,
+    MaterialTexture, PassImage, Readback, Renderer, RendererInfo, TextureOptions,
+    TextureStreamingStats, read_texture, read_texture_async,
 };
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::Scalability;

@@ -1974,6 +1974,8 @@ pub(crate) struct FrameContent {
     particle_meshes: Vec<(Mat4, MeshRenderer, crate::Appearance)>,
     /// The trails of particles and entities (Phase 41e), as segments in draw batches.
     trails: crate::trails::TrailDraws,
+    /// Water bodies (Phase 52c), where their entities stand.
+    water: Vec<crate::water::WaterDraw>,
     /// The UI's commands, copied before the canvas is cleared for the next frame.
     ui: Option<ackee_scene::ui::UiCanvas>,
     /// The images the UI names, resolved to their views while the texture pool was at hand.
@@ -4330,6 +4332,8 @@ pub(crate) struct RenderFrame {
     particle_compute: Option<ParticleCompute>,
     /// Rain and snow, and the occlusion map that keeps them out from under a roof.
     precipitation: crate::precipitation::Precipitation,
+    /// Water surfaces (Phase 52c).
+    water: crate::water::WaterRenderer,
     /// The cloud deck overhead, and the shadow it throws on the ground.
     clouds: crate::clouds::Clouds,
     /// Timestamp queries per graph pass, where the device supports them.
@@ -5171,9 +5175,23 @@ impl Renderer {
                 frame_layout,
                 cache,
             );
-            (overlay, ui, debug_lines, particle_compute, precipitation)
+            let water = crate::water::WaterRenderer::new(
+                &device,
+                &shaders.water,
+                shaders.water_refracts,
+                frame_layout,
+                cache,
+            );
+            (
+                overlay,
+                ui,
+                debug_lines,
+                particle_compute,
+                precipitation,
+                water,
+            )
         };
-        let (scene, (overlay, ui, debug_lines, particle_compute, precipitation)) =
+        let (scene, (overlay, ui, debug_lines, particle_compute, precipitation, water)) =
             build_both(build_scene, build_overlays);
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
@@ -5694,6 +5712,7 @@ impl Renderer {
                 overlay,
                 particle_compute,
                 precipitation,
+                water,
                 clouds,
                 gpu_timer,
                 pipeline_cache,
@@ -7380,6 +7399,14 @@ impl RenderFrame {
         let falling = self.precipitation.frame();
         let overhead = self.clouds.frame();
         self.precipitation = precipitation;
+        // Water is remade with the tier: it decides whether the water refracts the scene.
+        self.water = crate::water::WaterRenderer::new(
+            &self.device,
+            &shaders.water,
+            shaders.water_refracts,
+            frame_layout,
+            cache,
+        );
         self.clouds = clouds;
         self.precipitation.set_frame(&self.queue, falling);
         self.clouds.set(overhead);
@@ -12933,6 +12960,23 @@ impl Renderer {
         {
             trails.push(&renderer.trail, &renderer.desc, renderer.texture, [1.0; 4]);
         }
+        // Water (Phase 52c): every body, where its entity stands.
+        let water: Vec<crate::water::WaterDraw> = world
+            .query_ref::<(
+                Entity,
+                &crate::water::WaterSurface,
+                Option<&Transform>,
+                Option<&GlobalTransform>,
+            )>()
+            .filter(|(e, _, _, _)| !self.assets.hidden.contains(e))
+            .map(|(_, surface, local, global)| crate::water::WaterDraw {
+                surface: surface.clone(),
+                origin: global
+                    .map(|g| g.0.translation)
+                    .or(local.map(|t| t.translation))
+                    .unwrap_or(Vec3::ZERO),
+            })
+            .collect();
         let content = FrameContent {
             appearances: self.assets.appearances.clone(),
             meshes,
@@ -13000,6 +13044,7 @@ impl Renderer {
                 .collect(),
             particle_meshes,
             trails,
+            water,
             ui,
             ui_images,
             ui_fonts,
@@ -16138,6 +16183,15 @@ impl RenderFrame {
         // Trails (Phase 41e): built on the CPU on both tiers.
         self.overlay
             .upload_trails(&self.device, &self.queue, &content.trails.segments);
+        // Water (Phase 52c): each body's constants at this frame, seen from this camera.
+        self.water.prepare(
+            &self.device,
+            &self.queue,
+            &content.water,
+            camera_position,
+            draw_view_proj,
+        );
+        let water_drawn = !content.water.is_empty();
         let trail_batches: Vec<(OverlayTexture, bool, std::ops::Range<u32>)> = content
             .trails
             .batches
@@ -16528,7 +16582,7 @@ impl RenderFrame {
             width: self.width,
             height: self.height,
             format: DEPTH_FORMAT,
-            usage: match fog_beams_drawn {
+            usage: match fog_beams_drawn || !content.water.is_empty() {
                 true => {
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
                 }
@@ -16619,6 +16673,7 @@ impl RenderFrame {
             ref overlay,
             ref particle_compute,
             ref precipitation,
+            ref mut water,
             ref clouds,
             ref mut gpu_timer,
             ref environment,
@@ -18014,6 +18069,24 @@ impl RenderFrame {
                     draw_blended(&mut pass);
                 },
             );
+        }
+        // Water over the lit frame (water.rs, Phase 52c): after the opaque scene, the ink and
+        // what blends, which it refracts from a copy, and before the fog's beams, the rain and
+        // the temporal filter, which take it as the surface it is.
+        if water_drawn {
+            let scene = post.hdr_texture.as_ref();
+            graph.add_pass("water", &[hdr, depth], &[hdr], move |ctx| {
+                if let Some(scene) = scene {
+                    water.copy_scene(device, ctx.encoder, scene);
+                }
+                water.draw(
+                    device,
+                    ctx.encoder,
+                    frame_bind_group,
+                    ctx.view(hdr),
+                    ctx.view(depth),
+                );
+            });
         }
         // The fog's beams over the lit frame (fog.rs): after everything the forward pass and the
         // ink drew, whose depth is where each view ray stops, and before the rain, the hair and
@@ -19985,6 +20058,9 @@ struct BuiltShaders {
     /// storage buffers, and the occlusion map's debug view, which both tiers draw.
     precipitation_sim: Option<String>,
     precipitation: Option<String>,
+    /// The water surfaces, with `WATER_REFRACTION` on the Full tier.
+    water: String,
+    water_refracts: bool,
     precipitation_debug: String,
     /// The clouds: the noise volumes, the deck (whichever of the two entry points the tier
     /// draws), the shadow map and its debug view. All four on both tiers -- the tier is in
@@ -20173,6 +20249,13 @@ impl BuiltShaders {
             precipitation: precipitation
                 .then(|| sources.build("precipitation.wgsl", defines))
                 .transpose()?,
+            water: match precipitation {
+                true => {
+                    sources.build("water.wgsl", &with_defines(defines, &["WATER_REFRACTION"]))?
+                }
+                false => sources.build("water.wgsl", defines)?,
+            },
+            water_refracts: precipitation,
             precipitation_debug: sources.build("precipitation_debug.wgsl", defines)?,
             cloud_noise: sources.build("cloud_noise.wgsl", defines)?,
             clouds: sources.build("clouds.wgsl", defines)?,

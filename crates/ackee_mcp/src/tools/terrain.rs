@@ -245,8 +245,7 @@ pub const TOOLS: &[ToolDesc] = &[
             Param::required(
                 "action",
                 ParamType::Enum(&[
-                    "list", "show", "hide", "remove", "move", "set", "select", "start",
-                    "collapse",
+                    "list", "show", "hide", "remove", "move", "set", "select", "start", "collapse",
                 ]),
                 "What to do",
             ),
@@ -301,7 +300,11 @@ pub const TOOLS: &[ToolDesc] = &[
         permission: Permission::Edit,
         params: &[
             Param::required("entity", ParamType::INT, "The terrain entity's scene id"),
-            Param::required("rules", ParamType::Path, "The rules file, under the asset root"),
+            Param::required(
+                "rules",
+                ParamType::Path,
+                "The rules file, under the asset root",
+            ),
             Param::optional("text", ParamType::Text, "The rules' RON, to write first"),
         ],
         result: "the stack and the tiles rebuilt.",
@@ -319,7 +322,11 @@ pub const TOOLS: &[ToolDesc] = &[
         permission: Permission::Edit,
         params: &[
             Param::required("entity", ParamType::INT, "The terrain entity's scene id"),
-            Param::required("scatter", ParamType::Path, "The scatter file, under the asset root"),
+            Param::required(
+                "scatter",
+                ParamType::Path,
+                "The scatter file, under the asset root",
+            ),
             Param::optional("text", ParamType::Text, "The scatter's RON, to write first"),
             Param::optional("place_props", ParamType::Bool, "Add the props to the scene"),
         ],
@@ -597,7 +604,9 @@ fn stack_json(stack: &[StackLayer]) -> Value {
             .iter()
             .map(|layer| {
                 let (kind, file) = match &layer.source {
-                    StackSource::Paint { tiles } => ("paint", json!(format!("{} tiles", tiles.len()))),
+                    StackSource::Paint { tiles } => {
+                        ("paint", json!(format!("{} tiles", tiles.len())))
+                    }
                     StackSource::Generator { graph } => ("generator", json!(graph)),
                     StackSource::Spline { spline } => ("spline", json!(spline)),
                     StackSource::Rules { rules } => ("rules", json!(rules)),
@@ -625,7 +634,8 @@ fn layers(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
     let index = || -> Result<usize, ToolError> {
         let index = args
             .opt_int("layer")?
-            .ok_or_else(|| ToolError::new(format!("`{action}` needs `layer`")))? as usize;
+            .ok_or_else(|| ToolError::new(format!("`{action}` needs `layer`")))?
+            as usize;
         if index >= stack.len() {
             return Err(ToolError::new(format!(
                 "the stack has {} layers; there is no layer {index}",
@@ -652,7 +662,8 @@ fn layers(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
                     stack.remove(i);
                 }
                 "move" => {
-                    let to = (args.opt_int("to")?.unwrap_or(0).max(0) as usize).min(stack.len() - 1);
+                    let to =
+                        (args.opt_int("to")?.unwrap_or(0).max(0) as usize).min(stack.len() - 1);
                     let layer = stack.remove(i);
                     stack.insert(to, layer);
                 }

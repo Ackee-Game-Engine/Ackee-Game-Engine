@@ -251,18 +251,15 @@ fn volume(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
     let number = |key: &str| -> Result<Option<f32>, ToolError> {
         Ok(args.opt_number(key)?.map(|v| v as f32))
     };
-    let kind = match args.opt_text("kind")? {
-        None => None,
-        Some(name) => Some(match name {
-            "rain" => PrecipitationKindDesc::Rain,
-            "snow" => PrecipitationKindDesc::Snow,
-            "sleet" => PrecipitationKindDesc::Sleet,
-            "hail" => PrecipitationKindDesc::Hail,
-            "dust" => PrecipitationKindDesc::Dust,
-            "ash" => PrecipitationKindDesc::Ash,
-            _ => PrecipitationKindDesc::Auto,
-        }),
-    };
+    let kind = args.opt_text("kind")?.map(|name| match name {
+        "rain" => PrecipitationKindDesc::Rain,
+        "snow" => PrecipitationKindDesc::Snow,
+        "sleet" => PrecipitationKindDesc::Sleet,
+        "hail" => PrecipitationKindDesc::Hail,
+        "dust" => PrecipitationKindDesc::Dust,
+        "ash" => PrecipitationKindDesc::Ash,
+        _ => PrecipitationKindDesc::Auto,
+    });
     let desc = EntityDesc {
         name: Some(name.clone()),
         transform: TransformDesc {

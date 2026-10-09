@@ -473,21 +473,21 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     "Weather Volume",
                     &mut desc.weather_volume,
                     !inherited(|t| t.weather_volume.is_some()),
-                    |ui, volume| crate::weather_map::volume_ui(ui, volume),
+                    crate::weather_map::volume_ui,
                 );
                 optional(
                     ui,
                     "Storm Cell",
                     &mut desc.storm_cell,
                     !inherited(|t| t.storm_cell.is_some()),
-                    |ui, cell| crate::weather_map::storm_ui(ui, cell),
+                    crate::weather_map::storm_ui,
                 );
                 optional(
                     ui,
                     "Wind Motor",
                     &mut desc.wind_motor,
                     !inherited(|t| t.wind_motor.is_some()),
-                    |ui, motor| crate::weather_map::motor_ui(ui, motor),
+                    crate::weather_map::motor_ui,
                 );
             });
 

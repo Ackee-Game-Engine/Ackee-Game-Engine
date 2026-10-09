@@ -1276,8 +1276,13 @@ mod tests {
             ..desc()
         };
         let tables = CurveTables::bake(&curved).unwrap();
-        let [size, turn, ..] = sample_table(&tables.size_turn, 0.5);
-        assert!((size - 0.4).abs() < 1e-6 && (turn - 45.0).abs() < 1e-4);
+        // Read at one of the table's samples, a third of the way through life (21 of 63).
+        // Between samples the table is a straight line, so the size curve's peak at exactly
+        // halfway, which falls between samples 31 and 32, is drawn a little under its 0.4.
+        let [size, turn, ..] = sample_table(&tables.size_turn, 21.0 / 63.0);
+        assert!((size - 0.3).abs() < 1e-5 && (turn - 30.0).abs() < 1e-4);
+        let [peak, ..] = sample_table(&tables.size_turn, 0.5);
+        assert!(peak > 0.39 && peak < 0.4, "{peak}");
         let colour = sample_table(&tables.color, 0.25);
         assert!((colour[0] - 0.75).abs() < 1e-5 && (colour[3] - 0.75).abs() < 1e-5);
         assert_eq!(sample_table(&tables.size_turn, 1.0)[0], 0.0);
@@ -1308,7 +1313,11 @@ mod tests {
         let (a, b) = (closed.particles[0], stepped.particles[0]);
         assert!(b.stepped.is_some() && a.stepped.is_none());
         let gap = closed.position_of(&a).distance(stepped.position_of(&b));
-        assert!(gap < 2e-3, "within a sub-step's error: {gap}");
+        // A sub-step moves the particle at its velocity at the end of the sub-step, which
+        // drifts from the closed form by about half the acceleration (2.4 m/s/s at birth: the
+        // gravity and the drag on 2 m/s) times the sub-step times the time flown. Here that
+        // is half of 2.4 times 1/120 s times 29/60 s, about 4.8 mm.
+        assert!(gap < 6e-3, "within a sub-step's error: {gap}");
         // A speed curve that stops the particle stops it where it is.
         let stop = ParticlesDesc {
             rate: 0.0,

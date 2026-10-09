@@ -44,6 +44,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Driver",
             "probe_rust.FailsOnFrame",
             "probe_rust.Forager",
+            "probe_rust.Forecaster",
             "probe_rust.Gamer",
             "probe_rust.Heard",
             "probe_rust.Inventory",
@@ -655,6 +656,43 @@ fn frozen_abi_1_33_module_still_loads() {
     host.unload_all(&mut world);
 }
 
+/// ABI 1.36: the weather over the world from Rust gameplay code. The C++ half is
+/// `cpp_weather_map_from_gameplay_code`; both go through `common::check_weather_map`.
+#[test]
+fn weather_map_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_weather_map(&mut host, &mut world, "probe_rust.Forecaster");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.35 (Phase 52's water) loads on a newer host and finds
+/// `in_water` where 1.35 put it (Phase 53i).
+#[test]
+fn frozen_abi_1_35_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_35())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_35");
+    let ty = "probe_abi_1_35.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_35"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("ferns"), Some(PropertyValue::I32(0)), "no terrain");
+    assert_eq!(get("wet"), Some(PropertyValue::Bool(false)), "no water");
+    host.unload_all(&mut world);
+}
+
 /// ABI 1.35: water from Rust gameplay code. The C++ half is `cpp_water_from_gameplay_code`;
 /// both go through `common::check_water`.
 #[test]
@@ -1052,6 +1090,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Driver",
             "probe_rust.FailsOnFrame",
             "probe_rust.Forager",
+            "probe_rust.Forecaster",
             "probe_rust.Gamer",
             "probe_rust.Heard",
             "probe_rust.Inventory",

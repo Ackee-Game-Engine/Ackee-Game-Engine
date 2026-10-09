@@ -416,6 +416,11 @@ pub struct Weather {
     /// accessors read. `None` while the map has nothing that varies, so a scene of presets
     /// alone reads and hashes the global fields exactly as before.
     local: Option<crate::weather_map::WeatherSample>,
+    /// The scene's climate and forecast, kept for its save (the map does the work).
+    climate: Option<ackee_scene::weather_map::ClimateDesc>,
+    forecast: Option<String>,
+    /// What follows the year (Phase 53e).
+    seasons: Option<ackee_scene::weather_map::SeasonsDesc>,
 }
 
 impl Default for Weather {
@@ -469,6 +474,9 @@ impl Weather {
             changes: 0,
             pending_strikes: Vec::new(),
             local: None,
+            climate: desc.climate,
+            forecast: desc.forecast.clone(),
+            seasons: desc.seasons.clone(),
         };
         // A save writes down what it caught in flight, so a storm that was still rolling in
         // goes on rolling in rather than arriving on load.
@@ -517,6 +525,9 @@ impl Weather {
                 .iter()
                 .filter_map(|&field| self.fields[index(field)].to_desc(field))
                 .collect(),
+            climate: self.climate,
+            forecast: self.forecast.clone(),
+            seasons: self.seasons.clone(),
         }
     }
 
@@ -605,6 +616,21 @@ impl Weather {
     pub fn snap(&mut self, field: WeatherField, value: f32) {
         self.fields[index(field)].snap(value);
         self.changed();
+    }
+
+    /// What follows the year, if the scene says (Phase 53e).
+    pub fn seasons(&self) -> Option<&ackee_scene::weather_map::SeasonsDesc> {
+        self.seasons.as_ref()
+    }
+
+    /// Where in the year it is, as [`ackee_scene::weather_map::SeasonalTintDesc::at`] takes
+    /// it: 0 mid-spring to 3 mid-winter, pinned or from the date and the latitude.
+    pub fn season_position(&self) -> f32 {
+        if let Some(pinned) = self.seasons.as_ref().and_then(|s| s.pinned) {
+            return pinned.rem_euclid(4.0);
+        }
+        let (index, progress) = crate::weather_map::season(self.date, self.latitude);
+        (index as f32 + progress - 0.5).rem_euclid(4.0)
     }
 
     /// The weather where the camera is, when the world's varies; `None` when it is the same
@@ -1219,6 +1245,18 @@ fn gust_at(seed: u64, tick: u64) -> f32 {
     let t = (tick % GUST_PERIOD_TICKS) as f32 / GUST_PERIOD_TICKS as f32;
     let at = |index: u64| Mix::new(&[seed, DOMAIN_GUST, index]).unit();
     let (a, b) = (at(step), at(step + 1));
+    a + (b - a) * smoothstep(t)
+}
+
+/// The gust at a fractional tick, 0 to 1: [`gust_at`] between ticks, so a gust front can be
+/// read where it is between two ticks' worth of travel. Equal to [`gust_at`] on whole ticks.
+pub(crate) fn gust_at_time(seed: u64, tick: f64) -> f32 {
+    let tick = tick.max(0.0);
+    let period = GUST_PERIOD_TICKS as f64;
+    let step = (tick / period).floor();
+    let t = ((tick - step * period) / period) as f32;
+    let at = |index: u64| Mix::new(&[seed, DOMAIN_GUST, index]).unit();
+    let (a, b) = (at(step as u64), at(step as u64 + 1));
     a + (b - a) * smoothstep(t)
 }
 

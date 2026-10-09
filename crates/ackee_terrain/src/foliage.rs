@@ -80,6 +80,10 @@ pub struct FoliageLayer {
     /// A capsule collider standing on each (painted) instance, scaled with it.
     #[serde(default)]
     pub collider: Option<FoliageCollider>,
+    /// A global material parameter whose rgb multiplies the layer's colour (Phase 53e): name a
+    /// seasonal tint here and the layer turns with the year.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint_parameter: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,6 +167,7 @@ impl FoliageLayer {
             wind: FoliageWind::default(),
             shadows: false,
             collider: None,
+            tint_parameter: None,
         }
     }
 

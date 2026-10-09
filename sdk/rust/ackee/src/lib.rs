@@ -73,6 +73,7 @@ mod transform;
 mod vehicles;
 mod water;
 mod weather;
+mod weather_map;
 
 use std::ffi::CStr;
 
@@ -110,6 +111,7 @@ pub use time::AssetState;
 pub use transform::Transform;
 pub use vehicles::{VehicleInput, VehicleState, VehicleWheel};
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
+pub use weather_map::{PrecipitationKind, Season, SeasonInfo, Storm, StormCell, WeatherSample};
 
 /// Raw C ABI types, for advanced use.
 pub mod ffi {
@@ -126,7 +128,7 @@ pub mod prelude {
         NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat,
         RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
         TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, VehicleInput, VehicleState, VehicleWheel,
-        Weather, WeatherEvent, WindowMode, WindowState,
+        Weather, WeatherEvent, WeatherSample, WindowMode, WindowState,
     };
 }
 

@@ -36,6 +36,7 @@ use ackee_core::math::{Mat4, Vec3};
 use ackee_ecs::{Component, Entity, SystemAccess, World, WorldView};
 use ackee_scene::Transform;
 use ackee_scene::format::{WindZoneDesc, WindZoneShapeDesc};
+use ackee_scene::weather_map::{WindMotorDesc, WindMotorKindDesc};
 use ackee_scene::hierarchy::world_transform;
 
 use crate::simulation::Wind;
@@ -139,6 +140,105 @@ impl WindZoneInstance {
     }
 }
 
+/// A `wind_motor` section on an entity (Phase 53d): a source of wind added round it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindMotor(pub WindMotorDesc);
+
+impl Component for WindMotor {}
+
+/// A motor where it stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindMotorInstance {
+    pub center: Vec3,
+    pub rotation: ackee_core::math::Quat,
+    pub desc: WindMotorDesc,
+}
+
+impl WindMotorInstance {
+    /// The wind it adds at a world point.
+    pub fn at(&self, position: Vec3) -> Vec3 {
+        let offset = position - self.center;
+        let distance = offset.length();
+        let radius = self.desc.radius.max(0.0);
+        if distance >= radius {
+            return Vec3::ZERO;
+        }
+        let falloff = self.desc.falloff.max(0.0);
+        let weight = if falloff > 0.0 {
+            ((radius - distance) / falloff).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let strength = self.desc.strength * weight;
+        match self.desc.kind {
+            WindMotorKindDesc::Directional => self.rotation * Vec3::NEG_Z * strength,
+            WindMotorKindDesc::Omni => offset.normalize_or_zero() * strength,
+            WindMotorKindDesc::Vortex { pull } => {
+                let axis = self.rotation * Vec3::Y;
+                let radial = offset - axis * offset.dot(axis);
+                let around = axis.cross(radial).normalize_or_zero();
+                around * strength - radial.normalize_or_zero() * pull * weight
+            }
+        }
+    }
+}
+
+/// Gusts that travel (Phase 53d): the weather's gust, read at each point as it was when the
+/// front now there passed the reference point, so a gust sweeps downwind at the wind's speed
+/// instead of flickering everywhere at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GustFronts {
+    pub seed: u64,
+    /// This tick, and seconds a tick.
+    pub tick: u64,
+    pub step: f32,
+    /// Where the gust is the weather's own gust this tick: the camera.
+    pub origin: Vec3,
+    /// The steady wind there, metres a second.
+    pub wind: Vec3,
+    /// The weather's gustiness, 0 to 1.
+    pub gustiness: f32,
+}
+
+impl GustFronts {
+    /// The gust's speed at `position` this tick, metres a second along the wind.
+    pub fn gust(&self, position: Vec3) -> f32 {
+        let speed = self.wind.length();
+        if speed < 1e-3 || self.step <= 0.0 {
+            return crate::weather::gust_at_time(self.seed, self.tick as f64)
+                * self.gustiness
+                * speed;
+        }
+        let along = (position - self.origin).dot(self.wind / speed);
+        // Downwind is later: the front reaches it `along / speed` seconds after the origin.
+        let delay = f64::from(along / speed / self.step);
+        crate::weather::gust_at_time(self.seed, self.tick as f64 - delay) * self.gustiness * speed
+    }
+}
+
+/// The wind of a weather map that varies (Phase 53): the steady wind at each point from the
+/// map's volumes and storms, with its gust as fronts or as the weather's one gust.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapWind {
+    pub map: crate::weather_map::WeatherMap,
+    pub base: crate::weather_map::WeatherSample,
+    pub fronts: Option<GustFronts>,
+    /// The weather's gust this tick, metres a second, where fronts are off.
+    pub gust: f32,
+}
+
+impl MapWind {
+    pub fn at(&self, position: Vec3) -> Vec3 {
+        let steady = self.map.steady_wind(&self.base, position);
+        let direction = steady.normalize_or_zero();
+        let gust = match &self.fronts {
+            Some(fronts) => fronts.gust(position),
+            None => self.gust,
+        };
+        steady + direction * gust
+    }
+}
+
 /// This tick's wind, everywhere: the global vector and every zone standing in the world.
 ///
 /// A resource rebuilt each fixed tick rather than a query run on demand, because the systems
@@ -149,6 +249,11 @@ impl WindZoneInstance {
 pub struct WindField {
     global: Vec3,
     zones: Vec<WindZoneInstance>,
+    /// Motors round their entities (Phase 53d); empty in a scene without them.
+    motors: Vec<WindMotorInstance>,
+    /// The map's wind where the weather varies over the world (Phase 53); `None` where it is
+    /// one wind everywhere, which is the wind every scene before it had.
+    map: Option<MapWind>,
 }
 
 impl WindField {
@@ -157,6 +262,8 @@ impl WindField {
         Self {
             global: wind,
             zones: Vec::new(),
+            motors: Vec::new(),
+            map: None,
         }
     }
 
@@ -193,16 +300,44 @@ impl WindField {
                 })
             })
             .collect();
+        let mut motors: Vec<(Entity, WindMotorDesc)> = world
+            .query_ref::<(Entity, &WindMotor)>()
+            .map(|(entity, motor)| (entity, motor.0))
+            .collect();
+        motors.sort_unstable_by_key(|(entity, _)| entity.to_bits());
+        let motors = motors
+            .into_iter()
+            .filter_map(|(entity, desc)| {
+                let placed = world_transform(world, entity)?;
+                Some(WindMotorInstance {
+                    center: placed.translation,
+                    rotation: placed.rotation,
+                    desc,
+                })
+            })
+            .collect();
         Self {
             global: crate::simulation::wind(world),
             zones,
+            motors,
+            map: map_wind(world),
+        }
+    }
+
+    /// The wind before zones and motors at a point: the map's, or the one global wind.
+    fn base(&self, position: Vec3) -> Vec3 {
+        match &self.map {
+            Some(map) => map.at(position),
+            None => self.global,
         }
     }
 
     /// The wind at a world point, in metres a second. See the module docs for the blend.
     pub fn at(&self, position: Vec3) -> Vec3 {
+        let global = self.base(position);
+        let motors: Vec3 = self.motors.iter().map(|m| m.at(position)).sum();
         if self.zones.is_empty() {
-            return self.global;
+            return global + motors;
         }
         let mut replacement: Option<(f32, Vec3)> = None;
         let mut added = Vec3::ZERO;
@@ -218,10 +353,10 @@ impl WindField {
             }
         }
         let base = match replacement {
-            Some((weight, wind)) => self.global.lerp(wind, weight),
-            None => self.global,
+            Some((weight, wind)) => global.lerp(wind, weight),
+            None => global,
         };
-        base + added
+        base + added + motors
     }
 
     /// The wind away from every zone.
@@ -233,6 +368,40 @@ impl WindField {
     pub fn zones(&self) -> &[WindZoneInstance] {
         &self.zones
     }
+}
+
+/// The map's wind, where the weather varies over the world.
+fn map_wind(world: &World) -> Option<MapWind> {
+    let weather = world.resource::<crate::weather::Weather>()?;
+    let map = world.resource::<crate::weather_map::WeatherMap>()?;
+    if !map.varies() {
+        return None;
+    }
+    let base = weather.base_sample();
+    let fronts = map
+        .climate
+        .filter(|c| c.gust_fronts)
+        .and_then(|_| {
+            let fixed = world.resource::<ackee_core::FixedTime>()?;
+            let origin = world
+                .query_ref::<(&Transform, &ackee_render::Camera)>()
+                .find(|(_, camera)| camera.active)
+                .map_or(Vec3::ZERO, |(t, _)| t.translation);
+            Some(GustFronts {
+                seed: weather.seed(),
+                tick: fixed.tick(),
+                step: fixed.step_secs(),
+                origin,
+                wind: map.steady_wind(&base, origin),
+                gustiness: weather.wind_gustiness(),
+            })
+        });
+    Some(MapWind {
+        map: map.clone(),
+        base,
+        fronts,
+        gust: weather.gust(),
+    })
 }
 
 /// The wind at a world point: the global wind blended with the zones around it.
@@ -278,6 +447,7 @@ pub fn wind_field_access() -> SystemAccess {
         .reads::<Transform>()
         .reads::<ackee_scene::Parent>()
         .reads::<WindZone>()
+        .reads::<WindMotor>()
         .resource::<Wind>()
         .resource_mut::<WindField>()
 }
@@ -331,6 +501,46 @@ mod tests {
         assert_eq!(sphere.weight_local(Vec3::new(0.0, 4.1, 0.0)), 0.0);
     }
 
+    /// A gust front reaches a flag 100 m downwind as many ticks later as the wind takes to blow
+    /// 100 m, and a vortex turns the air round its axis.
+    #[test]
+    fn a_gust_front_travels_and_a_vortex_turns() {
+        let fronts = GustFronts {
+            seed: 11,
+            tick: 2_000,
+            step: 1.0 / 60.0,
+            origin: Vec3::ZERO,
+            wind: Vec3::new(10.0, 0.0, 0.0),
+            gustiness: 0.5,
+        };
+        // 100 m at 10 m/s is ten seconds: six hundred ticks.
+        let later = GustFronts {
+            tick: 2_600,
+            ..fronts
+        };
+        assert_eq!(later.gust(Vec3::new(100.0, 0.0, 0.0)), fronts.gust(Vec3::ZERO));
+        assert_ne!(fronts.gust(Vec3::new(100.0, 0.0, 0.0)), fronts.gust(Vec3::ZERO));
+        // Across the wind, the same front at the same moment.
+        assert_eq!(fronts.gust(Vec3::new(0.0, 0.0, 70.0)), fronts.gust(Vec3::ZERO));
+
+        let vortex = WindMotorInstance {
+            center: Vec3::ZERO,
+            rotation: ackee_core::math::Quat::IDENTITY,
+            desc: WindMotorDesc {
+                kind: WindMotorKindDesc::Vortex { pull: 0.0 },
+                strength: 4.0,
+                radius: 20.0,
+                falloff: 0.0,
+            },
+        };
+        // Round +Y: east of the axis the air goes north-ish (−Z), north of it west.
+        let east = vortex.at(Vec3::new(5.0, 0.0, 0.0));
+        let north = vortex.at(Vec3::new(0.0, 0.0, -5.0));
+        assert!((east - Vec3::new(0.0, 0.0, -4.0)).length() < 1e-5, "{east}");
+        assert!((north - Vec3::new(-4.0, 0.0, 0.0)).length() < 1e-5, "{north}");
+        assert_eq!(vortex.at(Vec3::new(25.0, 0.0, 0.0)), Vec3::ZERO);
+    }
+
     /// Replacing zones compete and additive ones pile up, on top of the global wind.
     #[test]
     fn the_strongest_shelter_wins_and_the_fans_add() {
@@ -350,6 +560,8 @@ mod tests {
                     wind: Vec3::new(0.0, 0.0, -3.0),
                 },
             ],
+            motors: Vec::new(),
+            map: None,
         };
         // Inside both: the shelter replaces the gale, the fan adds its own draught.
         assert_eq!(field.at(Vec3::ZERO), Vec3::new(0.0, 0.0, -3.0));

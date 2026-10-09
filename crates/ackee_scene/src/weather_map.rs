@@ -236,6 +236,10 @@ pub struct ForecastRandomDesc {
     pub storm_chance: f32,
     #[serde(default)]
     pub storm: StormCellDesc,
+    /// Per-season multipliers on a preset's odds, by preset name: spring, summer, autumn,
+    /// winter. A preset not named keeps its odds all year.
+    #[serde(default)]
+    pub season_odds: Vec<(String, [f32; 4])>,
     /// How far upwind of the world's origin a drawn storm is born, metres.
     #[serde(default = "storm_distance")]
     pub storm_distance: f32,
@@ -282,6 +286,95 @@ impl ForecastDesc {
     }
 }
 
+/// A colour that changes with the seasons (Phase 53e): the engine sets the material parameter
+/// `parameter` to the four colours blended by the season, so every terrain layer
+/// (`albedo_parameter`), material (`base_color_parameter`) and foliage layer
+/// (`tint_parameter`) that names it turns with the year.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeasonalTintDesc {
+    pub parameter: String,
+    /// Linear RGB multipliers in the middle of each season.
+    pub spring: [f32; 3],
+    pub summer: [f32; 3],
+    pub autumn: [f32; 3],
+    pub winter: [f32; 3],
+}
+
+impl SeasonalTintDesc {
+    /// The colour at `season`: 0 mid-spring, 1 mid-summer, 2 mid-autumn, 3 mid-winter, and
+    /// between them a smooth blend of the two either side (wrapping winter to spring).
+    pub fn at(&self, season: f32) -> [f32; 3] {
+        let colours = [self.spring, self.summer, self.autumn, self.winter];
+        let t = season.rem_euclid(4.0);
+        let i = t.floor() as usize % 4;
+        let f = t - t.floor();
+        let f = f * f * (3.0 - 2.0 * f);
+        let (a, b) = (colours[i], colours[(i + 1) % 4]);
+        [
+            a[0] + (b[0] - a[0]) * f,
+            a[1] + (b[1] - a[1]) * f,
+            a[2] + (b[2] - a[2]) * f,
+        ]
+    }
+}
+
+/// Seasons (Phase 53e), in the weather section.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SeasonsDesc {
+    /// The season by hand, 0 mid-spring to 3 mid-winter; none to follow the date and the
+    /// latitude.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<f32>,
+    pub tints: Vec<SeasonalTintDesc>,
+    /// Named particle emitters whose rate is scaled by the season: falling leaves in autumn,
+    /// blossom in spring. Spring, summer, autumn, winter.
+    pub particles: Vec<(String, [f32; 4])>,
+}
+
+/// What kind of wind a motor makes (Phase 53d).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum WindMotorKindDesc {
+    /// Along the entity's −Z (its forward), like a fan or a tunnel's draught.
+    Directional,
+    /// Out from the entity (in, for a negative strength), like a blast or a drain.
+    Omni,
+    /// Round the entity's +Y, counter-clockwise seen from above, with `pull` drawing in toward
+    /// the axis: a dust devil, a tornado.
+    Vortex { pull: f32 },
+}
+
+impl Default for WindMotorKindDesc {
+    fn default() -> Self {
+        Self::Directional
+    }
+}
+
+/// A `wind_motor` entity section: a source of wind added to the field around it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindMotorDesc {
+    pub kind: WindMotorKindDesc,
+    /// Metres a second at full strength.
+    pub strength: f32,
+    /// Metres from the entity to where it ends.
+    pub radius: f32,
+    /// Metres at its edge over which it fades.
+    pub falloff: f32,
+}
+
+impl Default for WindMotorDesc {
+    fn default() -> Self {
+        Self {
+            kind: WindMotorKindDesc::Directional,
+            strength: 5.0,
+            radius: 10.0,
+            falloff: 3.0,
+        }
+    }
+}
+
 /// How temperature and humidity behave, in the weather section. Without it the temperature is
 /// the preset's everywhere and humidity follows nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -297,6 +390,9 @@ pub struct ClimateDesc {
     pub season_range: f32,
     /// The air's humidity with nothing falling, 0 to 1.
     pub humidity: f32,
+    /// Whether gusts travel downwind as fronts (Phase 53d) rather than gusting everywhere at
+    /// once.
+    pub gust_fronts: bool,
 }
 
 impl Default for ClimateDesc {
@@ -307,6 +403,7 @@ impl Default for ClimateDesc {
             sea_level: 0.0,
             season_range: 0.0,
             humidity: 0.6,
+            gust_fronts: true,
         }
     }
 }
@@ -346,5 +443,22 @@ mod tests {
         assert_eq!(forecast.entries.len(), 2);
         assert_eq!(forecast.storms[0].cell.radius, 800.0);
         assert_eq!(forecast.random.as_ref().unwrap().storm_distance, 1500.0);
+    }
+
+    #[test]
+    fn a_tint_is_its_seasons_colour_mid_season_and_blends_between() {
+        let tint = SeasonalTintDesc {
+            parameter: "leaves".into(),
+            spring: [0.6, 1.0, 0.5],
+            summer: [0.4, 0.8, 0.3],
+            autumn: [1.0, 0.5, 0.1],
+            winter: [0.5, 0.45, 0.4],
+        };
+        assert_eq!(tint.at(1.0), tint.summer);
+        assert_eq!(tint.at(3.0), tint.winter);
+        assert_eq!(tint.at(4.0), tint.spring);
+        let between = tint.at(1.5);
+        assert!(between[0] > 0.4 && between[0] < 1.0);
+        assert_eq!(tint.at(3.5)[1], (tint.winter[1] + tint.spring[1]) / 2.0);
     }
 }

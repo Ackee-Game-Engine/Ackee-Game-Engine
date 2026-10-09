@@ -281,6 +281,20 @@ impl WeatherMap {
         }
     }
 
+    /// The steady wind at `point` (no gust) over a base weather `base`: the volumes' and the
+    /// storms' wind laid over it, as a vector.
+    pub fn steady_wind(&self, base: &WeatherSample, point: Vec3) -> Vec3 {
+        let mut sample = *base;
+        for volume in &self.volumes {
+            let w = volume.weight(point);
+            if w > 0.0 {
+                apply_override(&mut sample, &volume.desc.weather, w);
+            }
+        }
+        self.apply_storms(&mut sample, point.x, point.z);
+        sample.wind_vector()
+    }
+
     /// The wind a storm at `(x, z)` drifts on: the field's without the storms themselves.
     fn steering_wind(&self, weather: &Weather, x: f32, z: f32) -> Vec3 {
         let point = Vec3::new(x, 0.0, z);
@@ -366,10 +380,19 @@ impl WeatherMap {
             if forecast.slot != Some(slot) {
                 forecast.slot = Some(slot);
                 let mut mix = crate::weather::Mix::new(&[weather.seed(), DOMAIN_FORECAST, slot]);
-                let total: f32 = random.presets.iter().map(|(_, w)| w.max(0.0)).sum();
+                let position = weather.season_position();
+                let odds_of = |name: &str, odds: f32| {
+                    let season = random
+                        .season_odds
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map_or(1.0, |(_, by)| seasonal_scale(*by, position));
+                    (odds * season).max(0.0)
+                };
+                let total: f32 = random.presets.iter().map(|(n, w)| odds_of(n, *w)).sum();
                 let mut pick = mix.unit() * total;
                 for (name, odds) in &random.presets {
-                    pick -= odds.max(0.0);
+                    pick -= odds_of(name, *odds);
                     if pick < 0.0 {
                         self.actions.push(ForecastAction::Preset {
                             name: name.clone(),
@@ -624,6 +647,59 @@ pub fn apply_forecast(world: &mut World) {
             }
         }
     }
+}
+
+/// The base rates of the emitters the seasons scale, kept from the first time they were seen.
+#[derive(Debug, Clone, Default)]
+struct SeasonalRates(std::collections::BTreeMap<u64, f32>);
+
+/// Turns the year (Phase 53e): sets every seasonal tint's material parameter to its colour at
+/// this point of the year, and scales the seasonal emitters' rates. A system after the
+/// weather, once a frame; without a `seasons` section nothing is touched.
+pub fn update_seasons(world: &mut World) {
+    let Some((position, seasons)) = world
+        .resource::<Weather>()
+        .and_then(|w| Some((w.season_position(), w.seasons()?.clone())))
+    else {
+        return;
+    };
+    if let Some(renderer) = world.resource_mut::<ackee_render::Renderer>() {
+        for tint in &seasons.tints {
+            let [r, g, b] = tint.at(position);
+            renderer.set_material_parameter(&tint.parameter, [r, g, b, 1.0]);
+        }
+    }
+    if seasons.particles.is_empty() {
+        return;
+    }
+    let mut rates = world.remove_resource::<SeasonalRates>().unwrap_or_default();
+    let named: Vec<(Entity, [f32; 4])> = world
+        .query_ref::<(Entity, &ackee_scene::Name)>()
+        .filter_map(|(e, name)| {
+            seasons
+                .particles
+                .iter()
+                .find(|(n, _)| *n == name.0)
+                .map(|(_, rates)| (e, *rates))
+        })
+        .collect();
+    for (entity, by_season) in named {
+        let scale = seasonal_scale(by_season, position);
+        if let Some(emitter) = world.get_mut::<ackee_render::ParticleEmitter>(entity) {
+            let base = *rates.0.entry(entity.to_bits()).or_insert(emitter.desc.rate);
+            emitter.desc.rate = base * scale;
+        }
+    }
+    world.insert_resource(rates);
+}
+
+/// A per-season number at a point of the year, blended as the tints are.
+pub fn seasonal_scale(by_season: [f32; 4], position: f32) -> f32 {
+    let t = position.rem_euclid(4.0);
+    let i = t.floor() as usize % 4;
+    let f = t - t.floor();
+    let f = f * f * (3.0 - 2.0 * f);
+    by_season[i] + (by_season[(i + 1) % 4] - by_season[i]) * f
 }
 
 /// Starts a forecast from `*.forecast.ron` at `path` (under the asset root). At load the clock

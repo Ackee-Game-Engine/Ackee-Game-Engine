@@ -94,6 +94,7 @@ pub const SECTIONS: &[&str] = &[
     "swimmer",
     "weather_volume",
     "storm_cell",
+    "wind_motor",
     "room",
     "portal",
 ];

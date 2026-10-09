@@ -907,6 +907,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .label(SUN_AND_MOON)
             .before(TRANSFORMS),
     );
+    // The year's colours and seasonal emitters (Phase 53e).
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::weather_map::update_seasons)
+            .after(SUN_AND_MOON)
+            .resource_mut::<Renderer>(),
+    );
     schedule.add_system(
         Stage::PostUpdate,
         system(crate::probe_keyframes::update_probe_keyframes)
@@ -3353,6 +3360,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(volume) = &desc.weather_volume {
         let _ = world.insert(entity, crate::weather_map::WeatherVolume(*volume));
+    }
+    if let Some(motor) = &desc.wind_motor {
+        let _ = world.insert(entity, crate::wind::WindMotor(*motor));
     }
     if let Some(cell) = &desc.storm_cell {
         let _ = world.insert(

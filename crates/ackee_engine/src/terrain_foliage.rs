@@ -118,6 +118,14 @@ pub(crate) fn create_foliage_renderer(
         let mut lods = Vec::new();
         for lod in layer.lods.iter().take(ackee_render::MAX_FOLIAGE_LODS) {
             if let Some((mesh, material)) = load_lod(world, &lod.mesh) {
+                // A seasonal tint (Phase 53e): the layer's materials take the parameter.
+                if let Some(name) = layer.tint_parameter.as_deref()
+                    && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()
+                    && let Some(mut desc) = renderer.material_desc(material).cloned()
+                {
+                    desc.base_color_parameter = renderer.material_parameter_slot(name);
+                    renderer.update_material(material, desc);
+                }
                 foliage.materials.push(material);
                 lods.push(FoliageLodDesc {
                     mesh,

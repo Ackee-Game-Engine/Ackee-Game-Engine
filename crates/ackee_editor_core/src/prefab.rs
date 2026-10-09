@@ -141,6 +141,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         swimmer: differs(&template.swimmer, &edited.swimmer),
         weather_volume: differs(&template.weather_volume, &edited.weather_volume),
         storm_cell: differs(&template.storm_cell, &edited.storm_cell),
+        wind_motor: differs(&template.wind_motor, &edited.wind_motor),
         room: differs(&template.room, &edited.room),
         portal: differs(&template.portal, &edited.portal),
         components,

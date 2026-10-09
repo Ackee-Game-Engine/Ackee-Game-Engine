@@ -636,6 +636,77 @@ struct ScatterPoint {
     float scale = 1.0f;
 };
 
+/// What is falling (ABI 1.36), beside 1.15's rain-or-snow Precipitation.
+enum class PrecipitationKind : std::uint32_t {
+    Rain = ACKEE_PRECIPITATION_RAIN,
+    Snow = ACKEE_PRECIPITATION_SNOW,
+    Sleet = ACKEE_PRECIPITATION_SLEET,
+    Hail = ACKEE_PRECIPITATION_HAIL,
+    Dust = ACKEE_PRECIPITATION_DUST,
+    Ash = ACKEE_PRECIPITATION_ASH,
+};
+
+/// The weather at one place (ABI 1.36): the global weather with the volumes, the storms and
+/// the climate there.
+struct WeatherSample {
+    float cloud_cover = 0.0f;
+    /// 0 stratus, 1 cumulus, 2 cumulonimbus, blended between.
+    float cloud_type = 1.0f;
+    float precipitation = 0.0f;
+    PrecipitationKind kind = PrecipitationKind::Rain;
+    /// Degrees Celsius.
+    float temperature = 0.0f;
+    float humidity = 0.0f;
+    /// Degrees clockwise from north the wind blows towards.
+    float wind_direction = 0.0f;
+    /// Metres a second, before the gust.
+    float wind_speed = 0.0f;
+    float fog_density = 0.0f;
+    /// Strikes a minute.
+    float lightning_rate = 0.0f;
+    /// How far one can see, metres (infinite in clear air).
+    float visibility = 0.0f;
+};
+
+/// How a storm cell is made (ABI 1.36).
+struct StormCell {
+    float radius = 600.0f;
+    float precipitation = 0.9f;
+    float lightning_rate = 4.0f;
+    float wind = 8.0f;
+    float grow = 60.0f;
+    float hold = 240.0f;
+    float decay = 120.0f;
+    float drift = 1.0f;
+    float chill = 4.0f;
+};
+
+/// A storm in the sky (ABI 1.36).
+struct Storm {
+    std::uint64_t id = 0;
+    /// World x and z of its centre (y is 0).
+    Vec3 position{};
+    float age = 0.0f;
+    /// How built it is, 0 to 1.
+    float strength = 0.0f;
+};
+
+/// A season (ABI 1.36).
+enum class Season : std::uint32_t {
+    Spring = ACKEE_SEASON_SPRING,
+    Summer = ACKEE_SEASON_SUMMER,
+    Autumn = ACKEE_SEASON_AUTUMN,
+    Winter = ACKEE_SEASON_WINTER,
+};
+
+/// The season and how far into it (ABI 1.36).
+struct SeasonInfo {
+    Season season = Season::Spring;
+    float progress = 0.0f;
+    /// -1 midwinter to 1 midsummer.
+    float warmth = 0.0f;
+};
+
 /// A point an environment query found, and its score (ABI 1.31).
 struct QueryItem {
     Vec3 position;
@@ -1969,6 +2040,76 @@ protected:
         if (has_storefront()) {
             api().test_pass(context().host);
         }
+    }
+
+    // ----- ABI 1.36: the weather over the world -----------------------------------------------
+    //
+    // The weather at any point, storm cells, forecasts and the season: on the fixed step and
+    // the same on every machine.
+
+    /// Whether the host has the ABI 1.36 calls.
+    [[nodiscard]] bool has_weather_map() const { return api().abi_minor >= ACKEE_WEATHER_MAP_MINOR; }
+    /// The weather at a world point. Empty without weather.
+    [[nodiscard]] std::optional<WeatherSample> weather_at(Vec3 at) const {
+        AckeeWeatherSample out{};
+        if (!has_weather_map() || !api().weather_at(context().host, AckeeVec3{at.x, at.y, at.z}, &out)) {
+            return std::nullopt;
+        }
+        WeatherSample sample;
+        sample.cloud_cover = out.cloud_cover;
+        sample.cloud_type = out.cloud_type;
+        sample.precipitation = out.precipitation;
+        sample.kind = static_cast<PrecipitationKind>(out.kind);
+        sample.temperature = out.temperature;
+        sample.humidity = out.humidity;
+        sample.wind_direction = out.wind_direction;
+        sample.wind_speed = out.wind_speed;
+        sample.fog_density = out.fog_density;
+        sample.lightning_rate = out.lightning_rate;
+        sample.visibility = out.visibility;
+        return sample;
+    }
+    /// Starts a storm cell centred over `at` (its y is ignored). Its id; empty without weather
+    /// or on a machine without authority.
+    std::optional<std::uint64_t> spawn_storm(Vec3 at, const StormCell& cell = {}) {
+        if (!has_weather_map()) {
+            return std::nullopt;
+        }
+        const AckeeStormCell raw{cell.radius, cell.precipitation, cell.lightning_rate, cell.wind,
+                                 cell.grow,   cell.hold,          cell.decay,          cell.drift,
+                                 cell.chill};
+        const std::uint64_t id = api().weather_storm_spawn(context().host, at.x, at.z, &raw);
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return id;
+    }
+    /// The storms in the sky, oldest first.
+    [[nodiscard]] std::vector<Storm> storms() const {
+        std::vector<Storm> result;
+        if (!has_weather_map()) {
+            return result;
+        }
+        const std::uint32_t count = api().weather_storms(context().host, nullptr, 0);
+        std::vector<AckeeStorm> raw(count);
+        const std::uint32_t written = api().weather_storms(context().host, raw.data(), count);
+        raw.resize(written < count ? written : count);
+        for (const AckeeStorm& s : raw) {
+            result.push_back(Storm{s.id, Vec3{s.x, 0.0f, s.z}, s.age, s.strength});
+        }
+        return result;
+    }
+    /// Plays a `*.forecast.ron` from the clock's hour; "" stops the one playing.
+    bool set_forecast(std::string_view path) {
+        return has_weather_map() && api().weather_forecast_set(context().host, path.data(), path.size());
+    }
+    /// The season the date and the latitude make. Empty without weather.
+    [[nodiscard]] std::optional<SeasonInfo> season() const {
+        AckeeSeason out{};
+        if (!has_weather_map() || !api().season_get(context().host, &out)) {
+            return std::nullopt;
+        }
+        return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
     }
 
     // ----- ABI 1.35: water ------------------------------------------------------------------

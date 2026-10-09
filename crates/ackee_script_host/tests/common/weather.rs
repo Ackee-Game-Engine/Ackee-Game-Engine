@@ -267,3 +267,71 @@ pub fn check_weather(host: &mut ScriptHost, world: &mut World, type_name: &str) 
         "{type_name}: nothing to set in a scene with no weather"
     );
 }
+
+/// Drives every ABI 1.36 call from `type_name` (Phase 53): a world with a climate and a cold
+/// volume round the origin, then the weather inside and outside it, a storm, the forecast and
+/// the season. Both probes must report the same numbers, and the numbers the engine's own
+/// `weather_at` gives.
+pub fn check_weather_map(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    use ackee_engine::weather_map::{WeatherMap, WeatherVolume, gather_volumes, weather_at};
+    use ackee_scene::format::PrecipitationKindDesc;
+    use ackee_scene::weather_map::{
+        ClimateDesc, WeatherOverrideDesc, WeatherVolumeDesc, WeatherVolumeShapeDesc,
+    };
+    let desc = WeatherDesc {
+        time_of_day: 18.5,
+        latitude: 51.5,
+        date: 172,
+        temperature: 12.0,
+        climate: Some(ClimateDesc::default()),
+        ..WeatherDesc::default()
+    };
+    let root = super::workspace_root();
+    ackee_engine::weather::insert_weather(world, &desc, 7, &root);
+    world.insert_resource(GameAssets {
+        root: root.clone(),
+        scene: root.join("level.ron"),
+        save_dir: root.join("target/ackee-test-scratch/abi-1-36-saves"),
+    });
+    world.insert_resource(EngineRequests::default());
+    world.insert_resource(Audio::silent());
+    world.spawn_bundle((
+        ackee_scene::Transform::default(),
+        WeatherVolume(WeatherVolumeDesc {
+            shape: WeatherVolumeShapeDesc::Sphere { radius: 100.0 },
+            falloff: 50.0,
+            weather: WeatherOverrideDesc {
+                temperature: Some(-5.0),
+                precipitation: Some(0.6),
+                kind: Some(PrecipitationKindDesc::Auto),
+                fog_density: Some(0.02),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    ));
+    let volumes = gather_volumes(world);
+    world.resource_mut::<WeatherMap>().unwrap().volumes = volumes;
+    ackee_engine::character_api::install(host);
+    let entity = world.spawn_bundle(ackee_scene::Transform::default());
+    host.add_script(world, entity, type_name).unwrap();
+    host.call_function(world, entity, type_name, "forecast", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.forecast: {error}"));
+    let get = |name: &str| {
+        host.get_property(world, entity, type_name, name)
+            .unwrap_or_else(|| panic!("{type_name}.{name} missing"))
+    };
+    let inside = weather_at(world, Vec3::new(0.0, 10.0, 0.0)).unwrap();
+    let outside = weather_at(world, Vec3::new(500.0, 10.0, 0.0)).unwrap();
+    assert_eq!(get("inside_temperature"), PropertyValue::F32(inside.temperature), "{type_name}");
+    assert_eq!(get("inside_kind"), PropertyValue::I32(1), "{type_name}: snow at -5");
+    assert_eq!(get("visibility"), PropertyValue::F32(inside.visibility()), "{type_name}");
+    assert_eq!(get("outside_temperature"), PropertyValue::F32(outside.temperature), "{type_name}");
+    assert!(outside.temperature > 10.0, "the climate warms a June evening: {outside:?}");
+    assert_eq!(get("storm_id"), PropertyValue::I32(1), "{type_name}");
+    assert_eq!(get("storms"), PropertyValue::I32(1), "{type_name}");
+    assert_eq!(get("storm_x"), PropertyValue::F32(-200.0), "{type_name}");
+    assert_eq!(get("forecast_stopped"), PropertyValue::Bool(true), "{type_name}");
+    assert_eq!(get("forecast_missing"), PropertyValue::Bool(true), "{type_name}");
+    assert_eq!(get("season"), PropertyValue::I32(1), "{type_name}: midsummer");
+}

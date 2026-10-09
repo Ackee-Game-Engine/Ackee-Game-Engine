@@ -1088,6 +1088,7 @@ ackee::module!(
         Mechanic,
         Skywatcher,
         Forager,
+        Forecaster,
         Diver,
         Shipper,
         Heard,
@@ -1132,6 +1133,7 @@ ackee::module!(
         Mechanic,
         Skywatcher,
         Forager,
+        Forecaster,
         Diver,
         Shipper,
         Heard,
@@ -2552,6 +2554,76 @@ impl Diver {
 }
 
 impl Behaviour for Diver {}
+
+/// Every ABI 1.36 call from gameplay code (Phase 53): the weather at two places, a storm
+/// spawned and read back, the forecast stopped and refused, and the season. `CppForecaster` in
+/// the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Forecaster {
+    #[property]
+    inside_temperature: f32,
+    #[property]
+    inside_kind: i32,
+    #[property]
+    visibility: f32,
+    #[property]
+    outside_temperature: f32,
+    #[property]
+    storm_id: i32,
+    #[property]
+    storms: i32,
+    #[property]
+    storm_x: f32,
+    #[property]
+    forecast_stopped: bool,
+    #[property]
+    forecast_missing: bool,
+    #[property]
+    season: i32,
+}
+
+#[ackee::functions]
+impl Forecaster {
+    #[function]
+    fn forecast(&mut self, ctx: &mut Context<'_>) {
+        use ackee::PrecipitationKind as Kind;
+        if let Some(inside) = ctx.weather_at(ackee::Vec3::new(0.0, 10.0, 0.0)) {
+            self.inside_temperature = inside.temperature;
+            self.inside_kind = match inside.kind {
+                Kind::Rain => 0,
+                Kind::Snow => 1,
+                Kind::Sleet => 3,
+                Kind::Hail => 4,
+                Kind::Dust => 5,
+                Kind::Ash => 6,
+            };
+            self.visibility = inside.visibility;
+        }
+        self.outside_temperature = ctx
+            .weather_at(ackee::Vec3::new(500.0, 10.0, 0.0))
+            .map_or(-100.0, |w| w.temperature);
+        let cell = ackee::StormCell {
+            radius: 300.0,
+            ..Default::default()
+        };
+        self.storm_id = ctx
+            .spawn_storm(ackee::Vec3::new(-200.0, 0.0, 0.0), cell)
+            .map_or(-1, |id| id as i32);
+        let storms = ctx.storms();
+        self.storms = storms.len() as i32;
+        self.storm_x = storms.first().map_or(0.0, |s| s.position.x);
+        self.forecast_stopped = ctx.set_forecast("");
+        self.forecast_missing = !ctx.set_forecast("weather/none.forecast.ron");
+        self.season = ctx.season().map_or(-1, |s| match s.season {
+            ackee::Season::Spring => 0,
+            ackee::Season::Summer => 1,
+            ackee::Season::Autumn => 2,
+            ackee::Season::Winter => 3,
+        });
+    }
+}
+
+impl Behaviour for Forecaster {}
 
 /// A test (ABI 1.30) that fails on its fifth frame; `CppFailsOnFrame` in the C++ probe too.
 #[ackee::test(scene = "level.ron", frames = 30)]

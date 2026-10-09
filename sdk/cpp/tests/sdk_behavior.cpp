@@ -2164,6 +2164,47 @@ bool fake_env_query(void*, AckeeEntity, const char* path, std::size_t length, Ac
     return true;
 }
 
+// ABI 1.36: the weather over the world.
+struct WeatherMapProbe : ackee::Component {
+    using ackee::Component::has_weather_map;
+    using ackee::Component::season;
+    using ackee::Component::set_forecast;
+    using ackee::Component::spawn_storm;
+    using ackee::Component::storms;
+    using ackee::Component::weather_at;
+};
+
+struct FakeWeatherMap {
+    float storm_radius = 0.0f;
+    std::string forecast;
+} g_weather_map;
+bool fake_weather_at(void*, AckeeVec3 at, AckeeWeatherSample* out) {
+    *out = AckeeWeatherSample{};
+    out->temperature = at.y > 1000.0f ? -4.0f : 12.0f;
+    out->kind = at.y > 1000.0f ? ACKEE_PRECIPITATION_SNOW : ACKEE_PRECIPITATION_RAIN;
+    out->precipitation = 0.5f;
+    out->visibility = 800.0f;
+    return true;
+}
+std::uint64_t fake_weather_storm_spawn(void*, float, float, const AckeeStormCell* cell) {
+    g_weather_map.storm_radius = cell->radius;
+    return 42;
+}
+std::uint32_t fake_weather_storms(void*, AckeeStorm* out, std::uint32_t capacity) {
+    if (out != nullptr && capacity >= 1) {
+        out[0] = AckeeStorm{42, -300.0f, 20.0f, 12.0f, 0.5f};
+    }
+    return 1;
+}
+bool fake_weather_forecast_set(void*, const char* path, std::size_t length) {
+    g_weather_map.forecast = std::string(path, length);
+    return true;
+}
+bool fake_season_get(void*, AckeeSeason* out) {
+    *out = AckeeSeason{ACKEE_SEASON_AUTUMN, 0.25f, -0.1f};
+    return true;
+}
+
 // ABI 1.35: water.
 struct WaterProbe : ackee::Component {
     using ackee::Component::has_water;
@@ -2593,6 +2634,11 @@ const AckeeApi g_api{
     fake_water_flow_at,
     fake_buoyancy_set,
     fake_in_water,
+    fake_weather_at,
+    fake_weather_storm_spawn,
+    fake_weather_storms,
+    fake_weather_forecast_set,
+    fake_season_get,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3409,6 +3455,45 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.36: the weather over the world, here and on 1.35.
+    {
+        WeatherMapProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_weather_map(), "the fake host is ABI 1.36 or newer");
+        const auto summit = probe.weather_at(ackee::Vec3{0.0f, 2000.0f, 0.0f});
+        const auto shore = probe.weather_at(ackee::Vec3{0.0f, 2.0f, 0.0f});
+        check(summit && summit->kind == ackee::PrecipitationKind::Snow && summit->temperature == -4.0f &&
+                  shore && shore->kind == ackee::PrecipitationKind::Rain && shore->visibility == 800.0f,
+              "the weather at two places");
+        ackee::StormCell cell;
+        cell.radius = 900.0f;
+        check(probe.spawn_storm(ackee::Vec3{-300.0f, 0.0f, 20.0f}, cell) == std::uint64_t{42} &&
+                  g_weather_map.storm_radius == 900.0f,
+              "a storm spawned");
+        const auto storms = probe.storms();
+        check(storms.size() == 1 && storms[0].id == 42 && storms[0].position.x == -300.0f && storms[0].strength == 0.5f,
+              "the storms read back");
+        check(probe.set_forecast("weather/week.forecast.ron") && g_weather_map.forecast == "weather/week.forecast.ron",
+              "a forecast set");
+        const auto season = probe.season();
+        check(season && season->season == ackee::Season::Autumn && season->progress == 0.25f, "the season");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_WEATHER_MAP_MINOR - 1;
+        old_api.weather_at = nullptr;
+        old_api.weather_storm_spawn = nullptr;
+        old_api.weather_storms = nullptr;
+        old_api.weather_forecast_set = nullptr;
+        old_api.season_get = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_weather_map() && !probe.weather_at(ackee::Vec3{}) && !probe.spawn_storm(ackee::Vec3{}) &&
+                  probe.storms().empty() && !probe.set_forecast("x") && !probe.season(),
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

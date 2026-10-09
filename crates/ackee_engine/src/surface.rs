@@ -46,7 +46,7 @@ use ackee_scene::hierarchy::{Hierarchy, world_transform};
 use ackee_terrain::{Terrain, TerrainQuery};
 
 use crate::terrain_streaming::TerrainStream;
-use crate::weather::{PrecipitationKind, Weather};
+use crate::weather::Weather;
 
 /// Metres a cell. Two is the coarsest a footprint can be seen in and the finest a 512-metre
 /// window can afford: 256 × 256 cells is three floats over 65,536 cells, 768 KB of state.

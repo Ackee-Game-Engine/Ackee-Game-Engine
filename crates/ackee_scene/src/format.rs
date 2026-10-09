@@ -942,6 +942,10 @@ pub struct WeatherDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecast: Option<String>,
+    /// Colours and particles that follow the year (Phase 53e). Without it nothing does.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seasons: Option<crate::weather_map::SeasonsDesc>,
 }
 
 impl Default for WeatherDesc {
@@ -972,6 +976,7 @@ impl Default for WeatherDesc {
             transitions: Vec::new(),
             climate: None,
             forecast: None,
+            seasons: None,
         }
     }
 }
@@ -1235,6 +1240,9 @@ pub struct EntityDesc {
     /// [`crate::weather_map::StormCellDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub storm_cell: Option<crate::weather_map::StormCellDesc>,
+    /// A source of wind round the entity (see [`crate::weather_map::WindMotorDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wind_motor: Option<crate::weather_map::WindMotorDesc>,
     /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomDesc>,
@@ -5779,6 +5787,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         swimmer,
         weather_volume,
         storm_cell,
+        wind_motor,
         room,
         portal
     );
@@ -7231,6 +7240,7 @@ mod tests {
             swimmer: Some(crate::water::SwimmerDesc::default()),
             weather_volume: Some(crate::weather_map::WeatherVolumeDesc::default()),
             storm_cell: Some(crate::weather_map::StormCellDesc::default()),
+            wind_motor: Some(crate::weather_map::WindMotorDesc::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
             ..Default::default()

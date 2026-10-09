@@ -860,6 +860,46 @@ public:
 };
 ACKEE_REGISTER(CppSkywatcher);
 
+// Every ABI 1.36 call from gameplay code, like `Forecaster` in the Rust probe.
+class CppForecaster : public ackee::Component {
+    ACKEE_COMPONENT(CppForecaster)
+public:
+    ACKEE_PROPERTY(float, inside_temperature) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, inside_kind) = 0;
+    ACKEE_PROPERTY(float, visibility) = 0.0f;
+    ACKEE_PROPERTY(float, outside_temperature) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, storm_id) = 0;
+    ACKEE_PROPERTY(std::int32_t, storms) = 0;
+    ACKEE_PROPERTY(float, storm_x) = 0.0f;
+    ACKEE_PROPERTY(bool, forecast_stopped) = false;
+    ACKEE_PROPERTY(bool, forecast_missing) = false;
+    ACKEE_PROPERTY(std::int32_t, season) = 0;
+
+    void forecast() {
+        if (const auto inside = weather_at(ackee::Vec3{0.0f, 10.0f, 0.0f})) {
+            inside_temperature = inside->temperature;
+            inside_kind = static_cast<std::int32_t>(inside->kind);
+            visibility = inside->visibility;
+        }
+        const auto outside = weather_at(ackee::Vec3{500.0f, 10.0f, 0.0f});
+        outside_temperature = outside ? outside->temperature : -100.0f;
+        ackee::StormCell cell;
+        cell.radius = 300.0f;
+        const auto id = spawn_storm(ackee::Vec3{-200.0f, 0.0f, 0.0f}, cell);
+        storm_id = id ? static_cast<std::int32_t>(*id) : -1;
+        const auto all = storms();
+        storms = static_cast<std::int32_t>(all.size());
+        storm_x = all.empty() ? 0.0f : all.front().position.x;
+        forecast_stopped = set_forecast("");
+        forecast_missing = !set_forecast("weather/none.forecast.ron");
+        const auto now = season();
+        season = now ? static_cast<std::int32_t>(now->season) : -1;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(forecast))
+};
+ACKEE_REGISTER(CppForecaster);
+
 // Every ABI 1.35 call from gameplay code, like `Diver` in the Rust probe.
 class CppDiver : public ackee::Component {
     ACKEE_COMPONENT(CppDiver)

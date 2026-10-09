@@ -321,7 +321,7 @@ fn cook_packs_a_games_assets() {
     );
     assert!(out.status.success(), "{}", text(&out));
     assert!(
-        text(&out).contains("5 textures, 4 sounds"),
+        text(&out).contains("6 textures, 4 sounds"),
         "{}",
         text(&out)
     );
@@ -768,7 +768,7 @@ fn package_assembles_a_runnable_game() {
         .unwrap();
     assert!(run.status.success(), "{}", text(&run));
     assert!(
-        text(&run).contains("blaster_rust.ackpak (15 files)"),
+        text(&run).contains("blaster_rust.ackpak (17 files)"),
         "{}",
         text(&run)
     );
@@ -1792,7 +1792,8 @@ fn nav_bake_writes_what_the_cook_would_and_info_says_when_it_is_stale() {
 fn packages_layer_into_chunks_and_patches() {
     use ackee_engine::vfs::{Pack, PackWriter, layers};
 
-    let dir = scratch("layers");
+    // Not "layers": the physics layers test has that directory, and nextest runs both at once.
+    let dir = scratch("pack_layers");
     let out = ackee(&["new", "layered", "--lang", "graph"], &dir);
     assert!(out.status.success(), "{}", text(&out));
     let project = dir.join("layered");

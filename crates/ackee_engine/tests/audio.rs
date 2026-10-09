@@ -273,6 +273,8 @@ sfx = { volume = 0.5, low_pass = 600 }
     assert_eq!(
         GameReport::capture(sim.world()).sounds,
         [
+            // Every one-shot as reports have always listed it, then which bus it went to.
+            "sounds/thunder.wav",
             "sound dialogue sounds/thunder.wav 1",
             "snapshot underwater 1 1"
         ]
@@ -390,12 +392,15 @@ fn a_container_chooses_by_the_seed_and_keeps_to_its_limit() {
     };
     let first = lines();
     assert_eq!(first, lines(), "the same seed, the same voices");
-    assert_eq!(first.len(), 4, "{first:?}");
+    assert_eq!(first.len(), 5, "{first:?}");
     assert!(
         first[0].starts_with("container 1 steps.sound.ron sfx sounds/"),
         "{first:?}"
     );
     assert_eq!(first[3], "voice 1 virtual");
+    // The first voice is pitched below the second, so it outlasts it: when the second ends
+    // it is the oldest voice still playing and takes the freed slot back.
+    assert!(first[4].starts_with("voice 1 real "), "{first:?}");
     let files: Vec<&str> = first[..3]
         .iter()
         .map(|line| line.split(' ').nth(4).unwrap())

@@ -132,7 +132,11 @@ fn middling() -> u8 {
 impl SoundContainer {
     /// Reads and checks a container's text.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let container: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        // `bus: "ambience"` as the module docs write it, not `bus: Some("ambience")`.
+        let container: Self = ron::Options::default()
+            .with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
+            .from_str(text)
+            .map_err(|e| e.to_string())?;
         if container.variations.is_empty() {
             return Err("a sound container needs at least one variation".into());
         }

@@ -62,7 +62,10 @@ fn every_sample_scene_resolves_to_the_same_entities() {
     if std::env::var_os("ACKEE_BLESS").is_some() {
         std::fs::write(&data, &now).unwrap();
     }
-    let blessed = std::fs::read_to_string(&data).unwrap();
+    // A Windows checkout may have turned the list's line endings into CRLF.
+    let blessed = std::fs::read_to_string(&data)
+        .unwrap()
+        .replace("\r\n", "\n");
     assert_eq!(
         now, blessed,
         "a sample scene resolves differently (ACKEE_BLESS=1 to accept)"

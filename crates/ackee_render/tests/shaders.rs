@@ -301,3 +301,49 @@ fn the_meshlet_shaders_have_the_entry_points_the_renderer_asks_for() {
         assert!(draw.contains(&wanted.to_string()), "{wanted} in {draw:?}");
     }
 }
+
+/// The particle simulation writes the instances the billboard pipeline then reads as vertices
+/// laid out as `ParticleInstance` is. WGSL lays a struct out by its own alignment rules, so a
+/// field that lines up in Rust can land somewhere else in the shader: every field has to sit
+/// where the Rust struct has it, and an instance has to be as long.
+#[test]
+fn the_particle_simulation_writes_instances_as_the_billboards_read_them() {
+    use std::mem::{offset_of, size_of};
+
+    use ackee_render::particles::ParticleInstance;
+    let source = ShaderSources::Builtin
+        .build("particles.wgsl", &["TIER_FULL"])
+        .expect("preprocesses");
+    let module = compiles(&source).unwrap_or_else(|e| panic!("particles.wgsl:\n{e}"));
+    let (members, span) = module
+        .types
+        .iter()
+        .find_map(|(_, ty)| match (&ty.name, &ty.inner) {
+            (Some(name), naga::TypeInner::Struct { members, span }) if name == "Instance" => {
+                Some((members, *span))
+            }
+            _ => None,
+        })
+        .expect("particles.wgsl declares Instance");
+    let offsets: Vec<(String, u32)> = members
+        .iter()
+        .map(|m| (m.name.clone().unwrap_or_default(), m.offset))
+        .collect();
+    let rust = [
+        ("center", offset_of!(ParticleInstance, center)),
+        ("size", offset_of!(ParticleInstance, size)),
+        ("color", offset_of!(ParticleInstance, color)),
+        ("rotation", offset_of!(ParticleInstance, rotation)),
+        ("frame", offset_of!(ParticleInstance, frame)),
+        ("sheet", offset_of!(ParticleInstance, sheet)),
+        ("soft", offset_of!(ParticleInstance, soft)),
+        ("stretch", offset_of!(ParticleInstance, stretch)),
+    ]
+    .map(|(name, offset)| (name.to_string(), offset as u32));
+    assert_eq!(offsets, rust, "each field where ParticleInstance has it");
+    assert_eq!(
+        span as usize,
+        size_of::<ParticleInstance>(),
+        "an instance's length"
+    );
+}

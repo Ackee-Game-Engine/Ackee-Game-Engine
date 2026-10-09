@@ -45,8 +45,10 @@ struct Instance {
     frame: f32,
     sheet: vec2<f32>,
     soft: f32,
-    // metres behind the particle its billboard stretches (Phase 41d)
-    stretch: vec3<f32>,
+    // metres behind the particle its billboard stretches (Phase 41d), as three floats: a
+    // vec3<f32> is aligned to 16 bytes, which would put it at byte 64 and make an instance 80
+    // bytes, where `ParticleInstance` and the billboard pipeline have it at byte 52 of 64
+    stretch: array<f32, 3>,
 };
 
 const NO_CURVES: u32 = 0xffffffffu;
@@ -224,6 +226,7 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     instance.soft = emitter.look.x;
     instance.color.a *= collided.w;
-    instance.stretch = velocity * emitter.look.w;
+    let stretch = velocity * emitter.look.w;
+    instance.stretch = array<f32, 3>(stretch.x, stretch.y, stretch.z);
     instances[index] = instance;
 }

@@ -10,36 +10,6 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 `Failed`, a tick or more later, and its outputs are set when it completes. See
 [Visual scripting](../visual-scripting.md#engine-functions) for how the nodes are used.
 
-## 2D / Lights
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.set_light_2d` | `entity`: entity, `color`: vec3, `intensity`: f32, `radius`: f32 | `Result`: bool | `light2d_set` |
-
-## 2D / Physics
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.body2d_impulse` | `entity`: entity, `impulse`: vec2 | `Result`: bool | `body2d_impulse` |
-| `native.body2d_velocity` (pure) | `entity`: entity | `found`: bool, `linear`: vec2, `angular`: f32 | `body2d_velocity` |
-| `native.move_character_2d` | `entity`: entity, `translation`: vec2 | `moved`: bool, `grounded`: bool | `character2d_move` |
-| `native.raycast_2d` (pure) | `origin`: vec2, `direction`: vec2, `max_distance`: f32, `ignore`: entity | `hit`: bool, `entity`: entity, `position`: vec3, `normal`: vec3, `distance`: f32 | `raycast_2d` |
-| `native.set_body2d_velocity` | `entity`: entity, `linear`: vec2, `angular`: f32 | `Result`: bool | `body2d_set_velocity` |
-
-## 2D / Skeletons
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.play_skeleton_2d` | `entity`: entity, `clip`: string | `Result`: bool | `skeleton2d_play` |
-
-## 2D / Tiles
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.get_tile` (pure) | `entity`: entity, `layer`: string, `x`: i32, `y`: i32 | `Result`: i32 | `tile_get` |
-| `native.paint_terrain` | `entity`: entity, `layer`: string, `terrain`: string, `x`: i32, `y`: i32 | `Result`: bool | `tile_paint_terrain` |
-| `native.set_tile` | `entity`: entity, `layer`: string, `x`: i32, `y`: i32, `tile`: i32 | `Result`: bool | `tile_set` |
-
 ## AI / Behaviour
 
 | Node | Inputs | Outputs | ABI calls |
@@ -85,12 +55,6 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.env_query` (pure) | `entity`: entity, `query`: asset | `found`: bool, `points`: array<vec3>, `scores`: array<f32> | `env_query` |
 | `native.env_query_best` (pure) | `entity`: entity, `query`: asset | `found`: bool, `point`: vec3 | `env_query` |
-
-## Accessibility / Captions
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.show_caption` | `speaker`: string, `text`: string, `seconds`: f32 | `Result`: bool | `caption_show` |
 
 ## Animation
 
@@ -396,17 +360,12 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.pad_button_down` (pure) | `pad`: i32, `button`: i32 | `Result`: bool | `pad_button_down` |
 | `native.pad_button_pressed` (pure) | `pad`: i32, `button`: i32 | `Result`: bool | `pad_button_pressed` |
 | `native.pad_button_released` (pure) | `pad`: i32, `button`: i32 | `Result`: bool | `pad_button_released` |
-| `native.pad_capabilities` (pure) | `pad`: i32 | `motion`: bool, `adaptive_triggers`: bool, `hd_haptics`: bool | `pad_capabilities` |
 | `native.pad_connected` (pure) | `pad`: i32 | `Result`: bool | `pad_connected` |
 | `native.pad_count` (pure) |  | `Result`: i32 | `pad_count` |
 | `native.pad_family` (pure) | `pad`: i32 | `Result`: i32 | `pad_family` |
-| `native.pad_haptic` | `pad`: i32, `right`: bool, `strength`: f32, `seconds`: f32 | `Result`: bool | `pad_haptic` |
-| `native.pad_motion` (pure) | `pad`: i32 | `found`: bool, `gyro`: vec3, `accel`: vec3 | `pad_motion` |
 | `native.pad_rumble` | `pad`: i32, `strong`: f32, `weak`: f32, `seconds`: f32 | `Result`: bool | `pad_rumble` |
 | `native.pad_stick` (pure) | `pad`: i32, `stick`: i32 | `Result`: vec2 | `pad_stick` |
-| `native.pad_trigger_effect` | `pad`: i32, `right`: bool, `kind`: i32, `start`: f32, `end`: f32, `strength`: f32, `frequency`: f32 | `Result`: bool | `pad_trigger_effect` |
 | `native.set_pad_deadzones` | `stick_deadzone`: f32, `trigger_threshold`: f32 |  | `pad_set_deadzones` |
-| `native.steam_deck` (pure) |  | `Result`: bool | `steam_deck` |
 
 ## Input / Keyboard
 
@@ -428,23 +387,6 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.mouse_pressed` (pure) | `button`: i32 | `Result`: bool | `mouse_pressed` |
 | `native.mouse_wheel` (pure) |  | `Result`: vec2 | `mouse_wheel` |
 | `native.set_mouse_capture` | `captured`: bool |  | `mouse_capture` |
-
-## Input / Players
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.player_action_down` (pure) | `player`: i32, `action`: string | `Result`: bool | `player_action_down` |
-| `native.player_action_pressed` (pure) | `player`: i32, `action`: string | `Result`: bool | `player_action_pressed` |
-| `native.player_axis` (pure) | `player`: i32, `axis`: string | `Result`: f32 | `player_axis` |
-| `native.player_count` (pure) |  | `Result`: i32 | `player_count` |
-| `native.player_info` (pure) | `player`: i32 | `found`: bool, `pad`: i32, `family`: i32, `lost`: bool | `player_info` |
-| `native.player_pop_context` | `player`: i32, `context`: string | `Result`: bool | `player_context_pop` |
-| `native.player_push_context` | `player`: i32, `context`: string | `Result`: bool | `player_context_push` |
-| `native.player_rebind` | `player`: i32, `context`: string, `action`: string | `Result`: bool | `player_rebind` |
-| `native.player_rumble` | `player`: i32, `strong`: f32, `weak`: f32, `seconds`: f32 | `Result`: bool | `player_rumble` |
-| `native.player_vector` (pure) | `player`: i32, `name`: string | `Result`: vec2 | `player_vector` |
-| `native.players_set_joining` | `on`: bool |  | `players_set_joining` |
-| `native.remove_player` | `player`: i32 | `Result`: bool | `player_remove` |
 
 ## Math / Random
 
@@ -477,22 +419,8 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.local_client` (pure) |  | `Result`: u32 | `net_local_client` |
 | `native.net_mode` (pure) |  | `Result`: i32 | `net_mode` |
 | `native.net_owner` (pure) | `entity`: entity | `Result`: u32 | `net_owner` |
-| `native.net_reconnecting` (pure) |  | `Result`: bool | `net_reconnecting` |
 | `native.net_spawn` | `prefab`: asset, `position`: vec3, `owner`: u32 | `Result`: entity | `net_spawn` |
 | `native.set_net_owner` | `entity`: entity, `owner`: u32 |  | `net_set_owner` |
-
-## Networking / Voice
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.voice_mute_player` | `client`: i32, `muted`: bool |  | `voice_mute_player` |
-| `native.voice_sending` (pure) |  | `Result`: bool | `voice_sending` |
-| `native.voice_set_mode` | `mode`: i32 | `Result`: bool | `voice_set_mode` |
-| `native.voice_set_muted` | `muted`: bool |  | `voice_set_muted` |
-| `native.voice_set_push_to_talk` | `held`: bool |  | `voice_set_push_to_talk` |
-| `native.voice_set_range` | `metres`: f32 |  | `voice_set_range` |
-| `native.voice_set_volume` | `client`: i32, `volume`: f32 |  | `voice_set_volume` |
-| `native.voice_talking` (pure) | `client`: i32 | `Result`: bool | `voice_talking` |
 
 ## Particles
 
@@ -516,16 +444,6 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.character_resize` | `entity`: entity, `half_height`: f32 | `Result`: bool | `character_resize` |
 | `native.move_character` | `entity`: entity, `desired`: vec3, `delta_seconds`: f32 | `Result`: bool | `move_character` |
-
-## Physics / Destruction
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.destructible_damage` | `entity`: entity, `point`: vec3, `radius`: f32, `amount`: f32 | `Result`: i32 | `destructible_damage` |
-| `native.destructible_hash` (pure) | `entity`: entity | `Result`: i64 | `destructible_hash` |
-| `native.destructible_shatter` | `entity`: entity | `Result`: i32 | `destructible_shatter` |
-| `native.destructible_state` (pure) | `entity`: entity | `found`: bool, `pieces`: i32, `pieces_off`: i32, `connections`: i32, `broken`: i32 | `destructible_state` |
-| `native.destruction_damage_at` | `point`: vec3, `radius`: f32, `amount`: f32 | `Result`: i32 | `destruction_damage_at` |
 
 ## Physics / Forces
 
@@ -571,14 +489,6 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.ragdoll_state` (pure) | `entity`: entity | `mode`: i32, `bone_count`: i32, `blend`: f32, `getting_up`: bool | `ragdoll_get_state` |
 | `native.set_ragdoll_mode` | `entity`: entity, `mode`: i32, `root_bone`: string, `blend_seconds`: f32 |  | `ragdoll_set_mode` |
 | `native.set_ragdoll_strength` | `entity`: entity, `strength`: f32, `balance`: f32 |  | `ragdoll_set_strength` |
-
-## Physics / Soft Bodies
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.soft_body_impulse` | `entity`: entity, `point`: vec3, `radius`: f32, `impulse`: vec3 | `Result`: bool | `soft_body_impulse` |
-| `native.soft_body_set_compliance` | `entity`: entity, `edge`: f32, `volume`: f32 | `Result`: bool | `soft_body_set_compliance` |
-| `native.soft_body_volume` (pure) | `entity`: entity | `Result`: f32 | `soft_body_volume` |
 
 ## Physics / Vehicles
 
@@ -683,13 +593,6 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.terrain_scatter_near` (pure) | `layer`: string, `location`: vec3, `radius`: f32 | `count`: i32, `points`: array<vec3> | `terrain_scatter_near` |
 
-## Text / Strings
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.locale` (pure) |  | `Result`: string | `locale_get` |
-| `native.text_get` (pure) | `key`: string, `count`: i32 | `Result`: string | `text_get` |
-
 ## Time
 
 | Node | Inputs | Outputs | ABI calls |
@@ -736,18 +639,6 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.ui_set_clip` | `rect`: vec4 |  | `ui_set_clip` |
 | `native.ui_text` | `position`: vec2, `size`: f32, `text`: string, `color`: color, `align`: i32 |  | `ui_text` |
 
-## UI / Draw
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.ui_border` | `rect`: vec4, `width`: f32, `radius`: f32, `color`: color |  | `ui_border` |
-| `native.ui_linear_gradient` | `rect`: vec4, `angle`: f32, `from`: color, `to`: color |  | `ui_linear_gradient` |
-| `native.ui_nine_slice` | `rect`: vec4, `path`: asset, `slice`: vec4, `borders`: vec4, `color`: color |  | `ui_nine_slice` |
-| `native.ui_quad` | `center`: vec2, `size`: vec2, `rotation`: f32, `color`: color, `path`: asset, `uv`: vec4 |  | `ui_quad` |
-| `native.ui_radial_gradient` | `rect`: vec4, `inner`: color, `outer`: color |  | `ui_radial_gradient` |
-| `native.ui_rich_text` | `position`: vec2, `size`: f32, `color`: color, `align`: u32, `text`: string |  | `ui_rich_text` |
-| `native.ui_rounded_rect` | `rect`: vec4, `radius`: f32, `color`: color |  | `ui_rounded_rect` |
-
 ## UI / Text
 
 | Node | Inputs | Outputs | ABI calls |
@@ -755,13 +646,6 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.ui_font` | `path`: asset | `Result`: u32 | `ui_font` |
 | `native.ui_measure_text` (pure) | `font`: u32, `size`: f32, `text`: string, `max_width`: f32 | `Result`: vec2 | `ui_measure_text` |
 | `native.ui_text_box` | `font`: u32, `position`: vec2, `size`: f32, `max_width`: f32, `color`: color, `align`: i32, `text`: string |  | `ui_text_box` |
-
-## UI / World
-
-| Node | Inputs | Outputs | ABI calls |
-|---|---|---|---|
-| `native.ui_world_hit` (pure) | `entity`: entity | `hit`: bool, `position`: vec2 | `ui_world_hit` |
-| `native.ui_world_target` | `canvas`: entity | `Result`: bool | `ui_world_target` |
 
 ## Water
 
@@ -842,5 +726,3 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `event_unbind` | graphs unbind with `event.Unbind.<Component>.<event>` nodes |
 | `test_fail` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |
 | `test_pass` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |
-| `player_events` | a graph sees players join and go by reading `player_count` and `player_info` each frame; a frame's list of events does not fit one node's outputs |
-| `net_connection_events` | a graph sees a connection come back or a host change by reading `net_reconnecting` and the session's state each frame; a frame's list of events does not fit one node's outputs |

@@ -478,6 +478,24 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            parallel_system(
+                crate::netplay::net_input_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::netplay::net_input(view);
+                },
+            )
+            .label(NET_INPUT)
+            // No `.after(INTERPOLATION)`: the two declarations share nothing — interpolation
+            // touches components only, this touches resources only — so the order between them
+            // is not observable, and dropping the edge lets them run together. Before the
+            // property animation and the sequences, which are exclusive: after them it would
+            // wait a layer for each, and a sequence's events are gameplay that should see this
+            // tick's command as the scripts do.
+            .before(PROPERTY_ANIMATION)
+            .before(SCRIPTS_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             // Exclusive: a track writes any component, through the script host or the engine's
             // registry. After the interpolation has kept last tick's transforms.
             system(crate::property_animation::animate_properties)
@@ -493,21 +511,6 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .after(PROPERTY_ANIMATION)
                 .before(SCRIPTS_FIXED)
                 .resource_mut::<Renderer>(),
-        )
-        .add_system(
-            Stage::FixedUpdate,
-            parallel_system(
-                crate::netplay::net_input_access(),
-                |view: &mut ackee_ecs::SystemWorld<'_>| {
-                    crate::netplay::net_input(view);
-                },
-            )
-            .label(NET_INPUT)
-            // No `.after(INTERPOLATION)`: the two declarations share nothing — interpolation
-            // touches components only, this touches resources only — so the order between them
-            // is not observable, and dropping the edge lets them run together. `before
-            // SCRIPTS_FIXED` stays: the scripts must see this tick's command.
-            .before(SCRIPTS_FIXED),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -1725,6 +1728,10 @@ fn bindings_path(assets: &GameAssets) -> PathBuf {
 /// Moves the input contexts' triggers on by the frame (Phase 54d), and writes the player's
 /// bindings when gameplay changed them. Real time: a hold is as long paused as not.
 pub fn update_input_contexts(world: &mut World) {
+    // A world without input (a headless test, a tool) has no contexts to move on.
+    if !world.contains_resource::<InputMap>() {
+        return;
+    }
     let seconds = world.resource::<Time>().map_or(0.0, Time::real_delta_secs);
     let replaying = world.resource::<InputReplay>().is_some();
     let path = world.resource::<GameAssets>().map(bindings_path);

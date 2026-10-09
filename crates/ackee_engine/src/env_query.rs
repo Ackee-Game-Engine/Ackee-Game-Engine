@@ -215,10 +215,13 @@ fn generate(world: &World, agent: Entity, generator: &Generator, nav_agent: usiz
             ) else {
                 return Vec::new();
             };
+            // The navmesh's random point is in a polygon that reaches into the circle, not
+            // necessarily in the circle: a large floor polygon gives points far outside it.
             (0..*count)
                 .filter_map(|i| {
                     nav.random_point(nav_agent, centre, *radius, 0x5EED_0000 + u64::from(i))
                 })
+                .filter(|p| (p.x - centre.x).hypot(p.z - centre.z) <= *radius)
                 .collect()
         }
     }

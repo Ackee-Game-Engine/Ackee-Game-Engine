@@ -480,7 +480,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| room \| portal | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -825,12 +825,7 @@ Returns: the stack, the tiles rebuilt, the number of trees and props, and the gr
 
 Adds a body of water to the scene from a preset and a shape.
 
-Writes `water/<name>.water.ron` and places it. The presets: calm_lake, \
-                  harbour, open_ocean and mountain_stream. The shape: `ocean` (everywhere), \
-                  `lake` (`points` as [x, z], a closed outline), `river` (`points` as \
-                  [x, level, z] along it, with `width`) or `custom` (`points` as two corners). \
-                  `text` writes a whole `*.water.ron` instead. One undo step for the file, one \
-                  for the entity.
+Writes `water/<name>.water.ron` and places it. The presets: calm_lake, harbour, open_ocean and mountain_stream. The shape: `ocean` (everywhere), `lake` (`points` as [x, z], a closed outline), `river` (`points` as [x, level, z] along it, with `width`) or `custom` (`points` as two corners). `text` writes a whole `*.water.ron` instead. One undo step for the file, one for the entity.
 
 Permission: `edit`
 
@@ -851,8 +846,7 @@ Returns: the entity's scene id and the file written.
 
 Changes a body of water's level, depth, waves or colours.
 
-Each given value replaces the file's; `text` replaces the whole file. One undo \
-                  step; what floats on it and what is drawn follow.
+Each given value replaces the file's; `text` replaces the whole file. One undo step; what floats on it and what is drawn follow.
 
 Permission: `edit`
 
@@ -875,9 +869,7 @@ Returns: the body as it now is.
 
 Samples the weather over a square of the scene: temperature, what falls, wind and cloud.
 
-A grid of `cells` × `cells` samples over `extent` metres centred on `center` \
-                  ([x, z]) at height `height`: the scene's weather with its volumes, its storm \
-                  cells (at full strength) and its climate. Also lists the volumes and storms.
+A grid of `cells` × `cells` samples over `extent` metres centred on `center` ([x, z]) at height `height`: the scene's weather with its volumes, its storm cells (at full strength) and its climate. Also lists the volumes and storms.
 
 Permission: `read`
 
@@ -894,9 +886,7 @@ Returns: rows of samples (north first) and the volumes and storms.
 
 Places a box or sphere in which the weather is different: colder, wetter, windier.
 
-Each given value overrides the weather inside; leave one out and the weather \
-                  outside holds there. `kind` is what falls (`auto` follows the temperature). \
-                  One undo step.
+Each given value overrides the weather inside; leave one out and the weather outside holds there. `kind` is what falls (`auto` follows the temperature). One undo step.
 
 Permission: `edit`
 
@@ -923,9 +913,7 @@ Returns: the entity's scene id.
 
 Places a storm cell that drifts with the wind, builds, holds and dies away.
 
-Rain, lightning, wind and a chill strongest at its centre over `radius` \
-                  metres; it lives `seconds` (a sixth building, half holding, a third dying). \
-                  One undo step.
+Rain, lightning, wind and a chill strongest at its centre over `radius` metres; it lives `seconds` (a sixth building, half holding, a third dying). One undo step.
 
 Permission: `edit`
 
@@ -941,59 +929,13 @@ Permission: `edit`
 
 Returns: the entity's scene id.
 
-## `tilemap`
-
-### `tilemap.read`
-
-The tiles of a layer of an entity's tilemap, row by row, in a rectangle.
-
-`from` and `to` are inclusive cell corners (x right, y down); without them, \
-                  the layer's own bounds. An empty cell is -1.
-
-Permission: `read`
-
-| Argument | Type | | Description |
-|---|---|---|---|
-| `entity` | int | required | The entity's scene id |
-| `layer` | string | required | The layer's name |
-| `from` | array<int> | optional | [x, y]: the rectangle's first corner |
-| `to` | array<int> | optional | [x, y]: the rectangle's last corner |
-
-Returns: from, to and rows: [[tile, ...], ...].
-
-### `tilemap.paint`
-
-Paints a layer of an entity's tilemap: brush, rect, fill, terrain or erase.
-
-`brush` sets `cells` to `tile`; `rect` sets `from`..`to` to `tile`; `fill` \
-                  floods the region joined to `from` that holds what it holds with `tile`; \
-                  `terrain` paints `cells` with the tile set's terrain `terrain`, retiling \
-                  their neighbours by its rule; `erase` empties `cells` and retiles their \
-                  terrain neighbours. One undoable edit.
-
-Permission: `edit`
-
-| Argument | Type | | Description |
-|---|---|---|---|
-| `entity` | int | required | The entity's scene id |
-| `layer` | string | required | The layer's name |
-| `mode` | brush \| rect \| fill \| terrain \| erase | required | What to paint |
-| `tile` | int | optional | The tile, for brush, rect and fill |
-| `terrain` | string | optional | The terrain's name, for terrain |
-| `cells` | array<any> | optional | [[x, y], ...], for brush, terrain and erase |
-| `from` | array<int> | optional | [x, y]: rect's first corner, or fill's start |
-| `to` | array<int> | optional | [x, y]: rect's last corner |
-
-Returns: how many cells the stroke touched, and the map's hash.
-
 ## `gameplay`
 
 ### `gameplay.tags`
 
 The tags the project declares in tags.ron, with their descriptions.
 
-Every declared tag (a tag's parents are declared with it) and its description. \
-                  Empty when the project has no tags.ron, in which case every tag is allowed.
+Every declared tag (a tag's parents are declared with it) and its description. Empty when the project has no tags.ron, in which case every tag is allowed.
 
 Permission: `read`
 
@@ -1005,8 +947,7 @@ Returns: tags: [{tag, description}], and whether the project has a tags.ron.
 
 A *.table.ron's columns and rows, or the same as CSV.
 
-`path` is under the asset directory. With `csv`, the table as CSV: a header \
-                  of `key` and the columns, a line a row, lossless.
+`path` is under the asset directory. With `csv`, the table as CSV: a header of `key` and the columns, a line a row, lossless.
 
 Permission: `read`
 
@@ -1021,9 +962,7 @@ Returns: columns and rows, or csv.
 
 Replaces a *.table.ron's rows with CSV, checked cell by cell.
 
-The CSV's header names the columns (any order, `key` first); each cell must \
-                  fit its column's type, and an error names the line and the column. The \
-                  table's columns stay as they are.
+The CSV's header names the columns (any order, `key` first); each cell must fit its column's type, and an error names the line and the column. The table's columns stay as they are.
 
 Permission: `edit`
 

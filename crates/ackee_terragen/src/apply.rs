@@ -96,7 +96,8 @@ pub struct Prop {
 pub struct Scattered {
     pub trees: usize,
     pub props: Vec<Prop>,
-    /// Points left for the game to grow (layers marked `runtime`).
+    /// Layers left for the game to grow (marked `runtime`). Their points are not made here:
+    /// tiles are written without them (ADR 0088).
     pub runtime: usize,
 }
 
@@ -136,16 +137,14 @@ pub fn apply_scatter(
             Place::Prefab(_) => None,
         })
         .collect();
-    let mut out = Scattered::default();
+    let mut out = Scattered {
+        runtime: scatter.layers.iter().filter(|l| l.runtime).count(),
+        ..Default::default()
+    };
     let mut by_tile: std::collections::BTreeMap<(u32, u32), Vec<TreeInstance>> = Default::default();
     let mut props = Vec::new();
     for p in &points {
-        let layer = &scatter.layers[p.layer];
-        if layer.runtime {
-            out.runtime += 1;
-            continue;
-        }
-        match &layer.place {
+        match &scatter.layers[p.layer].place {
             Place::Tree(index) => {
                 let tx = ((p.x / tile_metres) as u32).min(tiles_x - 1);
                 let tz = ((p.z / tile_metres) as u32).min(tiles_z - 1);

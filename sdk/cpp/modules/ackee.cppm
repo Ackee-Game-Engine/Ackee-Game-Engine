@@ -9,6 +9,8 @@
 module;
 
 #include <ackee/core.hpp>
+#include <ackee/mathf.hpp>
+#include <ackee/strings.hpp>
 
 export module ackee;
 

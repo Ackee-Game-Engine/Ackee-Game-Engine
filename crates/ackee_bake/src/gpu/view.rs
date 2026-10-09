@@ -196,7 +196,9 @@ impl GpuBaker {
         let floats: &[f32] = bytemuck::cast_slice(&mapped);
         let pixels = (view.camera.width * view.camera.height) as usize;
         let image = floats
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .take(pixels)
             .map(|p| Vec3::new(p[0], p[1], p[2]) / p[3].max(1.0))
             .collect();

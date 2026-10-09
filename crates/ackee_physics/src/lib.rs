@@ -391,6 +391,9 @@ pub struct Physics {
     vehicles: HashMap<Entity, vehicle::VehicleRecord>,
     /// The water bodies floating bodies float on (Phase 52f), and its clock.
     water: floating::WaterState,
+    /// Whether a step has run since the physics was made or last cleared: see
+    /// [`Physics::has_stepped`].
+    stepped: bool,
 }
 
 impl std::fmt::Debug for Physics {
@@ -483,6 +486,7 @@ impl Physics {
             platforms: HashMap::new(),
             vehicles: HashMap::new(),
             water: floating::WaterState::default(),
+            stepped: false,
         }
     }
 
@@ -650,7 +654,15 @@ impl Physics {
         self.write_back(world);
     }
 
+    /// Whether a step has run since the physics was made or last cleared. Until one has, the
+    /// queries search an empty world: a scene's colliders are taken in by the first step's
+    /// sync, and rays and shape casts made before it pass through them.
+    pub fn has_stepped(&self) -> bool {
+        self.stepped
+    }
+
     fn simulate(&mut self) {
+        self.stepped = true;
         // Wheels push the chassis before the solver runs (Phase 46a), and the water pushes
         // what floats (Phase 52f).
         self.update_vehicles(self.world.integration_parameters.dt);
@@ -1268,6 +1280,7 @@ impl Physics {
         self.events.clear();
         self.force_events.clear();
         self.broken_joints.clear();
+        self.stepped = false;
     }
 
     fn write_back(&mut self, world: &mut World) {

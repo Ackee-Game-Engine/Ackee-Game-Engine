@@ -25,8 +25,8 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "weather.map",
         title: "Read the weather map",
         summary: "Samples the weather over a square of the scene: temperature, what falls, wind and cloud.",
-        details: "A grid of `cells` × `cells` samples over `extent` metres centred on `center` \\
-                  ([x, z]) at height `height`: the scene's weather with its volumes, its storm \\
+        details: "A grid of `cells` × `cells` samples over `extent` metres centred on `center` \
+                  ([x, z]) at height `height`: the scene's weather with its volumes, its storm \
                   cells (at full strength) and its climate. Also lists the volumes and storms.",
         permission: Permission::Read,
         params: &[
@@ -55,8 +55,8 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "weather.volume",
         title: "Add a weather volume",
         summary: "Places a box or sphere in which the weather is different: colder, wetter, windier.",
-        details: "Each given value overrides the weather inside; leave one out and the weather \\
-                  outside holds there. `kind` is what falls (`auto` follows the temperature). \\
+        details: "Each given value overrides the weather inside; leave one out and the weather \
+                  outside holds there. `kind` is what falls (`auto` follows the temperature). \
                   One undo step.",
         permission: Permission::Edit,
         params: &[
@@ -95,8 +95,8 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "weather.storm",
         title: "Add a storm cell",
         summary: "Places a storm cell that drifts with the wind, builds, holds and dies away.",
-        details: "Rain, lightning, wind and a chill strongest at its centre over `radius` \\
-                  metres; it lives `seconds` (a sixth building, half holding, a third dying). \\
+        details: "Rain, lightning, wind and a chill strongest at its centre over `radius` \
+                  metres; it lives `seconds` (a sixth building, half holding, a third dying). \
                   One undo step.",
         permission: Permission::Edit,
         params: &[

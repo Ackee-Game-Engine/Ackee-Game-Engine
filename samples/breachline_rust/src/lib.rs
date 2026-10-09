@@ -52,6 +52,8 @@ pub(crate) enum Screen {
 /// What the `boot` global says a fresh scene is for.
 const BOOT_MENU: f64 = 0.0;
 const BOOT_NEW_GAME: f64 = 1.0;
+/// A global that turns dev mode on like the scene's `dev_mode`, for tests: see `on_begin_play`.
+pub(crate) const DEV_REPLAY: &str = "dev_replay";
 
 pub(crate) const SLOTS: [&str; 4] = ["slot1", "slot2", "slot3", "checkpoint"];
 pub(crate) const CHECKPOINT: usize = 3;
@@ -534,7 +536,9 @@ impl Game {
 impl Behaviour for Game {
     fn on_begin_play(&mut self, ctx: &mut Context<'_>) {
         self.resolve(ctx);
-        self.dev = ctx.global("dev_mode") > 0.5;
+        // `dev_replay` does the same for a test that plays a replay against the scene that
+        // ships: the scene does not name it, so New Game's reload carries it over.
+        self.dev = ctx.global("dev_mode") > 0.5 || ctx.global(DEV_REPLAY) > 0.5;
         // A load brings back the save's own rendering settings with its scene, and makes this
         // component anew; either way the player's settings go back on top.
         self.settings = Settings::load(ctx);

@@ -119,7 +119,14 @@ fn a_scatter_is_the_same_across_runs_and_threads_and_respects_the_ground() {
     assert_eq!(a.manifest.hashes, b.manifest.hashes);
     assert!(first.trees > 50, "{} trees", first.trees);
     assert!(!first.props.is_empty());
-    assert!(first.runtime > 0);
+    // The ferns are left for the game: counted as a layer, and none of them written as a tree
+    // (writing the tiles never makes their points; the parallel pass below does).
+    assert_eq!(first.runtime, 1);
+    assert!(
+        a.manifest
+            .tile_coords()
+            .all(|(x, z)| a.tile(x, z).trees().iter().all(|t| t.layer != 1))
+    );
 
     // One thread, cell by cell, gives the same points as the parallel pass.
     let ground = AssetGround {
@@ -136,6 +143,7 @@ fn a_scatter_is_the_same_across_runs_and_threads_and_respects_the_ground() {
         .filter(|p| p.x < 768.0 && p.z < 512.0)
         .collect();
     assert_eq!(parallel, serial);
+    assert!(parallel.iter().any(|p| p.layer == 2), "the ferns grow");
 
     // Pines stand only where the ground is gentle and the biome is forest.
     use ackee_terragen::scatter::GroundSample;

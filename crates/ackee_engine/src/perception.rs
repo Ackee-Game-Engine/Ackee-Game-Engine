@@ -319,6 +319,10 @@ pub fn update_perception(world: &mut World) {
             })
             .collect();
         match physics {
+            // Before the physics' first step the scene's colliders are not in the world the
+            // rays search, so a wall would be seen through and the sighting remembered: nothing
+            // is seen until they are.
+            Some(physics) if !physics.has_stepped() => vec![false; rays.len()],
             Some(physics) => ackee_core::tasks::par_map(rays, |(from, to, me, them, mask)| {
                 let offset = to - from;
                 let distance = offset.length();

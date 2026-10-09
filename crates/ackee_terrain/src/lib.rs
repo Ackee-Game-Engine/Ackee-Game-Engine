@@ -13,10 +13,12 @@
 //! heights agree with physics.
 
 pub mod asset;
+pub mod biome;
 pub mod foliage;
 pub mod lod;
 pub mod manifest;
 pub mod material;
+pub mod stack;
 pub mod streaming;
 pub mod tile;
 
@@ -26,11 +28,13 @@ use std::path::PathBuf;
 use ackee_core::math::Vec3;
 
 pub use asset::{SaveReport, TerrainAsset, decode_tile, load_tile};
+pub use biome::{BiomeMap, biome_path};
 pub use foliage::{FOLIAGE_SUFFIX, FoliageInstance, FoliageLayer, GrassLayer};
 pub use manifest::{
     MANIFEST_SUFFIX, MANIFEST_VERSION, MAX_TILES, TILE_EXTENSION, TerrainLayer, TerrainManifest,
     TextureKind, tile_dir, tile_path,
 };
+pub use stack::{Delta, PaintedTile, StackBlend, StackLayer, StackSource};
 pub use streaming::{
     StreamingRequest, StreamingSettings, StreamingUpdate, TILE_MEMORY, TerrainStream,
     TerrainStreamer,

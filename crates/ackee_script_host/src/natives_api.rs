@@ -13,7 +13,7 @@ use ackee_reflect::{FunctionFlags, PropertyValue, TypeDesc};
 use ackee_script_api::{
     ACKEE_ASSET_FAILED, ACKEE_ASSET_READY, ACKEE_OK, AckeeCharacterMove, AckeeColor,
     AckeeDisplayMode, AckeeEntity, AckeeFootState, AckeeMonitor, AckeeNavHit, AckeeNavPoint,
-    AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeRayHit, AckeeRect, AckeeShape,
+    AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeScatterPoint, AckeeRayHit, AckeeRect, AckeeShape,
     AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3,
     AckeeVehicleInput, AckeeVehicleState, AckeeVehicleWheel, AckeeWindowMode,
 };
@@ -222,6 +222,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(agents());
     natives.extend(vehicles());
     natives.extend(sky());
+    natives.extend(terrain_gen());
     natives
 }
 
@@ -4687,6 +4688,103 @@ fn sky() -> Vec<Native> {
             },
         )
         .at("Rendering|Sky", &["sky_exposure"]),
+    ]
+}
+
+// ----- Procedural terrain (ABI 1.34) -------------------------------------------------------
+
+fn terrain_gen() -> Vec<Native> {
+    vec![
+        context(
+            "terrain_biome_at",
+            PURE,
+            &[("location", TypeDesc::Vec3)],
+            Some(crate::natives::outputs_struct(
+                "terrain_biome_at",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("biome", TypeDesc::I32),
+                    ("name", TypeDesc::String),
+                ],
+            )),
+            |host, _, args| {
+                let at = v3(&args[0]);
+                let mut name = [0u8; 64];
+                let mut length = 0usize;
+                // SAFETY: `name` has room for 64 bytes and `length` is writable.
+                let index = unsafe {
+                    (HOST_API.terrain_biome_at)(
+                        host,
+                        at.x,
+                        at.z,
+                        name.as_mut_ptr().cast(),
+                        name.len(),
+                        &mut length,
+                    )
+                };
+                let name = String::from_utf8_lossy(&name[..length.min(name.len())]).into_owned();
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(index >= 0)),
+                    ("biome", PropertyValue::I32(index)),
+                    ("name", PropertyValue::String(name)),
+                ])))
+            },
+        )
+        .at("Terrain|Biomes", &["terrain_biome_at"]),
+        context(
+            "terrain_scatter_near",
+            PURE,
+            &[
+                ("layer", TypeDesc::String),
+                ("location", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+            ],
+            Some(crate::natives::outputs_struct(
+                "terrain_scatter_near",
+                &[
+                    ("count", TypeDesc::I32),
+                    ("points", TypeDesc::Array(Box::new(TypeDesc::Vec3))),
+                ],
+            )),
+            |host, _, args| {
+                let layer = text(&args[0]);
+                let center = v3(&args[1]);
+                let radius = float(&args[2]);
+                // SAFETY: the name is valid for the call; asking with no room only counts.
+                let count = unsafe {
+                    (HOST_API.terrain_scatter_near)(
+                        host,
+                        layer.as_ptr().cast(),
+                        layer.len(),
+                        center,
+                        radius,
+                        std::ptr::null_mut(),
+                        0,
+                    )
+                };
+                let mut points = vec![AckeeScatterPoint::default(); count as usize];
+                // SAFETY: as above, with room for `count` points.
+                unsafe {
+                    (HOST_API.terrain_scatter_near)(
+                        host,
+                        layer.as_ptr().cast(),
+                        layer.len(),
+                        center,
+                        radius,
+                        points.as_mut_ptr(),
+                        count,
+                    )
+                };
+                Ok(Some(results(vec![
+                    ("count", PropertyValue::I32(count as i32)),
+                    (
+                        "points",
+                        PropertyValue::Array(points.iter().map(|p| out_v3(p.position)).collect()),
+                    ),
+                ])))
+            },
+        )
+        .at("Terrain|Scatter", &["terrain_scatter_near"]),
     ]
 }
 

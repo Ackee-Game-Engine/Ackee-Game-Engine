@@ -36,6 +36,7 @@
 - [Hair and cloth](hair-and-cloth.md)
 - [The character creator](character-creator.md)
 - [Terrain](terrain.md)
+- [Procedural terrain](terrain-generation.md)
 - [Navigation](navigation.md)
 - [Weather and time of day](weather.md)
 - [Skies](skies.md)

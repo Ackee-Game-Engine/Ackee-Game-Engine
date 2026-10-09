@@ -1087,6 +1087,7 @@ ackee::module!(
         Listener,
         Mechanic,
         Skywatcher,
+        Forager,
         Shipper,
         Heard,
         Director,
@@ -1129,6 +1130,7 @@ ackee::module!(
         Listener,
         Mechanic,
         Skywatcher,
+        Forager,
         Shipper,
         Heard,
         Director,
@@ -2474,6 +2476,45 @@ impl Skywatcher {
 }
 
 impl Behaviour for Skywatcher {}
+
+/// Every ABI 1.34 call from gameplay code (Phase 51): the biome under a point and a runtime
+/// scatter layer's points near it. `CppForager` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Forager {
+    #[property]
+    biome: i32,
+    #[property]
+    biome_name_length: i32,
+    #[property]
+    ferns: i32,
+    #[property]
+    nearest_x: f32,
+    #[property]
+    nearest_z: f32,
+}
+
+#[ackee::functions]
+impl Forager {
+    #[function]
+    fn forage(&mut self, ctx: &mut Context<'_>) {
+        let here = ackee::Vec3::new(4.0, 0.0, -6.0);
+        match ctx.terrain_biome_at(here) {
+            Some(biome) => {
+                self.biome = biome.index as i32;
+                self.biome_name_length = biome.name.len() as i32;
+            }
+            None => self.biome = -1,
+        }
+        let ferns = ctx.terrain_scatter_near("ferns", here, 12.0);
+        self.ferns = ferns.len() as i32;
+        if let Some(nearest) = ferns.first() {
+            self.nearest_x = nearest.position.x;
+            self.nearest_z = nearest.position.z;
+        }
+    }
+}
+
+impl Behaviour for Forager {}
 
 /// A test (ABI 1.30) that fails on its fifth frame; `CppFailsOnFrame` in the C++ probe too.
 #[ackee::test(scene = "level.ron", frames = 30)]

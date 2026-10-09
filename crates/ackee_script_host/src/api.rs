@@ -302,6 +302,8 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     sky_blend: crate::api_sky::sky_blend,
     sky_rotation: crate::api_sky::sky_rotation,
     sky_exposure: crate::api_sky::sky_exposure,
+    terrain_biome_at: crate::api_terrain_gen::terrain_biome_at,
+    terrain_scatter_near: crate::api_terrain_gen::terrain_scatter_near,
 };
 
 /// What a callback asked of the host that waits until it returns (ABI 1.25).

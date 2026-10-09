@@ -7,6 +7,7 @@
 use ackee_editor_core::terrain::{Brush, BrushTool};
 use ackee_engine::core::math::Vec3;
 use ackee_engine::ecs::Entity;
+use ackee_engine::terrain::{StackBlend, StackLayer, StackSource};
 use serde_json::{Value, json};
 
 use crate::desc::{Args, Param, ParamType, Permission, ToolDesc};
@@ -227,6 +228,106 @@ pub const TOOLS: &[ToolDesc] = &[
         read_only: false,
         long_running: false,
     },
+    ToolDesc {
+        name: "terrain.layers",
+        title: "Terrain layers",
+        summary: "Lists or changes a terrain's layer stack.",
+        details: "A terrain's tiles are its stack evaluated bottom to top: painted layers, \
+                  generator graphs, splines, painting rules and scatters. `list` reads it; \
+                  `show`, `hide`, `remove`, `move` (to `to`), `set` (opacity, blend) and \
+                  `select` (the paint layer sculpting writes into) change one `layer`; \
+                  `start` gives a terrain without a stack a base layer of its tiles; \
+                  `collapse` flattens the stack into one. Each change rebuilds the tiles it \
+                  touches as one undo step.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The terrain entity's scene id"),
+            Param::required(
+                "action",
+                ParamType::Enum(&[
+                    "list", "show", "hide", "remove", "move", "set", "select", "start",
+                    "collapse",
+                ]),
+                "What to do",
+            ),
+            Param::optional("layer", ParamType::COUNT, "The layer's index, bottom first"),
+            Param::optional("to", ParamType::COUNT, "`move`: the new index"),
+            Param::optional("opacity", ParamType::Number, "`set`: 0 to 1"),
+            Param::optional(
+                "blend",
+                ParamType::Enum(&["add", "subtract", "max", "min", "alpha"]),
+                "`set`: how its heights combine with those below",
+            ),
+        ],
+        result: "the stack (each layer's name, kind, file, visibility, opacity and blend), \
+                 the selected layer and the tiles a change rebuilt.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "terrain.generate",
+        title: "Generate terrain",
+        summary: "Evaluates a `*.terraingen.ron` generator graph into a terrain.",
+        details: "The graph becomes a layer of the terrain's stack (the whole stack, for a \
+                  terrain without one) and the tiles are rebuilt. `text` writes the graph \
+                  first; `seed` changes the seed it was written with. Its nodes: Fbm, Ridged, \
+                  Billow, Worley, DomainWarp, Constant; IslandFalloff, Mountain, Crater, \
+                  Plateau, Stamp; Add, Subtract, Multiply, Max, Min, Lerp, Mask, Scale; \
+                  Terrace, Curve, Blur, Clamp, Level; HydraulicErosion, ThermalErosion, \
+                  DropletErosion, Wear, Deposition; FlowAccumulation, RiverCarve; Slope, \
+                  Height, Curvature; Biomes.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The terrain entity's scene id"),
+            Param::required(
+                "graph",
+                ParamType::Path,
+                "The graph, under the asset root beside or below the terrain",
+            ),
+            Param::optional("text", ParamType::Text, "The graph's RON, to write first"),
+            Param::optional("seed", ParamType::COUNT, "A seed to write into the graph"),
+        ],
+        result: "the stack and the tiles rebuilt.",
+        read_only: false,
+        long_running: true,
+    },
+    ToolDesc {
+        name: "terrain.rules",
+        title: "Paint terrain by rule",
+        summary: "Paints a terrain's splat layers from slope, height, curvature, flow and biome.",
+        details: "The `*.rules.ron` becomes a layer of the stack, painting over the layers \
+                  below it; hand painting can go on a layer above. `text` writes it first: \
+                  `(rules: [(layer: 3, slope: Some((45.0, 90.0)), blend: 2.0), ...])`.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The terrain entity's scene id"),
+            Param::required("rules", ParamType::Path, "The rules file, under the asset root"),
+            Param::optional("text", ParamType::Text, "The rules' RON, to write first"),
+        ],
+        result: "the stack and the tiles rebuilt.",
+        read_only: false,
+        long_running: true,
+    },
+    ToolDesc {
+        name: "terrain.scatter",
+        title: "Scatter over terrain",
+        summary: "Scatters trees, rocks and props over a terrain by rule.",
+        details: "The `*.scatter.ron` becomes a layer of the stack: Poisson-disk points per \
+                  cell, kept where each layer's slope, height, biome and splat conditions \
+                  hold. Trees are written into the tiles (and block the navmesh); with \
+                  `place_props`, props are added to the scene under one group entity.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("entity", ParamType::INT, "The terrain entity's scene id"),
+            Param::required("scatter", ParamType::Path, "The scatter file, under the asset root"),
+            Param::optional("text", ParamType::Text, "The scatter's RON, to write first"),
+            Param::optional("place_props", ParamType::Bool, "Add the props to the scene"),
+        ],
+        result: "the stack, the tiles rebuilt, the number of trees and props, and the group \
+                 entity's scene id when props were placed.",
+        read_only: false,
+        long_running: true,
+    },
 ];
 
 /// The `terrain.*` tools.
@@ -266,6 +367,10 @@ impl ToolSet for TerrainTools {
             "terrain.stroke" => paint(session, args, true),
             "terrain.export_heightmap" => heightmap(session, args, true),
             "terrain.import_heightmap" => heightmap(session, args, false),
+            "terrain.layers" => layers(session, args),
+            "terrain.generate" => stacked(session, args, "graph"),
+            "terrain.rules" => stacked(session, args, "rules"),
+            "terrain.scatter" => stacked(session, args, "scatter"),
             other => Err(ToolError::new(format!("`{other}` has no handler"))),
         }
     }
@@ -484,4 +589,203 @@ fn heightmap(session: &mut Session, args: &Args, export: bool) -> Result<ToolOut
         "entity": id,
         "path": session.asset_name(&path),
     })))
+}
+
+fn stack_json(stack: &[StackLayer]) -> Value {
+    Value::Array(
+        stack
+            .iter()
+            .map(|layer| {
+                let (kind, file) = match &layer.source {
+                    StackSource::Paint { tiles } => ("paint", json!(format!("{} tiles", tiles.len()))),
+                    StackSource::Generator { graph } => ("generator", json!(graph)),
+                    StackSource::Spline { spline } => ("spline", json!(spline)),
+                    StackSource::Rules { rules } => ("rules", json!(rules)),
+                    StackSource::Scatter { scatter } => ("scatter", json!(scatter)),
+                };
+                json!({
+                    "name": layer.name,
+                    "kind": kind,
+                    "file": file,
+                    "visible": layer.visible,
+                    "opacity": layer.opacity,
+                    "blend": layer.blend.label().to_ascii_lowercase(),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn layers(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let entity = terrain_of(session, args.int("entity")?)?;
+    let action = args.text("action")?.to_owned();
+    let editor = session.editor_mut();
+    let mut stack = failed(editor.terrain_stack(entity))?;
+    let index = || -> Result<usize, ToolError> {
+        let index = args
+            .opt_int("layer")?
+            .ok_or_else(|| ToolError::new(format!("`{action}` needs `layer`")))? as usize;
+        if index >= stack.len() {
+            return Err(ToolError::new(format!(
+                "the stack has {} layers; there is no layer {index}",
+                stack.len()
+            )));
+        }
+        Ok(index)
+    };
+    let mut rebuilt = Vec::new();
+    match action.as_str() {
+        "list" => {}
+        "select" => {
+            let i = index()?;
+            editor.select_terrain_layer(Some(i));
+        }
+        "start" => failed(editor.start_terrain_stack(entity))?,
+        "collapse" => failed(editor.collapse_terrain_stack(entity))?,
+        "show" | "hide" | "remove" | "move" | "set" => {
+            let i = index()?;
+            match action.as_str() {
+                "show" => stack[i].visible = true,
+                "hide" => stack[i].visible = false,
+                "remove" => {
+                    stack.remove(i);
+                }
+                "move" => {
+                    let to = (args.opt_int("to")?.unwrap_or(0).max(0) as usize).min(stack.len() - 1);
+                    let layer = stack.remove(i);
+                    stack.insert(to, layer);
+                }
+                _ => {
+                    if let Some(opacity) = args.opt_number("opacity")? {
+                        stack[i].opacity = (opacity as f32).clamp(0.0, 1.0);
+                    }
+                    if let Some(blend) = args.opt_text("blend")? {
+                        stack[i].blend = StackBlend::ALL
+                            .into_iter()
+                            .find(|b| b.label().eq_ignore_ascii_case(blend))
+                            .unwrap_or_default();
+                    }
+                }
+            }
+            let label = format!("Terrain layer: {action}");
+            rebuilt = failed(editor.set_terrain_stack(entity, stack, &label))?;
+        }
+        other => return Err(ToolError::new(format!("`{other}` is not a layer action"))),
+    }
+    editor.end_interaction();
+    let stack = failed(editor.terrain_stack(entity))?;
+    Ok(ToolOutput::json(compact([
+        ("stack", stack_json(&stack)),
+        ("selected", maybe(editor.selected_terrain_layer())),
+        ("rebuilt", json!(rebuilt.len())),
+    ])))
+}
+
+/// `terrain.generate`, `terrain.rules` and `terrain.scatter`: the file (written first from
+/// `text`) becomes a layer of the stack, or the existing layer naming it is rebuilt.
+fn stacked(session: &mut Session, args: &Args, param: &str) -> Result<ToolOutput, ToolError> {
+    let entity = terrain_of(session, args.int("entity")?)?;
+    let relative = args.text(param)?.to_owned();
+    let path = session.asset_path(&relative)?;
+    if let Some(text) = args.opt_text("text")? {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| ToolError::new(format!("cannot create `{relative}`: {e}")))?;
+        }
+        std::fs::write(&path, text)
+            .map_err(|e| ToolError::new(format!("cannot write `{relative}`: {e}")))?;
+    }
+    if param == "graph"
+        && let Some(seed) = args.opt_int("seed")?
+    {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| ToolError::new(format!("cannot read `{relative}`: {e}")))?;
+        let mut graph = ackee_engine::terragen::graph::Graph::parse(&text)
+            .map_err(|e| ToolError::new(format!("`{relative}`: {e}")))?;
+        graph.seed = seed.max(0) as u32;
+        std::fs::write(&path, graph.to_ron())
+            .map_err(|e| ToolError::new(format!("cannot write `{relative}`: {e}")))?;
+    }
+    let editor = session.editor_mut();
+    let desc = editor
+        .terrain_desc(entity)
+        .ok_or_else(|| ToolError::new("the entity is not a terrain"))?;
+    let manifest_dir = editor
+        .asset_root()
+        .join(&desc.asset)
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
+    let file = path
+        .strip_prefix(&manifest_dir)
+        .map_err(|_| {
+            ToolError::new(format!(
+                "`{relative}` must be beside or below the terrain's manifest `{}`",
+                desc.asset
+            ))
+        })?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let source = match param {
+        "graph" => StackSource::Generator { graph: file },
+        "rules" => StackSource::Rules { rules: file },
+        _ => StackSource::Scatter { scatter: file },
+    };
+    let mut stack = failed(editor.terrain_stack(entity))?;
+    let rebuilt = if stack.iter().any(|l| l.source == source) {
+        failed(editor.rebuild_terrain_stack(entity))?
+    } else if stack.is_empty() && param == "graph" {
+        let layer = StackLayer {
+            name: "Generator".into(),
+            visible: true,
+            opacity: 1.0,
+            blend: StackBlend::Alpha,
+            source,
+        };
+        stack.push(layer);
+        failed(editor.set_terrain_stack(entity, stack, "Generate terrain"))?
+    } else {
+        let name = match param {
+            "graph" => "Generator",
+            "rules" => "Rules",
+            _ => "Scatter",
+        };
+        let layer = StackLayer {
+            name: name.into(),
+            visible: true,
+            opacity: 1.0,
+            blend: StackBlend::Alpha,
+            source,
+        };
+        failed(editor.add_terrain_layer(entity, layer, None))?
+    };
+    editor.end_interaction();
+    let stack = failed(editor.terrain_stack(entity))?;
+    let mut out = vec![
+        ("stack", stack_json(&stack)),
+        ("rebuilt", json!(rebuilt.len())),
+    ];
+    if param == "scatter" {
+        let trees: usize = (0..desc_tiles(editor, entity).1)
+            .flat_map(|z| (0..desc_tiles(editor, entity).0).map(move |x| (x, z)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|(x, z)| editor.terrain_tile(entity, x, z).ok())
+            .map(|tile| tile.trees().len())
+            .sum();
+        out.push(("trees", json!(trees)));
+        let props = failed(editor.terrain_scatter_props(entity))?;
+        out.push(("props", json!(props.len())));
+        if args.bool("place_props", false)? && !props.is_empty() {
+            let group = failed(editor.place_scatter_props(entity, &props))?;
+            out.push(("group", maybe(editor.scene_id(group))));
+        }
+    }
+    Ok(ToolOutput::json(compact(out)))
+}
+
+fn desc_tiles(editor: &mut ackee_editor_core::Editor, entity: Entity) -> (u32, u32) {
+    editor
+        .terrain_manifest(entity)
+        .map_or((0, 0), |manifest| manifest.tiles)
 }

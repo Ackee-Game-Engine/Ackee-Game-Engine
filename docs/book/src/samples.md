@@ -26,6 +26,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Tower (navigation) | `samples/nav_tower_rust` | `samples/nav_tower_cpp` | Three kinds of agent chasing a target through a two-storey building: a walker that takes the stair and drops off the balcony, a brute too wide for the stair that rides a lift switched on while its car stands at a floor, a wisp that flies, a pond that costs more to wade, and a door that rebuilds the navigation when it opens |
 | Hound (behaviour) | `samples/hound_rust` | `samples/hound_cpp` | A hound that is a behaviour graph: it walks between two posts, goes to look where it heard the player sprint, chases what it sees round a mill that blocks its sight and bites what it catches, with three seconds of memory |
 | Buggy (vehicles) | `samples/buggy_rust` | `samples/buggy_cpp` | A buggy on the island's beach road: the physics' vehicle with sphere-cast wheels, an automatic gearbox and a handbrake, its wheels drawn where the physics puts them, an engine drone, tyre and skid sounds and a thump when it lands |
+| Highlands (procedural terrain) | `samples/highlands_rust` | `samples/highlands_cpp` | An 8 × 8 km valley none of whose tiles are committed: a generator graph of ridged mountains worn by rock falls and cut by streams, a road levelled along the valley floor, ground painted by slope, height, flow and biome, a pine forest scattered into the tiles, ferns grown around the walker at runtime, and the biome and the ferns underfoot read by gameplay |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 | Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
@@ -235,6 +236,30 @@ Components: `Buggy`, `ChaseCamera`. Sounds: `terrain_assets/sounds/engine.flac`,
 `tyres_roll.flac`, `tyres_skid.flac` and `land.flac`, made by `scripts/make_vehicle_sounds.py`.
 `replays/drive.ron` is what `ackee parity` and the tests replay; the report counts landings,
 airborne and skidding frames, the top speed and the gear, and hashes the vehicle.
+
+## Highlands
+
+```bash
+target/debug/ackee run samples/highlands_rust
+```
+
+WASD walks, Space jumps, Q and E orbit the camera. The valley is
+[procedural terrain](terrain-generation.md): `highlands_assets/terrain/highlands.terrain.ron`
+holds a layer stack (the generator graph `highlands.terraingen.ron`, the road
+`road.spline.ron`, the rules `highlands.rules.ron` and the scatter `forest.scatter.ron`) and the
+hashes of the 64 tiles it makes, but not the tiles. The cook builds them, and so does a loose
+run the first time it loads the level (about twenty seconds), each checking what it built
+against those hashes — the same bytes on every machine. Three biomes come out of the graph: the
+valley forest, the moor and the bare tops.
+
+The walker follows the road north. Every two metres it asks which biome it is in
+(`terrain_biome_at`) and how many ferns the forest's runtime scatter layer grows within five
+metres (`terrain_scatter_near`); ferns are never stored, so every machine grows the same ones
+around the walker. The report records both.
+
+Components: `Walker`, `HighlandsCamera`. The models, the road and the heather texture are made by
+`cargo run --release -p ackee_terragen --example make_highlands_assets`, which also surveys the
+road and rewrites the manifest's hashes.
 
 ## Cornell box
 

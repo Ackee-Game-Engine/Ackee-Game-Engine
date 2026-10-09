@@ -211,6 +211,7 @@ dependencies = [
  "ackee_report",
  "ackee_scene",
  "ackee_script_host",
+ "ackee_terragen",
  "ackee_terrain",
  "ackee_vfs",
  "image",
@@ -488,6 +489,7 @@ dependencies = [
  "ackee_report",
  "ackee_scene",
  "ackee_script_api",
+ "ackee_terragen",
  "ackee_terrain",
  "libloading",
  "pollster",
@@ -507,6 +509,23 @@ name = "ackee_steam"
 version = "0.1.0"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "ackee_terragen"
+version = "0.1.0"
+dependencies = [
+ "ackee_asset",
+ "ackee_core",
+ "ackee_ecs",
+ "ackee_scene",
+ "ackee_terrain",
+ "ackee_vfs",
+ "image",
+ "libm",
+ "rayon",
+ "ron",
+ "serde",
 ]
 
 [[package]]
@@ -3951,6 +3970,10 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_32"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_33"
 version = "0.1.0"
 
 [[package]]

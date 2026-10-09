@@ -1,0 +1,9 @@
+// Ferns: the forest scatter's runtime layer. They are never written into the tiles; the game
+// asks where they grow with `terrain_scatter_near`.
+(
+    version: 1,
+    lods: [(mesh: "models/fern.glb", distance: 40.0)],
+    scale: (0.7, 1.3),
+    random_yaw: true,
+    cull_distance: 60.0,
+)

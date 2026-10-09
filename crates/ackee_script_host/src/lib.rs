@@ -42,6 +42,7 @@ mod api_scenes;
 mod api_storefront;
 pub use api_storefront::TestState;
 mod api_terrain;
+mod api_terrain_gen;
 mod api_time;
 mod api_sky;
 mod api_vehicles;

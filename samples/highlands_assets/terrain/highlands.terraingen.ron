@@ -1,0 +1,40 @@
+// The highlands valley (Phase 51j): 8 × 8 km of 8 × 8 tiles, four metres between samples,
+// 900 m from the valley floor's lowest point to the highest peak. A valley runs north to south
+// down the middle; ridged mountains rise on both sides, worn by rock falls and cut by the
+// streams that gather on them. Its three biomes are the valley forest, the moor above it and
+// the bare tops.
+//
+// The tiles are not committed: the cook (and the player, for a loose run) build them from this
+// graph and the rest of the terrain's stack, and check them against the hashes in
+// highlands.terrain.ron. `ackee terrain build terrain/highlands.terrain.ron` writes them after
+// a change.
+(
+    seed: 1951,
+    world_size: 8192.0,
+    height_range: 900.0,
+    tiles: (8, 8),
+    nodes: [
+        // Across the terrain, west to east: low in the middle, rising to the sides.
+        (name: "across", op: Ramp(from: (0.0, 0.5), to: (1.0, 0.5))),
+        (name: "valley", op: Curve(input: "across", points: [
+            (0.0, 1.0), (0.3, 0.75), (0.42, 0.18), (0.47, 0.02), (0.53, 0.02), (0.58, 0.18), (0.7, 0.75), (1.0, 1.0),
+        ])),
+        (name: "peaks", op: Ridged(frequency: 7.0, octaves: 6)),
+        (name: "hills", op: Fbm(frequency: 4.0, octaves: 5)),
+        (name: "mountains", op: Multiply(a: "peaks", b: "valley")),
+        (name: "rolling", op: Scale(input: "hills", scale: 0.06, offset: 0.015)),
+        (name: "land", op: Add(a: "mountains", b: "rolling")),
+        (name: "warped", op: DomainWarp(input: "land", frequency: 3.0, strength: 0.006)),
+        (name: "worn", op: ThermalErosion(input: "warped", iterations: 10, angle: 38.0)),
+        (name: "flow", op: FlowAccumulation(input: "worn")),
+        (name: "streams", op: RiverCarve(input: "worn", threshold: 0.82, depth: 0.004)),
+        (name: "ground", op: Clamp(input: "streams", min: 0.0, max: 1.0)),
+        (name: "biomes", op: Biomes(height: "ground", moisture: "flow", table: (biomes: [
+            (name: "forest", altitude: (0.0, 0.22)),
+            (name: "moor", altitude: (0.22, 0.5)),
+            (name: "tops"),
+        ]))),
+        (name: "lush", op: Height(input: "ground", min: 0.0, max: 0.3, blend: 0.05)),
+    ],
+    outputs: (height: "ground", density: Some("lush"), biome: Some("biomes")),
+)

@@ -25,6 +25,7 @@ ackee_report.workspace = true
 ackee_scene.workspace = true
 ackee_script_api.workspace = true
 ackee_terrain.workspace = true
+ackee_terragen.workspace = true
 libloading.workspace = true
 
 [dev-dependencies]

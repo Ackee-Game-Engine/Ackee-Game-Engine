@@ -1,0 +1,15 @@
+[project]
+name = "highlands_rust"
+language = "rust"
+
+[game]
+scene = "../highlands_assets/level.ron"
+input = "../highlands_assets/input.ron"
+
+# The ground textures stay uncompressed in a package, so the packaged game renders exactly
+# like the loose files and `ackee parity` can compare the two.
+[cook]
+compress_textures = false
+
+[window]
+title = "Ackee Highlands (Rust)"

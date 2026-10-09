@@ -860,6 +860,36 @@ public:
 };
 ACKEE_REGISTER(CppSkywatcher);
 
+// Every ABI 1.34 call from gameplay code, like `Forager` in the Rust probe.
+class CppForager : public ackee::Component {
+    ACKEE_COMPONENT(CppForager)
+public:
+    ACKEE_PROPERTY(std::int32_t, biome) = 0;
+    ACKEE_PROPERTY(std::int32_t, biome_name_length) = 0;
+    ACKEE_PROPERTY(std::int32_t, ferns) = 0;
+    ACKEE_PROPERTY(float, nearest_x) = 0.0f;
+    ACKEE_PROPERTY(float, nearest_z) = 0.0f;
+
+    void forage() {
+        const ackee::Vec3 here{4.0f, 0.0f, -6.0f};
+        if (const auto found = terrain_biome_at(here)) {
+            biome = static_cast<std::int32_t>(found->index);
+            biome_name_length = static_cast<std::int32_t>(found->name.size());
+        } else {
+            biome = -1;
+        }
+        const auto points = terrain_scatter_near("ferns", here, 12.0f);
+        ferns = static_cast<std::int32_t>(points.size());
+        if (!points.empty()) {
+            nearest_x = points.front().position.x;
+            nearest_z = points.front().position.z;
+        }
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(forage))
+};
+ACKEE_REGISTER(CppForager);
+
 // Tests (ABI 1.30), like `FailsOnFrame` and `PassesQuietly` in the Rust probe.
 class CppFailsOnFrame : public ackee::Component {
     ACKEE_COMPONENT(CppFailsOnFrame)

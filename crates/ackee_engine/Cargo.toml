@@ -24,6 +24,7 @@ ackee_platform_services.workspace = true
 ackee_physics.workspace = true
 ackee_ragdoll.workspace = true
 ackee_terrain.workspace = true
+ackee_terragen.workspace = true
 ackee_platform.workspace = true
 ackee_reflect.workspace = true
 ackee_render.workspace = true

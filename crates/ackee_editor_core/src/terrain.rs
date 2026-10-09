@@ -292,6 +292,31 @@ impl TerrainDocument {
         Ok(())
     }
 
+    /// The manifest's full path.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// A loaded tile.
+    pub(crate) fn tile(&self, tile: (u32, u32)) -> &TileData {
+        &self.tiles[&tile]
+    }
+
+    /// Replaces a tile (rebuilt from the stack), marking it edited.
+    pub(crate) fn replace_tile(&mut self, tile: (u32, u32), data: TileData) {
+        self.tiles.insert(tile, data);
+        self.edited.insert(tile);
+    }
+
+    /// Replaces the layer stack; saving writes it into the manifest.
+    pub(crate) fn set_stack(&mut self, stack: Vec<ackee_engine::terrain::StackLayer>) {
+        self.manifest.stack = stack;
+    }
+
+    pub(crate) fn load_all_tiles(&mut self) -> Result<(), String> {
+        self.load_all()
+    }
+
     fn load_all(&mut self) -> Result<(), String> {
         for (x, z) in self.manifest.tile_coords() {
             self.load(x, z)?;
@@ -355,6 +380,7 @@ impl TerrainDocument {
             _ => self.manifest.clone(),
         };
         manifest.hashes.clone_from(&self.manifest.hashes);
+        manifest.stack.clone_from(&self.manifest.stack);
         let text = manifest.to_ron();
         if std::fs::read_to_string(&self.path).ok().as_deref() != Some(text.as_str()) {
             std::fs::write(&self.path, text)
@@ -394,9 +420,9 @@ fn containing(g: u32, tiles: u32) -> Vec<(u32, u32)> {
 /// Where a terrain entity's vertex grid is in the world.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Placement {
-    layout: TerrainLayout,
+    pub(crate) layout: TerrainLayout,
     /// The terrain entity's world translation.
-    origin: Vec3,
+    pub(crate) origin: Vec3,
 }
 
 impl Placement {
@@ -1025,6 +1051,16 @@ impl Editor {
             }
         }
         self.refresh_terrain_tiles(&stroke.asset, &tiles, false);
+        // On a stacked terrain the stroke also goes into the selected paint layer.
+        let touched: Vec<((u32, u32), TileData)> = tiles
+            .iter()
+            .map(|(tile, _)| (*tile, stroke.before[tile].0.clone()))
+            .collect();
+        if !touched.is_empty()
+            && let Some(edit) = self.record_stroke_in_layer(&stroke.asset, &touched)
+        {
+            patches.push(edit);
+        }
         let label = stroke.tool.label();
         match patches.len() {
             0 => {}
@@ -1126,6 +1162,11 @@ impl Editor {
             }
             ackee_engine::terrain_foliage::regrow_tiles(world, entity, &coords);
         }
+    }
+
+    /// Gives streamed copies, the GPU, physics and foliage a terrain's rebuilt tiles.
+    pub(crate) fn refresh_terrain(&mut self, asset: &Path, tiles: &[((u32, u32), TileRect)]) {
+        self.refresh_terrain_tiles(asset, tiles, true);
     }
 
     /// Writes every terrain's edited tiles that differ from their files (run by saving the

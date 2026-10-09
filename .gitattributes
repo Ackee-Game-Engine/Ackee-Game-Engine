@@ -12,6 +12,8 @@
 *.ackpak binary
 *.graph.ron text eol=lf
 *.tile binary
+*.delta binary
+*.biome binary
 *.terrain.ron text eol=lf
 # The import gallery's sources and what was imported from them are compared byte for byte:
 # each model's settings file records its source's hash, and a test imports the sources again
@@ -34,3 +36,7 @@ samples/**/*.wav filter=lfs diff=lfs merge=lfs -text
 samples/**/*.ogg filter=lfs diff=lfs merge=lfs -text
 samples/**/*.tile filter=lfs diff=lfs merge=lfs -text
 samples/**/*.blend filter=lfs diff=lfs merge=lfs -text
+# Small generated sample assets stay plain blobs, so a checkout has them without LFS.
+samples/highlands_assets/**/*.glb !filter !diff !merge -text
+samples/highlands_assets/**/*.gltf !filter !diff !merge -text
+samples/highlands_assets/**/*.png !filter !diff !merge -text

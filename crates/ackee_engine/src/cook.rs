@@ -291,6 +291,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
             root.display()
         ));
     }
+    build_stacked_terrains(options)?;
     let mut files = Vec::new();
     let mut report = CookReport::default();
     collect(root, root, &mut files, &mut report.skipped)
@@ -551,6 +552,10 @@ fn cook_one(
                     (CookKind::Texture, bytes, !compressed)
                 }
             }
+        }
+        "biome" => {
+            ackee_terrain::BiomeMap::decode(&bytes).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Data, bytes, true)
         }
         "ron" if name.ends_with(".sky.ron") => {
             // A sky asset (Phase 50): cooked to its lighting here, under its own name, so a
@@ -1256,6 +1261,68 @@ fn navigation_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<
     baked.into_iter().flatten().collect()
 }
 
+/// Builds the tiles of every terrain made from a layer stack whose tiles are not on disk yet
+/// (Phase 51j: a sample commits its generator graph, not its tiles), held to the hashes its
+/// manifest records. The size and height come from where the startup scene places it, or else
+/// from the stack's generator graph.
+fn build_stacked_terrains(options: &CookOptions) -> Result<(), String> {
+    let root = &options.root;
+    let placements: Vec<TerrainPlacement> = options
+        .scene
+        .as_deref()
+        .and_then(|scene| std::fs::read_to_string(scene).ok().map(|text| (scene, text)))
+        .and_then(|(scene, text)| SceneFile::parse(&text, scene).ok())
+        .and_then(|scene| scene.resolve_prefabs(root).ok())
+        .map(|scene| terrain_placements(&scene.entities, root))
+        .unwrap_or_default();
+    let mut manifests = Vec::new();
+    let mut pending = vec![root.clone()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .to_string_lossy()
+                .ends_with(ackee_terrain::MANIFEST_SUFFIX)
+            {
+                manifests.push(path);
+            }
+        }
+    }
+    manifests.sort();
+    for path in manifests {
+        let Ok(manifest) = ackee_terrain::TerrainManifest::load(&path) else {
+            continue; // Reported where the manifest itself is cooked.
+        };
+        if manifest.stack.is_empty() {
+            continue;
+        }
+        let name = pack_name(root, &path)?;
+        let dimensions = placements
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| (p.world_size, p.height_scale))
+            .or_else(|| ackee_terragen::build::dimensions_from_stack(&path, &manifest))
+            .ok_or_else(|| {
+                format!(
+                    "`{name}` is built from a stack, but no scene places it and it has no generator graph to give its size"
+                )
+            })?;
+        ackee_terragen::build::build_tiles(
+            &path,
+            dimensions.0,
+            dimensions.1,
+            ackee_terragen::build::Hashes::Check,
+        )
+        .map_err(|e| format!("`{name}`: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Every terrain in a resolved scene, with its world position.
 fn terrain_placements(entities: &[EntityDesc], root: &Path) -> Vec<TerrainPlacement> {
     fn walk(
@@ -1621,7 +1688,7 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
 const PACKED_EXTENSIONS: &[&str] = &[
     "gltf", "glb", "png", "jpg", "jpeg", "exr", "tga", "tif", "tiff", "webp", "dds", "hdr", "cube",
     "probes", "tile", "wav", "ogg", "flac", "mp3", "ttf", "otf", "ron", "txt", "json", "toml",
-    "csv", "ies", "ackhair",
+    "csv", "ies", "ackhair", "biome",
 ];
 
 fn collect(
@@ -1664,6 +1731,8 @@ fn collect(
                 skipped.push((name, "sky exposure is baked by the cook"));
             } else if extension == "nav" {
                 skipped.push((name, "navigation is baked by the cook"));
+            } else if extension == "delta" {
+                skipped.push((name, "terrain layer deltas are authoring files; the tiles hold what they make"));
             } else if extension == "bin" {
                 skipped.push((name, "glTF buffers are part of the cooked models"));
             } else {

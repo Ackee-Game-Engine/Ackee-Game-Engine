@@ -65,6 +65,7 @@ mod storefront;
 mod streaming;
 pub mod strings;
 mod terrain;
+mod terrain_gen;
 mod text;
 mod time;
 mod transform;
@@ -102,6 +103,7 @@ pub use reflect::{
 pub use sound::{Rolloff, Spatial};
 pub use streaming::{AddedScene, SceneHandle};
 pub use terrain::TerrainLayer;
+pub use terrain_gen::{Biome, ScatterPoint};
 pub use text::Font;
 pub use time::AssetState;
 pub use transform::Transform;

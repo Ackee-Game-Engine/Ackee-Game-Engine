@@ -269,3 +269,15 @@ frames = 420
 replay = "terrain_assets/replays/drive.ron"
 simulate_frames = 900
 package = true
+
+[[sample]]
+# Phase 51: the highlands valley, built from its generator graph, road, rules and forest
+# scatter (its tiles are not committed: the cook and a loose run build them and check them
+# against the manifest's hashes). At frame 300 the walker is forty metres up the road into the
+# forest with the camera swung half round to look back down the valley; the globals record the
+# biome underfoot and the runtime ferns within five metres at every stride.
+name = "highlands"
+frames = 300
+replay = "highlands_assets/replays/walk.ron"
+simulate_frames = 480
+package = true

@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.33**). A module records the version it was built
+The API version is `major.minor` (currently **1.34**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -36,7 +36,7 @@ them) and `test_modules/probe_abi_1_23` (a 1.23 description, a table of 1,584 by
 `time_paused`, `time_scale` and `asset_state` called where 1.23 put them). `ackee_script_api`
 asserts at compile time that 1.22's entries begin where 1.21's table ended
 (`ACKEE_API_1_21_SIZE`), 1.23's where 1.22's ended (`ACKEE_API_1_22_SIZE`), 1.24's where
-1.23's ended (`ACKEE_API_1_23_SIZE`) 1.25's where 1.24's ended (`ACKEE_API_1_24_SIZE`), 1.26's where 1.25's ended (`ACKEE_API_1_25_SIZE`) 1.27's where 1.26's ended (`ACKEE_API_1_26_SIZE`) 1.28's where 1.27's ended (`ACKEE_API_1_27_SIZE`) 1.29's where 1.28's ended (`ACKEE_API_1_28_SIZE`), 1.30's where 1.29's ended (`ACKEE_API_1_29_SIZE`), 1.31's where 1.30's ended (`ACKEE_API_1_30_SIZE`) 1.32's where 1.31's ended (`ACKEE_API_1_31_SIZE`) and 1.33's where 1.32's ended (`ACKEE_API_1_32_SIZE`).
+1.23's ended (`ACKEE_API_1_23_SIZE`) 1.25's where 1.24's ended (`ACKEE_API_1_24_SIZE`), 1.26's where 1.25's ended (`ACKEE_API_1_25_SIZE`) 1.27's where 1.26's ended (`ACKEE_API_1_26_SIZE`) 1.28's where 1.27's ended (`ACKEE_API_1_27_SIZE`) 1.29's where 1.28's ended (`ACKEE_API_1_28_SIZE`), 1.30's where 1.29's ended (`ACKEE_API_1_29_SIZE`), 1.31's where 1.30's ended (`ACKEE_API_1_30_SIZE`) 1.32's where 1.31's ended (`ACKEE_API_1_31_SIZE`) 1.33's where 1.32's ended (`ACKEE_API_1_32_SIZE`) and 1.34's where 1.33's ended (`ACKEE_API_1_33_SIZE`).
 
 Key codes (`ACKEE_KEY_*`) are appended the same way, without a minor of their own: an engine
 that does not know a code reports that key as never down or pressed. Codes 52 to 56 (`Backquote`,
@@ -96,6 +96,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.31 | Blackboards, behaviour trees, perception and environment queries (Phase 45). `blackboard_get_*` and `blackboard_set_*` (bool, int, float, vector, entity, name), `blackboard_clear` and `blackboard_is_set` read and write an agent's typed keys, which trees, perception and every language see the same step; a key read or written as another type is refused. `behaviour_start`, `behaviour_set_running` and `behaviour_running` run a `*.behaviour.ron` tree on the fixed step; `behaviour_task` names the external task it waits on and `behaviour_finish_task` ends it. `perception_noise` and `perception_damage` make what agents hear and feel; `perception_target`, `perception_sense` (`ACKEE_SENSE_*`) and `perception_forget` read and clear what they remember. `env_query` runs a `*.query.ron` and writes its points best first (`AckeeQueryItem`). The SDKs add the same names. See [Behaviour trees and perception](../behaviour.md) |
 | 1.32 | Vehicles (Phase 46). `vehicle_set_input` (`AckeeVehicleInput`: throttle, brake, steer, handbrake) sets what a chassis with a `vehicle` section is asked to do from the next physics step; `vehicle_state` (`AckeeVehicleState`: gear, rpm, speed, steer, wheel count, wheels on the ground) and `vehicle_wheel` (`AckeeVehicleWheel`: pose, suspension length, slip, load, contact, sliding) read what the last step made of it. The SDKs add the same names. See [Vehicles](../vehicles.md) |
 | 1.33 | The sky (Phase 50). `sky_set` swaps the sky (an image or a `*.sky.ron`, an empty name for none) at the end of the frame; `sky_blend` crossfades to another over seconds; `sky_rotation` turns the sky and its lighting around +Y in degrees; `sky_exposure` scales them by stops over the scene's `sky_intensity`. The SDKs add the same names. See [Skies](../skies.md) |
+| 1.34 | Procedural terrain (Phase 51). `terrain_biome_at` gives the biome under a world point (its index in the terrain's biome map and its name, or -1 where no terrain with a biome map is under it); `terrain_scatter_near` gives the points a terrain's runtime scatter layer places within a radius, nearest first, as positions on the ground with a yaw and a scale (`AckeeScatterPoint`). The SDKs add the same names. See [Procedural terrain](../terrain-generation.md) |
 
 ### Engine events are polled, not delivered
 

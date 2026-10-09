@@ -1,0 +1,306 @@
+//! Layer stacks (51a), splines (51c) and painting by rule (51d), evaluated into tiles.
+
+use std::path::{Path, PathBuf};
+
+use ackee_terragen::Field;
+use ackee_terragen::graph::slope_degrees;
+use ackee_terragen::rules::Rules;
+use ackee_terragen::spline::Spline;
+use ackee_terragen::stack::{StackContext, base_layer, collapse};
+use ackee_terrain::stack::{Delta, StackBlend, StackLayer, StackSource, save_delta};
+use ackee_terrain::{CELL_RESOLUTION, TerrainAsset, TerrainLayer, VERTEX_RESOLUTION};
+
+const WORLD: f32 = 1024.0;
+const RANGE: f32 = 200.0;
+const TILES: (u32, u32) = (4, 2);
+const ROCK: usize = 3;
+const MOSS: u8 = 5;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ackee_terragen_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+const GRAPH: &str = r#"(
+    seed: 11,
+    world_size: 1024.0,
+    height_range: 200.0,
+    tiles: (4, 2),
+    nodes: [
+        (name: "hill", op: Mountain(center: (0.3, 0.25), radius: 0.12, height: 0.9)),
+        (name: "ground", op: Fbm(frequency: 6.0, octaves: 4)),
+        (name: "low", op: Scale(input: "ground", scale: 0.05, offset: 0.05)),
+        (name: "land", op: Add(a: "hill", b: "low")),
+    ],
+    outputs: (height: "land"),
+)"#;
+
+const ROAD: &str = r#"(
+    points: [(40.0, 40.0, 256.0), (140.0, 60.0, 256.0), (240.0, 85.0, 256.0), (340.0, 90.0, 256.0), (440.0, 60.0, 256.0), (540.0, 30.0, 256.0), (640.0, 20.0, 256.0), (740.0, 20.0, 256.0), (840.0, 20.0, 256.0), (940.0, 20.0, 256.0)],
+    width: 8.0,
+    falloff: 6.0,
+    mode: Flatten,
+    paint: Some((2, 1.0)),
+)"#;
+
+const RULES: &str = "(rules: [(layer: 3, slope: Some((45.0, 90.0)))])";
+
+/// A terrain whose stack is a generator, a road, cliff rules and a hand-painted patch of moss.
+fn terrain(dir: &Path) -> (PathBuf, TerrainAsset) {
+    std::fs::write(dir.join("land.terraingen.ron"), GRAPH).unwrap();
+    std::fs::write(dir.join("road.spline.ron"), ROAD).unwrap();
+    std::fs::write(dir.join("cliffs.rules.ron"), RULES).unwrap();
+    let manifest = dir.join("valley.terrain.ron");
+    let layers = ["grass", "dirt", "road", "rock", "sand", "moss"]
+        .map(TerrainLayer::new)
+        .to_vec();
+    let mut asset = TerrainAsset::new(TILES, layers);
+    let mut moss = Delta::default();
+    for row in 10..40 {
+        for column in 10..40 {
+            moss.splat_mut(MOSS)[Delta::index(column, row)] = 1.0;
+        }
+    }
+    let mut paint = StackLayer::paint("Moss", StackBlend::Alpha);
+    paint.set_painted((0, 0), Some(save_delta(&manifest, &moss).unwrap()));
+    let source = |s: StackSource| StackLayer {
+        name: "layer".into(),
+        visible: true,
+        opacity: 1.0,
+        blend: StackBlend::Alpha,
+        source: s,
+    };
+    asset.manifest.stack = vec![
+        source(StackSource::Generator {
+            graph: "land.terraingen.ron".into(),
+        }),
+        source(StackSource::Spline {
+            spline: "road.spline.ron".into(),
+        }),
+        source(StackSource::Rules {
+            rules: "cliffs.rules.ron".into(),
+        }),
+        paint,
+    ];
+    (manifest, asset)
+}
+
+fn context(manifest: &Path, asset: &TerrainAsset) -> StackContext {
+    StackContext::load(manifest, &asset.manifest.stack, TILES, WORLD, RANGE).unwrap()
+}
+
+fn tiles(asset: &TerrainAsset) -> Vec<Vec<u8>> {
+    asset
+        .manifest
+        .tile_coords()
+        .map(|(x, z)| asset.tile(x, z).encode())
+        .collect()
+}
+
+/// A tile's heights as a field, normalized.
+fn heights(asset: &TerrainAsset, x: u32, z: u32) -> Field {
+    let tile = asset.tile(x, z);
+    Field::from_fn(
+        (0, 0),
+        VERTEX_RESOLUTION as usize,
+        VERTEX_RESOLUTION as usize,
+        |c, r| f32::from(tile.height(c as u32, r as u32)) / 65535.0,
+    )
+}
+
+#[test]
+fn a_stack_evaluates_the_same_twice_and_comes_back_after_hiding_a_layer() {
+    let dir = scratch("twice");
+    let (manifest, mut asset) = terrain(&dir);
+    let mut ctx = context(&manifest, &asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+    let first = tiles(&asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+    assert_eq!(tiles(&asset), first, "evaluating twice changed the tiles");
+
+    asset.manifest.stack[1].visible = false;
+    let changed = ctx.rebuild(&mut asset, None).unwrap();
+    assert!(!changed.is_empty(), "hiding the road changed nothing");
+    asset.manifest.stack[1].visible = true;
+    ctx.rebuild(&mut asset, None).unwrap();
+    assert_eq!(
+        tiles(&asset),
+        first,
+        "showing the road again did not restore the tiles"
+    );
+    asset.check_seams().unwrap();
+
+    // The hand-painted moss is on top.
+    assert_eq!(asset.tile(0, 0).splat(20, 20)[MOSS as usize], 255);
+}
+
+#[test]
+fn cliffs_get_rock_and_nothing_else() {
+    let dir = scratch("cliffs");
+    let (manifest, mut asset) = terrain(&dir);
+    context(&manifest, &asset)
+        .rebuild(&mut asset, None)
+        .unwrap();
+    let spacing = WORLD / (TILES.0 * CELL_RESOLUTION) as f32;
+    let mut cliffs = 0;
+    for (x, z) in asset.manifest.tile_coords() {
+        let slope = slope_degrees(&heights(&asset, x, z), spacing, RANGE);
+        let tile = asset.tile(x, z);
+        // Inside the tile (its edge slopes are one-sided) and clear of the moss.
+        for row in 1..CELL_RESOLUTION {
+            for column in 1..CELL_RESOLUTION {
+                if (x, z) == (0, 0) && column < 40 && row < 40 {
+                    continue;
+                }
+                if slope.get(column as usize, row as usize) > 45.5 {
+                    cliffs += 1;
+                    let mut rock = [0u8; 8];
+                    rock[ROCK] = 255;
+                    assert_eq!(
+                        tile.splat(column, row),
+                        rock,
+                        "tile ({x}, {z}) at ({column}, {row})"
+                    );
+                }
+            }
+        }
+    }
+    assert!(cliffs > 100, "the hill has only {cliffs} cliff samples");
+}
+
+#[test]
+fn changing_a_rule_repaints_only_its_layer() {
+    let dir = scratch("rules");
+    let (manifest, mut asset) = terrain(&dir);
+    let mut ctx = context(&manifest, &asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+    let before = asset.clone();
+    ctx.set_rules(
+        "cliffs.rules.ron",
+        Rules::parse("(rules: [(layer: 3, slope: Some((30.0, 90.0)), blend: 5.0)])").unwrap(),
+    );
+    let changed = ctx.rebuild(&mut asset, None).unwrap();
+    assert!(!changed.is_empty());
+    for (x, z) in asset.manifest.tile_coords() {
+        let (old, new) = (before.tile(x, z), asset.tile(x, z));
+        assert_eq!(old.heights(), new.heights(), "a rule moved the ground");
+        // The moss painted above the rules is untouched.
+        for row in 10..40 {
+            for column in 10..40 {
+                if (x, z) == (0, 0) {
+                    assert_eq!(old.splat(column, row), new.splat(column, row));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_road_over_a_hill_keeps_a_level_cross_section() {
+    let dir = scratch("road");
+    let (manifest, mut asset) = terrain(&dir);
+    context(&manifest, &asset)
+        .rebuild(&mut asset, None)
+        .unwrap();
+    // The road runs along z = 256 m: tile row 1, row 0 of it (and tile row 0's last row).
+    let height_at = |gx: u32, gz: u32| {
+        let (tx, column) = (
+            (gx / CELL_RESOLUTION).min(TILES.0 - 1),
+            gx - (gx / CELL_RESOLUTION).min(TILES.0 - 1) * CELL_RESOLUTION,
+        );
+        let (tz, row) = (
+            (gz / CELL_RESOLUTION).min(TILES.1 - 1),
+            gz - (gz / CELL_RESOLUTION).min(TILES.1 - 1) * CELL_RESOLUTION,
+        );
+        f32::from(asset.tile(tx, tz).height(column, row)) / 65535.0 * RANGE
+    };
+    let mut worst: f32 = 0.0;
+    for gx in (60..880).step_by(10) {
+        let (left, right) = (height_at(gx, 253), height_at(gx, 259));
+        let cross = ((right - left) / 6.0).atan().to_degrees().abs();
+        worst = worst.max(cross);
+    }
+    assert!(worst < 1.0, "the road leans {worst}° across");
+    // It is painted with the road layer.
+    assert_eq!(asset.tile(1, 1).splat(44, 0)[2], 255);
+}
+
+#[test]
+fn moving_a_control_point_rebuilds_only_the_tiles_it_touches() {
+    let dir = scratch("move");
+    let (manifest, mut asset) = terrain(&dir);
+    let mut ctx = context(&manifest, &asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+    let mut road = ctx.spline("road.spline.ron").unwrap().clone();
+    let before_bounds = road.bounds(Some(9));
+    road.points[9][2] = 300.0;
+    let after_bounds = road.bounds(Some(9));
+    let tile_size = WORLD / TILES.0 as f32;
+    let mut touched = Spline::tiles_in(before_bounds, tile_size, TILES);
+    touched.extend(Spline::tiles_in(after_bounds, tile_size, TILES));
+    touched.sort();
+    touched.dedup();
+    ctx.set_spline("road.spline.ron", road);
+
+    let mut partial = asset.clone();
+    ctx.rebuild(&mut partial, Some(&touched)).unwrap();
+    let changed = ctx.rebuild(&mut asset, None).unwrap();
+    assert!(!changed.is_empty());
+    for tile in &changed {
+        assert!(
+            touched.contains(tile),
+            "{tile:?} changed but is not among {touched:?}"
+        );
+    }
+    assert!(touched.len() <= 4, "{touched:?}");
+    for (x, z) in asset.manifest.tile_coords() {
+        let (a, b) = (partial.tile(x, z), asset.tile(x, z));
+        assert!(
+            a.heights() == b.heights(),
+            "heights of ({x}, {z}) differ; touched {touched:?}"
+        );
+        assert!(a == b, "({x}, {z}) differs; touched {touched:?}");
+    }
+    assert_eq!(
+        tiles(&partial),
+        tiles(&asset),
+        "rebuilding the touched tiles is not the whole rebuild"
+    );
+}
+
+#[test]
+fn a_plain_terrain_becomes_one_base_layer_and_collapsing_keeps_the_tiles() {
+    let dir = scratch("collapse");
+    let (manifest, mut asset) = terrain(&dir);
+    let mut ctx = context(&manifest, &asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+    let evaluated = asset.clone();
+    collapse(&manifest, &mut asset).unwrap();
+    assert_eq!(asset.manifest.stack.len(), 1);
+    let mut ctx = context(&manifest, &asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+    for (x, z) in asset.manifest.tile_coords() {
+        assert_eq!(asset.tile(x, z).heights(), evaluated.tile(x, z).heights());
+        for row in (0..VERTEX_RESOLUTION).step_by(7) {
+            for column in (0..VERTEX_RESOLUTION).step_by(7) {
+                let (a, b) = (
+                    asset.tile(x, z).splat(column, row),
+                    evaluated.tile(x, z).splat(column, row),
+                );
+                for l in 0..8 {
+                    assert!(
+                        a[l].abs_diff(b[l]) <= 2,
+                        "({x}, {z}) ({column}, {row}): {a:?} vs {b:?}"
+                    );
+                }
+            }
+        }
+    }
+    // And the manifest round-trips with its stack.
+    let text = asset.manifest.to_ron();
+    let back = ackee_terrain::TerrainManifest::parse(&text, &manifest).unwrap();
+    assert_eq!(back.stack, asset.manifest.stack);
+    let _ = base_layer;
+}

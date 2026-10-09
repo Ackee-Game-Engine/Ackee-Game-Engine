@@ -63,6 +63,13 @@ pub struct TerrainManifest {
     /// The `*.foliage.ron` files painted trees use, by their tiles' tree layer index.
     #[serde(default)]
     pub trees: Vec<String>,
+    /// The layers the tiles are evaluated from (Phase 51a), bottom first. Empty for a terrain
+    /// that is just its tiles.
+    #[serde(default)]
+    pub stack: Vec<crate::stack::StackLayer>,
+    /// The biomes of the terrain's biome map (Phase 51e), by index; empty without one.
+    #[serde(default)]
+    pub biomes: Vec<String>,
     /// Each tile's content hash, row by row.
     #[serde(with = "hex_hashes")]
     pub hashes: Vec<u64>,
@@ -207,6 +214,8 @@ impl TerrainManifest {
             macro_variation: default_macro_variation(),
             grass: Vec::new(),
             trees: Vec::new(),
+            stack: Vec::new(),
+            biomes: Vec::new(),
             layers,
             hashes: vec![0; (tiles.0 * tiles.1) as usize],
         }
@@ -428,6 +437,17 @@ impl TerrainManifest {
             out.push_str("    trees: [\n");
             for tree in &self.trees {
                 out.push_str(&format!("        {},\n", ron_text(tree)));
+            }
+            out.push_str("    ],\n");
+        }
+        if !self.biomes.is_empty() {
+            let names: Vec<String> = self.biomes.iter().map(ron_text).collect();
+            out.push_str(&format!("    biomes: [{}],\n", names.join(", ")));
+        }
+        if !self.stack.is_empty() {
+            out.push_str("    stack: [\n");
+            for layer in &self.stack {
+                out.push_str(&format!("        {},\n", layer.to_ron()));
             }
             out.push_str("    ],\n");
         }

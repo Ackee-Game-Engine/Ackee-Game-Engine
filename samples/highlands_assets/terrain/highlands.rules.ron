@@ -1,0 +1,10 @@
+// The highlands' ground, painted by rule over the generated heights: gravel on the steeper
+// slopes and the streams' banks, rock on the cliffs, heather on the moor. Layer 0 (grass) is
+// what is left.
+(rules: [
+    (layer: 3, biomes: [1], slope: Some((0.0, 28.0)), blend: 4.0, strength: 0.8),
+    (layer: 1, slope: Some((24.0, 36.0)), blend: 4.0),
+    (layer: 1, flow: Some((0.8, 1.0)), blend: 0.05),
+    (layer: 2, slope: Some((36.0, 90.0)), blend: 3.0),
+    (layer: 2, biomes: [2], slope: Some((20.0, 90.0)), blend: 5.0),
+])

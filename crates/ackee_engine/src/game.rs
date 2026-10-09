@@ -3223,6 +3223,17 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             load_radius: terrain.load_radius,
             tile_budget: terrain.tile_budget,
         };
+        // A terrain made from a layer stack whose tiles are not built yet (a committed
+        // generator graph, Phase 51j) is built beside its manifest first; a cooked one has its
+        // tiles in the pack.
+        if let Err(error) = ackee_terragen::build::build_tiles(
+            &terrain.asset,
+            terrain.world_size,
+            terrain.height_scale,
+            ackee_terragen::build::Hashes::Check,
+        ) {
+            ackee_core::log::error!(%error, "cannot build the terrain from its stack");
+        }
         // The manifest now; tiles stream in around the sources (headless servers too, for
         // physics).
         match ackee_terrain::TerrainManifest::load(&terrain.asset) {
@@ -3238,6 +3249,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                     |world, mesh| foliage_lod(world, asset_root, mesh),
                 );
                 let _ = world.insert(entity, foliage);
+                if let Some(generated) = ackee_terragen::runtime::load(&terrain.asset, &manifest) {
+                    let _ = world.insert(entity, generated);
+                }
                 let layout = terrain.layout(&manifest);
                 let settings = ackee_terrain::StreamingSettings {
                     // Every loaded tile fits on the GPU.

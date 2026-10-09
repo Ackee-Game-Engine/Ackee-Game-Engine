@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 33;
+pub const ACKEE_API_VERSION_MINOR: u32 = 34;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -147,6 +147,9 @@ pub const ACKEE_VEHICLE_MINOR: u32 = 32;
 /// The first minor version with [`AckeeApi::sky_set`], [`AckeeApi::sky_blend`],
 /// [`AckeeApi::sky_rotation`] and [`AckeeApi::sky_exposure`] (Phase 50).
 pub const ACKEE_SKY_MINOR: u32 = 33;
+/// The first minor version with [`AckeeApi::terrain_biome_at`] and
+/// [`AckeeApi::terrain_scatter_near`] (Phase 51).
+pub const ACKEE_TERRAIN_GEN_MINOR: u32 = 34;
 
 /// [`AckeeApi::perception_sense`]: the agent does not remember the source.
 pub const ACKEE_SENSE_NONE: u32 = 0;
@@ -3106,6 +3109,43 @@ pub struct AckeeApi {
     pub sky_rotation: unsafe extern "C" fn(host: *mut c_void, degrees: f32),
     /// Scales the sky and its lighting by stops over the scene's `sky_intensity`.
     pub sky_exposure: unsafe extern "C" fn(host: *mut c_void, ev: f32),
+
+    // ----- ABI 1.34 -------------------------------------------------------------------------
+    // Procedural terrain (Phase 51): the biome map, and the scatter layers the game grows
+    // around it at runtime instead of storing.
+    /// The biome under a world point (ABI 1.34): its index in the terrain's biome list, or -1
+    /// where no terrain with a biome map is under it. Its name (UTF-8, not terminated) goes to
+    /// `name`, up to `capacity` bytes; `length` receives its whole length.
+    pub terrain_biome_at: unsafe extern "C" fn(
+        host: *mut c_void,
+        x: f32,
+        z: f32,
+        name: *mut c_char,
+        capacity: usize,
+        length: *mut usize,
+    ) -> i32,
+    /// The points a runtime scatter layer named `layer` places within `radius` metres of
+    /// `center` (across the ground), nearest first: up to `capacity` written to `out`. Returns
+    /// how many there are in all. The same for a seed every run, wherever the player stands.
+    pub terrain_scatter_near: unsafe extern "C" fn(
+        host: *mut c_void,
+        layer: *const c_char,
+        length: usize,
+        center: AckeeVec3,
+        radius: f32,
+        out: *mut AckeeScatterPoint,
+        capacity: u32,
+    ) -> u32,
+}
+
+/// A point a scatter layer places (ABI 1.34): on the ground, turned and scaled.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeScatterPoint {
+    pub position: AckeeVec3,
+    /// Radians around +Y.
+    pub yaw: f32,
+    pub scale: f32,
 }
 
 /// What gameplay asks of a vehicle this step (ABI 1.32).
@@ -3489,7 +3529,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, blackboard_get_bool) == ACKEE_API_1_30_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, vehicle_set_input) == ACKEE_API_1_31_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, sky_set) == ACKEE_API_1_32_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_32_SIZE + 4 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, terrain_biome_at) == ACKEE_API_1_33_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_33_SIZE + 2 * 8);
+    assert!(size_of::<AckeeScatterPoint>() == 20);
     assert!(size_of::<AckeeVehicleInput>() == 16);
     assert!(size_of::<AckeeVehicleState>() == 24);
     assert!(size_of::<AckeeVehicleWheel>() == 44);
@@ -3555,6 +3597,11 @@ pub const ACKEE_API_1_31_SIZE: usize = 2216;
 /// module built against 1.32 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_32_SIZE: usize = 2240;
+
+/// The size of [`AckeeApi`] as ABI 1.33 laid it out, which is where the 1.34 entries begin: a
+/// module built against 1.33 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_33_SIZE: usize = 2272;
 
 #[cfg(test)]
 mod tests {

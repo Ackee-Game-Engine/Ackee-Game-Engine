@@ -697,6 +697,8 @@ pub struct Editor {
     pub(crate) terrains: HashMap<PathBuf, crate::terrain::TerrainDocument>,
     /// The terrain brush stroke in progress.
     pub(crate) terrain_stroke: Option<crate::terrain::TerrainStroke>,
+    /// The layer of a terrain's stack that sculpting writes into (Phase 51a).
+    pub(crate) terrain_layer: Option<usize>,
     /// The model the inspector is previewing, on an entity of its own or on a scene one.
     pub(crate) preview: Option<crate::model_inspector::ModelPreview>,
     /// What the scene view hides and locks in the open scene (see `crate::level_tools`).
@@ -812,6 +814,7 @@ impl Editor {
             graph_pause: None,
             terrains: HashMap::new(),
             terrain_stroke: None,
+            terrain_layer: None,
             preview: None,
             view_state: Default::default(),
             geometry: Default::default(),
@@ -1682,6 +1685,9 @@ impl Editor {
         {
             return self.apply_terrain_patch(terrain, *tile, *rect, after);
         }
+        if let Edit::TerrainStack { terrain, after, .. } = edit {
+            return self.apply_terrain_stack(terrain, after);
+        }
         if let Edit::Import { record, present } = edit {
             return self.apply_import(record, *present);
         }
@@ -1757,7 +1763,8 @@ impl Editor {
             | Edit::Import { .. }
             | Edit::Graph { .. }
             | Edit::Recipe { .. }
-            | Edit::TerrainPatch { .. } => {
+            | Edit::TerrainPatch { .. }
+            | Edit::TerrainStack { .. } => {
                 unreachable!("file, graph, recipe and terrain edits don't reach the world here")
             }
         }

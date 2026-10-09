@@ -78,6 +78,15 @@ pub enum Edit {
         before: crate::terrain::TerrainPatchData,
         after: crate::terrain::TerrainPatchData,
     },
+    /// Replaces a terrain's layer stack (Phase 51a): its layers, their settings and which
+    /// painted deltas they name. The deltas themselves are files named by their content, so
+    /// the stack value alone says what the terrain is; the tiles it rebuilt are
+    /// [`Edit::TerrainPatch`]es beside this one.
+    TerrainStack {
+        terrain: PathBuf,
+        before: Vec<ackee_engine::terrain::StackLayer>,
+        after: Vec<ackee_engine::terrain::StackLayer>,
+    },
     /// Files an import brought into the asset directory (`crate::import`). With `present`
     /// the files are there: applying it imports again from the recorded sources. Without, it
     /// takes them away, putting back whatever the import wrote over. The scene itself doesn't
@@ -197,6 +206,15 @@ impl Edit {
                 before: after,
                 after: before,
             },
+            Self::TerrainStack {
+                terrain,
+                before,
+                after,
+            } => Self::TerrainStack {
+                terrain,
+                before: after,
+                after: before,
+            },
             Self::Import { record, present } => Self::Import {
                 record,
                 present: !present,
@@ -255,7 +273,8 @@ impl Edit {
             | Self::Import { .. }
             | Self::Graph { .. }
             | Self::Recipe { .. }
-            | Self::TerrainPatch { .. } => {}
+            | Self::TerrainPatch { .. }
+            | Self::TerrainStack { .. } => {}
             Self::Batch(edits) => {
                 for (done, edit) in edits.iter().enumerate() {
                     if let Err(error) = edit.apply(scene) {
@@ -284,6 +303,7 @@ impl Edit {
             Self::Graph { before, after, .. } => before == after,
             Self::Recipe { before, after, .. } => before == after,
             Self::TerrainPatch { before, after, .. } => before == after,
+            Self::TerrainStack { before, after, .. } => before == after,
             Self::Insert { .. } | Self::Remove { .. } | Self::Import { .. } => false,
             Self::Batch(edits) => edits.iter().all(Self::is_noop),
         }

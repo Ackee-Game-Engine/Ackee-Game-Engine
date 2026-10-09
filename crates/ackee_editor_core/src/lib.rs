@@ -47,6 +47,7 @@ pub mod sky_tools;
 mod sub_levels;
 pub use sub_levels::SubLevelFile;
 pub mod terrain;
+pub mod terrain_stack;
 
 pub use camera::{EditorCamera, ViewAngle};
 pub use character_creator::{CreatorSession, CreatorState};

@@ -26,6 +26,7 @@ mod face;
 mod launch;
 mod mcp;
 mod nav;
+mod terrain;
 mod package;
 mod parity;
 mod paths;
@@ -132,6 +133,8 @@ USAGE:
     ackee nav info [project-dir] [--scene level.ron]
         What <scene>.nav holds (agent types, polygons, tiles, links) and whether it is still
         current for the scene as it is now.
+    ackee terrain generate|build|import|export|scatter ...
+        Procedural terrain (see `ackee terrain` for each action).
     ackee cook [project-dir] [--out game.ackpak]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
@@ -195,6 +198,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "lipsync" => face::cmd_lipsync(rest, USAGE),
         "bake" => cmd_bake(rest),
         "nav" => cmd_nav(rest),
+        "terrain" => cmd_terrain(rest),
         "cook" => cmd_cook(rest),
         "package" => cmd_package(rest),
         "parity" => cmd_parity(rest),
@@ -210,6 +214,23 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         other => Err(format!("unknown command `{other}`\n\n{USAGE}")),
     }
+}
+
+/// `ackee terrain <action> ...`.
+fn cmd_terrain(args: &[String]) -> Result<(), String> {
+    let Some((action, rest)) = args.split_first() else {
+        println!("{}", terrain::USAGE);
+        return Ok(());
+    };
+    let parsed = parse(
+        rest,
+        &[],
+        &[
+            "--out", "--seed", "--world-size", "--height", "--region", "--size", "--range",
+            "--splat", "--props",
+        ],
+    )?;
+    terrain::cmd_terrain(action, &parsed.positional, &parsed.options)
 }
 
 /// Splits `args` into positional values and `--flag value` / `--switch` options.

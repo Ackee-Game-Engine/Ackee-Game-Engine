@@ -622,6 +622,20 @@ enum class Sense : std::uint32_t {
     Damage = ACKEE_SENSE_DAMAGE,
 };
 
+/// A biome under a point (ABI 1.34): its index in the terrain's biome map, and its name.
+struct Biome {
+    std::uint32_t index = 0;
+    std::string name;
+};
+
+/// A point a terrain's scatter layer placed (ABI 1.34): on the ground, turned and scaled.
+struct ScatterPoint {
+    Vec3 position{};
+    /// Radians around +Y.
+    float yaw = 0.0f;
+    float scale = 1.0f;
+};
+
 /// A point an environment query found, and its score (ABI 1.31).
 struct QueryItem {
     Vec3 position;
@@ -1955,6 +1969,53 @@ protected:
         if (has_storefront()) {
             api().test_pass(context().host);
         }
+    }
+
+    // ----- ABI 1.34: procedural terrain -----------------------------------------------------
+    //
+    // The biome under a point, and the points a terrain's runtime scatter layers place: the
+    // same for a seed every run, wherever the player stands.
+
+    /// Whether the host has the ABI 1.34 calls.
+    [[nodiscard]] bool has_terrain_gen() const { return api().abi_minor >= ACKEE_TERRAIN_GEN_MINOR; }
+    /// The biome under a world point (its y is ignored); none where no terrain with a biome map
+    /// is under it.
+    [[nodiscard]] std::optional<Biome> terrain_biome_at(Vec3 at) const {
+        if (!has_terrain_gen()) {
+            return std::nullopt;
+        }
+        std::string name(64, '\0');
+        std::size_t length = 0;
+        const std::int32_t index = api().terrain_biome_at(context().host, at.x, at.z, name.data(), name.size(), &length);
+        if (index < 0) {
+            return std::nullopt;
+        }
+        if (length > name.size()) {
+            name.resize(length);
+            api().terrain_biome_at(context().host, at.x, at.z, name.data(), name.size(), &length);
+        }
+        name.resize(length);
+        return Biome{static_cast<std::uint32_t>(index), std::move(name)};
+    }
+    /// The points the runtime scatter layer `layer` places within `radius` metres of `at`
+    /// (across the ground), nearest first.
+    [[nodiscard]] std::vector<ScatterPoint> terrain_scatter_near(std::string_view layer, Vec3 at, float radius) const {
+        std::vector<ScatterPoint> points;
+        if (!has_terrain_gen()) {
+            return points;
+        }
+        const AckeeVec3 center{at.x, at.y, at.z};
+        const std::uint32_t count =
+            api().terrain_scatter_near(context().host, layer.data(), layer.size(), center, radius, nullptr, 0);
+        std::vector<AckeeScatterPoint> raw(count);
+        const std::uint32_t written = api().terrain_scatter_near(context().host, layer.data(), layer.size(), center,
+                                                                 radius, raw.data(), count);
+        raw.resize(std::min(count, written));
+        points.reserve(raw.size());
+        for (const AckeeScatterPoint& p : raw) {
+            points.push_back(ScatterPoint{Vec3{p.position.x, p.position.y, p.position.z}, p.yaw, p.scale});
+        }
+        return points;
     }
 
     // ----- ABI 1.33: the sky ----------------------------------------------------------------

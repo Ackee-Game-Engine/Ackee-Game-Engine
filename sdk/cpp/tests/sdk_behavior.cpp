@@ -2164,6 +2164,38 @@ bool fake_env_query(void*, AckeeEntity, const char* path, std::size_t length, Ac
     return true;
 }
 
+// ABI 1.34: procedural terrain.
+struct TerrainGenProbe : ackee::Component {
+    using ackee::Component::has_terrain_gen;
+    using ackee::Component::terrain_biome_at;
+    using ackee::Component::terrain_scatter_near;
+};
+
+struct FakeTerrainGen {
+    std::string layer = "unset";
+    float radius = 0.0f;
+} g_terrain_gen;
+std::int32_t fake_terrain_biome_at(void*, float x, float, char* name, std::size_t capacity, std::size_t* length) {
+    if (x < 0.0f) {
+        *length = 0;
+        return -1;
+    }
+    // A long name, so the SDK has to ask twice.
+    const std::string biome = "temperate broadleaf and mixed forest of the lower valley floor";
+    std::memcpy(name, biome.data(), std::min(capacity, biome.size()));
+    *length = biome.size();
+    return 2;
+}
+std::uint32_t fake_terrain_scatter_near(void*, const char* layer, std::size_t length, AckeeVec3 center,
+                                        float radius, AckeeScatterPoint* out, std::uint32_t capacity) {
+    g_terrain_gen.layer = std::string(layer, length);
+    g_terrain_gen.radius = radius;
+    for (std::uint32_t i = 0; i < std::min<std::uint32_t>(capacity, 3); ++i) {
+        out[i] = AckeeScatterPoint{AckeeVec3{center.x + float(i), center.y, center.z}, 0.5f * float(i), 1.0f};
+    }
+    return 3;
+}
+
 // ABI 1.33: the sky.
 struct SkyProbe : ackee::Component {
     using ackee::Component::has_sky;
@@ -2521,6 +2553,8 @@ const AckeeApi g_api{
     fake_sky_blend,
     fake_sky_rotation,
     fake_sky_exposure,
+    fake_terrain_biome_at,
+    fake_terrain_scatter_near,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3337,6 +3371,34 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.34: procedural terrain, here and on 1.33.
+    {
+        TerrainGenProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_terrain_gen(), "the fake host is ABI 1.34 or newer");
+        const auto biome = probe.terrain_biome_at(ackee::Vec3{4.0f, 0.0f, 2.0f});
+        check(biome && biome->index == 2 &&
+                  biome->name == "temperate broadleaf and mixed forest of the lower valley floor",
+              "a biome and its whole name");
+        check(!probe.terrain_biome_at(ackee::Vec3{-1.0f, 0.0f, 0.0f}), "no biome off the map");
+        const auto points = probe.terrain_scatter_near("ferns", ackee::Vec3{10.0f, 1.0f, 0.0f}, 8.0f);
+        check(points.size() == 3 && points[2].position.x == 12.0f && points[1].yaw == 0.5f &&
+                  g_terrain_gen.layer == "ferns" && g_terrain_gen.radius == 8.0f,
+              "scatter points, nearest first");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_TERRAIN_GEN_MINOR - 1;
+        old_api.terrain_biome_at = nullptr;
+        old_api.terrain_scatter_near = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_terrain_gen() && !probe.terrain_biome_at(ackee::Vec3{}) &&
+                  probe.terrain_scatter_near("ferns", ackee::Vec3{}, 8.0f).empty(),
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

@@ -20,6 +20,7 @@ members = [
     "crates/ackee_physics",
     "crates/ackee_ragdoll",
     "crates/ackee_terrain",
+    "crates/ackee_terragen",
     "crates/ackee_nav",
     "crates/ackee_net",
     "crates/ackee_graph",
@@ -63,6 +64,7 @@ members = [
     "samples/reach_rust",
     "samples/hound_rust",
     "samples/buggy_rust",
+    "samples/highlands_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
     "crates/ackee_script_host/test_modules/probe_abi_1_21",
@@ -76,6 +78,7 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_30",
     "crates/ackee_script_host/test_modules/probe_abi_1_31",
     "crates/ackee_script_host/test_modules/probe_abi_1_32",
+    "crates/ackee_script_host/test_modules/probe_abi_1_33",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.
@@ -107,6 +110,7 @@ ackee_scene = { path = "crates/ackee_scene" }
 ackee_physics = { path = "crates/ackee_physics" }
 ackee_ragdoll = { path = "crates/ackee_ragdoll" }
 ackee_terrain = { path = "crates/ackee_terrain" }
+ackee_terragen = { path = "crates/ackee_terragen" }
 ackee_nav = { path = "crates/ackee_nav" }
 ackee_net = { path = "crates/ackee_net" }
 ackee_graph = { path = "crates/ackee_graph" }
@@ -185,6 +189,7 @@ image = { version = "0.25", default-features = false, features = [
     "webp",
     "dds",
 ] }
+libm = "0.2"
 # MakeHuman ships its morph target library gzipped, and the character importer reads it.
 flate2 = "1.1"
 pollster = "1.0"
@@ -240,6 +245,12 @@ naga = { path = "third_party/naga" }
 [profile.dev]
 # Keep engine code debuggable but make dependencies (renderer, physics) fast.
 opt-level = 1
+
+# Terrain generation (erosion, hydrology, scattering) runs when a stacked terrain's tiles are
+# built, which a debug player does at load for a sample like the highlands: at opt-level 1 that
+# is minutes rather than seconds.
+[profile.dev.package.ackee_terragen]
+opt-level = 3
 
 [profile.dev.package."*"]
 opt-level = 3

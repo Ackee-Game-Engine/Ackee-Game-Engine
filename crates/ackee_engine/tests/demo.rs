@@ -101,6 +101,46 @@ fn a_pad_plays_the_recorded_route() {
     }
 }
 
+/// Two players at one machine (Phase 60, `replays/couch.ron`): pad 0 joins as player 0 and
+/// drives the first robot, pad 1 joins as player 1 and gets a robot of its own; each walks its
+/// own way. The same in both languages.
+#[test]
+fn two_pads_play_two_robots() {
+    let recording = InputRecording::load(&assets().join("replays/couch.ron")).unwrap();
+    let check = |report: &ackee_engine::game::GameReport, who: &str| {
+        let one = report.positions["Player"];
+        let two = *report
+            .positions
+            .get("PlayerTwo")
+            .unwrap_or_else(|| panic!("{who}: no second robot: {:?}", report.positions));
+        // The first robot walked forward (away from the camera, -Z) and not sideways; the
+        // second walked left from where it came in, at x = 2.
+        assert!(
+            one.z < 6.0 && one.x.abs() < 0.5,
+            "{who}: player 0 at {one:?}"
+        );
+        assert!(
+            two.x < 0.0 && (two.z - 8.0).abs() < 0.5,
+            "{who}: player 1 at {two:?}"
+        );
+    };
+    let rust = simulate(
+        &rust_module(),
+        recording.clone(),
+        200,
+        &scratch("rust_couch"),
+    );
+    check(&rust, "Rust");
+    if let Some(cpp) = support::cpp_module("demo_cpp") {
+        let cpp = simulate(&cpp, recording, 200, &scratch("cpp_couch"));
+        check(&cpp, "C++");
+        assert_eq!(
+            cpp.positions, rust.positions,
+            "the same couch in both languages"
+        );
+    }
+}
+
 #[test]
 fn save_and_load_restore_the_level() {
     let key = |frame, key, down| KeyEvent { frame, key, down };

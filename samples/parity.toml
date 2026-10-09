@@ -25,6 +25,14 @@ replay = "demo_assets/replays/collect.ron"
 simulate_frames = 360
 graph = true
 
+# The demo's couch (Phase 60): two pads join as two local players, each with a robot.
+[[sample]]
+name = "demo_couch"
+sample = "demo"
+frames = 200
+replay = "demo_assets/replays/couch.ron"
+simulate_frames = 200
+
 [[sample]]
 name = "blaster"
 frames = 600

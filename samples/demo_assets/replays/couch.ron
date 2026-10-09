@@ -1,0 +1,24 @@
+// Two players at one machine (Phase 60): pad 0 joins with Start and is player 0, the first robot;
+// pad 1 joins and is player 1, whose robot comes in beside it. Each walks its own way and jumps
+// on its own frame (frames at 60 Hz). The `demo_couch` row of samples/parity.toml plays it in
+// C++ and Rust, and `two_pads_play_two_robots` in crates/ackee_engine/tests/demo.rs checks it.
+(
+    version: 2,
+    events: [],
+    pads: [
+        (frame: 0, pad: 0, input: Connected(family: Xbox, rumble: true)),
+        (frame: 0, pad: 1, input: Connected(family: PlayStation, rumble: true)),
+        (frame: 10, pad: 0, input: Button(button: Start, down: true)),
+        (frame: 12, pad: 0, input: Button(button: Start, down: false)),
+        (frame: 20, pad: 1, input: Button(button: Start, down: true)),
+        (frame: 22, pad: 1, input: Button(button: Start, down: false)),
+        (frame: 30, pad: 0, input: Axis(axis: LeftStickY, value: 1.0)),
+        (frame: 30, pad: 1, input: Axis(axis: LeftStickX, value: -1.0)),
+        (frame: 80, pad: 1, input: Button(button: South, down: true)),
+        (frame: 82, pad: 1, input: Button(button: South, down: false)),
+        (frame: 120, pad: 0, input: Axis(axis: LeftStickY, value: 0.0)),
+        (frame: 140, pad: 1, input: Axis(axis: LeftStickX, value: 0.0)),
+        (frame: 150, pad: 0, input: Button(button: South, down: true)),
+        (frame: 152, pad: 0, input: Button(button: South, down: false)),
+    ],
+)

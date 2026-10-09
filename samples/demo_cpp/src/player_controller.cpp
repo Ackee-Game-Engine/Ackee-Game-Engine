@@ -3,6 +3,8 @@
 #include <ackee/ackee.hpp>
 
 #include <cmath>
+#include <cstdint>
+#include <string_view>
 
 class PlayerController : public ackee::Component {
     ACKEE_COMPONENT(PlayerController)
@@ -14,6 +16,25 @@ public:
     ACKEE_PROPERTY(bool, grounded) = false;
     ACKEE_PROPERTY(ackee::Vec3, spawn_point);
     ACKEE_PROPERTY(bool, initialized) = false;
+    // The local player this character answers to (Phase 60); -1 for every device together.
+    ACKEE_PROPERTY(std::int32_t, player) = -1;
+
+    // Who this robot answers to: its own player, or with two at the couch, the first robot
+    // player 0; alone, every device together (-1).
+    [[nodiscard]] std::int32_t who() const {
+        if (player >= 0) {
+            return player.get();
+        }
+        return player_count() >= 2 ? 0 : -1;
+    }
+    [[nodiscard]] float read_axis(std::string_view name) const {
+        const std::int32_t p = who();
+        return p >= 0 ? player_axis(static_cast<std::uint32_t>(p), name) : axis(name);
+    }
+    [[nodiscard]] bool read_pressed(std::string_view name) const {
+        const std::int32_t p = who();
+        return p >= 0 ? player_action_pressed(static_cast<std::uint32_t>(p), name) : action_pressed(name);
+    }
 
     void on_begin_play() override {
         if (!initialized) {
@@ -27,13 +48,13 @@ public:
         const float yaw = static_cast<float>(global("camera_yaw"));
         const ackee::Vec3 forward{-std::sin(yaw), 0.0f, -std::cos(yaw)};
         const ackee::Vec3 right{std::cos(yaw), 0.0f, -std::sin(yaw)};
-        ackee::Vec3 direction = forward * axis("MoveForward") + right * axis("MoveRight");
+        ackee::Vec3 direction = forward * read_axis("MoveForward") + right * read_axis("MoveRight");
         if (direction.length() > 1.0f) {
             direction = direction.normalized();
         }
 
         vertical_velocity -= gravity * dt;
-        if (grounded && action_pressed("Jump")) {
+        if (grounded && read_pressed("Jump")) {
             vertical_velocity = jump_speed.get();
             play_sound("sounds/jump.wav", 0.6f);
         }

@@ -1,0 +1,9 @@
+// The second local player's robot (Phase 60): the first robot, answering to player 1.
+(
+    name: Some("PlayerTwo"),
+    mesh: Some(Gltf("models/robot.gltf")),
+    animator: Some((clip: Some("Idle"))),
+    collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+    character_controller: Some((step_height: 0.35, max_slope_degrees: 50.0, snap_to_ground: 0.3)),
+    components: [(type: "PlayerController", properties: { "player": 1 })],
+)

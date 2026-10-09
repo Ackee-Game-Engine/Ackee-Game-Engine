@@ -396,12 +396,17 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.pad_button_down` (pure) | `pad`: i32, `button`: i32 | `Result`: bool | `pad_button_down` |
 | `native.pad_button_pressed` (pure) | `pad`: i32, `button`: i32 | `Result`: bool | `pad_button_pressed` |
 | `native.pad_button_released` (pure) | `pad`: i32, `button`: i32 | `Result`: bool | `pad_button_released` |
+| `native.pad_capabilities` (pure) | `pad`: i32 | `motion`: bool, `adaptive_triggers`: bool, `hd_haptics`: bool | `pad_capabilities` |
 | `native.pad_connected` (pure) | `pad`: i32 | `Result`: bool | `pad_connected` |
 | `native.pad_count` (pure) |  | `Result`: i32 | `pad_count` |
 | `native.pad_family` (pure) | `pad`: i32 | `Result`: i32 | `pad_family` |
+| `native.pad_haptic` | `pad`: i32, `right`: bool, `strength`: f32, `seconds`: f32 | `Result`: bool | `pad_haptic` |
+| `native.pad_motion` (pure) | `pad`: i32 | `found`: bool, `gyro`: vec3, `accel`: vec3 | `pad_motion` |
 | `native.pad_rumble` | `pad`: i32, `strong`: f32, `weak`: f32, `seconds`: f32 | `Result`: bool | `pad_rumble` |
 | `native.pad_stick` (pure) | `pad`: i32, `stick`: i32 | `Result`: vec2 | `pad_stick` |
+| `native.pad_trigger_effect` | `pad`: i32, `right`: bool, `kind`: i32, `start`: f32, `end`: f32, `strength`: f32, `frequency`: f32 | `Result`: bool | `pad_trigger_effect` |
 | `native.set_pad_deadzones` | `stick_deadzone`: f32, `trigger_threshold`: f32 |  | `pad_set_deadzones` |
+| `native.steam_deck` (pure) |  | `Result`: bool | `steam_deck` |
 
 ## Input / Keyboard
 
@@ -423,6 +428,23 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.mouse_pressed` (pure) | `button`: i32 | `Result`: bool | `mouse_pressed` |
 | `native.mouse_wheel` (pure) |  | `Result`: vec2 | `mouse_wheel` |
 | `native.set_mouse_capture` | `captured`: bool |  | `mouse_capture` |
+
+## Input / Players
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.player_action_down` (pure) | `player`: i32, `action`: string | `Result`: bool | `player_action_down` |
+| `native.player_action_pressed` (pure) | `player`: i32, `action`: string | `Result`: bool | `player_action_pressed` |
+| `native.player_axis` (pure) | `player`: i32, `axis`: string | `Result`: f32 | `player_axis` |
+| `native.player_count` (pure) |  | `Result`: i32 | `player_count` |
+| `native.player_info` (pure) | `player`: i32 | `found`: bool, `pad`: i32, `family`: i32, `lost`: bool | `player_info` |
+| `native.player_pop_context` | `player`: i32, `context`: string | `Result`: bool | `player_context_pop` |
+| `native.player_push_context` | `player`: i32, `context`: string | `Result`: bool | `player_context_push` |
+| `native.player_rebind` | `player`: i32, `context`: string, `action`: string | `Result`: bool | `player_rebind` |
+| `native.player_rumble` | `player`: i32, `strong`: f32, `weak`: f32, `seconds`: f32 | `Result`: bool | `player_rumble` |
+| `native.player_vector` (pure) | `player`: i32, `name`: string | `Result`: vec2 | `player_vector` |
+| `native.players_set_joining` | `on`: bool |  | `players_set_joining` |
+| `native.remove_player` | `player`: i32 | `Result`: bool | `player_remove` |
 
 ## Math / Random
 
@@ -788,3 +810,4 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `event_unbind` | graphs unbind with `event.Unbind.<Component>.<event>` nodes |
 | `test_fail` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |
 | `test_pass` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |
+| `player_events` | a graph sees players join and go by reading `player_count` and `player_info` each frame; a frame's list of events does not fit one node's outputs |

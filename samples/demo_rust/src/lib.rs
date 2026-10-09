@@ -23,6 +23,10 @@ pub struct PlayerController {
     spawn_point: Vec3,
     #[property]
     initialized: bool,
+    /// The local player this character answers to (Phase 60); -1 for every device together, as
+    /// a single-player game reads input.
+    #[property]
+    player: i32,
 }
 
 impl Default for PlayerController {
@@ -35,6 +39,32 @@ impl Default for PlayerController {
             grounded: false,
             spawn_point: Vec3::ZERO,
             initialized: false,
+            player: -1,
+        }
+    }
+}
+
+impl PlayerController {
+    /// Who this robot answers to: its own player, or with two at the couch, the first robot
+    /// player 0; alone, every device together.
+    fn who(&self, ctx: &Context<'_>) -> Option<u32> {
+        match u32::try_from(self.player) {
+            Ok(player) => Some(player),
+            Err(_) => (ctx.player_count() >= 2).then_some(0),
+        }
+    }
+
+    fn axis(&self, ctx: &Context<'_>, name: &str) -> f32 {
+        match self.who(ctx) {
+            Some(player) => ctx.player_axis(player, name),
+            None => ctx.axis(name),
+        }
+    }
+
+    fn pressed(&self, ctx: &Context<'_>, name: &str) -> bool {
+        match self.who(ctx) {
+            Some(player) => ctx.player_action_pressed(player, name),
+            None => ctx.action_pressed(name),
         }
     }
 }
@@ -52,13 +82,14 @@ impl Behaviour for PlayerController {
         let yaw = ctx.global("camera_yaw") as f32;
         let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
         let right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
-        let mut direction = forward * ctx.axis("MoveForward") + right * ctx.axis("MoveRight");
+        let mut direction =
+            forward * self.axis(ctx, "MoveForward") + right * self.axis(ctx, "MoveRight");
         if direction.length() > 1.0 {
             direction = direction.normalize();
         }
 
         self.vertical_velocity -= self.gravity * dt;
-        if self.grounded && ctx.action_pressed("Jump") {
+        if self.grounded && self.pressed(ctx, "Jump") {
             self.vertical_velocity = self.jump_speed;
             ctx.play_sound("sounds/jump.wav", 0.6);
         }
@@ -243,6 +274,9 @@ pub struct ScoreManager {
     shown_score: f32,
     #[property]
     won: bool,
+    /// A second robot is in, for a second local player (Phase 60).
+    #[property]
+    second_player: bool,
 }
 
 impl Default for ScoreManager {
@@ -251,6 +285,7 @@ impl Default for ScoreManager {
             total: 6.0,
             shown_score: -1.0,
             won: false,
+            second_player: false,
         }
     }
 }
@@ -259,9 +294,21 @@ impl Behaviour for ScoreManager {
     fn on_begin_play(&mut self, ctx: &mut Context<'_>) {
         // The opening: the sun dims and comes back (Phase 42).
         ctx.play_sequence("cutscenes/opening.sequence.ron");
+        // Couch play (Phase 60): pads join with South or Start. The first robot keeps reading
+        // every device; a second player gets a robot of their own.
+        ctx.set_players_joining(true);
     }
 
     fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        if !self.second_player && ctx.player_count() >= 2 {
+            self.second_player = true;
+            let at = Transform {
+                translation: Vec3::new(2.0, 1.0, 8.0),
+                ..Transform::default()
+            };
+            ctx.spawn_prefab("prefabs/robot_two.ron", &at);
+            ctx.info("A second player joined");
+        }
         let score = ctx.global("score") as f32;
         if score >= self.total && !self.won {
             self.won = true;

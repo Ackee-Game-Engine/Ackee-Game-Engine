@@ -27,6 +27,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Hound (behaviour) | `samples/hound_rust` | `samples/hound_cpp` | A hound that is a behaviour graph: it walks between two posts, goes to look where it heard the player sprint, chases what it sees round a mill that blocks its sight and bites what it catches, with three seconds of memory |
 | Buggy (vehicles) | `samples/buggy_rust` | `samples/buggy_cpp` | A buggy on the island's beach road: the physics' vehicle with sphere-cast wheels, an automatic gearbox and a handbrake, its wheels drawn where the physics puts them, an engine drone, tyre and skid sounds and a thump when it lands |
 | Highlands (procedural terrain) | `samples/highlands_rust` | `samples/highlands_cpp` | An 8 × 8 km valley none of whose tiles are committed: a generator graph of ridged mountains worn by rock falls and cut by streams, a road levelled along the valley floor, ground painted by slope, height, flow and biome, a pine forest scattered into the tiles, ferns grown around the walker at runtime, and the biome and the ferns underfoot read by gameplay |
+| Harbour (water) | `samples/harbour_rust` | `samples/harbour_cpp` | A harbour of boxes and water: an ocean inside and beyond a breakwater whose waves follow the weather, a river running down its channel into it, two boats moored on rope, a dinghy to push, a sailor who walks off the quay and swims, and a storm the harbour master calls in that raises the sea |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 | Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
@@ -260,6 +261,26 @@ around the walker. The report records both.
 Components: `Walker`, `HighlandsCamera`. The models, the road and the heather texture are made by
 `cargo run --release -p ackee_terragen --example make_highlands_assets`, which also surveys the
 road and rewrites the manifest's hashes.
+
+## Harbour
+
+```bash
+target/debug/ackee run samples/harbour_rust
+```
+
+WASD walks and swims, Space jumps, Q and E orbit the camera. The harbour is boxes and
+[water](water.md): `harbour_assets/water/sea.water.ron` is an ocean whose waves follow the
+weather, and `river.water.ron` a river falling 2.3 m down its channel between the quays. Two
+boats lie moored to bollards on rope joints and a dinghy floats free, all on `buoyancy`
+sections; the sailor is a character with a `swimmer` section.
+
+A second in, the harbour master calls in the `storm` preset (the sample carries its own presets
+in `harbour_assets/content/weather`, so a package finds them). Its gale is over twice the wind
+the sea was made for, so the waves swell to four times their height while the sailor swims out
+and pushes the dinghy. The report records the sea at the breakwater's mouth and the highest it
+has been, the strokes swum and where the dinghy ended up.
+
+Components: `Sailor`, `Harbourmaster`, `HarbourCamera`.
 
 ## Cornell box
 

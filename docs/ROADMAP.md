@@ -2138,6 +2138,9 @@ Two rules from the engine shape it:
   - **Custom:** a mesh, for pools and canals.
 
   Each body carves the terrain through a layer in Phase 51's stack, with a shore profile. Each also exposes depth and flow, and becomes a nav area and a physics sensor volume. Tests: a lake's carve and its water level meet within tolerance all round its shore; a river's flow follows its spline's direction.
+
+  *As built (2026-10-09, [ADR 0089](adr/0089-water.md)).* `ackee_water`: `*.water.ron` bodies (`Ocean`, `Lake(shore)`, `River(points, width)` with the level carried by its points, `Custom(min, max)`), placed by a `water_body` section, with depth, shore, flow speed, absorption, scattering and an ambience loop. A terrain stack's `Water { body, offset }` layer carves the bed with a shore profile; a body exposes depth and flow to the physics and queries, and paints the scene's `water` nav area (when it has one) from its bed to half a metre under its surface in runs of one-metre boxes. Tested: a lake's carve meets its level all round its shore (in `ackee_water` and through a stack); a river's flow follows its spline; the nav area covers the bed and not wading depth or the bank. **Deviation:** a custom body is a rectangle, not a mesh; a body is not a physics sensor volume (`in_water` answers instead).
+
 - [ ] **52b — Waves.**
   - The authoritative surface is a sum of Gerstner waves drawn from a JONSWAP spectrum. The spectrum is set by wind speed, fetch and direction (taken from the weather's wind by default) and seeded per body. It is evaluated in closed form on both CPU and GPU from the same constants, as rain is.
   - On Full, FFT cascades (Tessendorf) at three patch sizes add choppiness, normals and foam detail on top. They are visual only and never queried.
@@ -2145,6 +2148,9 @@ Two rules from the engine shape it:
   - Rivers advect normals and foam along a flow map (two-phase UV advection), from the spline and painted corrections.
 
   Tests: a CPU height query matches the GPU surface's Gerstner part within tolerance; the surface at a tick is byte-identical across runs; FFT detail never changes a report.
+
+  *As built (2026-10-09).* Up to 32 Gerstner waves from a JONSWAP spectrum (wind speed, fetch, direction, spread, choppiness, count, seed), closed form with `libm`, each phase reduced in f64 on the CPU; the GPU evaluates the same constants. `follow_weather` scales heights by the square of the weather's steady wind over the designed wind (quantised to 0.1 m/s, up to 4×) without regenerating the sea. Tested: the GPU surface matches the CPU's within a centimetre (compute check); a surface hashes the same every run and differs by seed; scaling swells the same sea and keeps the crests from looping. **Deviation:** no FFT cascades: on Full, three bands of fixed short waves (6, 1.7 and 0.45 m) perturb the normal only, and a river carries them along its flow by two-phase advection from a per-vertex flow; painted flow corrections are not built.
+
 - [ ] **52c — The water mesh and shading.**
   - A camera-centred clipmap of the surface, culled by bodies, with a far skirt.
   - Shading in a bind group of its own, since the Downlevel forward pass has no texture slots left (`tests/binding_budget.rs`). It covers:
@@ -2156,13 +2162,22 @@ Two rules from the engine shape it:
   - Downlevel: no refraction copy, depth colour from the terrain height, and probe reflections.
 
   Tests: headless images of a calm lake, a choppy ocean and a river on both tiers; a scene without water is unchanged.
+
+  *As built (2026-10-09).* An ocean is a polar grid to 20 km following the camera in whole metres; a lake or pool a grid over its outline kept a cell past the shore; a river a strip. The water pass binds its own group: on Full it refracts a copy of the scene taken after the opaque pass, dims it by Beer–Lambert absorption over the water crossed and fills in single scattering, reflects through the frame's ambient path (screen, traced, probes, sky) by Fresnel with a sun glint, lets the sun through high crests, and foams where the surface folds (its Jacobian) and in the shallows. Downlevel blends it over the scene as opaque as its depth makes it. Tested: headless images of a lake, an ocean and a river on both tiers. **Deviation:** a polar grid rather than a clipmap; Downlevel's depth colour is the body's depth, not the terrain's; foam from flow divergence is not built.
+
 - [ ] **52d — Shores, caustics and underwater.**
   - A wave-reach mask wets the shore through the surface state (sand darkens where the swash reaches).
   - Projected procedural caustics light surfaces under water (Full).
   - Under the surface: a waterline split, absorption fog (froxel fog on Full, analytic on Downlevel), a light shaft term, and muffled audio through Phase 40's low-pass if it has landed.
 
   Tests: the camera crossing the surface has no frame with both or neither effect; caustics stay off on Downlevel.
+
+  *As built (2026-10-09).* The surface state's ground probe reads the physics' water field: cells under a body stay soaked and hold no snow; the shore is wetted up to half the waves' significant height above the waterline. Caustics (Full) light what is seen under the surface, fading with depth. Under the surface, a full-screen pass fogs exactly the pixels whose near-plane point is under the water (analytic on both tiers, with light shafts toward the sun), and the project's `underwater` snapshot blends in as the listener goes under. Tested: the camera crossing the surface has no frame with both or neither effect; the ground under a lake is soaked and its shore wet by the swash. **Deviation:** the underwater fog is analytic on Full too, not froxel fog; caustics light what is seen through the surface rather than being projected into the lit pass.
+
 - [ ] **52e — Ripples and wakes.** On Full, a camera-local shallow-water simulation (virtual pipes) takes impulses from bodies, characters, projectiles and rain, and adds ripples, wakes and splash foam to the surface. It is visual only and never queried, so it can run on the GPU. Tests: a boat leaves a wake; a scene without movers draws no ripples.
+
+  *Not built (2026-10-09).* The camera-local shallow-water simulation is not in this phase's work; rain rings (52g) are the only ripples.
+
 - [ ] **52f — Buoyancy and swimming.**
   - A `Buoyancy` component floats a body on the CPU surface. It has pontoon points (or ones generated from the collider), displacement by submerged volume, linear and angular drag, and flow push, on `FixedUpdate` inside physics snapshots, so a networked boat predicts and rewinds like a vehicle.
   - The character controller gains a swimming state: in a body deeper than a set depth, with surface and dive movement and an `in_water` query.
@@ -2170,12 +2185,26 @@ Two rules from the engine shape it:
     - a box of half the water's density floats at half depth within tolerance;
     - a boat in waves replays to the same physics hash;
     - the determinism hash is unchanged without water.
+
+  *As built (2026-10-09).* `Floating` bodies (a `buoyancy` section: four pontoons at the corners of the collider's box, its volume displaced) take buoyancy, drag and flow push inside `step_fixed` before the solver; the water's clock is in physics snapshots. A `swimmer` character swims in water deeper than its depth: its vertical move replaced by a rise to its float depth, slowed and carried by the flow. Tested: a box of half the water's density floats half under; a box in waves replays to the same physics hash; without water the hash is unchanged; a swimmer swims in and walks out.
+
 - [ ] **52g — Weather and sound.**
   - Wind drives the spectrum (Phase 53's regional wind where present). Storms raise swell, rain draws rings on the surface, and snow does not settle on water.
   - Shores and rivers get ambience beds that follow wave height and flow.
+
+  *As built (2026-10-09).* Wind drives the spectrum through `follow_weather` (above); rain draws rings on every body (Full and Downlevel); snow does not settle under water. A body's `ambience` loop plays on the ambience bus, at its waves' height or its flow times the listener's nearness to its water, through the request queue. **Deviation:** the weather's global wind, not Phase 53's regional wind, which does not exist yet.
+
 - [ ] **52h — Tools.** Water bodies are placed and edited in the editor, with spline handles, a wave preview and a preset library (calm lake, harbour, open ocean, mountain stream). MCP has `water.create` and `water.set`.
+
+  *As built (2026-10-09).* The inspector's Water section edits a body's file as one undo step per drag (the history merges file edits): the preset library, level, depth, shore, flow, colours, ambience, the outline's points and the waves with a live preview of the CPU surface; the viewport draws the outline and a cross at each point. `Editor::create_water`/`set_water`; MCP `water.create` and `water.set`. **Deviation:** the points are edited in the inspector, not dragged in the viewport.
+
 - [ ] **52i — ABI 1.34 and both SDKs:** `water_height_at`, `water_depth_at`, `water_flow_at`, buoyancy settings and `in_water`. With probe modules, a frozen 1.33 probe and graph nodes.
+
+  *As built (2026-10-09).* **ABI 1.35** (Phase 51 took 1.34): `water_height_at`, `water_depth_at`, `water_flow_at`, `buoyancy_set`, `in_water`, as natives under Water; both SDKs, `sdk_behavior.cpp`, `Diver`/`CppDiver` through `common::check_water`, and a frozen `probe_abi_1_34`.
+
 - [ ] **52j — A sample.** `samples/harbour_*`: a harbour with a breakwater, an ocean beyond it, a river into it, moored boats and one the player can push, a character who can swim, and a storm that raises the sea.
+
+  *As built (2026-10-09).* `samples/harbour_{rust,cpp}` on `harbour_assets`: quays either side of a river's channel, a breakwater with a mouth, an ocean following the weather, the river, two boats moored on rope joints, a dinghy, a sailor who swims, and a `Harbourmaster` that calls in a fast storm (the sample's own preset) a second in; in `samples/parity.toml`, and `ackee_engine`'s harbour test replays it twice and checks the storm raised the sea, the sailor swam and the dinghy moved. **Not done:** the island and seasons samples keep their sea planes, and the reference-GPU budget is not measured.
 
 **Done when:** each item's tests pass; the harbour sample is in `samples/parity.toml`, identical in C++ and Rust; the island and seasons samples replace their sea planes with an ocean body and stay identical between languages (their screenshots change once, by design, and the regression baseline is blessed); the harbour renders in budget at 1080p on the reference GPU (`docs/perf.md`).
 

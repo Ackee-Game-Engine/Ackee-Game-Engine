@@ -1,0 +1,18 @@
+// Clear, for the harbour (Phase 52j): the engine's own clear preset, with a light sea breeze.
+// The sample carries its presets in its assets so a packaged harbour finds them too.
+(
+    transition: 120.0,
+    cloud_cover: Some(0.1),
+    precipitation: Some((kind: Rain, intensity: 0.0)),
+    wetness: Some(0.0),
+    fog_density: Some(0.0),
+    wind: Some((direction: 20.0, speed: 3.0, gustiness: 0.15)),
+    storm: Some((lightning_rate: 0.0)),
+    temperature: Some(17.0),
+    profile: (
+        sky_intensity: Some(1.0),
+        exposure: Some(1.0),
+        bloom_intensity: Some(0.35),
+        fog: Some((density: 0.0, height: 0.0, falloff: 0.1, albedo: (1.0, 1.0, 1.0), anisotropy: 0.3)),
+    ),
+)

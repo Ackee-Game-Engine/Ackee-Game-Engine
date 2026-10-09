@@ -281,3 +281,14 @@ frames = 300
 replay = "highlands_assets/replays/walk.ron"
 simulate_frames = 480
 package = true
+
+[[sample]]
+# Phase 52: the harbour, an ocean whose waves follow the weather, a river running into it, two
+# boats moored on rope and a dinghy. At frame 300 the sailor has walked off the quay and swum
+# out to the dinghy with the storm halfway in; the globals record the sea at the breakwater's
+# mouth and its peak, the strokes swum and where the dinghy has been pushed to.
+name = "harbour"
+frames = 300
+replay = "harbour_assets/replays/swim.ron"
+simulate_frames = 480
+package = true

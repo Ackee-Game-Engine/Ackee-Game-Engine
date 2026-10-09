@@ -1,0 +1,10 @@
+// Off the quay and out to the dinghy: the sailor walks south off the quay's edge, drops into
+// the harbour, swims to the dinghy and pushes it out while the storm comes in (the harbour
+// master calls it at one second). Frames are 60 Hz; `ackee parity` takes its screenshot at
+// frame 300 and the engine's test simulates 480.
+(
+    events: [
+        (frame: 10, key: KeyW, down: true),
+        (frame: 420, key: KeyW, down: false),
+    ],
+)

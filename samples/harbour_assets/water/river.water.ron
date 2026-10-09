@@ -1,0 +1,13 @@
+// The river running down its channel between the quays into the harbour (Phase 52j): a
+// spline falling 2.3 m over 195 m, flowing at 1.6 m/s, with no waves of its own.
+(
+    shape: River(
+        points: [(-1.0, 2.4, 245.0), (-2.0, 1.2, 150.0), (0.0, 0.1, 50.0)],
+        width: 10.0,
+    ),
+    depth: 1.5,
+    shore: 3.0,
+    flow_speed: 1.6,
+    absorption: (0.35, 0.09, 0.08),
+    scattering: (0.03, 0.07, 0.06),
+)

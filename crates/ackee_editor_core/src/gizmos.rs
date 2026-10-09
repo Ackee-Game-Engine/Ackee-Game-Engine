@@ -99,6 +99,13 @@ pub enum GizmoShape {
     WaterOutline,
     /// A cross at each of a water body's points: what its outline is edited by.
     WaterHandle,
+    /// A `weather_volume`'s box or sphere, and its falloff.
+    WeatherVolume,
+    WeatherVolumeFalloff,
+    /// A `storm_cell`: its disc at the entity's height.
+    StormCell,
+    /// A `wind_motor`: its reach and the way it blows.
+    WindMotor,
 }
 
 /// A world-space line.
@@ -329,6 +336,91 @@ pub fn nav_area_lines(
         Vec3::from(area.size).abs() * 0.5,
         GizmoShape::NavArea,
     )
+}
+
+/// A `weather_volume`'s shape and, outside it, where its falloff ends (Phase 53h).
+pub fn weather_volume_lines(
+    transform: &Transform,
+    volume: &ackee_engine::scene::weather_map::WeatherVolumeDesc,
+) -> Vec<GizmoLine> {
+    use ackee_engine::scene::weather_map::WeatherVolumeShapeDesc;
+    let center = transform.translation;
+    let falloff = volume.falloff.max(0.0);
+    match volume.shape {
+        WeatherVolumeShapeDesc::Box { half_extents } => {
+            let half = Vec3::from(half_extents).abs();
+            let rotation = Mat4::from_rotation_translation(transform.rotation, center);
+            let mut lines = box_lines(&rotation, half, GizmoShape::WeatherVolume);
+            if falloff > 0.0 {
+                lines.extend(box_lines(
+                    &rotation,
+                    half + Vec3::splat(falloff),
+                    GizmoShape::WeatherVolumeFalloff,
+                ));
+            }
+            lines
+        }
+        WeatherVolumeShapeDesc::Sphere { radius } => {
+            let mut lines = Vec::new();
+            for (u, v) in [(Vec3::X, Vec3::Z), (Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z)] {
+                lines.extend(circle(center, u, v, radius, GizmoShape::WeatherVolume));
+            }
+            if falloff > 0.0 {
+                lines.extend(circle(
+                    center,
+                    Vec3::X,
+                    Vec3::Z,
+                    radius + falloff,
+                    GizmoShape::WeatherVolumeFalloff,
+                ));
+            }
+            lines
+        }
+    }
+}
+
+/// A `storm_cell`'s disc, flat at the entity's height, with a cross at its centre.
+pub fn storm_cell_lines(
+    transform: &Transform,
+    cell: &ackee_engine::scene::weather_map::StormCellDesc,
+) -> Vec<GizmoLine> {
+    let center = transform.translation;
+    let mut lines = circle(center, Vec3::X, Vec3::Z, cell.radius, GizmoShape::StormCell);
+    lines.extend(circle(center, Vec3::X, Vec3::Z, cell.radius * 0.5, GizmoShape::StormCell));
+    for axis in [Vec3::X, Vec3::Z] {
+        lines.push(GizmoLine {
+            from: center - axis * cell.radius * 0.1,
+            to: center + axis * cell.radius * 0.1,
+            shape: GizmoShape::StormCell,
+        });
+    }
+    lines
+}
+
+/// A `wind_motor`'s reach, and an arrow the way a directional motor blows.
+pub fn wind_motor_lines(
+    transform: &Transform,
+    motor: &ackee_engine::scene::weather_map::WindMotorDesc,
+) -> Vec<GizmoLine> {
+    use ackee_engine::scene::weather_map::WindMotorKindDesc;
+    let center = transform.translation;
+    let mut lines = circle(center, Vec3::X, Vec3::Z, motor.radius, GizmoShape::WindMotor);
+    if let WindMotorKindDesc::Directional = motor.kind {
+        let forward = transform.rotation * Vec3::NEG_Z;
+        let tip = center + forward * motor.radius;
+        let side = transform.rotation * Vec3::X * motor.radius * 0.15;
+        let back = tip - forward * motor.radius * 0.2;
+        for (from, to) in [(center, tip), (tip, back + side), (tip, back - side)] {
+            lines.push(GizmoLine {
+                from,
+                to,
+                shape: GizmoShape::WindMotor,
+            });
+        }
+    } else {
+        lines.extend(circle(center, Vec3::X, Vec3::Y, motor.radius, GizmoShape::WindMotor));
+    }
+    lines
 }
 
 /// A `reverb_zone`'s box or sphere, and inside it where the zone is heard at full strength.
@@ -1171,6 +1263,15 @@ impl Editor {
             }
             if let Some(portal) = &desc.portal {
                 lines.extend(portal_lines(&transform, portal));
+            }
+            if let Some(volume) = &desc.weather_volume {
+                lines.extend(weather_volume_lines(&transform, volume));
+            }
+            if let Some(cell) = &desc.storm_cell {
+                lines.extend(storm_cell_lines(&transform, cell));
+            }
+            if let Some(motor) = &desc.wind_motor {
+                lines.extend(wind_motor_lines(&transform, motor));
             }
         }
         if let Some((_, body)) = self.water_body(entity) {

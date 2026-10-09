@@ -468,6 +468,27 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.socket.is_some()),
                     |ui, socket| socket_ui(ui, socket, editor, entity),
                 );
+                optional(
+                    ui,
+                    "Weather Volume",
+                    &mut desc.weather_volume,
+                    !inherited(|t| t.weather_volume.is_some()),
+                    |ui, volume| crate::weather_map::volume_ui(ui, volume),
+                );
+                optional(
+                    ui,
+                    "Storm Cell",
+                    &mut desc.storm_cell,
+                    !inherited(|t| t.storm_cell.is_some()),
+                    |ui, cell| crate::weather_map::storm_ui(ui, cell),
+                );
+                optional(
+                    ui,
+                    "Wind Motor",
+                    &mut desc.wind_motor,
+                    !inherited(|t| t.wind_motor.is_some()),
+                    |ui, motor| crate::weather_map::motor_ui(ui, motor),
+                );
             });
 
             // Everything about what the entity draws: the import report, the skeleton, the
@@ -675,7 +696,8 @@ fn component_icon(title: &str) -> (Icon, Color32) {
         "Replicated" => (Icon::Network, theme::BLUE),
         "Sprite" => (Icon::Image, Color32::from_rgb(0xF0, 0x96, 0x6E)),
         "Particles" => (Icon::Particles, Color32::from_rgb(0xFF, 0x96, 0x3C)),
-        "Wind Zone" => (Icon::Wind, theme::BLUE),
+        "Wind Zone" | "Wind Motor" => (Icon::Wind, theme::BLUE),
+        "Weather Volume" | "Storm Cell" => (Icon::Wind, Color32::from_rgb(0xAA, 0x8C, 0xFF)),
         "Reverb Zone" => (Icon::Sound, Color32::from_rgb(0x78, 0xC8, 0xB4)),
         _ => (Icon::Box, theme::TEXT_SECONDARY),
     }
@@ -2863,7 +2885,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 35] = [
+        let engine: [(&str, bool, AddComponent); 38] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2942,6 +2964,15 @@ fn add_component_menu(
             }),
             ("Wind Zone", desc.wind_zone.is_some(), |d| {
                 d.wind_zone = Some(WindZoneDesc::default())
+            }),
+            ("Wind Motor", desc.wind_motor.is_some(), |d| {
+                d.wind_motor = Some(Default::default())
+            }),
+            ("Weather Volume", desc.weather_volume.is_some(), |d| {
+                d.weather_volume = Some(Default::default())
+            }),
+            ("Storm Cell", desc.storm_cell.is_some(), |d| {
+                d.storm_cell = Some(Default::default())
             }),
             ("Reverb Zone", desc.reverb_zone.is_some(), |d| {
                 d.reverb_zone = Some(ReverbZoneDesc::default())

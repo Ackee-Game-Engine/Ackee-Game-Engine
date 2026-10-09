@@ -43,6 +43,7 @@ pub mod theme;
 mod thumbnails;
 mod viewport;
 mod water;
+mod weather_map;
 pub mod widgets;
 mod window;
 

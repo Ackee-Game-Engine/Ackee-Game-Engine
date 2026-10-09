@@ -1586,6 +1586,12 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
         GizmoShape::NavLink => Stroke::new(1.8, Color32::from_rgb(255, 215, 60)),
         GizmoShape::WaterOutline => Stroke::new(1.6, Color32::from_rgb(80, 180, 255)),
         GizmoShape::WaterHandle => Stroke::new(2.0, Color32::from_rgb(200, 240, 255)),
+        GizmoShape::WeatherVolume => Stroke::new(1.5, Color32::from_rgb(170, 140, 255)),
+        GizmoShape::WeatherVolumeFalloff => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(170, 140, 255, 110))
+        }
+        GizmoShape::StormCell => Stroke::new(1.8, Color32::from_rgb(120, 130, 160)),
+        GizmoShape::WindMotor => Stroke::new(1.5, Color32::from_rgb(140, 230, 200)),
         GizmoShape::NavArea => Stroke::new(1.4, Color32::from_rgb(70, 150, 255)),
         GizmoShape::ReverbZone => Stroke::new(1.4, Color32::from_rgb(120, 200, 180)),
         GizmoShape::ReverbZoneInner => {

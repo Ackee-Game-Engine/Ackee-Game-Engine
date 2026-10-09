@@ -15,6 +15,7 @@ pub mod run;
 pub mod scene;
 pub mod terrain;
 pub mod water;
+pub mod weather_map;
 
 use serde_json::{Map, Value, json};
 
@@ -35,6 +36,7 @@ pub fn add_all(
         .add(Box::new(scene::SceneTools::new(session.clone())))
         .add(Box::new(terrain::TerrainTools::new(session.clone())))
         .add(Box::new(water::WaterTools::new(session.clone())))
+        .add(Box::new(weather_map::WeatherMapTools::new(session.clone())))
         .add(Box::new(nav::NavTools::new(session.clone())))
         .add(Box::new(rooms::RoomTools::new(session.clone())))
         .add(Box::new(code::CodeTools::new(session.clone())))
@@ -59,6 +61,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(scene::TOOLS)
         .chain(terrain::TOOLS)
         .chain(water::TOOLS)
+        .chain(weather_map::TOOLS)
         .chain(nav::TOOLS)
         .chain(rooms::TOOLS)
         .chain(code::TOOLS)

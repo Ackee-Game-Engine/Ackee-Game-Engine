@@ -2225,6 +2225,53 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.45: synths.
+struct SynthProbe : ackee::Component {
+    using ackee::Component::fire_synth_trigger;
+    using ackee::Component::has_synths;
+    using ackee::Component::play_synth;
+    using ackee::Component::play_synth_at;
+    using ackee::Component::set_synth_parameter;
+    using ackee::Component::set_synth_position;
+    using ackee::Component::stop_synth;
+    using ackee::Component::synth_parameter;
+    using ackee::Component::synth_playing;
+};
+
+std::string g_synth_calls;
+std::uint32_t fake_synth_play(void*, const char* path, std::size_t length, float volume) {
+    g_synth_calls += std::format("play {} {};", std::string_view(path, length), volume);
+    return std::string_view(path, length) == "engine.synth.ron" ? 4 : 0;
+}
+std::uint32_t fake_synth_play_at(void*, const char*, std::size_t, const AckeeVec3* at, float) {
+    g_synth_calls += std::format("at {};", at->x);
+    return 5;
+}
+bool fake_synth_set(void*, std::uint32_t synth, const char* name, std::size_t length, float value) {
+    g_synth_calls += std::format("set {} {} {};", synth, std::string_view(name, length), value);
+    return synth == 4 && std::string_view(name, length) == "rpm";
+}
+bool fake_synth_get(void*, std::uint32_t synth, const char*, std::size_t, float* out) {
+    if (synth != 4) {
+        return false;
+    }
+    *out = 2500.0f;
+    return true;
+}
+bool fake_synth_trigger(void*, std::uint32_t synth, const char* name, std::size_t length) {
+    g_synth_calls += std::format("trigger {} {};", synth, std::string_view(name, length));
+    return synth == 4;
+}
+bool fake_synth_set_position(void*, std::uint32_t synth, const AckeeVec3* at) {
+    g_synth_calls += std::format("move {} {};", synth, at->z);
+    return synth == 5;
+}
+bool fake_synth_stop(void*, std::uint32_t synth, float seconds) {
+    g_synth_calls += std::format("stop {} {};", synth, seconds);
+    return synth == 4;
+}
+bool fake_synth_playing(void*, std::uint32_t synth) { return synth == 4; }
+
 // ABI 1.44: crowds and post effects.
 struct ExtrasProbe : ackee::Component {
     using ackee::Component::add_crowd_member;
@@ -3243,6 +3290,14 @@ const AckeeApi g_api{
     fake_post_effect_set,
     fake_post_effect_get,
     fake_post_effect_enable,
+    fake_synth_play,
+    fake_synth_play_at,
+    fake_synth_set,
+    fake_synth_get,
+    fake_synth_trigger,
+    fake_synth_set_position,
+    fake_synth_stop,
+    fake_synth_playing,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -4060,6 +4115,38 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.45: synths, here and on 1.44.
+    {
+        SynthProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_synth_calls.clear();
+        const auto engine = probe.play_synth("engine.synth.ron", 0.8f);
+        check(probe.has_synths() && engine == ackee::SynthHandle{4} && !probe.play_synth("nope.synth.ron", 1.0f),
+              "a synth starts by path");
+        const auto horn = probe.play_synth_at("horn.synth.ron", ackee::Vec3{3.0f, 0.0f, 1.0f}, 1.0f);
+        check(horn == ackee::SynthHandle{5} && probe.set_synth_position(*horn, ackee::Vec3{0.0f, 0.0f, 9.0f}),
+              "a synth at a point");
+        check(probe.set_synth_parameter(*engine, "rpm", 2500.0f) && !probe.set_synth_parameter(*engine, "load", 1.0f) &&
+                  probe.synth_parameter(*engine, "rpm") == 2500.0f && !probe.synth_parameter(*horn, "rpm") &&
+                  probe.fire_synth_trigger(*engine, "backfire") && probe.synth_playing(*engine) &&
+                  !probe.synth_playing(*horn) && probe.stop_synth(*engine, 0.5f),
+              "parameters, triggers and a stop");
+        check(g_synth_calls == "play engine.synth.ron 0.8;play nope.synth.ron 1;at 3;move 5 9;set 4 rpm 2500;set 4 load "
+                               "1;trigger 4 backfire;stop 4 0.5;",
+              std::format("the calls: {}", g_synth_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SYNTH_MINOR - 1;
+        old_api.synth_play = nullptr;
+        old_api.synth_set = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_synths() && !probe.play_synth("engine.synth.ron", 1.0f) &&
+                  !probe.set_synth_parameter(ackee::SynthHandle{4}, "rpm", 1.0f),
+              "an older host plays no synths");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

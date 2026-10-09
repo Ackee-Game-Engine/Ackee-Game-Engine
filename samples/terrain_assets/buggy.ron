@@ -7,7 +7,7 @@
 // are drawn where the physics puts them; its sounds are Phase 40's: an engine drone, the tyres
 // rolling and skidding, and a thump when it lands.
 (
-    globals: { "landings": 0.0, "airborne": 0.0, "skidding": 0.0, "top_speed": 0.0, "gear": 0.0 },
+    globals: { "landings": 0.0, "airborne": 0.0, "skidding": 0.0, "top_speed": 0.0, "gear": 0.0, "backfires": 0.0 },
     entities: [
         (
             name: Some("Sun"),

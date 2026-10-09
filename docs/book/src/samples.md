@@ -25,7 +25,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Import gallery (asset import) | `samples/import_gallery_rust` | `samples/import_gallery_cpp` | A small gallery built from files other tools wrote and the import pipeline brought in: an FBX plinth in centimetres with Z up carrying a `UCX_` hull and a `_LOD1`, an OBJ with a PBR MTL, a meshopt-compressed glTF, and a Poly Haven texture set with a DirectX normal map made into a material; the sources and what the import wrote committed side by side |
 | Tower (navigation) | `samples/nav_tower_rust` | `samples/nav_tower_cpp` | Three kinds of agent chasing a target through a two-storey building: a walker that takes the stair and drops off the balcony, a brute too wide for the stair that rides a lift switched on while its car stands at a floor, a wisp that flies, a pond that costs more to wade, and a door that rebuilds the navigation when it opens |
 | Hound (behaviour) | `samples/hound_rust` | `samples/hound_cpp` | A hound that is a behaviour graph: it walks between two posts, goes to look where it heard the player sprint, chases what it sees round a mill that blocks its sight and bites what it catches, with three seconds of memory |
-| Buggy (vehicles) | `samples/buggy_rust` | `samples/buggy_cpp` | A buggy on the island's beach road: the physics' vehicle with sphere-cast wheels, an automatic gearbox and a handbrake, its wheels drawn where the physics puts them, an engine drone, tyre and skid sounds and a thump when it lands |
+| Buggy (vehicles) | `samples/buggy_rust` | `samples/buggy_cpp` | A buggy on the island's beach road: the physics' vehicle with sphere-cast wheels, an automatic gearbox and a handbrake, its wheels drawn where the physics puts them, a synthesized engine that backfires on gear changes, tyre and skid sounds and a thump when it lands |
 | Highlands (procedural terrain) | `samples/highlands_rust` | `samples/highlands_cpp` | An 8 × 8 km valley none of whose tiles are committed: a generator graph of ridged mountains worn by rock falls and cut by streams, a road levelled along the valley floor, ground painted by slope, height, flow and biome, a pine forest scattered into the tiles, ferns grown around the walker at runtime, and the biome and the ferns underfoot read by gameplay |
 | Harbour (water) | `samples/harbour_rust` | `samples/harbour_cpp` | A harbour of boxes and water: an ocean inside and beyond a breakwater whose waves follow the weather, a river running down its channel into it, two boats moored on rope, a dinghy to push, a sailor who walks off the quay and swims, and a storm the harbour master calls in that raises the sea |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
@@ -230,13 +230,15 @@ terrain, sea and sun) is the physics' [vehicle](vehicles.md): four wheels that s
 terrain's height field, rear-wheel drive through a five-speed automatic, the handbrake on the
 rear wheels. The module hands it the player's input on the fixed step, draws its four wheels
 where the physics puts them, follows it with the camera, and plays Phase 40's sounds through
-it: the engine drone louder with the revs, the tyres with the speed while on the ground, a skid
-while any wheel slides and a thump when it lands from a jump.
+it: the tyres with the speed while on the ground, a skid while any wheel slides and a thump when
+it lands from a jump. Its engine is a [synth](procedural-audio.md) (`terrain_assets/engine.synth.ron`,
+Phase 64) heard from the car: the module sets its revs and throttle each step and fires its
+`backfire` trigger on each gear change.
 
-Components: `Buggy`, `ChaseCamera`. Sounds: `terrain_assets/sounds/engine.flac`,
-`tyres_roll.flac`, `tyres_skid.flac` and `land.flac`, made by `scripts/make_vehicle_sounds.py`.
+Components: `Buggy`, `ChaseCamera`. Sounds: `terrain_assets/sounds/tyres_roll.flac`, `tyres_skid.flac` and `land.flac`, made by `scripts/make_vehicle_sounds.py`.
 `replays/drive.ron` is what `ackee parity` and the tests replay; the report counts landings,
-airborne and skidding frames, the top speed and the gear, and hashes the vehicle.
+airborne and skidding frames, the top speed, the gear and the backfires, and hashes the vehicle
+and the engine's synth.
 
 ## Highlands
 

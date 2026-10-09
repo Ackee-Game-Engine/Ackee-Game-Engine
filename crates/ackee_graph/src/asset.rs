@@ -33,6 +33,10 @@ pub const GRAPH_EXTENSION: &str = ".graph.ron";
 /// animator, not module components, so they are deliberately not `*.graph.ron`.
 pub const ANIMATION_GRAPH_EXTENSION: &str = ".animgraph.ron";
 
+/// The file name suffix of synth graphs (Phase 64): sound graphs the engine runs on the audio
+/// thread, not module components.
+pub const SYNTH_GRAPH_EXTENSION: &str = ".synth.ron";
+
 /// Identifies a node or comment within one graph (an event graph, function or macro). Ids
 /// are never reused while the graph is edited, so undo, links and breakpoints can hold them.
 #[derive(
@@ -67,6 +71,9 @@ pub enum GraphKind {
     /// tasks, and the functions its conditions and tasks call, run once per agent per fixed
     /// tick.
     Behaviour,
+    /// A synth graph (`*.synth.ron`, Phase 64): signal nodes wired output to input, which
+    /// `ackee_synth` runs on the audio thread. Never compiled to bytecode.
+    Synth,
 }
 
 impl GraphKind {
@@ -75,6 +82,7 @@ impl GraphKind {
         match self {
             Self::Animation => ANIMATION_GRAPH_EXTENSION,
             Self::Behaviour => crate::behaviour::BEHAVIOUR_GRAPH_EXTENSION,
+            Self::Synth => SYNTH_GRAPH_EXTENSION,
             _ => GRAPH_EXTENSION,
         }
     }
@@ -85,6 +93,8 @@ impl GraphKind {
             Some(Self::Animation)
         } else if name.ends_with(crate::behaviour::BEHAVIOUR_GRAPH_EXTENSION) {
             Some(Self::Behaviour)
+        } else if name.ends_with(SYNTH_GRAPH_EXTENSION) {
+            Some(Self::Synth)
         } else if name.ends_with(GRAPH_EXTENSION) {
             Some(Self::Component)
         } else {
@@ -1048,6 +1058,10 @@ impl GraphAsset {
 
     pub fn is_behaviour(&self) -> bool {
         self.kind == GraphKind::Behaviour
+    }
+
+    pub fn is_synth(&self) -> bool {
+        self.kind == GraphKind::Synth
     }
 
     /// Every event graph, function and macro, with the section that names it.

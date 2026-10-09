@@ -11,9 +11,6 @@ namespace {
 
 // Seconds off the ground that make the next touch a landing.
 constexpr float airborne_seconds = 0.25f;
-// The engine's revs, for its sound's volume.
-constexpr float idle_rpm = 900.0f;
-constexpr float max_rpm = 6500.0f;
 // How each sound is heard: from a couple of metres to most of a valley.
 constexpr float near_distance = 2.0f;
 constexpr float far_distance = 80.0f;
@@ -32,6 +29,8 @@ class Buggy : public ackee::Component {
 public:
     ACKEE_PROPERTY(float, air) = 0.0f;
     ACKEE_PROPERTY(bool, started) = false;
+    // The gear last tick, for the backfire at a change.
+    ACKEE_PROPERTY(std::int32_t, gear) = 0;
 
     void on_fixed_tick(float) override {
         ackee::VehicleInput input;
@@ -51,10 +50,10 @@ public:
         const ackee::Vec3 at = get_transform().translation;
         if (!started) {
             started = true;
-            engine_ = play_sound_at("sounds/engine.flac", at, 0.3f, spatial(true));
+            engine_ = play_synth_at("engine.synth.ron", at, 0.8f).value_or(ackee::SynthHandle{});
+            gear = state->gear;
             rolling_ = play_sound_at("sounds/tyres_roll.flac", at, 0.0f, spatial(true));
             skid_ = play_sound_at("sounds/tyres_skid.flac", at, 0.0f, spatial(true));
-            attach_sound(engine_, me);
             attach_sound(rolling_, me);
             attach_sound(skid_, me);
         }
@@ -79,10 +78,17 @@ public:
             }
         }
 
-        // The engine with the revs; the tyres with the speed while on the ground, and a skid
-        // while any slides.
-        const float revs = std::clamp((state->rpm - idle_rpm) / (max_rpm - idle_rpm), 0.0f, 1.0f);
-        set_loop_volume(engine_, 0.3f + 0.5f * revs);
+        // The engine, synthesized from the revs and the throttle where the buggy is, with a
+        // backfire when the gear changes; the tyres with the speed while on the ground, and a
+        // skid while any slides.
+        set_synth_position(engine_, at);
+        set_synth_parameter(engine_, "rpm", state->rpm);
+        set_synth_parameter(engine_, "throttle", std::abs(axis("Throttle")));
+        if (state->gear != gear) {
+            gear = state->gear;
+            fire_synth_trigger(engine_, "backfire");
+            set_global("backfires", global("backfires") + 1.0);
+        }
         const bool grounded = state->wheels_on_ground > 0;
         const float roll = grounded ? std::min(std::abs(state->speed) / 25.0f, 1.0f) * 0.6f : 0.0f;
         set_loop_volume(rolling_, roll);
@@ -112,7 +118,7 @@ public:
     }
 
 private:
-    ackee::Sound engine_{};
+    ackee::SynthHandle engine_{};
     ackee::Sound rolling_{};
     ackee::Sound skid_{};
 };

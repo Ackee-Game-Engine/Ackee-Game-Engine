@@ -963,6 +963,41 @@ public:
 };
 ACKEE_REGISTER(CppLifeline);
 
+// Every ABI 1.45 call from gameplay code, like `Synthesist` in the Rust probe.
+class CppSynthesist : public ackee::Component {
+    ACKEE_COMPONENT(CppSynthesist)
+public:
+    ACKEE_PROPERTY(std::int32_t, engine) = 0;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(std::int32_t, horn) = 0;
+    ACKEE_PROPERTY(bool, moved) = false;
+    ACKEE_PROPERTY(bool, revved) = false;
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(float, rpm) = 0.0f;
+    ACKEE_PROPERTY(bool, fired) = false;
+    ACKEE_PROPERTY(bool, playing) = false;
+    ACKEE_PROPERTY(bool, stopped) = false;
+
+    void play() {
+        const auto started = play_synth("engine.synth.ron", 0.8f);
+        engine = started ? static_cast<std::int32_t>(started->handle) : -1;
+        missing = !play_synth("nope.synth.ron", 1.0f);
+        const auto honk = play_synth_at("horn.synth.ron", ackee::Vec3{3.0f, 0.0f, 1.0f}, 1.0f);
+        horn = honk ? static_cast<std::int32_t>(honk->handle) : -1;
+        moved = honk && set_synth_position(*honk, ackee::Vec3{0.0f, 0.0f, 9.0f});
+        const ackee::SynthHandle synth = started.value_or(ackee::SynthHandle{});
+        revved = set_synth_parameter(synth, "rpm", 2500.0f);
+        unknown = set_synth_parameter(synth, "load", 1.0f);
+        rpm = synth_parameter(synth, "rpm").value_or(-1.0f);
+        fired = fire_synth_trigger(synth, "backfire");
+        playing = synth_playing(synth);
+        stopped = stop_synth(synth, 0.5f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
+};
+ACKEE_REGISTER(CppSynthesist);
+
 // Every ABI 1.44 call from gameplay code, like `Crowded` in the Rust probe.
 class CppCrowded : public ackee::Component {
     ACKEE_COMPONENT(CppCrowded)

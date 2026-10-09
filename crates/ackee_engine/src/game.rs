@@ -360,6 +360,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     );
     schedule.add_system(
         Stage::PostUpdate,
+        // Synths (Phase 64) are heard from where the listener now is.
+        system(crate::synths::update_synths).after(SPATIAL_AUDIO),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
         system(|world: &mut World| {
             attach_opacity_micromaps(world);
         })
@@ -7107,6 +7112,10 @@ pub struct GameReport {
     /// A hash of every named crowd's members: their clips, times and places (Phase 63b). Left
     /// out of the JSON when there are none.
     pub crowds: std::collections::BTreeMap<String, u64>,
+    /// Each synth gameplay started, rendered offline from its start to the run's end and
+    /// hashed (Phase 64): `"<handle> <path>"` to the hash. Left out of the JSON when there are
+    /// none.
+    pub synths: std::collections::BTreeMap<String, u64>,
 }
 
 impl GameReport {
@@ -7203,6 +7212,7 @@ impl GameReport {
             destruction: crate::destruction::destruction_hashes(world),
             soft_bodies: crate::soft_bodies::soft_body_hashes(world),
             crowds: crate::render_extras::crowd_hashes(world),
+            synths: crate::synths::synth_hashes(world),
         }
     }
 
@@ -7296,8 +7306,10 @@ impl GameReport {
         let soft_bodies = hashes("soft_bodies", &self.soft_bodies);
         // And crowds (Phase 63b).
         let crowds = hashes("crowds", &self.crowds);
+        // And synths (Phase 64).
+        let synths = hashes("synths", &self.synths);
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7318,7 +7330,8 @@ impl GameReport {
             captions,
             destruction,
             soft_bodies,
-            crowds
+            crowds,
+            synths
         )
     }
 }

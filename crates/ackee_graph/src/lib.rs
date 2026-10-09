@@ -52,7 +52,7 @@ pub use asset::{
     ANIMATION_GRAPH_EXTENSION, Comment, EnumDecl, EventDecl, EventGraph, FieldDecl, Function,
     FunctionFlag, GRAPH_EXTENSION, GRAPH_VERSION, GraphAsset, GraphBody, GraphError, GraphKind,
     Link, Local, Macro, Node, NodeId, Param, PinRef, QuantizationDesc, State, StateMachine,
-    StructDecl, Transition, TransitionBlend, Variable, VariableFlag,
+    StructDecl, SYNTH_GRAPH_EXTENSION, Transition, TransitionBlend, Variable, VariableFlag,
 };
 pub use compile::{CompileOutput, CompiledGraph, compile};
 pub use diagnostic::{Diagnostic, Location, Section, Severity};

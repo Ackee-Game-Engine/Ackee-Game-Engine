@@ -240,6 +240,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(staying_connected());
     natives.extend(destruction());
     natives.extend(render_extras());
+    natives.extend(synths());
     natives
 }
 
@@ -6737,6 +6738,141 @@ fn staying_connected() -> Vec<Native> {
             },
         )
         .at("Networking", &["net_reconnecting"]),
+    ]
+}
+
+/// ABI 1.45 (Phase 64): synths.
+fn synths() -> Vec<Native> {
+    vec![
+        context(
+            "play_synth",
+            IMPURE,
+            &[("path", TypeDesc::Asset), ("volume", TypeDesc::F32)],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let path = text(&args[0]);
+                // SAFETY: the path is readable for the call.
+                let synth = unsafe {
+                    (HOST_API.synth_play)(host, path.as_ptr().cast(), path.len(), float(&args[1]))
+                };
+                Ok(Some(PropertyValue::U32(synth)))
+            },
+        )
+        .at("Audio|Synths", &["synth_play"]),
+        context(
+            "play_synth_at",
+            IMPURE,
+            &[
+                ("path", TypeDesc::Asset),
+                ("position", TypeDesc::Vec3),
+                ("volume", TypeDesc::F32),
+            ],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let path = text(&args[0]);
+                let at = v3(&args[1]);
+                // SAFETY: the path and the point are readable for the call.
+                let synth = unsafe {
+                    (HOST_API.synth_play_at)(host, path.as_ptr().cast(), path.len(), &at, float(&args[2]))
+                };
+                Ok(Some(PropertyValue::U32(synth)))
+            },
+        )
+        .at("Audio|Synths", &["synth_play_at"]),
+        context(
+            "set_synth_parameter",
+            IMPURE,
+            &[
+                ("synth", TypeDesc::U32),
+                ("parameter", TypeDesc::String),
+                ("value", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let set = unsafe {
+                    (HOST_API.synth_set)(host, unsigned(&args[0]), name.as_ptr().cast(), name.len(), float(&args[2]))
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Audio|Synths", &["synth_set"]),
+        context(
+            "synth_parameter",
+            PURE,
+            &[("synth", TypeDesc::U32), ("parameter", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "synth_parameter",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::F32)],
+            )),
+            |host, _, args| {
+                let name = text(&args[1]);
+                let mut value = 0.0f32;
+                // SAFETY: the name is readable and the float writable.
+                let found = unsafe {
+                    (HOST_API.synth_get)(host, unsigned(&args[0]), name.as_ptr().cast(), name.len(), &mut value)
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("value", PropertyValue::F32(value)),
+                ])))
+            },
+        )
+        .at("Audio|Synths", &["synth_get"]),
+        context(
+            "fire_synth_trigger",
+            IMPURE,
+            &[("synth", TypeDesc::U32), ("trigger", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let fired = unsafe {
+                    (HOST_API.synth_trigger)(host, unsigned(&args[0]), name.as_ptr().cast(), name.len())
+                };
+                Ok(Some(PropertyValue::Bool(fired)))
+            },
+        )
+        .at("Audio|Synths", &["synth_trigger"]),
+        context(
+            "set_synth_position",
+            IMPURE,
+            &[("synth", TypeDesc::U32), ("position", TypeDesc::Vec3)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let at = v3(&args[1]);
+                // SAFETY: the point is readable for the call.
+                let moved = unsafe { (HOST_API.synth_set_position)(host, unsigned(&args[0]), &at) };
+                Ok(Some(PropertyValue::Bool(moved)))
+            },
+        )
+        .at("Audio|Synths", &["synth_set_position"]),
+        context(
+            "stop_synth",
+            IMPURE,
+            &[("synth", TypeDesc::U32), ("fade", TypeDesc::F32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let stopped =
+                    unsafe { (HOST_API.synth_stop)(host, unsigned(&args[0]), float(&args[1])) };
+                Ok(Some(PropertyValue::Bool(stopped)))
+            },
+        )
+        .at("Audio|Synths", &["synth_stop"]),
+        context(
+            "synth_playing",
+            PURE,
+            &[("synth", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let playing = unsafe { (HOST_API.synth_playing)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(playing)))
+            },
+        )
+        .at("Audio|Synths", &["synth_playing"]),
     ]
 }
 

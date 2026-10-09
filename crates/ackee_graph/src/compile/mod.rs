@@ -197,6 +197,14 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
     if has_errors(&diagnostics) {
         return CompileOutput::failed(diagnostics);
     }
+    // A synth graph is checked like any other (its nodes resolve, its wires join signals and
+    // have no loops) and then left to `ackee_synth`, which builds it for the audio thread.
+    if asset.kind == GraphKind::Synth {
+        return CompileOutput {
+            graph: Some(graph),
+            diagnostics,
+        };
+    }
     let event_graphs = asset.event_graphs.len();
     let mut event_nodes: Vec<(usize, NodeId, EventOp)> = Vec::new();
     for (index, body) in typed.iter().enumerate().take(event_graphs) {

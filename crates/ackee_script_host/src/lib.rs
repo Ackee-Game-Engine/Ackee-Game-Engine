@@ -29,6 +29,7 @@ mod api_connection;
 mod api_debug;
 mod api_destruction;
 mod api_render_extras;
+mod api_synth;
 mod api_display;
 mod api_frameworks;
 mod api_gameplay;
@@ -179,6 +180,7 @@ pub struct ScriptHost {
     connection_api: Option<Box<dyn ConnectionApi>>,
     destruction_api: Option<Box<dyn DestructionApi>>,
     render_extras_api: Option<Box<dyn RenderExtrasApi>>,
+    synth_api: Option<Box<dyn SynthApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -568,6 +570,19 @@ pub trait DestructionApi: Send + Sync + std::fmt::Debug {
     ) -> bool;
 }
 
+/// What the engine answers the ABI 1.45 calls with (Phase 64): synths, which `ackee_engine`
+/// plays. Installed as [`ActionApi`] is; without one, nothing plays.
+pub trait SynthApi: Send + Sync + std::fmt::Debug {
+    /// A synth's handle, or `None` for a graph that does not build.
+    fn play(&self, world: &mut World, path: &str, volume: f32, at: Option<[f32; 3]>) -> Option<u32>;
+    fn set(&self, world: &mut World, synth: u32, parameter: &str, value: f32) -> bool;
+    fn get(&self, world: &World, synth: u32, parameter: &str) -> Option<f32>;
+    fn trigger(&self, world: &mut World, synth: u32, trigger: &str) -> bool;
+    fn set_position(&self, world: &mut World, synth: u32, position: [f32; 3]) -> bool;
+    fn stop(&self, world: &mut World, synth: u32, seconds: f32) -> bool;
+    fn playing(&self, world: &World, synth: u32) -> bool;
+}
+
 /// A crowd's member as the ABI 1.44 calls carry it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CrowdMember {
@@ -860,6 +875,7 @@ impl ScriptHost {
             connection_api: None,
             destruction_api: None,
             render_extras_api: None,
+            synth_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -985,6 +1001,16 @@ impl ScriptHost {
 
     pub fn render_extras_api(&self) -> Option<&dyn RenderExtrasApi> {
         self.render_extras_api.as_deref()
+    }
+
+    /// Answers the ABI 1.45 synth calls through `api` (see [`SynthApi`]). `None` makes them
+    /// answer as for a synth that is not there.
+    pub fn set_synth_api(&mut self, api: Option<Box<dyn SynthApi>>) {
+        self.synth_api = api;
+    }
+
+    pub fn synth_api(&self) -> Option<&dyn SynthApi> {
+        self.synth_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

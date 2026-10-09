@@ -1098,6 +1098,7 @@ ackee::module!(
         Lifeline,
         Rubble,
         Crowded,
+        Synthesist,
         Diver,
         Shipper,
         Heard,
@@ -1152,6 +1153,7 @@ ackee::module!(
         Lifeline,
         Rubble,
         Crowded,
+        Synthesist,
         Diver,
         Shipper,
         Heard,
@@ -2958,6 +2960,54 @@ impl Lifeline {
 }
 
 impl Behaviour for Lifeline {}
+
+/// Every ABI 1.45 call from gameplay code (Phase 64): synths started, moved, played by
+/// parameter and trigger, and stopped. `CppSynthesist` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Synthesist {
+    #[property]
+    engine: i32,
+    #[property]
+    missing: bool,
+    #[property]
+    horn: i32,
+    #[property]
+    moved: bool,
+    #[property]
+    revved: bool,
+    #[property]
+    unknown: bool,
+    #[property]
+    rpm: f32,
+    #[property]
+    fired: bool,
+    #[property]
+    playing: bool,
+    #[property]
+    stopped: bool,
+}
+
+#[ackee::functions]
+impl Synthesist {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>) {
+        let engine = ctx.play_synth("engine.synth.ron", 0.8);
+        self.engine = engine.map_or(-1, |s| s.0 as i32);
+        self.missing = ctx.play_synth("nope.synth.ron", 1.0).is_none();
+        let horn = ctx.play_synth_at("horn.synth.ron", Vec3::new(3.0, 0.0, 1.0), 1.0);
+        self.horn = horn.map_or(-1, |s| s.0 as i32);
+        self.moved = horn.is_some_and(|h| ctx.set_synth_position(h, Vec3::new(0.0, 0.0, 9.0)));
+        let engine = engine.unwrap_or_default();
+        self.revved = ctx.set_synth_parameter(engine, "rpm", 2500.0);
+        self.unknown = ctx.set_synth_parameter(engine, "load", 1.0);
+        self.rpm = ctx.synth_parameter(engine, "rpm").unwrap_or(-1.0);
+        self.fired = ctx.fire_synth_trigger(engine, "backfire");
+        self.playing = ctx.synth_playing(engine);
+        self.stopped = ctx.stop_synth(engine, 0.5);
+    }
+}
+
+impl Behaviour for Synthesist {}
 
 /// Every ABI 1.44 call from gameplay code (Phase 63): a crowd's members read, placed, added
 /// and played, and a post effect's parameter. `CppCrowded` in the C++ probe does the same.

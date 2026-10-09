@@ -79,6 +79,8 @@ pub mod sequences;
 pub mod simulation;
 pub mod sky;
 pub mod soft_bodies;
+pub mod synth_api;
+pub mod synths;
 pub mod sound_containers;
 pub mod sound_occlusion;
 pub mod strings;

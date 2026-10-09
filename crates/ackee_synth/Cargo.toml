@@ -1,0 +1,17 @@
+[package]
+name = "ackee_synth"
+description = "Procedural audio (Phase 64): synth graphs of oscillators, noise, samples, envelopes, Phase 40's filters and effects, sequencers and gameplay's parameters, run on the audio thread and rendered offline to the same bytes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_audio.workspace = true
+ackee_graph.workspace = true
+kira.workspace = true
+
+[lints]
+workspace = true

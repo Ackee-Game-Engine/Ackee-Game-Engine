@@ -75,6 +75,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppStreamer",
             "probe_cpp20.CppStrider",
             "probe_cpp20.CppSurveyor",
+            "probe_cpp20.CppSynthesist",
             "probe_cpp20.CppThruster",
             "probe_cpp20.CppTimekeeper",
             "probe_cpp20.CppWayfarer",
@@ -117,6 +118,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppStreamer",
             "probe_cpp23.CppStrider",
             "probe_cpp23.CppSurveyor",
+            "probe_cpp23.CppSynthesist",
             "probe_cpp23.CppThruster",
             "probe_cpp23.CppTimekeeper",
             "probe_cpp23.CppWayfarer",
@@ -838,6 +840,21 @@ fn cpp_players_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_players(&mut host, &mut world, &format!("{target}.CppCouch"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.45: synths from C++ gameplay code, through the same check the Rust probe runs
+/// (`synths_from_gameplay_code`).
+#[test]
+fn cpp_synths_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_synth(&mut host, &mut world, &format!("{target}.CppSynthesist"));
         host.unload_all(&mut world);
     }
 }

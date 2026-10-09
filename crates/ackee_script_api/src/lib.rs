@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 44;
+pub const ACKEE_API_VERSION_MINOR: u32 = 45;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -181,6 +181,9 @@ pub const ACKEE_DESTRUCTION_MINOR: u32 = 43;
 /// The first minor version with crowds and post effects, [`AckeeApi::vat_member_count`] to
 /// [`AckeeApi::post_effect_enable`] (Phase 63).
 pub const ACKEE_RENDER_EXTRAS_MINOR: u32 = 44;
+/// The first minor version with synths, [`AckeeApi::synth_play`] to
+/// [`AckeeApi::synth_playing`] (Phase 64).
+pub const ACKEE_SYNTH_MINOR: u32 = 45;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
 pub const ACKEE_NO_MEMBER: u32 = u32::MAX;
 /// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
@@ -3904,6 +3907,58 @@ pub struct AckeeApi {
         effect_length: usize,
         enabled: bool,
     ) -> bool,
+
+    // ----- ABI 1.45 -------------------------------------------------------------------------
+    // Synths (Phase 64): `*.synth.ron` graphs played on the audio thread. A synth is named by
+    // the handle its play call returned; its parameters and triggers by the names its graph
+    // gives them. What gameplay does to one reaches it at the start of its next block, and is
+    // in the run's report.
+    /// Starts a synth heard everywhere at once. Its handle, or 0 for a graph that does not
+    /// build.
+    pub synth_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        path_length: usize,
+        volume: f32,
+    ) -> u32,
+    /// Starts a synth heard from a point in the world.
+    pub synth_play_at: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        path_length: usize,
+        position: *const AckeeVec3,
+        volume: f32,
+    ) -> u32,
+    /// Sets a parameter by name. False for a synth or parameter that is not there.
+    pub synth_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        synth: u32,
+        parameter: *const c_char,
+        parameter_length: usize,
+        value: f32,
+    ) -> bool,
+    /// A parameter as gameplay last set it (its default before that).
+    pub synth_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        synth: u32,
+        parameter: *const c_char,
+        parameter_length: usize,
+        out: *mut f32,
+    ) -> bool,
+    /// Fires a trigger by name.
+    pub synth_trigger: unsafe extern "C" fn(
+        host: *mut c_void,
+        synth: u32,
+        trigger: *const c_char,
+        trigger_length: usize,
+    ) -> bool,
+    /// Moves where a synth is heard from.
+    pub synth_set_position:
+        unsafe extern "C" fn(host: *mut c_void, synth: u32, position: *const AckeeVec3) -> bool,
+    /// Fades a synth out over `seconds` and ends it.
+    pub synth_stop: unsafe extern "C" fn(host: *mut c_void, synth: u32, seconds: f32) -> bool,
+    /// Whether a synth is playing: started and not stopped.
+    pub synth_playing: unsafe extern "C" fn(host: *mut c_void, synth: u32) -> bool,
 }
 
 /// A member of a crowd (ABI 1.44).
@@ -4512,7 +4567,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, destruction_damage_at) == ACKEE_API_1_42_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, vat_member_count) == ACKEE_API_1_42_SIZE + 8 * 8);
     assert!(std::mem::offset_of!(AckeeApi, vat_member_count) == ACKEE_API_1_43_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_43_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, synth_play) == ACKEE_API_1_43_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, synth_play) == ACKEE_API_1_44_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_44_SIZE + 8 * 8);
     assert!(size_of::<AckeeVatMember>() == 32);
     assert!(size_of::<AckeeDestructibleState>() == 16);
     assert!(size_of::<AckeeConnectionEvent>() == 12);
@@ -4641,6 +4698,10 @@ pub const ACKEE_API_1_42_SIZE: usize = 2952;
 /// The size of [`AckeeApi`] as ABI 1.43 laid it out, which is where the 1.44 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_43_SIZE: usize = 3016;
+
+/// The size of [`AckeeApi`] as ABI 1.44 laid it out, which is where the 1.45 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_44_SIZE: usize = 3080;
 
 #[cfg(test)]
 mod tests {

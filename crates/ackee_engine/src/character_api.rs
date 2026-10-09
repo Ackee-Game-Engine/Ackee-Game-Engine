@@ -55,6 +55,8 @@ pub fn install(host: &mut ScriptHost) {
     crate::destruction_api::install(host);
     // And crowds' and post effects' (ABI 1.44).
     crate::render_extras_api::install(host);
+    // And synths' (ABI 1.45).
+    crate::synth_api::install(host);
 }
 
 /// Makes sure `world` has a [`ScriptHost`] and that the host can reach the character systems.

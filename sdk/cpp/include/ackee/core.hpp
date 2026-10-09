@@ -851,6 +851,13 @@ struct Spatial {
     friend bool operator==(const Spatial&, const Spatial&) = default;
 };
 
+/// A synth playing (ABI 1.45), from `Component::play_synth`; 0 is none.
+struct SynthHandle {
+    std::uint32_t handle = 0;
+    explicit operator bool() const { return handle != 0; }
+    bool operator==(const SynthHandle&) const = default;
+};
+
 /// One member of a crowd (ABI 1.44).
 struct CrowdMember {
     /// Relative to the crowd's entity.
@@ -2285,6 +2292,68 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.45: synths -------------------------------------------------------------------
+    //
+    // A synth is a `*.synth.ron` graph the engine plays on the audio thread, named by the
+    // handle its play call returns; its parameters and triggers by the names its graph gives
+    // them. On an older host nothing plays: as the Rust SDK.
+
+    /// Whether the host has the ABI 1.45 calls.
+    [[nodiscard]] bool has_synths() const { return api().abi_minor >= ACKEE_SYNTH_MINOR; }
+    /// Starts a synth heard everywhere at once.
+    std::optional<SynthHandle> play_synth(std::string_view path, float volume) {
+        if (!has_synths()) {
+            return std::nullopt;
+        }
+        const std::uint32_t synth = api().synth_play(context().host, path.data(), path.size(), volume);
+        if (synth == 0) {
+            return std::nullopt;
+        }
+        return SynthHandle{synth};
+    }
+    /// Starts a synth heard from a point in the world.
+    std::optional<SynthHandle> play_synth_at(std::string_view path, Vec3 position, float volume) {
+        if (!has_synths()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 at{position.x, position.y, position.z};
+        const std::uint32_t synth = api().synth_play_at(context().host, path.data(), path.size(), &at, volume);
+        if (synth == 0) {
+            return std::nullopt;
+        }
+        return SynthHandle{synth};
+    }
+    /// Sets a parameter by name.
+    bool set_synth_parameter(SynthHandle synth, std::string_view parameter, float value) {
+        return has_synths()
+            && api().synth_set(context().host, synth.handle, parameter.data(), parameter.size(), value);
+    }
+    /// A parameter as gameplay last set it (its default before that).
+    [[nodiscard]] std::optional<float> synth_parameter(SynthHandle synth, std::string_view parameter) const {
+        float value = 0.0f;
+        if (!has_synths() || !api().synth_get(context().host, synth.handle, parameter.data(), parameter.size(), &value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Fires a trigger by name.
+    bool fire_synth_trigger(SynthHandle synth, std::string_view trigger) {
+        return has_synths() && api().synth_trigger(context().host, synth.handle, trigger.data(), trigger.size());
+    }
+    /// Moves where a synth is heard from.
+    bool set_synth_position(SynthHandle synth, Vec3 position) {
+        const AckeeVec3 at{position.x, position.y, position.z};
+        return has_synths() && api().synth_set_position(context().host, synth.handle, &at);
+    }
+    /// Fades a synth out over `seconds` and ends it.
+    bool stop_synth(SynthHandle synth, float seconds) {
+        return has_synths() && api().synth_stop(context().host, synth.handle, seconds);
+    }
+    /// Whether a synth is playing: started and not stopped.
+    [[nodiscard]] bool synth_playing(SynthHandle synth) const {
+        return has_synths() && api().synth_playing(context().host, synth.handle);
     }
 
     // ----- ABI 1.44: crowds and post effects ------------------------------------------------

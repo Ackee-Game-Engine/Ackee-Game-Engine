@@ -156,6 +156,8 @@ pub enum CookKind {
     Flare,
     /// A post effect (`*.post.ron`, Phase 63c), its shader checked against the interface.
     PostEffect,
+    /// A synth graph (`*.synth.ron`, Phase 64), built to check it, its samples decoded.
+    Synth,
     Model,
     ConvexHull,
     VirtualGeometry,
@@ -221,6 +223,7 @@ impl CookKind {
             Self::Vat => "vertex animation",
             Self::Flare => "lens flare",
             Self::PostEffect => "post effect",
+            Self::Synth => "synth",
             Self::Model => "model",
             Self::ConvexHull => "convex hull",
             Self::VirtualGeometry => "virtual geometry",
@@ -775,6 +778,15 @@ fn cook_one(
                 clusters: (0, 0),
             });
             (CookKind::Vat, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_graph::SYNTH_GRAPH_EXTENSION) => {
+            let depth = Path::new(name).components().count();
+            let root = path
+                .ancestors()
+                .nth(depth)
+                .ok_or_else(|| format!("`{name}`: no asset root above it"))?;
+            crate::synths::load_program(root, name)?;
+            (CookKind::Synth, bytes, true)
         }
         "ron" if name.ends_with(".flare.ron") => {
             let text = utf8(name, &bytes)?;

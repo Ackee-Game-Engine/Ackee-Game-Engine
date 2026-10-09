@@ -1,0 +1,17 @@
+[package]
+name = "ackee_2d"
+description = "2D (Phase 58): tile sets, tilemaps, autotiling, collider chains, navigation grids, sprite atlases, nine-slices, 2D skeletons and 2D light visibility."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ron.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

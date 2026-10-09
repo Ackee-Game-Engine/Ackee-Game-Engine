@@ -39,6 +39,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_2d"
+version = "0.1.0"
+dependencies = [
+ "ron",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ackee_anim"
 version = "0.1.0"
 dependencies = [

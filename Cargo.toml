@@ -17,6 +17,7 @@ members = [
     "crates/ackee_geometry",
     "crates/ackee_bake",
     "crates/ackee_gpu_jobs",
+    "crates/ackee_2d",
     "crates/ackee_scene",
     "crates/ackee_physics",
     "crates/ackee_ragdoll",
@@ -115,6 +116,7 @@ ackee_character = { path = "crates/ackee_character" }
 ackee_geometry = { path = "crates/ackee_geometry" }
 ackee_bake = { path = "crates/ackee_bake" }
 ackee_gpu_jobs = { path = "crates/ackee_gpu_jobs" }
+ackee_2d = { path = "crates/ackee_2d" }
 ackee_scene = { path = "crates/ackee_scene" }
 ackee_physics = { path = "crates/ackee_physics" }
 ackee_ragdoll = { path = "crates/ackee_ragdoll" }

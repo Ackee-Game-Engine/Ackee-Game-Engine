@@ -1134,6 +1134,11 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                         if let Some(input) = world.resource::<Input>() {
                             recording.record(frame, input);
                         }
+                        // The bindings the player pressed with, so the replay does too.
+                        recording.bindings = world
+                            .resource::<ackee_engine::platform::InputMap>()
+                            .map(|map| map.overrides().clone())
+                            .filter(|o| !o.is_empty());
                     });
                 });
                 app.add_shutdown_system(move |world| {
@@ -1229,7 +1234,8 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         Some(port) => match ackee_engine::profile_stream::ProfileServer::start(port) {
             Ok(server) => {
                 println!("serving the profiler on {}", server.address());
-                if args.profile_wait && !server.wait_for_client(std::time::Duration::from_secs(60)) {
+                if args.profile_wait && !server.wait_for_client(std::time::Duration::from_secs(60))
+                {
                     eprintln!("warning: no profiler attached within a minute; running anyway");
                 }
                 Some(server)

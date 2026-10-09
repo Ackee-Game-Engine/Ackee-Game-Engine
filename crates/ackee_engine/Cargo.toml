@@ -26,6 +26,7 @@ ackee_ragdoll.workspace = true
 ackee_terrain.workspace = true
 ackee_terragen.workspace = true
 ackee_water.workspace = true
+ackee_gameplay.workspace = true
 ackee_platform.workspace = true
 ackee_reflect.workspace = true
 ackee_render.workspace = true

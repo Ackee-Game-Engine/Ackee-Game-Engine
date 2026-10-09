@@ -179,6 +179,8 @@ pub mod labels {
     /// Fixed update, straight after [`WEATHER`]: the weather map's volumes, storms, forecast
     /// and climate, and the weather at the camera (Phase 53).
     pub const WEATHER_MAP: &str = "weather_map";
+    /// Effects running down and smart objects freeing the slots of users that have gone.
+    pub const GAMEPLAY_FRAMEWORKS: &str = "gameplay_frameworks";
     /// Fixed update, straight after [`WEATHER`]: raises this tick's weather events, for native
     /// components to poll and for graph handlers to run.
     pub const WEATHER_EVENTS: &str = "weather events";
@@ -396,6 +398,10 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(apply_input_replay)
                 .label(INPUT_REPLAY)
                 .resource::<Renderer>(),
+        )
+        .add_system(
+            Stage::PreUpdate,
+            system(update_input_contexts).after(INPUT_REPLAY),
         )
         .add_system(
             Stage::PreUpdate,
@@ -651,6 +657,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         .add_system(
             Stage::FixedUpdate,
             system(crate::water::update_water_ambience).after(WATER),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive: effects change attributes on any entity, and smart objects ask whether
+            // their users are still alive. Before gameplay's own fixed update reads them.
+            system(|world: &mut World| {
+                crate::gameplay::update_effects(world);
+                crate::gameplay::update_smart_objects(world);
+            })
+            .label(GAMEPLAY_FRAMEWORKS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -1204,6 +1220,15 @@ impl GamePlugin {
             }),
             None => InputMap::default(),
         };
+        let mut map = map;
+        // The player's own bindings (Phase 54d), as the last run left them.
+        let bindings = bindings_path(&self.assets);
+        if bindings.exists() {
+            match ackee_platform::InputOverrides::load(&bindings) {
+                Ok(overrides) => map.set_overrides(overrides),
+                Err(error) => ackee_core::log::warn!(%error, "unreadable bindings"),
+            }
+        }
         world.insert_resource(map);
         crate::character_api::ensure_script_host(world);
     }
@@ -1224,6 +1249,15 @@ pub fn apply_input_replay(world: &mut World) {
                 input.set_window_size(ackee_core::math::Vec2::new(width as f32, height as f32));
             }
             replay.0.apply(frame, input);
+        }
+        // A replay presses what the player pressed: with the bindings it was recorded with, and
+        // the map's own where it was recorded with none.
+        let bindings = replay.0.bindings.clone().unwrap_or_default();
+        if let Some(map) = world.resource_mut::<InputMap>()
+            && *map.overrides() != bindings
+        {
+            map.set_overrides(bindings);
+            map.take_bindings_changed();
         }
         world.insert_resource(replay);
     }
@@ -1522,6 +1556,34 @@ fn save_peeker(assets: GameAssets) -> ackee_scene::SavePeek {
         }
         Some(globals.get(name).copied().unwrap_or(0.0))
     }))
+}
+
+/// Where player 0's bindings are kept, beside the settings.
+fn bindings_path(assets: &GameAssets) -> PathBuf {
+    assets.save_dir.join(ackee_platform::override_file_name(0))
+}
+
+/// Moves the input contexts' triggers on by the frame (Phase 54d), and writes the player's
+/// bindings when gameplay changed them. Real time: a hold is as long paused as not.
+pub fn update_input_contexts(world: &mut World) {
+    let seconds = world.resource::<Time>().map_or(0.0, Time::real_delta_secs);
+    let replaying = world.resource::<InputReplay>().is_some();
+    let path = world.resource::<GameAssets>().map(bindings_path);
+    world.resource_scope::<InputMap, _>(|world, map| {
+        if let Some(input) = world.resource::<Input>() {
+            map.update_contexts(input, seconds);
+        }
+        // A replay's bindings are its own, not the player's to keep.
+        if map.take_bindings_changed()
+            && !replaying
+            && let Some(path) = path
+        {
+            match map.overrides().save(&path) {
+                Ok(()) => ackee_core::log::info!(path = %path.display(), "bindings saved"),
+                Err(error) => ackee_core::log::error!(%error, "cannot save bindings"),
+            }
+        }
+    });
 }
 
 /// Where a game's player settings are kept: beside its saves, and not one of them.
@@ -2043,6 +2105,8 @@ fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_r
     // Before the entities spawn, because a groom and a garment each decide which simulation
     // moves them when they are installed and never change their minds afterwards: a simulation
     // that swapped engines mid-scene would be a head of hair, or a cape, that jumped.
+    // The project's tags and the effect and table libraries, before the entities that use them.
+    crate::gameplay::install(world, asset_root);
     world.insert_resource(crate::hair::HairMode {
         wanted: environment.hair,
     });
@@ -3378,6 +3442,8 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             },
         );
     }
+    // Gameplay frameworks (Phase 54): tags, attributes and the effects on them, smart objects.
+    crate::gameplay::spawn_sections(world, entity, desc);
     if let Some(joint) = &desc.joint {
         // `joint.other` is a scene id; physics finds the entity once it exists.
         let _ = world.insert(entity, Joint::new(joint.clone()));
@@ -6593,6 +6659,7 @@ pub fn capture_scene(world: &World) -> SceneFile {
             {
                 body.linear_velocity = velocity.to_array();
             }
+            crate::gameplay::capture(world, entity, &mut desc);
             if let Some(host) = host {
                 for component in &mut desc.components {
                     let Ok(name) = host.resolve_type(&component.type_name) else {

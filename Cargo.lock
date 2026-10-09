@@ -197,6 +197,7 @@ dependencies = [
  "ackee_character",
  "ackee_core",
  "ackee_ecs",
+ "ackee_gameplay",
  "ackee_geometry",
  "ackee_graph",
  "ackee_nav",
@@ -222,6 +223,14 @@ dependencies = [
  "toml 1.1.6+spec-1.1.0",
  "windows",
  "winit",
+]
+
+[[package]]
+name = "ackee_gameplay"
+version = "0.1.0"
+dependencies = [
+ "ron",
+ "serde",
 ]
 
 [[package]]
@@ -457,6 +466,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_core",
  "ackee_ecs",
+ "ackee_gameplay",
  "ackee_reflect",
  "ackee_vfs",
  "ron",

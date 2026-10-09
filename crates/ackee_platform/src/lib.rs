@@ -6,6 +6,7 @@
 mod actions;
 #[cfg(not(target_arch = "wasm32"))]
 mod backend;
+pub mod contexts;
 pub mod display;
 mod gamepad;
 pub mod text_input;
@@ -19,6 +20,10 @@ pub use actions::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::GamepadBackend;
+pub use contexts::{
+    AxisModifier, ContextAction, ContextAxis, ContextDesc, ContextVector, InputOverrides, Trigger,
+    first_pressed_binding, override_file_name, override_key,
+};
 pub use display::{DisplayInfo, DisplayMode, MonitorInfo, PendingWindowMode, WindowMode};
 pub use gamepad::{
     AxisDirection, InputDevice, MAX_PADS, PadAxis, PadButton, PadFamily, PadSettings, PadState,

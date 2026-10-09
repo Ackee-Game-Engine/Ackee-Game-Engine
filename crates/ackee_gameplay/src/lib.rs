@@ -1,0 +1,19 @@
+//! Gameplay frameworks (Phase 54): the pieces Unreal and Unity ship for a game's own rules,
+//! and that both of the engine's games had written for themselves.
+//!
+//! - [`tags`]: hierarchical gameplay tags (`Status.Burning`), matched with their parents.
+//! - [`attributes`]: typed attributes with modifiers applied in one fixed order.
+//! - [`effects`]: effect assets that apply modifiers and tags, timed or not, stacking by rule,
+//!   and that a client can predict and have rolled back.
+//! - [`tables`]: typed data tables, with a lossless CSV round trip and validation by line.
+//! - [`smart_objects`]: objects that advertise interactions in slots agents claim.
+//!
+//! This crate is data and rules only: no world, no clock, no network. The engine holds the
+//! components, steps them on the fixed tick, saves and replicates them; every language reads
+//! what the engine computed, so the arithmetic happens in one place.
+
+pub mod attributes;
+pub mod effects;
+pub mod smart_objects;
+pub mod tables;
+pub mod tags;

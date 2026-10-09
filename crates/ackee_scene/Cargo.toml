@@ -12,6 +12,7 @@ publish = false
 ackee_vfs.workspace = true
 ackee_core.workspace = true
 ackee_ecs.workspace = true
+ackee_gameplay.workspace = true
 ackee_reflect.workspace = true
 ron.workspace = true
 serde.workspace = true

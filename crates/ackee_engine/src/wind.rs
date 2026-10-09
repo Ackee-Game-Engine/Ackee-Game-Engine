@@ -36,8 +36,8 @@ use ackee_core::math::{Mat4, Vec3};
 use ackee_ecs::{Component, Entity, SystemAccess, World, WorldView};
 use ackee_scene::Transform;
 use ackee_scene::format::{WindZoneDesc, WindZoneShapeDesc};
-use ackee_scene::weather_map::{WindMotorDesc, WindMotorKindDesc};
 use ackee_scene::hierarchy::world_transform;
+use ackee_scene::weather_map::{WindMotorDesc, WindMotorKindDesc};
 
 use crate::simulation::Wind;
 
@@ -378,24 +378,21 @@ fn map_wind(world: &World) -> Option<MapWind> {
         return None;
     }
     let base = weather.base_sample();
-    let fronts = map
-        .climate
-        .filter(|c| c.gust_fronts)
-        .and_then(|_| {
-            let fixed = world.resource::<ackee_core::FixedTime>()?;
-            let origin = world
-                .query_ref::<(&Transform, &ackee_render::Camera)>()
-                .find(|(_, camera)| camera.active)
-                .map_or(Vec3::ZERO, |(t, _)| t.translation);
-            Some(GustFronts {
-                seed: weather.seed(),
-                tick: fixed.tick(),
-                step: fixed.step_secs(),
-                origin,
-                wind: map.steady_wind(&base, origin),
-                gustiness: weather.wind_gustiness(),
-            })
-        });
+    let fronts = map.climate.filter(|c| c.gust_fronts).and_then(|_| {
+        let fixed = world.resource::<ackee_core::FixedTime>()?;
+        let origin = world
+            .query_ref::<(&Transform, &ackee_render::Camera)>()
+            .find(|(_, camera)| camera.active)
+            .map_or(Vec3::ZERO, |(t, _)| t.translation);
+        Some(GustFronts {
+            seed: weather.seed(),
+            tick: fixed.tick(),
+            step: fixed.step_secs(),
+            origin,
+            wind: map.steady_wind(&base, origin),
+            gustiness: weather.wind_gustiness(),
+        })
+    });
     Some(MapWind {
         map: map.clone(),
         base,
@@ -518,10 +515,19 @@ mod tests {
             tick: 2_600,
             ..fronts
         };
-        assert_eq!(later.gust(Vec3::new(100.0, 0.0, 0.0)), fronts.gust(Vec3::ZERO));
-        assert_ne!(fronts.gust(Vec3::new(100.0, 0.0, 0.0)), fronts.gust(Vec3::ZERO));
+        assert_eq!(
+            later.gust(Vec3::new(100.0, 0.0, 0.0)),
+            fronts.gust(Vec3::ZERO)
+        );
+        assert_ne!(
+            fronts.gust(Vec3::new(100.0, 0.0, 0.0)),
+            fronts.gust(Vec3::ZERO)
+        );
         // Across the wind, the same front at the same moment.
-        assert_eq!(fronts.gust(Vec3::new(0.0, 0.0, 70.0)), fronts.gust(Vec3::ZERO));
+        assert_eq!(
+            fronts.gust(Vec3::new(0.0, 0.0, 70.0)),
+            fronts.gust(Vec3::ZERO)
+        );
 
         let vortex = WindMotorInstance {
             center: Vec3::ZERO,
@@ -537,7 +543,10 @@ mod tests {
         let east = vortex.at(Vec3::new(5.0, 0.0, 0.0));
         let north = vortex.at(Vec3::new(0.0, 0.0, -5.0));
         assert!((east - Vec3::new(0.0, 0.0, -4.0)).length() < 1e-5, "{east}");
-        assert!((north - Vec3::new(-4.0, 0.0, 0.0)).length() < 1e-5, "{north}");
+        assert!(
+            (north - Vec3::new(-4.0, 0.0, 0.0)).length() < 1e-5,
+            "{north}"
+        );
         assert_eq!(vortex.at(Vec3::new(25.0, 0.0, 0.0)), Vec3::ZERO);
     }
 

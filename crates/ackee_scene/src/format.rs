@@ -1249,6 +1249,16 @@ pub struct EntityDesc {
     /// A source of wind round the entity (see [`crate::weather_map::WindMotorDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wind_motor: Option<crate::weather_map::WindMotorDesc>,
+    /// Gameplay tags the entity carries (Phase 54a): dotted names from the project's
+    /// `tags.ron`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    /// Attributes (Phase 54b), by name: their base and bounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<std::collections::BTreeMap<String, ackee_gameplay::attributes::AttributeDesc>>,
+    /// Interactions the entity offers agents and the player (Phase 54e).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smart_object: Option<ackee_gameplay::smart_objects::SmartObjectDesc>,
     /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomDesc>,
@@ -5794,6 +5804,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         weather_volume,
         storm_cell,
         wind_motor,
+        tags,
+        attributes,
+        smart_object,
         room,
         portal
     );
@@ -7247,6 +7260,9 @@ mod tests {
             weather_volume: Some(crate::weather_map::WeatherVolumeDesc::default()),
             storm_cell: Some(crate::weather_map::StormCellDesc::default()),
             wind_motor: Some(crate::weather_map::WindMotorDesc::default()),
+            tags: Some(vec!["Status.Burning".into()]),
+            attributes: Some(Default::default()),
+            smart_object: Some(Default::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
             ..Default::default()

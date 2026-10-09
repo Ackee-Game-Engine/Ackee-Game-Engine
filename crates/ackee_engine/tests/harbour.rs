@@ -38,5 +38,8 @@ fn the_harbour_swim_replays_and_the_storm_raises_the_sea() {
     assert_eq!(report["storm"], 1.0, "the storm was called: {first}");
     assert!(report["peak"] > 0.6, "the storm raised the sea: {first}");
     assert!(report["strokes"] > 30.0, "the sailor swam: {first}");
-    assert!(report["dinghy_z"] < 39.5, "the dinghy was pushed out: {first}");
+    assert!(
+        report["dinghy_z"] < 39.5,
+        "the dinghy was pushed out: {first}"
+    );
 }

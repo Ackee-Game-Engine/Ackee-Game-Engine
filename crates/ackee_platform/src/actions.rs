@@ -76,7 +76,7 @@ fn default_scale() -> f32 {
 }
 
 impl Binding {
-    fn down(self, input: &Input) -> bool {
+    pub(crate) fn down(self, input: &Input) -> bool {
         match self {
             Self::Key(key) => input.key_down(key),
             Self::Mouse(button) => input.mouse_down(button),
@@ -93,7 +93,7 @@ impl Binding {
         }
     }
 
-    fn pressed(self, input: &Input) -> bool {
+    pub(crate) fn pressed(self, input: &Input) -> bool {
         match self {
             Self::Key(key) => input.key_pressed(key),
             Self::Mouse(button) => input.mouse_pressed(button),
@@ -212,54 +212,41 @@ pub struct InputMap {
     /// What travels to the server in networked play.
     #[serde(skip_serializing_if = "NetworkedInputs::is_empty")]
     pub networked: NetworkedInputs,
+    /// Input contexts (Phase 54d), by name: see [`crate::contexts`]. Left out of a file, there
+    /// are none and the map reads as it always has.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub contexts: BTreeMap<String, crate::contexts::ContextDesc>,
+    /// Which contexts are active, what their triggers remember and the player's rebindings.
+    #[serde(skip)]
+    pub(crate) runtime: crate::contexts::ContextRuntime,
 }
 
 impl InputMap {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = ackee_vfs::read_to_string(path)
             .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
-        ron::from_str(&text).map_err(|e| format!("invalid input map `{}`: {e}", path.display()))
+        let map: Self = ron::from_str(&text)
+            .map_err(|e| format!("invalid input map `{}`: {e}", path.display()))?;
+        map.validate_contexts()
+            .map_err(|e| format!("invalid input map `{}`: {e}", path.display()))?;
+        Ok(map)
     }
 
-    /// Is any binding of the action held?
+    /// Is any binding of the action held? With contexts, as the active context that declares
+    /// it says (its trigger's idea of held).
     pub fn action_down(&self, input: &Input, action: &str) -> bool {
-        self.actions
-            .get(action)
-            .is_some_and(|b| b.iter().any(|b| b.down(input)))
+        self.resolve_action(input, action).0
     }
 
-    /// Was any binding of the action pressed this frame?
+    /// Was any binding of the action pressed this frame? With contexts, did its trigger fire.
     pub fn action_pressed(&self, input: &Input, action: &str) -> bool {
-        self.actions
-            .get(action)
-            .is_some_and(|b| b.iter().any(|b| b.pressed(input)))
+        self.resolve_action(input, action).1
     }
 
     /// The axis's value in `[-1, 1]`: `-1`, `0` or `1` from the side whose keys or buttons are
     /// held (both cancel out), plus its analog pad axes, clamped.
     pub fn axis(&self, input: &Input, axis: &str) -> f32 {
-        let Some(binding) = self.axes.get(axis) else {
-            return 0.0;
-        };
-        let side = |bindings: &[Binding]| {
-            if bindings.iter().any(|b| b.down(input)) {
-                1.0
-            } else {
-                0.0
-            }
-        };
-        let digital = side(&binding.positive) - side(&binding.negative);
-        if binding.analog.is_empty() {
-            return digital;
-        }
-        let analog: f32 = input.active_pad_state().map_or(0.0, |pad| {
-            binding
-                .analog
-                .iter()
-                .map(|a| pad.axis(a.axis) * a.scale)
-                .sum()
-        });
-        (digital + analog).clamp(-1.0, 1.0)
+        self.resolve_axis(input, axis)
     }
 
     /// The names ([`Binding::name`]) of what an action is bound to on one device, in the
@@ -273,10 +260,10 @@ impl InputMap {
                 .map(|b| b.name())
                 .collect()
         };
-        if let Some(bindings) = self.actions.get(name) {
-            return of_device(bindings);
+        if self.actions.contains_key(name) {
+            return of_device(&self.action_bindings(None, name));
         }
-        let Some(axis) = self.axes.get(name) else {
+        let Some(axis) = self.axis_binding(None, name) else {
             return Vec::new();
         };
         let mut names = of_device(&axis.positive);
@@ -375,11 +362,11 @@ pub struct TextEvent {
     pub text: String,
 }
 
-/// The newest recording format; 2 added pads and 3 typed text. A file names its version only
-/// from 2 on, and only when it has what that version added in it (2 for pads, 3 for text), so
-/// that a recording without either is written exactly as version 1 wrote it, and one with pads
-/// and no text exactly as version 2 did.
-pub const INPUT_RECORDING_VERSION: u32 = 3;
+/// The newest recording format; 2 added pads, 3 typed text and 4 the player's bindings. A
+/// file names its version only from 2 on, and only when it has what that version added in it
+/// (2 for pads, 3 for text, 4 for bindings), so that a recording without any is written exactly
+/// as version 1 wrote it, one with pads and no text exactly as version 2 did, and so on.
+pub const INPUT_RECORDING_VERSION: u32 = 4;
 
 /// What a recording file holds: the fields of [`InputRecording`] that are saved.
 #[derive(Default, Serialize, Deserialize)]
@@ -395,6 +382,8 @@ struct RecordingFile {
     pads: Vec<PadEvent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     text: Vec<TextEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bindings: Option<crate::contexts::InputOverrides>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -404,7 +393,9 @@ fn is_zero(value: &u32) -> bool {
 impl From<InputRecording> for RecordingFile {
     fn from(recording: InputRecording) -> Self {
         Self {
-            version: if !recording.text.is_empty() {
+            version: if recording.bindings.is_some() {
+                4
+            } else if !recording.text.is_empty() {
                 3
             } else if !recording.pads.is_empty() {
                 2
@@ -415,6 +406,7 @@ impl From<InputRecording> for RecordingFile {
             mouse: recording.mouse,
             pads: recording.pads,
             text: recording.text,
+            bindings: recording.bindings,
         }
     }
 }
@@ -435,6 +427,7 @@ impl TryFrom<RecordingFile> for InputRecording {
             mouse: file.mouse,
             pads: file.pads,
             text: file.text,
+            bindings: file.bindings,
             ..Default::default()
         })
     }
@@ -455,6 +448,9 @@ pub struct InputRecording {
     /// Text typed, by frame (format 3): left out of a file, nothing was typed. A file with text
     /// in it says `version: 3`.
     pub text: Vec<TextEvent>,
+    /// The player's changed bindings when it was recorded (format 4), which a replay puts in
+    /// force so that it presses what the player pressed.
+    pub bindings: Option<crate::contexts::InputOverrides>,
     /// Where the cursor was when it was last recorded, so that only its moves are. Public so
     /// that a recording can still be written as a literal with `..Default::default()`; it is
     /// not part of what a recording says, and is neither saved nor compared.
@@ -482,6 +478,7 @@ impl PartialEq for InputRecording {
             && self.mouse == other.mouse
             && self.pads == other.pads
             && self.text == other.text
+            && self.bindings == other.bindings
     }
 }
 
@@ -1094,8 +1091,8 @@ mod tests {
         );
         assert!(ron::from_str::<InputRecording>("(version: 1, events: [])").is_ok());
         // A format from a newer engine is refused rather than half read.
-        let newer = ron::from_str::<InputRecording>("(version: 4, events: [])");
-        assert!(newer.unwrap_err().to_string().contains("version 4"));
+        let newer = ron::from_str::<InputRecording>("(version: 5, events: [])");
+        assert!(newer.unwrap_err().to_string().contains("version 5"));
         // Version 2 files, with pads, still load.
         let pads: InputRecording = ron::from_str(
             "(version: 2, events: [], pads: [(frame: 1, pad: 0, input: Connected(family: Xbox, rumble: true))])",

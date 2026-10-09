@@ -1130,12 +1130,17 @@ mod tests {
             sun: 1.0,
             ..rain()
         };
-        // Fifty seconds of rain fills it at 0.02 a second, less what evaporates meanwhile.
+        // Fifty seconds of rain fills it at 0.02 a second, less what evaporates meanwhile. The
+        // rain is at 15 degrees in a 3 m/s wind, which nearly doubles the evaporation, so the
+        // puddle is about 0.80 full rather than nearly brim-full.
         for _ in 0..3000 {
             grid.advance(&downpour, STEP, Vec3::ZERO, &hollow);
         }
         let full = grid.puddle_fill_at(0.0, 0.0);
-        assert!(full > 0.85, "{full}");
+        let wet_evaporation = settings.puddle_evaporation
+            * (1.0 + 15.0 * settings.drying_per_degree + 3.0 * settings.drying_per_wind);
+        let filled = (settings.puddle_fill_rate - wet_evaporation) * 50.0;
+        assert!((full - filled).abs() < 1e-3, "{full}, expected {filled}");
         // Then dry and warm: it loses exactly evaporation × (1 + warmth + wind) a second.
         let dry = Precipitation {
             rain: 0.0,

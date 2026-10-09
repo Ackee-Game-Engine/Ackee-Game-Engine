@@ -160,6 +160,13 @@ fn breachline_unlocks_its_achievements_against_the_recording_backend() {
         InputRecording::load(&assets.join("replays/clear_ring.ron")).unwrap(),
     ));
     let mut sim = app.into_simulation().unwrap();
+    // A replay cannot aim, so it plays in Breachline's dev mode, as its own test does; the
+    // `dev_replay` global outlives New Game's reload.
+    sim.world_mut()
+        .resource_mut::<ackee_engine::scene::Globals>()
+        .unwrap()
+        .0
+        .insert("dev_replay".into(), 1.0);
     // The store knows Breachline's achievements, as Steam does once the game declares them.
     platform_services::install(
         sim.world_mut(),
@@ -181,5 +188,6 @@ fn breachline_unlocks_its_achievements_against_the_recording_backend() {
         "the store has what the run unlocked: {store}"
     );
     assert!(store.contains("presence status Cargo Bay"), "{store}");
-    assert!(services.stats["kills"] >= 3.0);
+    // The ring's two machines.
+    assert!(services.stats["kills"] >= 2.0);
 }

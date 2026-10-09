@@ -450,6 +450,24 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            parallel_system(
+                crate::netplay::net_input_access(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    crate::netplay::net_input(view);
+                },
+            )
+            .label(NET_INPUT)
+            // No `.after(INTERPOLATION)`: the two declarations share nothing — interpolation
+            // touches components only, this touches resources only — so the order between them
+            // is not observable, and dropping the edge lets them run together. Before the
+            // property animation and the sequences, which are exclusive: after them it would
+            // wait a layer for each, and a sequence's events are gameplay that should see this
+            // tick's command as the scripts do.
+            .before(PROPERTY_ANIMATION)
+            .before(SCRIPTS_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             // Exclusive: a track writes any component, through the script host or the engine's
             // registry. After the interpolation has kept last tick's transforms.
             system(crate::property_animation::animate_properties)
@@ -465,21 +483,6 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .after(PROPERTY_ANIMATION)
                 .before(SCRIPTS_FIXED)
                 .resource_mut::<Renderer>(),
-        )
-        .add_system(
-            Stage::FixedUpdate,
-            parallel_system(
-                crate::netplay::net_input_access(),
-                |view: &mut ackee_ecs::SystemWorld<'_>| {
-                    crate::netplay::net_input(view);
-                },
-            )
-            .label(NET_INPUT)
-            // No `.after(INTERPOLATION)`: the two declarations share nothing — interpolation
-            // touches components only, this touches resources only — so the order between them
-            // is not observable, and dropping the edge lets them run together. `before
-            // SCRIPTS_FIXED` stays: the scripts must see this tick's command.
-            .before(SCRIPTS_FIXED),
         )
         .add_system(
             Stage::FixedUpdate,

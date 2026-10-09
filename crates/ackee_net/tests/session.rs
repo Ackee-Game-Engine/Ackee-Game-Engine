@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use ackee_net::{
     Channel, ClientState, ConnectionState, DisconnectReason, HANDSHAKE_TIMEOUT, LeaveReason,
-    LoopbackClient, LoopbackHub, NetClient, NetConfig, NetServer, PROTOCOL_VERSION, PeerId,
-    Refusal, SessionEvent, Transport,
+    LoopbackClient, LoopbackHub, NetClient, NetConfig, NetServer, NetworkConditions,
+    PROTOCOL_VERSION, PeerId, Refusal, Rejoin, SessionEvent, Transport,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -77,6 +77,7 @@ fn clients_join_through_the_handshake() {
                 tick: 0,
                 tick_rate: 60,
                 snapshot_rate: 30,
+                rejoined_from: None,
             }
         );
         assert!(client.is_joined());
@@ -461,4 +462,165 @@ fn a_flood_of_connections_is_turned_away() {
     let mut client = NetClient::new(hub.client(), SCHEMA);
     steps(&mut server, std::slice::from_mut(&mut client), 10);
     assert!(client.is_joined(), "{:?}", client.state());
+}
+
+/// A client whose link goes silent is timed out on both sides; the server keeps its seat for
+/// the rejoin grace, and a new connection with the client's ticket takes it back under a new
+/// id (Phase 61a). After the grace, or with a wrong ticket, it is a new seat.
+#[test]
+fn a_timed_out_client_rejoins_its_seat_within_the_grace() {
+    let hub = LoopbackHub::new();
+    hub.set_timeout(Some(Duration::from_secs(1)));
+    let mut server = server(
+        &hub,
+        NetConfig {
+            rejoin_grace: Duration::from_secs(3),
+            max_clients: 2,
+            ..Default::default()
+        },
+    );
+    let mut clients = vec![
+        NetClient::new(hub.client(), SCHEMA),
+        NetClient::new(hub.client(), SCHEMA),
+    ];
+    steps(&mut server, &mut clients, 3);
+    server_events(&mut server);
+    let ticket = clients[1].rejoin_ticket().expect("a ticket once joined");
+    assert_eq!(ticket.client_id, 2);
+    // Keep the first client talking; cut the second.
+    hub.set_conditions(
+        PeerId(2),
+        NetworkConditions {
+            loss: 1.0,
+            ..NetworkConditions::PERFECT
+        },
+    );
+    for _ in 0..80 {
+        clients[0]
+            .transport_mut()
+            .send(PeerId::SERVER, Channel::Unreliable, b"keepalive")
+            .unwrap();
+        for peer in server.clients() {
+            let _ = server
+                .transport_mut()
+                .send(peer, Channel::Unreliable, b"keepalive");
+        }
+        step(&mut server, &mut clients);
+    }
+    assert_eq!(
+        server_events(&mut server),
+        vec![SessionEvent::Away {
+            peer: PeerId(2),
+            reason: DisconnectReason::TimedOut
+        }]
+    );
+    assert_eq!(server.clients(), vec![PeerId(1)]);
+    assert_eq!(server.away_clients(), vec![PeerId(2)]);
+    assert!(matches!(
+        clients[1].state(),
+        ClientState::Ended(LeaveReason::Disconnected(DisconnectReason::TimedOut))
+    ));
+    assert_eq!(
+        clients[1].rejoin_ticket(),
+        Some(ticket),
+        "kept after the end"
+    );
+    // A stranger may not take the kept seat: the server counts it as full.
+    let mut stranger = vec![NetClient::new(hub.client(), SCHEMA)];
+    steps(&mut server, &mut stranger, 3);
+    assert!(matches!(
+        stranger[0].state(),
+        ClientState::Ended(LeaveReason::Refused(Refusal::Full { .. }))
+    ));
+    server_events(&mut server);
+    // The client comes back with its ticket.
+    let mut back = vec![NetClient::new(hub.client(), SCHEMA).with_rejoin(ticket)];
+    steps(&mut server, &mut back, 3);
+    let new = back[0].client_id().expect("joined");
+    assert_eq!(
+        server_events(&mut server),
+        vec![SessionEvent::Rejoined {
+            old: PeerId(2),
+            new
+        }]
+    );
+    assert_eq!(
+        client_events(&mut back[0]),
+        vec![
+            SessionEvent::Joined(PeerId::SERVER),
+            SessionEvent::Rejoined {
+                old: PeerId(2),
+                new
+            }
+        ]
+    );
+    assert!(server.away_clients().is_empty());
+    // A forged ticket is a new seat, not someone else's.
+    let forged = Rejoin {
+        client_id: 1,
+        token: 12345,
+    };
+    let hub2 = LoopbackHub::new();
+    let mut server2 = server_with(&hub2, Duration::from_secs(3));
+    let mut forger = vec![NetClient::new(hub2.client(), SCHEMA).with_rejoin(forged)];
+    steps(&mut server2, &mut forger, 3);
+    assert_eq!(
+        server_events(&mut server2),
+        vec![SessionEvent::Joined(PeerId(1))]
+    );
+}
+
+fn server_with(hub: &LoopbackHub, grace: Duration) -> NetServer {
+    server(
+        hub,
+        NetConfig {
+            rejoin_grace: grace,
+            ..Default::default()
+        },
+    )
+}
+
+/// After the grace the seat is gone: the server says the client left.
+#[test]
+fn a_seat_is_let_go_after_the_grace() {
+    let hub = LoopbackHub::new();
+    hub.set_timeout(Some(Duration::from_millis(500)));
+    let mut server = server_with(&hub, Duration::from_secs(1));
+    let mut clients = vec![NetClient::new(hub.client(), SCHEMA)];
+    steps(&mut server, &mut clients, 3);
+    server_events(&mut server);
+    hub.set_conditions(
+        PeerId(1),
+        NetworkConditions {
+            loss: 1.0,
+            ..NetworkConditions::PERFECT
+        },
+    );
+    steps(&mut server, &mut clients, 50);
+    assert_eq!(
+        server_events(&mut server),
+        vec![SessionEvent::Away {
+            peer: PeerId(1),
+            reason: DisconnectReason::TimedOut
+        }]
+    );
+    steps(&mut server, &mut clients, 70);
+    assert_eq!(
+        server_events(&mut server),
+        vec![SessionEvent::Left {
+            peer: PeerId(1),
+            reason: DisconnectReason::TimedOut
+        }]
+    );
+    // A client that leaves on purpose does not keep a seat.
+    let mut leaver = vec![NetClient::new(hub.client(), SCHEMA)];
+    hub.set_timeout(None);
+    steps(&mut server, &mut leaver, 3);
+    server_events(&mut server);
+    leaver[0].disconnect();
+    steps(&mut server, &mut leaver, 3);
+    assert!(matches!(
+        server_events(&mut server)[..],
+        [SessionEvent::Left { .. }]
+    ));
 }

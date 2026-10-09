@@ -22,6 +22,9 @@ pub struct NetConfig {
     pub port: u16,
     /// Clients a server accepts at once.
     pub max_clients: u32,
+    /// How long a server keeps a dropped client's seat, its entities and its owner, for it to
+    /// rejoin (Phase 61a); zero lets clients go at once.
+    pub rejoin_grace: Duration,
 }
 
 impl Default for NetConfig {
@@ -31,6 +34,7 @@ impl Default for NetConfig {
             snapshot_rate: 30,
             port: 7777,
             max_clients: 16,
+            rejoin_grace: Duration::from_secs(30),
         }
     }
 }

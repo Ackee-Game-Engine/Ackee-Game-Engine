@@ -62,16 +62,36 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.audio_bus_filter_set` | `bus`: i32, `low_pass`: f32, `high_pass`: f32, `seconds`: f32 | `Result`: bool | `audio_bus_filter_set` |
+| `native.audio_bus_find` (pure) | `name`: string | `Result`: i32 | `audio_bus_find` |
 | `native.audio_bus_volume_get` (pure) | `bus`: i32 | `Result`: f32 | `audio_bus_volume_get` |
 | `native.audio_bus_volume_set` | `bus`: i32, `volume`: f32 | `Result`: bool | `audio_bus_volume_set` |
+| `native.audio_snapshot_blend` | `name`: string, `weight`: f32, `seconds`: f32 | `Result`: bool | `audio_snapshot_blend` |
+
+## Audio / Containers
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.sound_container_play` | `path`: asset, `volume`: f32 | `Result`: u32 | `sound_container_play` |
+| `native.sound_container_play_at` | `path`: asset, `position`: vec3, `volume`: f32 | `Result`: u32 | `sound_container_play_at` |
 
 ## Audio / Loops
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.sound_filter_set` | `handle`: u32, `low_pass`: f32, `high_pass`: f32, `seconds`: f32 |  | `sound_filter_set` |
 | `native.sound_play_loop` | `sound`: asset, `volume`: f32 | `Result`: i32 | `sound_play_loop` |
 | `native.sound_set_volume` | `sound`: i32, `volume`: f32 |  | `sound_set_volume` |
 | `native.sound_stop` | `sound`: i32, `seconds`: f32 |  | `sound_stop` |
+
+## Audio / Music
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.music_intensity_set` | `value`: f32, `seconds`: f32 |  | `music_intensity_set` |
+| `native.music_play` | `path`: asset, `quantize`: i32, `fade`: f32 |  | `music_play` |
+| `native.music_stinger` | `path`: asset, `quantize`: i32, `volume`: f32 |  | `music_stinger` |
+| `native.music_stop` | `quantize`: i32, `fade`: f32 |  | `music_stop` |
 
 ## Audio / Positional
 

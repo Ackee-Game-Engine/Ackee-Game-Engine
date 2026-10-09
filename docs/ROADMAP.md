@@ -2403,21 +2403,48 @@ This phase gives every such task a GPU path through one framework, under Phase 3
   - The cook cache keys an entry by its device as well as its inputs, so a GPU cook never serves a CPU parity run.
 
   Tests: a job split across many dispatches equals one dispatch; a device lost mid-job falls back to the CPU and finishes; `--verify` fails on a deliberately broken shader.
+
+  *As built (2026-10-09).* A new `ackee_gpu_jobs` crate (its own headless device, written fresh rather than moved out of `ackee_bake::gpu`, which keeps its own): one shared Full-tier device (`GpuJobs::shared`, software adapters only under `ACKEE_GPU_SOFTWARE=1`), WGSL kernels over a `slice` the framework splits across waited-for dispatches (`MAX_DISPATCH_ITEMS`), buffers capped at the adapter's limit and 1 GiB, profiler scopes per job and task, `Equivalence::{Identical, Within, Unverified}`, `run`/`run_on` with a logged CPU fallback (no device, lost, a shader that won't build) and `--verify`. `auto` takes the GPU only for `Identical` paths, so a default cook's bytes never depend on the machine. `[tools] device`/`verify` in `ackee.toml`, and `--gpu`, `--cpu` and `--verify` on `ackee cook` and `ackee package`. Tested: a job split into 97-item dispatches equals one dispatch and the CPU's bytes; a lost device falls back and finishes; `--verify` fails on an off-by-one shader and names the byte. **Not built:** an editor preference, streaming for inputs larger than a buffer (a job that does not fit fails over to the CPU), and fixed-order reductions (no task needs one yet). The cook cache is unchanged: none of its cached tasks (virtual geometry, micromaps, sky exposure) has a GPU path, and the book says a task that gains one adds the device to its key.
+
 - [ ] **57b — Textures.**
   - Block compression through `block_compression`'s wgpu compute encoders, which share an algorithm with its CPU ones (BC1–BC5, BC6H, BC7).
   - Mip generation with the existing filters, sRGB-correct, with normal maps renormalized per mip.
   - Texture-set packing (Phase 24's ORM and channel packing).
   - The import dialog's previews use the same path, so a 16K texture previews in seconds.
   - Tests: BC7 and BC6H blocks within the stated PSNR of the CPU's, measured on the samples' textures; mips byte-identical (integer filters); a cook of every sample with `--gpu --verify` passes.
+
+  *As built (2026-10-09).* Mips: an integer box-filter kernel with the CPU's sRGB decode table and its nearest-entry encode (`ackee_asset::gpu_tools`), byte-identical in both colour spaces on odd sizes and the samples' textures, so `auto` uses it. Blocks: `block_compression`'s compute encoders (its `wgpu` feature), 256 rows a submission, through `CookedTexture::cook_source_on`/`cook_source_gpu`, for loose textures and the images inside models; held to the CPU's decoded texels within `GPU_BLOCK_PSNR` (45 dB). Measured on llvmpipe: BC7 51.1 dB at worst, BC5 57.2 dB, BC6H identical. Tested: `tests/gpu_tools.rs` (mips identical; BC7, BC5 and BC6H within the PSNR; an uncompressed cook on the GPU equals the CPU's). **Not built:** texture-set packing and the import dialog's previews on the GPU; renormalized normal-map mips (the CPU path does not renormalize either, and the GPU path is held to it); a cook of every sample with `--gpu --verify` (not run here).
+
 - [ ] **57c — Skies and environments.** The GGX prefilter, SH projection and irradiance on the GPU, and Phase 50's upper-hemisphere integration and sun extraction for HDRIs up to 16K. Tests: specular cubes within tolerance of the CPU's; SH coefficients within 1e-4; an extracted sun identical in direction to 0.05°.
+
+  *Not started (2026-10-09).* Each needs its own kernels held to the CPU baker: the framework and the texture paths come first, and these stay on the CPU.
+
 - [ ] **57d — Visibility maps.** Sky-exposure, puddle and rain-occlusion maps traced against Phase 34's BVH on the GPU, with seeded rays as the CPU uses. Tests: the maps byte-identical to the CPU's where they are quantized to bytes, as 34a's probe files are held to the CPU baker.
+
+  *Not started (2026-10-09).* Each needs its own kernels held to the CPU baker: the framework and the texture paths come first, and these stay on the CPU.
+
 - [ ] **57e — Navigation.** The navmesh's rasterization of colliders and terrain into heightfield spans, and its filters (walkable, ledges, low height), on the GPU. Regions, contours and polygons stay on the CPU. Spans are integers, so the result is required to be **byte-identical**, or the path is not used. Tests: every sample's cooked navigation maps identical with `--gpu`; a 4 × 4 km terrain's tiles bake at least 5× faster on the reference machine (`docs/perf.md`).
+
+  *Not started (2026-10-09).* Each needs its own kernels held to the CPU baker: the framework and the texture paths come first, and these stay on the CPU.
+
 - [ ] **57f — Terrain, scatter and impostors.** Phase 51's generator graph evaluated on the GPU for whole terrains, not only previews (noise, erosion, flow), with Poisson-disk scatter, impostor baking by rendering (51g) and reflection-probe capture (50f) as GPU jobs. Sculpt and paint brushes run as compute dabs, while the CPU keeps the authoritative tile and the undo history. Tests: as 51b's, a generated terrain within the stated tolerance of the CPU's, and a scatter byte-identical (integer sampling grid and seeds); a brush stroke applied on the GPU and on the CPU writes the same tile.
+
+  *Not started (2026-10-09).* Each needs its own kernels held to the CPU baker: the framework and the texture paths come first, and these stay on the CPU.
+
 - [ ] **57g — Geometry, measured first.** Opacity micromap baking (Phase 28h) on the GPU, since it is a per-micro-triangle alpha test, and so embarrassingly parallel. Then measure meshlet building and virtual geometry's cluster grouping and simplification against their CPU paths, and move only what wins and stays identical.
+
+  *Not started (2026-10-09).* Each needs its own kernels held to the CPU baker: the framework and the texture paths come first, and these stay on the CPU.
+
 - [ ] **57h — Baking textures from meshes.** A new tool that the GPU makes practical: normal, ambient-occlusion, curvature, thickness and position maps baked from a high-poly mesh onto a low-poly one's UVs, by rays against the bake BVH, with a cage or ray distance. It is offered in the import dialog (Phase 24) and the character pipeline. The CPU path is the reference, as always. Tests: a sphere baked onto a cube matches the analytic normal map within tolerance; CPU and GPU agree within tolerance.
+
+  *Not started (2026-10-09).* Each needs its own kernels held to the CPU baker: the framework and the texture paths come first, and these stay on the CPU.
+
 - [ ] **57i — Measurements and documentation.**
   - A table in `docs/perf.md`: every task's time on the CPU and on the GPU on an NVIDIA, an AMD and an Intel GPU, and on the Downlevel-only machines where the CPU is all there is.
   - A book chapter: which tasks have GPU paths, what equivalence each promises, and how `--verify` works.
+
+
+  *Partly built (2026-10-09).* The book chapter is [GPU tools](book/src/gpu-tools.md), with `[tools]` in the project-file reference. **Not built:** the timing table. It needs an NVIDIA, an AMD and an Intel GPU, and this container has only llvmpipe, whose times say nothing about a GPU.
 
 **Done when:** each item's tests pass; `ackee cook --gpu --verify` passes on every sample on Vulkan and D3D12; every parity sample, screenshot and cooked hash is unchanged with the default device; the villa and the highlands sample (Phase 51) cook in well under half their CPU time on the reference GPU.
 

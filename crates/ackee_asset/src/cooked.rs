@@ -302,6 +302,17 @@ pub fn is_cooked_texture(bytes: &[u8]) -> bool {
 /// Replaces the images the model's materials use with cooked textures (see
 /// [`CookedTexture::cook`]). Images no material uses stay as they are.
 pub fn cook_model_textures(model: &mut ModelData, compress: bool) {
+    cook_model_textures_on(model, compress, ackee_gpu_jobs::ToolDevice::Cpu, false)
+        .expect("the CPU's cook cannot fail");
+}
+
+/// [`cook_model_textures`] on the device asked for, as [`CookedTexture::cook_source_on`].
+pub fn cook_model_textures_on(
+    model: &mut ModelData,
+    compress: bool,
+    device: ackee_gpu_jobs::ToolDevice,
+    verify: bool,
+) -> Result<(), String> {
     let mut usages = vec![TextureUsage::default(); model.images.len()];
     for material in &model.materials {
         let color = TextureUsage {
@@ -330,9 +341,27 @@ pub fn cook_model_textures(model: &mut ModelData, compress: bool) {
     }
     for (image, usage) in model.images.iter_mut().zip(usages) {
         if let (TextureData::Image(source), true) = (&*image, usage.is_material()) {
-            *image = TextureData::Cooked(CookedTexture::cook(source, usage, compress));
+            let cooked = match device {
+                ackee_gpu_jobs::ToolDevice::Cpu if !verify => {
+                    CookedTexture::cook(source, usage, compress)
+                }
+                // With the default processing an eight-bit source cooks as `cook` does.
+                _ => {
+                    CookedTexture::cook_source_on(
+                        &crate::SourceImage::from(source.clone()),
+                        usage,
+                        &crate::TextureProcessing::default(),
+                        compress,
+                        device,
+                        verify,
+                    )?
+                    .0
+                }
+            };
+            *image = TextureData::Cooked(cooked);
         }
     }
+    Ok(())
 }
 
 /// Splits the model's cooked images for streaming (Phase 28i): each one at least `min_size`

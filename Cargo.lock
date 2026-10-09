@@ -54,15 +54,19 @@ version = "0.1.0"
 dependencies = [
  "ackee_core",
  "ackee_geometry",
+ "ackee_gpu_jobs",
  "ackee_vfs",
  "bevy_mikktspace",
  "block_compression",
+ "bytemuck",
  "glam 0.33.7",
  "gltf",
  "image",
+ "pollster",
  "ron",
  "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]
@@ -112,6 +116,7 @@ dependencies = [
  "ackee_anim",
  "ackee_bake",
  "ackee_engine",
+ "ackee_gpu_jobs",
  "ackee_import",
  "ackee_mcp",
  "ackee_project",
@@ -199,6 +204,7 @@ dependencies = [
  "ackee_ecs",
  "ackee_gameplay",
  "ackee_geometry",
+ "ackee_gpu_jobs",
  "ackee_graph",
  "ackee_nav",
  "ackee_net",
@@ -239,6 +245,16 @@ version = "0.1.0"
 dependencies = [
  "ackee_core",
  "glam 0.33.7",
+]
+
+[[package]]
+name = "ackee_gpu_jobs"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "bytemuck",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]
@@ -886,6 +902,7 @@ checksum = "1de43762f28cd97f3c60766636ac814838fd48390ff2a9162d9c9953b4c20182"
 dependencies = [
  "bytemuck",
  "half",
+ "wgpu",
 ]
 
 [[package]]
@@ -4027,6 +4044,10 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_36"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_37"
 version = "0.1.0"
 
 [[package]]

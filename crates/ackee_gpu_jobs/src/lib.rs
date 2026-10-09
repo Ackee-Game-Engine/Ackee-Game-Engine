@@ -1,0 +1,670 @@
+//! GPU paths for the tools (Phase 57): one framework every heavy tool task's GPU path goes
+//! through, under Phase 34's rule.
+//!
+//! - **The CPU is the reference.** It stays the default wherever its output is committed,
+//!   hashed or compared between languages.
+//! - **A GPU path is held to it:** byte-identical where the algorithm is integer, within a
+//!   stated tolerance where it is floating-point ([`Equivalence`]).
+//! - **Nothing a game does at run time depends on which one ran.**
+//!
+//! [`GpuJobs`] is a headless device of the Full tier (grown from `ackee_bake`'s), shared by the
+//! cook, the editor and the CLI. [`GpuJobs::run_kernel`] runs a one-dimensional compute kernel
+//! over `count` items in dispatches small enough never to come near a driver's timeout, and the
+//! same bytes come out however the work is split. [`run`] picks the device a task runs on
+//! ([`ToolDevice`]), falls back to the CPU with the reason logged when the GPU can't (no device,
+//! a device lost mid-job, a shader that won't build), and with `verify` runs both and holds the
+//! GPU's result to the CPU's.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use wgpu::util::DeviceExt;
+
+/// Where a tool task runs: `[tools] device` in `ackee.toml`, `--gpu`/`--cpu` on a command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToolDevice {
+    /// The GPU where the machine has one and the task's GPU path gives the CPU's bytes
+    /// ([`Equivalence::Identical`]); the CPU otherwise, so a default cook's hashes never
+    /// depend on the machine.
+    #[default]
+    Auto,
+    Gpu,
+    Cpu,
+}
+
+impl ToolDevice {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "auto" => Ok(Self::Auto),
+            "gpu" => Ok(Self::Gpu),
+            "cpu" => Ok(Self::Cpu),
+            other => Err(format!(
+                "a tool device is `auto`, `gpu` or `cpu`, not `{other}`"
+            )),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Gpu => "gpu",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
+/// What a task's GPU path promises against its CPU one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Equivalence {
+    /// The same bytes: the algorithm is integer.
+    Identical,
+    /// Within this much, in the task's own measure (a value's absolute difference, a PSNR).
+    Within(f64),
+    /// Not yet held to the CPU: `auto` keeps such a task on the CPU.
+    Unverified,
+}
+
+/// Where a task ran, and why not on the GPU when it didn't.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ran {
+    Gpu,
+    Cpu { reason: Option<String> },
+}
+
+impl Ran {
+    pub fn on_gpu(&self) -> bool {
+        matches!(self, Self::Gpu)
+    }
+}
+
+/// How long one dispatch should take at most; Windows resets a driver that has been busy with
+/// one packet of work for two seconds (TDR).
+pub const TARGET_DISPATCH_MS: f32 = 100.0;
+
+/// The most invocations one dispatch is given, however fast the GPU: a kernel of a few hundred
+/// operations an item stays far inside the limit on any GPU of the Full tier.
+pub const MAX_DISPATCH_ITEMS: u32 = 1 << 22;
+
+/// The workgroup every kernel is written for.
+pub const WORKGROUP: u32 = 64;
+
+/// The largest buffer asked for, whatever the adapter allows.
+const LARGEST_BUFFER: u64 = 1 << 30;
+
+/// The uniform every kernel reads: which items this dispatch covers. The kernel's item is
+/// `offset + global_invocation_id.x`, and it does nothing past `count`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Slice {
+    offset: u32,
+    count: u32,
+    _pad: [u32; 2],
+}
+
+/// The declarations every kernel's source starts with: the slice it covers. A kernel's source
+/// is this followed by its own bindings (from `@binding(1)`) and an entry point
+/// `@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>)` that
+/// computes item `slice.offset + id.x` when it is below `slice.count`.
+pub const KERNEL_PRELUDE: &str = "struct Slice { offset: u32, count: u32, pad0: u32, pad1: u32 }\n\
+@group(0) @binding(0) var<uniform> slice: Slice;\n";
+
+/// A buffer a kernel reads or writes.
+#[derive(Debug, Clone, Copy)]
+pub enum Binding<'a> {
+    /// Read-only storage, uploaded from these bytes.
+    Read(&'a [u8]),
+    /// A small read-only uniform (the kernel's own parameters).
+    Uniform(&'a [u8]),
+    /// Read-write storage of this many bytes, zeroed, read back after the job: the output.
+    Output(u64),
+}
+
+/// A headless GPU device for tool jobs.
+pub struct GpuJobs {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    info: wgpu::AdapterInfo,
+    lost: Arc<AtomicBool>,
+    /// The most items one dispatch covers.
+    items_per_dispatch: u32,
+    /// For the tests: the device behaves as lost from the next job on.
+    lose_next: bool,
+    /// What tasks keep with the device between jobs (compiled pipelines), by type.
+    kept: std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any + Send>>,
+}
+
+impl std::fmt::Debug for GpuJobs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuJobs")
+            .field("adapter", &self.adapter_name())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether software adapters (llvmpipe, WARP) may run tool jobs: `ACKEE_GPU_SOFTWARE=1` (or the
+/// baker's `ACKEE_BAKE_SOFTWARE=1`), for machines and CI containers with no GPU, where it is
+/// slow but checks the shaders.
+fn software_allowed() -> bool {
+    ["ACKEE_GPU_SOFTWARE", "ACKEE_BAKE_SOFTWARE"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
+}
+
+fn full_tier(adapter: &wgpu::Adapter, software: bool) -> bool {
+    let info = adapter.get_info();
+    let limits = adapter.limits();
+    (info.device_type != wgpu::DeviceType::Cpu || software)
+        && info.backend != wgpu::Backend::Gl
+        && adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+        && limits.max_storage_buffers_per_shader_stage >= 8
+        && limits.max_compute_workgroup_size_x >= WORKGROUP
+}
+
+fn describe(info: &wgpu::AdapterInfo) -> String {
+    let backend = match info.backend {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Dx12 => "Direct3D 12",
+        wgpu::Backend::Metal => "Metal",
+        _ => "another backend",
+    };
+    format!("{} ({backend})", info.name)
+}
+
+impl GpuJobs {
+    /// A headless device on the best GPU of the Full tier: the first of Vulkan, Direct3D 12 and
+    /// Metal that has one, a discrete GPU before an integrated one. `WGPU_BACKEND` narrows the
+    /// backends tried.
+    pub fn new() -> Result<Self, String> {
+        pollster::block_on(Self::create(software_allowed()))
+    }
+
+    /// The same, letting a software adapter run the jobs: for tests and containers with no
+    /// GPU, where it is slow but checks the shaders.
+    pub fn new_allowing_software() -> Result<Self, String> {
+        pollster::block_on(Self::create(true))
+    }
+
+    async fn create(software: bool) -> Result<Self, String> {
+        let allowed = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let mut chosen = None;
+        for backend in [
+            wgpu::Backends::VULKAN,
+            wgpu::Backends::DX12,
+            wgpu::Backends::METAL,
+        ] {
+            if !allowed.contains(backend) {
+                continue;
+            }
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: backend,
+                ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+            });
+            let mut adapters: Vec<wgpu::Adapter> = instance
+                .enumerate_adapters(backend)
+                .await
+                .into_iter()
+                .filter(|adapter| full_tier(adapter, software))
+                .collect();
+            adapters.sort_by_key(|adapter| match adapter.get_info().device_type {
+                wgpu::DeviceType::DiscreteGpu => 0,
+                wgpu::DeviceType::IntegratedGpu => 1,
+                wgpu::DeviceType::VirtualGpu => 2,
+                _ => 3,
+            });
+            if let Some(adapter) = adapters.into_iter().next() {
+                chosen = Some(adapter);
+                break;
+            }
+        }
+        let Some(adapter) = chosen else {
+            return Err(
+                "no GPU of the Full tier (Vulkan, Direct3D 12 or Metal with compute \
+                        shaders)"
+                    .to_owned(),
+            );
+        };
+        let info = adapter.get_info();
+        let adapter_limits = adapter.limits();
+        let mut limits = wgpu::Limits::default();
+        limits.max_storage_buffer_binding_size = limits.max_storage_buffer_binding_size.max(
+            adapter_limits
+                .max_storage_buffer_binding_size
+                .min(LARGEST_BUFFER),
+        );
+        limits.max_buffer_size = limits
+            .max_buffer_size
+            .max(adapter_limits.max_buffer_size.min(LARGEST_BUFFER));
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("ackee gpu jobs"),
+                required_features: wgpu::Features::empty(),
+                required_limits: limits,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("cannot open {} for tool jobs: {e}", describe(&info)))?;
+        let lost = Arc::new(AtomicBool::new(false));
+        {
+            let lost = Arc::clone(&lost);
+            device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::SeqCst));
+        }
+        Ok(Self {
+            device,
+            queue,
+            info,
+            lost,
+            items_per_dispatch: MAX_DISPATCH_ITEMS,
+            lose_next: false,
+            kept: Default::default(),
+        })
+    }
+
+    /// The device every tool shares, made the first time it is asked for. The error is kept:
+    /// a machine without a GPU is asked once.
+    pub fn shared() -> Result<Arc<Mutex<GpuJobs>>, String> {
+        static SHARED: OnceLock<Result<Arc<Mutex<GpuJobs>>, String>> = OnceLock::new();
+        SHARED
+            .get_or_init(|| GpuJobs::new().map(|jobs| Arc::new(Mutex::new(jobs))))
+            .clone()
+    }
+
+    /// The GPU and backend, for messages: "NVIDIA GeForce RTX 4070 (Vulkan)".
+    pub fn adapter_name(&self) -> String {
+        describe(&self.info)
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// Whether the device was lost (a driver reset, a GPU removed): its jobs go to the CPU.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    /// Splits every job into dispatches of at most `items`, however fast the GPU. For the
+    /// tests: the results are the same bytes however a job is split.
+    #[doc(hidden)]
+    pub fn split_finely(&mut self, items: u32) {
+        self.items_per_dispatch = items.max(1);
+    }
+
+    /// For the tests: the device behaves as lost from the next job on, as one reset mid-job
+    /// does.
+    #[doc(hidden)]
+    pub fn lose_device_for_test(&mut self) {
+        self.lose_next = true;
+    }
+
+    /// Runs `source` (which starts with [`KERNEL_PRELUDE`]) over `count` items with these
+    /// bindings (from `@binding(1)` on, in order), and returns each output buffer's bytes.
+    pub fn run_kernel(
+        &mut self,
+        label: &str,
+        source: &str,
+        count: u32,
+        bindings: &[Binding<'_>],
+    ) -> Result<Vec<Vec<u8>>, String> {
+        ackee_core::profile_scope!(format!("gpu_jobs::{label}"));
+        if self.lose_next {
+            self.lost.store(true, Ordering::SeqCst);
+        }
+        if self.is_lost() {
+            return Err(format!("{} was lost", self.adapter_name()));
+        }
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+        let pipeline = self
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(format!("`{label}` does not build: {error}"));
+        }
+        let slice_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("slice"),
+            size: std::mem::size_of::<Slice>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut buffers = Vec::new();
+        let mut outputs = Vec::new();
+        for (i, binding) in bindings.iter().enumerate() {
+            let buffer = match binding {
+                Binding::Read(bytes) => {
+                    self.device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("input"),
+                            contents: padded(bytes).as_slice(),
+                            usage: wgpu::BufferUsages::STORAGE,
+                        })
+                }
+                Binding::Uniform(bytes) => {
+                    self.device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("parameters"),
+                            contents: padded_to(bytes, 16).as_slice(),
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        })
+                }
+                Binding::Output(size) => {
+                    outputs.push((i, *size));
+                    self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("output"),
+                        size: size.max(&4).next_multiple_of(4),
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                        mapped_at_creation: false,
+                    })
+                }
+            };
+            buffers.push(buffer);
+        }
+        let layout = pipeline.get_bind_group_layout(0);
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: slice_buffer.as_entire_binding(),
+        }];
+        for (i, buffer) in buffers.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: i as u32 + 1,
+                resource: buffer.as_entire_binding(),
+            });
+        }
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &layout,
+            entries: &entries,
+        });
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(format!("`{label}`'s bindings don't match: {error}"));
+        }
+        // One submission a dispatch, each waited for, so no one packet of work runs long and
+        // the slice uniform each reads is the one written for it.
+        let mut offset = 0u32;
+        while offset < count {
+            let items = (count - offset).min(self.items_per_dispatch);
+            self.queue.write_buffer(
+                &slice_buffer,
+                0,
+                bytemuck::bytes_of(&Slice {
+                    offset,
+                    count,
+                    _pad: [0; 2],
+                }),
+            );
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(label),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.dispatch_workgroups(items.div_ceil(WORKGROUP), 1, 1);
+            }
+            self.queue.submit([encoder.finish()]);
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .map_err(|e| format!("{} stopped: {e}", self.adapter_name()))?;
+            if self.is_lost() {
+                return Err(format!("{} was lost mid-job", self.adapter_name()));
+            }
+            offset += items;
+        }
+        outputs
+            .into_iter()
+            .map(|(i, size)| self.read(&buffers[i], size))
+            .collect()
+    }
+
+    /// Starts a job written against the device directly (not through [`Self::run_kernel`]):
+    /// an error if the device is gone.
+    pub fn begin(&mut self) -> Result<(), String> {
+        if self.lose_next {
+            self.lost.store(true, Ordering::SeqCst);
+        }
+        if self.is_lost() {
+            return Err(format!("{} was lost", self.adapter_name()));
+        }
+        Ok(())
+    }
+
+    /// Waits for what has been submitted: an error if the device was lost meanwhile.
+    pub fn wait(&self) -> Result<(), String> {
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("{} stopped: {e}", self.adapter_name()))?;
+        if self.is_lost() {
+            return Err(format!("{} was lost mid-job", self.adapter_name()));
+        }
+        Ok(())
+    }
+
+    /// What a task keeps with this device between jobs, made the first time it is asked for.
+    pub fn kept<T: std::any::Any + Send>(
+        &mut self,
+        make: impl FnOnce(&wgpu::Device, &wgpu::Queue) -> T,
+    ) -> &mut T {
+        let (device, queue) = (&self.device, &self.queue);
+        self.kept
+            .entry(std::any::TypeId::of::<T>())
+            .or_insert_with(|| Box::new(make(device, queue)))
+            .downcast_mut()
+            .expect("kept by its own type")
+    }
+
+    /// The first `size` bytes of a buffer that can be copied from.
+    pub fn read_buffer(&self, buffer: &wgpu::Buffer, size: u64) -> Result<Vec<u8>, String> {
+        let mut bytes = self.read(buffer, size)?;
+        bytes.truncate(size as usize);
+        Ok(bytes)
+    }
+
+    fn read(&self, buffer: &wgpu::Buffer, size: u64) -> Result<Vec<u8>, String> {
+        let size = size.max(4).next_multiple_of(4);
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("read back"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
+        self.queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("{} stopped: {e}", self.adapter_name()))?;
+        receiver
+            .recv()
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("cannot read the result back: {e}"))?;
+        let bytes = staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| format!("cannot read the result back: {e}"))?
+            .to_vec();
+        staging.unmap();
+        Ok(bytes)
+    }
+}
+
+/// Bytes padded to a multiple of four (storage buffers are read as words), never empty.
+fn padded(bytes: &[u8]) -> Vec<u8> {
+    padded_to(bytes, 4)
+}
+
+fn padded_to(bytes: &[u8], multiple: usize) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let size = out.len().max(multiple).next_multiple_of(multiple);
+    out.resize(size, 0);
+    out
+}
+
+/// A task with a CPU path and a GPU path, run on the device asked for.
+pub struct Task<'a, T> {
+    /// What it is, for messages: "mips", "SH projection".
+    pub name: &'a str,
+    pub equivalence: Equivalence,
+    /// Compares the GPU's result with the CPU's against [`Task::equivalence`]; an error says
+    /// how far apart they are.
+    pub compare: &'a dyn Fn(&T, &T) -> Result<(), String>,
+}
+
+impl<T> std::fmt::Debug for Task<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Task")
+            .field("name", &self.name)
+            .field("equivalence", &self.equivalence)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Runs `cpu` or `gpu` as `device` says: `Auto` takes the GPU only when the task's path is
+/// [`Equivalence::Identical`] and a device is there; `Gpu` takes it for any path. A GPU that can't (no device, lost, a shader that won't
+/// build) falls back to the CPU with the reason logged. With `verify`, both run and the GPU's
+/// result is held to the CPU's; a difference past the task's equivalence is an error, and the
+/// CPU's result is the one returned either way.
+pub fn run<T>(
+    device: ToolDevice,
+    verify: bool,
+    task: &Task<'_, T>,
+    gpu: impl FnOnce(&mut GpuJobs) -> Result<T, String>,
+    cpu: impl FnOnce() -> T,
+) -> Result<(T, Ran), String> {
+    let wants_gpu = match device {
+        ToolDevice::Cpu => false,
+        ToolDevice::Gpu => true,
+        // A result that is only close goes into a cook's bytes, its hashes and the parity
+        // runs only when asked for: `auto` takes the GPU where it gives the same bytes.
+        ToolDevice::Auto => task.equivalence == Equivalence::Identical,
+    };
+    if !wants_gpu && !verify {
+        return Ok((cpu(), Ran::Cpu { reason: None }));
+    }
+    ackee_core::profile_scope!(format!("tool::{}", task.name));
+    let shared = match GpuJobs::shared() {
+        // A machine without a GPU is the ordinary case for `auto`, not news for every task.
+        Err(reason) if device == ToolDevice::Auto && !verify => {
+            return Ok((
+                cpu(),
+                Ran::Cpu {
+                    reason: Some(reason),
+                },
+            ));
+        }
+        shared => shared,
+    };
+    let attempted = shared.and_then(|shared| {
+        let mut jobs = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if jobs.is_lost() {
+            return Err(format!("{} was lost", jobs.adapter_name()));
+        }
+        gpu(&mut jobs)
+    });
+    finish(task, verify, attempted, cpu)
+}
+
+/// The same as [`run`] on a device the caller holds (the tests' own, split finely or lost).
+pub fn run_on<T>(
+    jobs: &mut GpuJobs,
+    verify: bool,
+    task: &Task<'_, T>,
+    gpu: impl FnOnce(&mut GpuJobs) -> Result<T, String>,
+    cpu: impl FnOnce() -> T,
+) -> Result<(T, Ran), String> {
+    let attempted = gpu(jobs);
+    finish(task, verify, attempted, cpu)
+}
+
+fn finish<T>(
+    task: &Task<'_, T>,
+    verify: bool,
+    attempted: Result<T, String>,
+    cpu: impl FnOnce() -> T,
+) -> Result<(T, Ran), String> {
+    match attempted {
+        Ok(on_gpu) if verify => {
+            let reference = cpu();
+            (task.compare)(&on_gpu, &reference).map_err(|difference| {
+                format!(
+                    "{}: the GPU's result is not the CPU's ({difference}); the GPU path is \
+                     broken on this machine",
+                    task.name
+                )
+            })?;
+            Ok((reference, Ran::Gpu))
+        }
+        Ok(on_gpu) => Ok((on_gpu, Ran::Gpu)),
+        Err(reason) => {
+            ackee_core::log::warn!(task = task.name, %reason, "running on the CPU instead");
+            Ok((
+                cpu(),
+                Ran::Cpu {
+                    reason: Some(reason),
+                },
+            ))
+        }
+    }
+}
+
+/// Compares two byte results for [`Equivalence::Identical`]: the first difference, if any.
+pub fn identical(a: &[u8], b: &[u8]) -> Result<(), String> {
+    if a.len() != b.len() {
+        return Err(format!("{} bytes against {}", a.len(), b.len()));
+    }
+    match a.iter().zip(b).position(|(x, y)| x != y) {
+        None => Ok(()),
+        Some(at) => Err(format!("byte {at} differs ({} against {})", a[at], b[at])),
+    }
+}
+
+/// Compares two float results for [`Equivalence::Within`]: the largest difference, if it is
+/// past `tolerance`.
+pub fn within(a: &[f32], b: &[f32], tolerance: f64) -> Result<(), String> {
+    if a.len() != b.len() {
+        return Err(format!("{} values against {}", a.len(), b.len()));
+    }
+    let worst = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (f64::from(*x) - f64::from(*y)).abs())
+        .fold(0.0f64, f64::max);
+    if worst <= tolerance {
+        Ok(())
+    } else {
+        Err(format!(
+            "values differ by up to {worst:e}, past {tolerance:e}"
+        ))
+    }
+}

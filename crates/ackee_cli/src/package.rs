@@ -91,6 +91,15 @@ fn game_files(project: &Project) -> Result<GameFiles, String> {
     Ok(GameFiles { root, scene, input })
 }
 
+/// `[tools] device`, as the cook takes it.
+pub fn tool_device(project: &Project) -> ackee_gpu_jobs::ToolDevice {
+    match project.manifest.tools.device {
+        ackee_project::ToolDeviceSetting::Auto => ackee_gpu_jobs::ToolDevice::Auto,
+        ackee_project::ToolDeviceSetting::Gpu => ackee_gpu_jobs::ToolDevice::Gpu,
+        ackee_project::ToolDeviceSetting::Cpu => ackee_gpu_jobs::ToolDevice::Cpu,
+    }
+}
+
 /// Cooks the project's assets into `out`.
 pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
     let files = game_files(project)?;
@@ -105,6 +114,8 @@ pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
             cache: Some(cook_cache(project)),
             stream_textures: project.manifest.cook.stream_textures,
             stream_min_size: project.manifest.cook.stream_min_size,
+            tool_device: tool_device(project),
+            verify_gpu: project.manifest.tools.verify,
         },
         out,
     )
@@ -204,6 +215,8 @@ pub fn package_layered(
             cache: Some(cook_cache(project)),
             stream_textures: project.manifest.cook.stream_textures,
             stream_min_size: project.manifest.cook.stream_min_size,
+            tool_device: tool_device(project),
+            verify_gpu: project.manifest.tools.verify,
         },
         &pack,
     )?;

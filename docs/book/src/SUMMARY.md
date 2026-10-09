@@ -57,6 +57,7 @@
 - [Editor extensions](editor-extensions.md)
 - [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
+- [GPU tools](gpu-tools.md)
 - [Testing a game](testing.md)
 - [Behaviour trees and perception](behaviour.md)
 - [Vehicles](vehicles.md)

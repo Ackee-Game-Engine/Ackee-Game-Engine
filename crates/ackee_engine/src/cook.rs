@@ -112,6 +112,12 @@ pub struct CookOptions {
     pub stream_textures: bool,
     /// The smallest texture that streams, on its larger side.
     pub stream_min_size: u32,
+    /// Where the texture work runs (Phase 57): `auto` takes the GPU only where it gives the
+    /// CPU's bytes, so a default cook's hashes are the same on every machine.
+    pub tool_device: ackee_gpu_jobs::ToolDevice,
+    /// Runs the GPU paths and the CPU's both, fails the cook where they differ past a task's
+    /// tolerance, and packs the CPU's result.
+    pub verify_gpu: bool,
 }
 
 impl Default for CookOptions {
@@ -128,6 +134,8 @@ impl Default for CookOptions {
             cache: None,
             stream_textures: true,
             stream_min_size: ackee_asset::DEFAULT_STREAM_MIN_SIZE,
+            tool_device: ackee_gpu_jobs::ToolDevice::Auto,
+            verify_gpu: false,
         }
     }
 }
@@ -464,7 +472,13 @@ fn cook_one(
             if context.geometry.contains(name) {
                 out.extend(cook_virtual_geometry(context, name, &model, &bytes)?);
             }
-            ackee_asset::cooked::cook_model_textures(&mut model, context.options.compress_textures);
+            ackee_asset::cooked::cook_model_textures_on(
+                &mut model,
+                context.options.compress_textures,
+                context.options.tool_device,
+                context.options.verify_gpu,
+            )
+            .map_err(|e| format!("`{name}`: {e}"))?;
             // The masked primitives' opacity micromaps, from the textures as they were just
             // cooked: what the GPU will sample is what is baked.
             out.extend(cook_micromaps(context, name, &model));
@@ -520,12 +534,15 @@ fn cook_one(
                     // A texture with no settings file cooks as textures always have: with the
                     // default processing and an eight-bit source, `cook_source` is `cook`.
                     let settings = TextureSettings::load_for(path).map_err(|e| e.to_string())?;
-                    let texture = CookedTexture::cook_source(
+                    let (texture, _) = CookedTexture::cook_source_on(
                         &source,
                         usage,
                         &crate::texture_settings::processing(&settings),
                         context.options.compress_textures,
-                    );
+                        context.options.tool_device,
+                        context.options.verify_gpu,
+                    )
+                    .map_err(|e| format!("`{name}`: {e}"))?;
                     let streamed = context
                         .options
                         .stream_textures

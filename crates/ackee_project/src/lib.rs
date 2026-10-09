@@ -76,6 +76,9 @@ pub struct Manifest {
     pub net: NetSection,
     #[serde(default)]
     pub cook: CookSection,
+    /// `[tools]`: where heavy tool tasks run (Phase 57).
+    #[serde(default)]
+    pub tools: ToolsSection,
     #[serde(default)]
     pub mcp: McpSection,
     #[serde(default)]
@@ -260,6 +263,36 @@ impl Default for CookSection {
             stream_min_size: 256,
         }
     }
+}
+
+/// `[tools]`: where the heavy tool tasks run (Phase 57).
+///
+/// ```toml
+/// [tools]
+/// device = "auto"  # "gpu" or "cpu"
+/// ```
+///
+/// `auto` takes the GPU for a task whose GPU path gives the CPU's bytes (mip chains) and the
+/// CPU for the rest, so a default cook is the same on every machine; `gpu` takes it for every
+/// task with a GPU path, held to the CPU within that task's stated tolerance; `cpu` never.
+/// `--gpu` and `--cpu` on a command override it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ToolsSection {
+    pub device: ToolDeviceSetting,
+    /// Run the GPU paths and the CPU's both and fail where they differ past a task's
+    /// tolerance (`--verify`); what is written is the CPU's.
+    pub verify: bool,
+}
+
+/// `[tools] device`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolDeviceSetting {
+    #[default]
+    Auto,
+    Gpu,
+    Cpu,
 }
 
 /// `[engine]`: engine-wide settings that are not about one subsystem.
@@ -1302,6 +1335,25 @@ pub fn relative_to(path: &Path, base: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tool_device_is_auto_unless_a_project_says() {
+        let plain = Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n").unwrap();
+        assert_eq!(plain.tools, ToolsSection::default());
+        assert_eq!(plain.tools.device, ToolDeviceSetting::Auto);
+        let gpu = Manifest::parse(
+            "[project]\nname = \"x\"\nlanguage = \"rust\"\n[tools]\ndevice = \"gpu\"\nverify = true\n",
+        )
+        .unwrap();
+        assert_eq!(gpu.tools.device, ToolDeviceSetting::Gpu);
+        assert!(gpu.tools.verify);
+        assert!(
+            Manifest::parse(
+                "[project]\nname = \"x\"\nlanguage = \"rust\"\n[tools]\ndevice = \"tpu\"\n"
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn an_audio_mix_parses_and_survives_a_launcher_round_trip() {

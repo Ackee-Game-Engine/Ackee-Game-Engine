@@ -135,10 +135,14 @@ USAGE:
         current for the scene as it is now.
     ackee terrain generate|build|import|export|scatter ...
         Procedural terrain (see `ackee terrain` for each action).
-    ackee cook [project-dir] [--out game.ackpak]
+    ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
+        --gpu and --cpu choose where texture work runs over ackee.toml's [tools] device;
+        --verify runs the GPU and the CPU both, fails where they differ past a task's
+        tolerance, and packs the CPU's result.
     ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
+                  [--gpu | --cpu] [--verify]
         Build the module in release mode, cook the assets and assemble a runnable game:
         the player (renamed after the project), the module, the pack and game.toml.
         With --static the module is linked into a player built for the game instead of
@@ -1046,9 +1050,27 @@ fn cmd_nav(args: &[String]) -> Result<(), String> {
     nav::cmd_nav(scene, action)
 }
 
+/// `--gpu`, `--cpu` and `--verify` over the project's `[tools]` (Phase 57).
+fn apply_tool_flags(parsed: &Parsed, project: &mut Project) -> Result<(), String> {
+    if parsed.has("--gpu") && parsed.has("--cpu") {
+        return Err("--gpu and --cpu ask for different devices; pass one".into());
+    }
+    if parsed.has("--gpu") {
+        project.manifest.tools.device = ackee_project::ToolDeviceSetting::Gpu;
+    }
+    if parsed.has("--cpu") {
+        project.manifest.tools.device = ackee_project::ToolDeviceSetting::Cpu;
+    }
+    if parsed.has("--verify") {
+        project.manifest.tools.verify = true;
+    }
+    Ok(())
+}
+
 fn cmd_cook(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--out"])?;
-    let project = Project::load(&parsed.project_dir()?)?;
+    let parsed = parse(args, &["--gpu", "--cpu", "--verify"], &["--out"])?;
+    let mut project = Project::load(&parsed.project_dir()?)?;
+    apply_tool_flags(&parsed, &mut project)?;
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
         None => package::default_dist(&project).join(package::pack_file_name(&project)),
@@ -1061,7 +1083,9 @@ fn cmd_cook(args: &[String]) -> Result<(), String> {
 fn cmd_package(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--static", "--server", "--chunk"],
+        &[
+            "--static", "--server", "--chunk", "--gpu", "--cpu", "--verify",
+        ],
         &["--out", "--patch"],
     )?;
     if parsed.has("--static") && parsed.has("--server") {
@@ -1070,7 +1094,8 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
                 .into(),
         );
     }
-    let project = Project::load(&parsed.project_dir()?)?;
+    let mut project = Project::load(&parsed.project_dir()?)?;
+    apply_tool_flags(&parsed, &mut project)?;
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
         None => package::default_dist(&project).join(&project.manifest.project.name),

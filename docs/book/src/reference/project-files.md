@@ -66,6 +66,10 @@ compress_animations = false # drop animation keys nobody can see; off by default
 stream_textures = true     # split material textures of stream_min_size and up for streaming
 stream_min_size = 256      # texels on the larger side
 
+[tools]                    # where heavy tool work runs; see "GPU tools"
+device = "auto"            # "gpu" or "cpu"; --gpu and --cpu on a command override it
+verify = false             # run the GPU and the CPU both and fail where they differ (--verify)
+
 [demo]                     # projects without [game]: components for the demo cube
 components = ["Rotator"]
 
@@ -94,6 +98,13 @@ half-millimetre is worth, and expect `ackee parity` to disagree with the loose f
 The **asset directory** is the scene's directory. Paths in scenes and prefabs, and the paths
 gameplay code passes to `spawn_prefab`, `play_sound` or `ui_image`, are relative to it. The
 input map must be inside it for the game to be packaged.
+
+### `[tools]`
+
+`auto` puts a task on the GPU only where its GPU path gives the CPU's bytes, so a default cook
+packs the same bytes on every machine, GPU or not. `gpu` also takes the paths that are only
+close (block compression, within a stated PSNR), and changes the pack's hashes. See
+[GPU tools](../gpu-tools.md).
 
 ### `[mcp]`
 

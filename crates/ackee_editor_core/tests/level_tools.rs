@@ -909,13 +909,16 @@ fn particle_files_and_emitters_are_edited_and_previewed() {
         ackee_engine::scene::format::ParticlesDesc::default()
     );
 
-    // An entity's emitter, set and undone.
+    // An entity's emitter, set and undone. An edit spawns the entity again, so it is found
+    // by name after each.
     let floor = find(&editor, "Floor");
     editor.set_particles(floor, &desc).unwrap();
+    let floor = find(&editor, "Floor");
     assert_eq!(
         editor.description(floor).and_then(|d| d.particles),
         Some(desc.clone())
     );
     editor.undo().unwrap();
+    let floor = find(&editor, "Floor");
     assert_eq!(editor.description(floor).and_then(|d| d.particles), None);
 }

@@ -176,6 +176,9 @@ pub mod labels {
     /// Fixed update, before the animation: advances the weather and the time of day, and
     /// writes the wind every soft body reads.
     pub const WEATHER: &str = "weather";
+    /// Fixed update, straight after [`WEATHER`]: the weather map's volumes, storms, forecast
+    /// and climate, and the weather at the camera (Phase 53).
+    pub const WEATHER_MAP: &str = "weather_map";
     /// Fixed update, straight after [`WEATHER`]: raises this tick's weather events, for native
     /// components to poll and for graph handlers to run.
     pub const WEATHER_EVENTS: &str = "weather events";
@@ -510,6 +513,22 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             // physics: everything that is blown by the wind should be blown by this tick's
             // wind rather than by last tick's.
             .before(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Exclusive: it reads entity transforms through the hierarchy, spawns storms and
+            // writes the weather and the wind. A handful of volumes and storms a level.
+            system(crate::weather_map::update_map)
+                .label(WEATHER_MAP)
+                .after(WEATHER)
+                .before(SURFACE_STATE)
+                .before(WIND_FIELD)
+                .before(WEATHER_EVENTS)
+                .before(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            system(crate::weather_map::apply_forecast).after(WEATHER_MAP),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -3331,6 +3350,18 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(swimmer) = &desc.swimmer {
         let _ = world.insert(entity, crate::water::swimmer(swimmer));
+    }
+    if let Some(volume) = &desc.weather_volume {
+        let _ = world.insert(entity, crate::weather_map::WeatherVolume(*volume));
+    }
+    if let Some(cell) = &desc.storm_cell {
+        let _ = world.insert(
+            entity,
+            crate::weather_map::StormCellMarker {
+                desc: *cell,
+                storm: None,
+            },
+        );
     }
     if let Some(joint) = &desc.joint {
         // `joint.other` is a scene id; physics finds the entity once it exists.

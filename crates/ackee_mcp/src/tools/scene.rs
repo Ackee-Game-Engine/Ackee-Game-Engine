@@ -92,6 +92,8 @@ pub const SECTIONS: &[&str] = &[
     "water_body",
     "buoyancy",
     "swimmer",
+    "weather_volume",
+    "storm_cell",
     "room",
     "portal",
 ];

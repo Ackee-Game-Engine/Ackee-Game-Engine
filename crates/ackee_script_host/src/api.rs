@@ -309,6 +309,11 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     water_flow_at: crate::api_water::water_flow_at,
     buoyancy_set: crate::api_water::buoyancy_set,
     in_water: crate::api_water::in_water,
+    weather_at: crate::api_weather_map::weather_at,
+    weather_storm_spawn: crate::api_weather_map::weather_storm_spawn,
+    weather_storms: crate::api_weather_map::weather_storms,
+    weather_forecast_set: crate::api_weather_map::weather_forecast_set,
+    season_get: crate::api_weather_map::season_get,
 };
 
 /// What a callback asked of the host that waits until it returns (ABI 1.25).

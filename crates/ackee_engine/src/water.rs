@@ -417,7 +417,7 @@ pub fn update_surfaces(world: &mut World) {
     let wind = weather_wind(world);
     let rain = world
         .resource::<crate::weather::Weather>()
-        .filter(|w| w.precipitation_kind == crate::weather::PrecipitationKind::Rain)
+        .filter(|w| w.falling_kind().wet_and_settle().0 > 0.5)
         .map_or(0.0, crate::weather::Weather::precipitation_intensity);
     let entities: Vec<Entity> = world
         .query_ref::<(Entity, &ackee_render::water::WaterSurface)>()

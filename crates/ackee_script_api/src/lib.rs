@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 35;
+pub const ACKEE_API_VERSION_MINOR: u32 = 36;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -153,6 +153,25 @@ pub const ACKEE_TERRAIN_GEN_MINOR: u32 = 34;
 /// The first minor version with [`AckeeApi::water_height_at`] to [`AckeeApi::in_water`]
 /// (Phase 52).
 pub const ACKEE_WATER_MINOR: u32 = 35;
+/// The first minor version with [`AckeeApi::weather_at`] to [`AckeeApi::season_get`]: the
+/// weather over the world, storms, forecasts and seasons (Phase 53).
+pub const ACKEE_WEATHER_MAP_MINOR: u32 = 36;
+
+/// [`AckeeWeatherSample::kind`] (with `ACKEE_PRECIPITATION_RAIN` and `_SNOW` from ABI 1.15):
+/// sleet, half-melted snow.
+pub const ACKEE_PRECIPITATION_SLEET: u32 = 3;
+/// Hail, from a storm tower.
+pub const ACKEE_PRECIPITATION_HAIL: u32 = 4;
+/// Dust or sand on the wind.
+pub const ACKEE_PRECIPITATION_DUST: u32 = 5;
+/// Volcanic ash.
+pub const ACKEE_PRECIPITATION_ASH: u32 = 6;
+
+/// [`AckeeSeason::season`]: spring.
+pub const ACKEE_SEASON_SPRING: u32 = 0;
+pub const ACKEE_SEASON_SUMMER: u32 = 1;
+pub const ACKEE_SEASON_AUTUMN: u32 = 2;
+pub const ACKEE_SEASON_WINTER: u32 = 3;
 
 /// [`AckeeApi::perception_sense`]: the agent does not remember the source.
 pub const ACKEE_SENSE_NONE: u32 = 0;
@@ -3163,6 +3182,108 @@ pub struct AckeeApi {
     /// Whether an entity is in the water: a swimmer swimming, a floating body touching it, or
     /// its origin under the surface.
     pub in_water: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+
+    // ----- ABI 1.36 -------------------------------------------------------------------------
+    // The weather over the world (Phase 53): volumes, storms, forecasts, the climate and the
+    // seasons, all on the fixed step and the same on every machine.
+    /// The weather at a world point (ABI 1.36): the global weather with the volumes, the storms
+    /// and the climate there. False without weather.
+    pub weather_at: unsafe extern "C" fn(
+        host: *mut c_void,
+        at: AckeeVec3,
+        out: *mut AckeeWeatherSample,
+    ) -> bool,
+    /// Starts a storm cell centred at world `(x, z)`, returning its id; 0 without weather or
+    /// on a machine without authority over it.
+    pub weather_storm_spawn: unsafe extern "C" fn(
+        host: *mut c_void,
+        x: f32,
+        z: f32,
+        cell: *const AckeeStormCell,
+    ) -> u64,
+    /// The storms in the sky: up to `capacity` written to `out`, oldest first. Returns how many
+    /// there are in all.
+    pub weather_storms: unsafe extern "C" fn(
+        host: *mut c_void,
+        out: *mut AckeeStorm,
+        capacity: u32,
+    ) -> u32,
+    /// Plays a `*.forecast.ron` (UTF-8, not terminated) from the clock's hour; an empty path
+    /// stops the one playing. False if it does not load, or without authority.
+    pub weather_forecast_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// The season the date and the latitude make. False without weather.
+    pub season_get: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeSeason) -> bool,
+}
+
+/// The weather at one place (ABI 1.36).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeWeatherSample {
+    pub cloud_cover: f32,
+    /// 0 stratus, 1 cumulus, 2 cumulonimbus, blended between.
+    pub cloud_type: f32,
+    /// 0 to 1.
+    pub precipitation: f32,
+    /// Degrees Celsius.
+    pub temperature: f32,
+    /// 0 to 1.
+    pub humidity: f32,
+    /// Degrees clockwise from north the wind blows towards.
+    pub wind_direction: f32,
+    /// Metres a second, before the gust.
+    pub wind_speed: f32,
+    pub fog_density: f32,
+    /// Strikes a minute.
+    pub lightning_rate: f32,
+    /// How far one can see, metres (infinite in clear air).
+    pub visibility: f32,
+    /// What is falling, as `ACKEE_PRECIPITATION_*`.
+    pub kind: u32,
+}
+
+/// A storm cell's make (ABI 1.36): see `ackee_scene::weather_map::StormCellDesc`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeStormCell {
+    pub radius: f32,
+    pub precipitation: f32,
+    pub lightning_rate: f32,
+    pub wind: f32,
+    pub grow: f32,
+    pub hold: f32,
+    pub decay: f32,
+    pub drift: f32,
+    pub chill: f32,
+}
+
+/// A storm in the sky (ABI 1.36).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeStorm {
+    pub id: u64,
+    /// World X, Z of its centre.
+    pub x: f32,
+    pub z: f32,
+    /// Seconds since it was born.
+    pub age: f32,
+    /// How built it is, 0 to 1.
+    pub strength: f32,
+}
+
+/// The season (ABI 1.36).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeSeason {
+    /// `ACKEE_SEASON_*`.
+    pub season: u32,
+    /// How far through it, 0 to 1.
+    pub progress: f32,
+    /// −1 midwinter to 1 midsummer.
+    pub warmth: f32,
 }
 
 /// A point a scatter layer places (ABI 1.34): on the ground, turned and scaled.
@@ -3558,7 +3679,12 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, sky_set) == ACKEE_API_1_32_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, terrain_biome_at) == ACKEE_API_1_33_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, water_height_at) == ACKEE_API_1_34_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_34_SIZE + 5 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, weather_at) == ACKEE_API_1_35_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_35_SIZE + 5 * 8);
+    assert!(size_of::<AckeeWeatherSample>() == 44);
+    assert!(size_of::<AckeeStormCell>() == 36);
+    assert!(size_of::<AckeeStorm>() == 24);
+    assert!(size_of::<AckeeSeason>() == 12);
     assert!(size_of::<AckeeScatterPoint>() == 20);
     assert!(size_of::<AckeeVehicleInput>() == 16);
     assert!(size_of::<AckeeVehicleState>() == 24);
@@ -3635,6 +3761,11 @@ pub const ACKEE_API_1_33_SIZE: usize = 2272;
 /// module built against 1.34 reads nothing past it.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_34_SIZE: usize = 2288;
+
+/// The size of [`AckeeApi`] as ABI 1.35 laid it out, which is where the 1.36 entries begin: a
+/// module built against 1.35 reads nothing past it.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_35_SIZE: usize = 2328;
 
 #[cfg(test)]
 mod tests {

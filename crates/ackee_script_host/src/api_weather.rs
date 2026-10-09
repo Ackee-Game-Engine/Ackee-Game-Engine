@@ -21,7 +21,7 @@ use crate::api_gameplay::text;
 use crate::{ScriptHost, WeatherApi, WeatherField, WeatherValues};
 
 /// Runs `f` with the weather API the engine installed, or answers `default` without one.
-fn with_weather<T>(
+pub(crate) fn with_weather<T>(
     host: *mut c_void,
     default: T,
     f: impl FnOnce(&dyn WeatherApi, &mut World) -> T,

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 35
+#define ACKEE_API_VERSION_MINOR 36
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -115,6 +115,32 @@
 // The first minor version with [`AckeeApi::water_height_at`] to [`AckeeApi::in_water`]
 // (Phase 52).
 #define ACKEE_WATER_MINOR 35
+
+// The first minor version with [`AckeeApi::weather_at`] to [`AckeeApi::season_get`]: the
+// weather over the world, storms, forecasts and seasons (Phase 53).
+#define ACKEE_WEATHER_MAP_MINOR 36
+
+// [`AckeeWeatherSample::kind`] (with `ACKEE_PRECIPITATION_RAIN` and `_SNOW` from ABI 1.15):
+// sleet, half-melted snow.
+#define ACKEE_PRECIPITATION_SLEET 3
+
+// Hail, from a storm tower.
+#define ACKEE_PRECIPITATION_HAIL 4
+
+// Dust or sand on the wind.
+#define ACKEE_PRECIPITATION_DUST 5
+
+// Volcanic ash.
+#define ACKEE_PRECIPITATION_ASH 6
+
+// [`AckeeSeason::season`]: spring.
+#define ACKEE_SEASON_SPRING 0
+
+#define ACKEE_SEASON_SUMMER 1
+
+#define ACKEE_SEASON_AUTUMN 2
+
+#define ACKEE_SEASON_WINTER 3
 
 // [`AckeeApi::perception_sense`]: the agent does not remember the source.
 #define ACKEE_SENSE_NONE 0
@@ -767,6 +793,10 @@
 // module built against 1.34 reads nothing past it.
 #define ACKEE_API_1_34_SIZE 2288
 
+// The size of [`AckeeApi`] as ABI 1.35 laid it out, which is where the 1.36 entries begin: a
+// module built against 1.35 reads nothing past it.
+#define ACKEE_API_1_35_SIZE 2328
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1127,6 +1157,65 @@ typedef struct {
     float yaw;
     float scale;
 } AckeeScatterPoint;
+
+// The weather at one place (ABI 1.36).
+typedef struct {
+    float cloud_cover;
+    // 0 stratus, 1 cumulus, 2 cumulonimbus, blended between.
+    float cloud_type;
+    // 0 to 1.
+    float precipitation;
+    // Degrees Celsius.
+    float temperature;
+    // 0 to 1.
+    float humidity;
+    // Degrees clockwise from north the wind blows towards.
+    float wind_direction;
+    // Metres a second, before the gust.
+    float wind_speed;
+    float fog_density;
+    // Strikes a minute.
+    float lightning_rate;
+    // How far one can see, metres (infinite in clear air).
+    float visibility;
+    // What is falling, as `ACKEE_PRECIPITATION_*`.
+    uint32_t kind;
+} AckeeWeatherSample;
+
+// A storm cell's make (ABI 1.36): see `ackee_scene::weather_map::StormCellDesc`.
+typedef struct {
+    float radius;
+    float precipitation;
+    float lightning_rate;
+    float wind;
+    float grow;
+    float hold;
+    float decay;
+    float drift;
+    float chill;
+} AckeeStormCell;
+
+// A storm in the sky (ABI 1.36).
+typedef struct {
+    uint64_t id;
+    // World X, Z of its centre.
+    float x;
+    float z;
+    // Seconds since it was born.
+    float age;
+    // How built it is, 0 to 1.
+    float strength;
+} AckeeStorm;
+
+// The season (ABI 1.36).
+typedef struct {
+    // `ACKEE_SEASON_*`.
+    uint32_t season;
+    // How far through it, 0 to 1.
+    float progress;
+    // −1 midwinter to 1 midsummer.
+    float warmth;
+} AckeeSeason;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -2647,6 +2736,20 @@ typedef struct {
     // Whether an entity is in the water: a swimmer swimming, a floating body touching it, or
     // its origin under the surface.
     bool (*in_water)(void *host, AckeeEntity entity);
+    // The weather at a world point (ABI 1.36): the global weather with the volumes, the storms
+    // and the climate there. False without weather.
+    bool (*weather_at)(void *host, AckeeVec3 at, AckeeWeatherSample *out);
+    // Starts a storm cell centred at world `(x, z)`, returning its id; 0 without weather or
+    // on a machine without authority over it.
+    uint64_t (*weather_storm_spawn)(void *host, float x, float z, const AckeeStormCell *cell);
+    // The storms in the sky: up to `capacity` written to `out`, oldest first. Returns how many
+    // there are in all.
+    uint32_t (*weather_storms)(void *host, AckeeStorm *out, uint32_t capacity);
+    // Plays a `*.forecast.ron` (UTF-8, not terminated) from the clock's hour; an empty path
+    // stops the one playing. False if it does not load, or without authority.
+    bool (*weather_forecast_set)(void *host, const char *path, size_t length);
+    // The season the date and the latitude make. False without weather.
+    bool (*season_get)(void *host, AckeeSeason *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

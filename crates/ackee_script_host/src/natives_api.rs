@@ -15,7 +15,8 @@ use ackee_script_api::{
     AckeeDisplayMode, AckeeEntity, AckeeFootState, AckeeMonitor, AckeeNavHit, AckeeNavPoint,
     AckeeQuat, AckeeQueryItem, AckeeRagdollState, AckeeRayHit, AckeeRect, AckeeScatterPoint,
     AckeeShape, AckeeShapeHit, AckeeSoundSpatial, AckeeStatus, AckeeStr, AckeeTransform, AckeeVec2,
-    AckeeVec3, AckeeVehicleInput, AckeeVehicleState, AckeeVehicleWheel, AckeeWindowMode,
+    AckeeSeason, AckeeStormCell, AckeeVec3, AckeeVehicleInput, AckeeVehicleState, AckeeVehicleWheel,
+    AckeeWeatherSample, AckeeWindowMode,
 };
 
 use crate::api::HOST_API;
@@ -224,6 +225,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(sky());
     natives.extend(terrain_gen());
     natives.extend(water());
+    natives.extend(weather_map());
     natives
 }
 
@@ -4793,6 +4795,144 @@ fn water() -> Vec<Native> {
             },
         )
         .at("Water", &["in_water"]),
+    ]
+}
+
+// ----- The weather over the world (ABI 1.36) ------------------------------------------------
+
+fn weather_map() -> Vec<Native> {
+    vec![
+        context(
+            "weather_at",
+            PURE,
+            &[("location", TypeDesc::Vec3)],
+            Some(crate::natives::outputs_struct(
+                "weather_at",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("cloud_cover", TypeDesc::F32),
+                    ("cloud_type", TypeDesc::F32),
+                    ("precipitation", TypeDesc::F32),
+                    ("temperature", TypeDesc::F32),
+                    ("humidity", TypeDesc::F32),
+                    ("wind_direction", TypeDesc::F32),
+                    ("wind_speed", TypeDesc::F32),
+                    ("fog_density", TypeDesc::F32),
+                    ("lightning_rate", TypeDesc::F32),
+                    ("visibility", TypeDesc::F32),
+                    ("kind", TypeDesc::I32),
+                ],
+            )),
+            |host, _, args| {
+                let p = v3(&args[0]);
+                let mut out = AckeeWeatherSample::default();
+                // SAFETY: `out` is writable.
+                let found = unsafe {
+                    (HOST_API.weather_at)(host, AckeeVec3 { x: p.x, y: p.y, z: p.z }, &mut out)
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("cloud_cover", PropertyValue::F32(out.cloud_cover)),
+                    ("cloud_type", PropertyValue::F32(out.cloud_type)),
+                    ("precipitation", PropertyValue::F32(out.precipitation)),
+                    ("temperature", PropertyValue::F32(out.temperature)),
+                    ("humidity", PropertyValue::F32(out.humidity)),
+                    ("wind_direction", PropertyValue::F32(out.wind_direction)),
+                    ("wind_speed", PropertyValue::F32(out.wind_speed)),
+                    ("fog_density", PropertyValue::F32(out.fog_density)),
+                    ("lightning_rate", PropertyValue::F32(out.lightning_rate)),
+                    ("visibility", PropertyValue::F32(out.visibility)),
+                    ("kind", PropertyValue::I32(out.kind as i32)),
+                ])))
+            },
+        )
+        .at("Weather|Map", &["weather_at"]),
+        context(
+            "spawn_storm",
+            IMPURE,
+            &[
+                ("location", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("precipitation", TypeDesc::F32),
+                ("lightning_rate", TypeDesc::F32),
+                ("wind", TypeDesc::F32),
+                ("seconds", TypeDesc::F32),
+            ],
+            Some(TypeDesc::I64),
+            |host, _, args| {
+                let p = v3(&args[0]);
+                // A storm that builds over a sixth of its life, holds for half and fades.
+                let life = float(&args[5]).max(1.0);
+                let cell = AckeeStormCell {
+                    radius: float(&args[1]),
+                    precipitation: float(&args[2]),
+                    lightning_rate: float(&args[3]),
+                    wind: float(&args[4]),
+                    grow: life / 6.0,
+                    hold: life / 2.0,
+                    decay: life / 3.0,
+                    drift: 1.0,
+                    chill: 4.0,
+                };
+                // SAFETY: `cell` is readable.
+                let id = unsafe { (HOST_API.weather_storm_spawn)(host, p.x, p.z, &cell) };
+                Ok(Some(PropertyValue::I64(id as i64)))
+            },
+        )
+        .at("Weather|Map", &["weather_storm_spawn"]),
+        context(
+            "storm_count",
+            PURE,
+            &[],
+            Some(TypeDesc::I32),
+            |host, _, _| {
+                // SAFETY: a null output with no capacity only counts.
+                let count = unsafe { (HOST_API.weather_storms)(host, std::ptr::null_mut(), 0) };
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Weather|Map", &["weather_storms"]),
+        context(
+            "set_forecast",
+            IMPURE,
+            &[("forecast", TypeDesc::Asset)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let path = text(&args[0]);
+                // SAFETY: the path is valid for the call and `host` is live.
+                let set = unsafe {
+                    (HOST_API.weather_forecast_set)(host, path.as_ptr().cast(), path.len())
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Weather|Map", &["weather_forecast_set"]),
+        context(
+            "season",
+            PURE,
+            &[],
+            Some(crate::natives::outputs_struct(
+                "season",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("season", TypeDesc::I32),
+                    ("progress", TypeDesc::F32),
+                    ("warmth", TypeDesc::F32),
+                ],
+            )),
+            |host, _, _| {
+                let mut out = AckeeSeason::default();
+                // SAFETY: `out` is writable.
+                let found = unsafe { (HOST_API.season_get)(host, &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("season", PropertyValue::I32(out.season as i32)),
+                    ("progress", PropertyValue::F32(out.progress)),
+                    ("warmth", PropertyValue::F32(out.warmth)),
+                ])))
+            },
+        )
+        .at("Weather|Map", &["season_get"]),
     ]
 }
 

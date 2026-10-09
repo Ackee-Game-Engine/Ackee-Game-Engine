@@ -47,6 +47,7 @@ mod api_terrain_gen;
 mod api_time;
 mod api_vehicles;
 mod api_water;
+mod api_weather_map;
 mod api_weather;
 mod bindings;
 mod error;
@@ -596,6 +597,64 @@ pub trait WeatherApi: Send + Sync + std::fmt::Debug {
     fn set_loop_volume(&self, world: &mut World, handle: u32, volume: f32);
     /// Stops a loop, fading out over `seconds` first.
     fn stop_loop(&self, world: &mut World, handle: u32, seconds: f32);
+
+    // ----- ABI 1.36 (Phase 53): the weather over the world. Defaults answer as for a scene
+    // without a map.
+    /// The weather at a world point. `None` without weather.
+    fn weather_at(&self, _world: &World, _at: [f32; 3]) -> Option<WeatherSampleValues> {
+        None
+    }
+    /// Starts a storm cell at world `(x, z)`; its id, or 0.
+    fn storm_spawn(
+        &self,
+        _world: &mut World,
+        _x: f32,
+        _z: f32,
+        _cell: ackee_scene::weather_map::StormCellDesc,
+    ) -> u64 {
+        0
+    }
+    /// The storms in the sky, oldest first.
+    fn storms(&self, _world: &World) -> Vec<StormValues> {
+        Vec::new()
+    }
+    /// Plays a forecast file, or stops the one playing for an empty path.
+    fn forecast_set(&self, _world: &mut World, _path: &str) -> bool {
+        false
+    }
+    /// The season. `None` without weather.
+    fn season(&self, _world: &World) -> Option<SeasonValues> {
+        None
+    }
+}
+
+/// The weather at one place, as ABI 1.36 carries it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeatherSampleValues {
+    /// Cloud cover, cloud type, precipitation, temperature, humidity, wind direction, wind
+    /// speed, fog density, lightning rate and visibility, in that order.
+    pub values: [f32; 10],
+    /// What is falling, as an `ACKEE_PRECIPITATION_*`.
+    pub kind: u32,
+}
+
+/// A storm in the sky, as ABI 1.36 carries it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StormValues {
+    pub id: u64,
+    pub x: f32,
+    pub z: f32,
+    pub age: f32,
+    pub strength: f32,
+}
+
+/// The season, as ABI 1.36 carries it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeasonValues {
+    /// An `ACKEE_SEASON_*`.
+    pub season: u32,
+    pub progress: f32,
+    pub warmth: f32,
 }
 
 /// Whether `desc` is flagged as any kind of RPC.

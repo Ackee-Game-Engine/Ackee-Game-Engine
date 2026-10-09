@@ -144,10 +144,8 @@ impl Precipitation {
     /// slot the kind says, so a change of kind crossfades rather than falling twice.
     pub fn from_weather(weather: &Weather) -> Self {
         let intensity = weather.precipitation_intensity().clamp(0.0, 1.0);
-        let (rain, snow) = match weather.precipitation_kind {
-            PrecipitationKind::Rain => (intensity, 0.0),
-            PrecipitationKind::Snow => (0.0, intensity),
-        };
+        let (wet, settle) = weather.falling_kind().wet_and_settle();
+        let (rain, snow) = (intensity * wet, intensity * settle);
         Self {
             rain,
             snow,

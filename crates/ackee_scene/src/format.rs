@@ -489,6 +489,77 @@ pub enum PrecipitationKindDesc {
     #[default]
     Rain,
     Snow,
+    /// Whatever the temperature makes of it (Phase 53c): rain above 2 °C, sleet down to 0 °C,
+    /// snow below.
+    Auto,
+    /// Half-melted snow: wets the ground and settles a little.
+    Sleet,
+    /// Ice from a storm tower: bounces, gathers briefly and melts.
+    Hail,
+    /// Dust or sand on the wind: nothing settles, and the fog says how far one can see.
+    Dust,
+    /// Volcanic ash: falls slowly and greys the ground.
+    Ash,
+}
+
+impl PrecipitationKindDesc {
+    /// What falls at `temperature` degrees: the kind itself, or for `Auto` rain, sleet or snow.
+    pub fn at_temperature(self, temperature: f32) -> Self {
+        match self {
+            Self::Auto if temperature > 2.0 => Self::Rain,
+            Self::Auto if temperature > 0.0 => Self::Sleet,
+            Self::Auto => Self::Snow,
+            kind => kind,
+        }
+    }
+
+    /// The kind's number in hashes and on the wire. Rain and snow keep the numbers they always
+    /// had, so a hash from before the other kinds is the hash it was.
+    pub fn index(self) -> u8 {
+        match self {
+            Self::Rain => 0,
+            Self::Snow => 1,
+            Self::Auto => 2,
+            Self::Sleet => 3,
+            Self::Hail => 4,
+            Self::Dust => 5,
+            Self::Ash => 6,
+        }
+    }
+
+    /// The kind with that number; rain for one that is none.
+    pub fn from_index(index: u8) -> Self {
+        match index {
+            1 => Self::Snow,
+            2 => Self::Auto,
+            3 => Self::Sleet,
+            4 => Self::Hail,
+            5 => Self::Dust,
+            6 => Self::Ash,
+            _ => Self::Rain,
+        }
+    }
+
+    /// How much of it wets the ground and how much settles as snow, each 0 to 1.
+    pub fn wet_and_settle(self) -> (f32, f32) {
+        match self {
+            Self::Rain | Self::Auto => (1.0, 0.0),
+            Self::Snow => (0.0, 1.0),
+            Self::Sleet => (0.7, 0.3),
+            Self::Hail => (0.4, 0.6),
+            Self::Dust | Self::Ash => (0.0, 0.0),
+        }
+    }
+}
+
+/// How far one can see through fog of this density, metres: where the contrast of a dark object
+/// against the sky has fallen to 2 % (Koschmieder's 3.912 over the extinction).
+pub fn visibility(fog_density: f32) -> f32 {
+    if fog_density <= 0.0 {
+        f32::INFINITY
+    } else {
+        3.912 / fog_density
+    }
 }
 
 /// How hard it is raining or snowing.
@@ -861,6 +932,16 @@ pub struct WeatherDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub transitions: Vec<WeatherTransitionDesc>,
+    /// How temperature and humidity vary with the clock, the season and the height (Phase 53).
+    /// Without it the temperature is the preset's everywhere.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub climate: Option<crate::weather_map::ClimateDesc>,
+    /// A `*.forecast.ron` that drives the weather over days (Phase 53), under the asset
+    /// directory.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<String>,
 }
 
 impl Default for WeatherDesc {
@@ -889,6 +970,8 @@ impl Default for WeatherDesc {
             preset: None,
             preset_applied: false,
             transitions: Vec::new(),
+            climate: None,
+            forecast: None,
         }
     }
 }
@@ -1145,6 +1228,13 @@ pub struct EntityDesc {
     /// Lets a character swim (see [`crate::water::SwimmerDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swimmer: Option<crate::water::SwimmerDesc>,
+    /// The weather inside a shape (see [`crate::weather_map::WeatherVolumeDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weather_volume: Option<crate::weather_map::WeatherVolumeDesc>,
+    /// A storm cell that starts here and drifts with the wind (see
+    /// [`crate::weather_map::StormCellDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storm_cell: Option<crate::weather_map::StormCellDesc>,
     /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomDesc>,
@@ -5687,6 +5777,8 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         water_body,
         buoyancy,
         swimmer,
+        weather_volume,
+        storm_cell,
         room,
         portal
     );
@@ -7137,6 +7229,8 @@ mod tests {
             water_body: Some(crate::water::WaterBodyDesc::default()),
             buoyancy: Some(crate::water::BuoyancyDesc::default()),
             swimmer: Some(crate::water::SwimmerDesc::default()),
+            weather_volume: Some(crate::weather_map::WeatherVolumeDesc::default()),
+            storm_cell: Some(crate::weather_map::StormCellDesc::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
             ..Default::default()

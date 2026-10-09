@@ -38,6 +38,7 @@
 - [Terrain](terrain.md)
 - [Navigation](navigation.md)
 - [Weather and time of day](weather.md)
+- [Skies](skies.md)
 - [Networking](networking.md)
 - [Platform services](platform-services.md)
 - [Visual scripting](visual-scripting.md)

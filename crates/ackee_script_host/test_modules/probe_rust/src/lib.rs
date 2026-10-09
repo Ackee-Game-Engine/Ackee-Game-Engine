@@ -1086,6 +1086,7 @@ ackee::module!(
         Strider,
         Listener,
         Mechanic,
+        Skywatcher,
         Shipper,
         Heard,
         Director,
@@ -1127,6 +1128,7 @@ ackee::module!(
         Strider,
         Listener,
         Mechanic,
+        Skywatcher,
         Shipper,
         Heard,
         Director,
@@ -2450,6 +2452,28 @@ impl Mechanic {
 }
 
 impl Behaviour for Mechanic {}
+
+/// Every ABI 1.33 call from gameplay code (Phase 50): a sky set, blended to, blended away,
+/// turned and exposed, in that order. `CppSkywatcher` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Skywatcher {
+    #[property]
+    taken: bool,
+}
+
+#[ackee::functions]
+impl Skywatcher {
+    #[function]
+    fn change_sky(&mut self, ctx: &mut Context<'_>) {
+        self.taken = ctx.sky_set(Some("skies/noon.sky.ron"))
+            && ctx.sky_blend(Some("skies/dusk.sky.ron"), 3.0)
+            && ctx.sky_blend(None, 0.0);
+        ctx.sky_rotation(45.0);
+        ctx.sky_exposure(-1.0);
+    }
+}
+
+impl Behaviour for Skywatcher {}
 
 /// A test (ABI 1.30) that fails on its fifth frame; `CppFailsOnFrame` in the C++ probe too.
 #[ackee::test(scene = "level.ron", frames = 30)]

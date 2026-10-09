@@ -11,9 +11,11 @@ pub mod format;
 pub mod hierarchy;
 pub mod ids;
 pub mod navigation;
+pub mod night;
 pub mod preload;
 pub mod reflected;
 pub mod save_slot;
+pub mod sky_presets;
 pub mod texture_settings;
 pub mod ui;
 pub mod vehicle;
@@ -107,6 +109,20 @@ pub struct EngineRequests {
     /// One-shots stay in `sounds`, which is older than this and is what the game report's
     /// sound lines are made of; these are applied after them.
     pub audio: Vec<AudioRequest>,
+    /// Changes to the sky (ABI 1.33), in the order they were asked for.
+    pub sky: Vec<SkyRequest>,
+}
+
+/// A change to the sky asked for by gameplay (Phase 50h), applied by the engine at the end of
+/// the frame. Paths are relative to the asset directory; `None` is no sky.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SkyRequest {
+    Set(Option<String>),
+    Blend(Option<String>, f32),
+    /// Degrees around +Y.
+    Rotation(f32),
+    /// Stops over the scene's `sky_intensity`.
+    Exposure(f32),
 }
 
 /// A change to what is playing, asked for by gameplay and applied by the engine at the end of

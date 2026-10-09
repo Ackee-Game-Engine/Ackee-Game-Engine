@@ -1957,6 +1957,34 @@ protected:
         }
     }
 
+    // ----- ABI 1.33: the sky ----------------------------------------------------------------
+    //
+    // A sky is an image or a `*.sky.ron` under the asset directory; each call takes effect at
+    // the end of the frame. An empty name is no sky.
+
+    /// Whether the host has the ABI 1.33 calls.
+    [[nodiscard]] bool has_sky() const { return api().abi_minor >= ACKEE_SKY_MINOR; }
+    /// Swaps the sky at once. Whether the request was taken.
+    bool sky_set(std::string_view sky) {
+        return has_sky() && api().sky_set(context().host, sky.empty() ? nullptr : sky.data(), sky.size());
+    }
+    /// Crossfades to another sky over `seconds` (at once for 0).
+    bool sky_blend(std::string_view sky, float seconds) {
+        return has_sky() && api().sky_blend(context().host, sky.empty() ? nullptr : sky.data(), sky.size(), seconds);
+    }
+    /// Turns the sky and its lighting around +Y, in degrees.
+    void sky_rotation(float degrees) {
+        if (has_sky()) {
+            api().sky_rotation(context().host, degrees);
+        }
+    }
+    /// Scales the sky and its lighting by `ev` stops over the scene's `sky_intensity`.
+    void sky_exposure(float ev) {
+        if (has_sky()) {
+            api().sky_exposure(context().host, ev);
+        }
+    }
+
     // ----- ABI 1.32: vehicles ---------------------------------------------------------------
 
     /// Whether the host has the ABI 1.32 calls.

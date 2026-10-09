@@ -298,6 +298,10 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     vehicle_set_input: crate::api_vehicles::vehicle_set_input,
     vehicle_state: crate::api_vehicles::vehicle_state,
     vehicle_wheel: crate::api_vehicles::vehicle_wheel,
+    sky_set: crate::api_sky::sky_set,
+    sky_blend: crate::api_sky::sky_blend,
+    sky_rotation: crate::api_sky::sky_rotation,
+    sky_exposure: crate::api_sky::sky_exposure,
 };
 
 /// What a callback asked of the host that waits until it returns (ABI 1.25).

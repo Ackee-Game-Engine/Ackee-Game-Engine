@@ -213,7 +213,7 @@ fn scene_behind(
     // No copy of the frame on this tier: the environment in the refracted direction, which is
     // right for a sky behind glass and wrong for a wall behind it.
     let mip = roughness * frame.environment.y;
-    return textureSampleLevel(environment_specular, environment_sampler, refracted, mip).rgb
+    return textureSampleLevel(environment_specular, environment_sampler, env_dir(refracted), mip).rgb
         * frame.environment.x;
 #endif
 }

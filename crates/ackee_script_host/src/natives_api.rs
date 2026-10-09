@@ -221,6 +221,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(storefront());
     natives.extend(agents());
     natives.extend(vehicles());
+    natives.extend(sky());
     natives
 }
 
@@ -4629,6 +4630,64 @@ fn run_query(host: *mut c_void, who: AckeeEntity, path: &str) -> (bool, Vec<Acke
     }
     items.truncate(count as usize);
     (true, items)
+}
+
+// ----- The sky (ABI 1.33) ------------------------------------------------------------------
+
+fn sky() -> Vec<Native> {
+    vec![
+        context(
+            "sky_set",
+            IMPURE,
+            &[("sky", TypeDesc::Asset)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let taken = unsafe { by_name(host, text(&args[0]), HOST_API.sky_set) };
+                Ok(Some(PropertyValue::Bool(taken)))
+            },
+        )
+        .at("Rendering|Sky", &["sky_set"]),
+        context(
+            "sky_blend",
+            IMPURE,
+            &[("sky", TypeDesc::Asset), ("seconds", TypeDesc::F32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let name = text(&args[0]);
+                // SAFETY: the name is valid for the call and `host` is live.
+                let taken = unsafe {
+                    (HOST_API.sky_blend)(host, name.as_ptr().cast(), name.len(), float(&args[1]))
+                };
+                Ok(Some(PropertyValue::Bool(taken)))
+            },
+        )
+        .at("Rendering|Sky", &["sky_blend"]),
+        context(
+            "sky_rotation",
+            IMPURE,
+            &[("degrees", TypeDesc::F32)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.sky_rotation)(host, float(&args[0])) };
+                Ok(None)
+            },
+        )
+        .at("Rendering|Sky", &["sky_rotation"]),
+        context(
+            "sky_exposure",
+            IMPURE,
+            &[("ev", TypeDesc::F32)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.sky_exposure)(host, float(&args[0])) };
+                Ok(None)
+            },
+        )
+        .at("Rendering|Sky", &["sky_exposure"]),
+    ]
 }
 
 // ----- Vehicles (ABI 1.32) -----------------------------------------------------------------

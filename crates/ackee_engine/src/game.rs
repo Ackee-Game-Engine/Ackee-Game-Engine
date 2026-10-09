@@ -916,6 +916,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .after(TRANSFORMS)
             .resource_mut::<Renderer>(),
     );
+    // A sky blend a volume or gameplay started, a frame's step of it (Phase 50).
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::sky::update_sky)
+            .after(RENDER_VOLUMES)
+            .resource_mut::<Renderer>(),
+    );
 }
 
 /// Physics debug drawing: while `enabled`, the physics debug lines for `mode` are drawn every
@@ -1551,6 +1558,25 @@ pub fn process_requests(world: &mut World) {
     // After the one-shots, so that a frame's sound record reads in the order the report prints
     // it: the one-shot lines, then the loop and bus lines.
     crate::audio::apply_requests(world, &assets.root, requests.audio);
+    for request in requests.sky {
+        let result = match request {
+            ackee_scene::SkyRequest::Set(path) => crate::sky::sky_set(world, path.as_deref()),
+            ackee_scene::SkyRequest::Blend(path, seconds) => {
+                crate::sky::sky_blend(world, path.as_deref(), seconds)
+            }
+            ackee_scene::SkyRequest::Rotation(degrees) => {
+                crate::sky::sky_rotation(world, degrees);
+                Ok(())
+            }
+            ackee_scene::SkyRequest::Exposure(ev) => {
+                crate::sky::sky_exposure(world, ev);
+                Ok(())
+            }
+        };
+        if let Err(error) = result {
+            ackee_core::log::error!(%error, "cannot change the sky");
+        }
+    }
     for prefab in requests.prefabs {
         // A prefab still preloading is waited for rather than decoded a second time, so what
         // this frame spawns never depends on how fast the disk was (Phase 32b).
@@ -2410,25 +2436,25 @@ pub struct LoadedSky(pub Option<String>);
 /// removes it.
 fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root: &Path) {
     if ackee_render::is_headless(world) {
+        // Nothing draws it, so nothing is loaded; which sky it is still counts (Phase 50).
+        world.insert_resource(crate::sky::CurrentSky {
+            path: skybox.map(str::to_owned),
+            environment: None,
+        });
         return;
     }
     let loaded = world.resource::<LoadedSky>().and_then(|l| l.0.as_deref());
     if loaded != skybox {
         let environment =
-            skybox.and_then(
-                |path| match ackee_asset::load_environment(asset_root.join(path)) {
-                    Ok(environment) => Some(environment),
-                    Err(error) => {
-                        ackee_core::log::error!(%error, "cannot load the sky");
-                        None
-                    }
-                },
-            );
-        world
-            .resource_mut::<Renderer>()
-            .expect("checked above")
-            .set_environment(environment.as_ref());
-        world.insert_resource(LoadedSky(skybox.map(str::to_owned)));
+            skybox.and_then(|path| match crate::sky::load(asset_root, path) {
+                Ok(environment) => Some(environment),
+                Err(error) => {
+                    ackee_core::log::error!(%error, "cannot load the sky");
+                    None
+                }
+            });
+        world.remove_resource::<crate::sky::SkyBlend>();
+        crate::sky::install(world, skybox.map(str::to_owned), environment);
     }
     world
         .resource_mut::<Renderer>()

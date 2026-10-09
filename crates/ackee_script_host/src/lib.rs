@@ -43,6 +43,7 @@ mod api_storefront;
 pub use api_storefront::TestState;
 mod api_terrain;
 mod api_time;
+mod api_sky;
 mod api_vehicles;
 mod api_weather;
 mod bindings;

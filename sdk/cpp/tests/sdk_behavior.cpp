@@ -2164,6 +2164,34 @@ bool fake_env_query(void*, AckeeEntity, const char* path, std::size_t length, Ac
     return true;
 }
 
+// ABI 1.33: the sky.
+struct SkyProbe : ackee::Component {
+    using ackee::Component::has_sky;
+    using ackee::Component::sky_blend;
+    using ackee::Component::sky_exposure;
+    using ackee::Component::sky_rotation;
+    using ackee::Component::sky_set;
+};
+
+struct FakeSky {
+    std::string set = "unset";
+    std::string blended = "unset";
+    float seconds = -1.0f;
+    float rotation = 0.0f;
+    float exposure = 0.0f;
+} g_sky;
+bool fake_sky_set(void*, const char* path, std::size_t length) {
+    g_sky.set = path == nullptr ? std::string("<none>") : std::string(path, length);
+    return true;
+}
+bool fake_sky_blend(void*, const char* path, std::size_t length, float seconds) {
+    g_sky.blended = path == nullptr ? std::string("<none>") : std::string(path, length);
+    g_sky.seconds = seconds;
+    return true;
+}
+void fake_sky_rotation(void*, float degrees) { g_sky.rotation = degrees; }
+void fake_sky_exposure(void*, float ev) { g_sky.exposure = ev; }
+
 // ABI 1.32: vehicles.
 struct VehicleProbe : ackee::Component {
     using ackee::Component::has_vehicles;
@@ -2489,6 +2517,10 @@ const AckeeApi g_api{
     fake_vehicle_set_input,
     fake_vehicle_state,
     fake_vehicle_wheel,
+    fake_sky_set,
+    fake_sky_blend,
+    fake_sky_rotation,
+    fake_sky_exposure,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3305,6 +3337,34 @@ int main() {
                   !probe.play_montage(hero, "UpperBody", "Wave") &&
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.33: the sky, here and on 1.32.
+    {
+        SkyProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_sky(), "the fake host is ABI 1.33 or newer");
+        check(probe.sky_set("skies/noon.sky.ron") && g_sky.set == "skies/noon.sky.ron", "a sky set");
+        check(probe.sky_blend("", 2.5f) && g_sky.blended == "<none>" && g_sky.seconds == 2.5f,
+              "an empty name blends to no sky");
+        probe.sky_rotation(90.0f);
+        probe.sky_exposure(-2.0f);
+        check(g_sky.rotation == 90.0f && g_sky.exposure == -2.0f, "turned and exposed");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SKY_MINOR - 1;
+        old_api.sky_set = nullptr;
+        old_api.sky_blend = nullptr;
+        old_api.sky_rotation = nullptr;
+        old_api.sky_exposure = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        probe.sky_rotation(10.0f);
+        check(!probe.has_sky() && !probe.sky_set("a.hdr") && !probe.sky_blend("a.hdr", 1.0f) &&
+                  g_sky.rotation == 90.0f,
               "an older host has none of them");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }

@@ -216,7 +216,7 @@ pub fn solar_declination(date: u32, time_of_day: f32) -> f32 {
 }
 
 /// The hour angle in radians: how far the sky has turned since solar noon.
-fn hour_angle(time_of_day: f32) -> f32 {
+pub(crate) fn hour_angle(time_of_day: f32) -> f32 {
     (time_of_day - 12.0) * 15.0f32.to_radians()
 }
 
@@ -224,7 +224,7 @@ fn hour_angle(time_of_day: f32) -> f32 {
 ///
 /// Y is up, +X is east and -Z is north, which is the engine's world and the bearing
 /// `Weather::wind_direction` is measured in.
-fn celestial_direction(declination: f32, hour_angle: f32, latitude_degrees: f32) -> Vec3 {
+pub(crate) fn celestial_direction(declination: f32, hour_angle: f32, latitude_degrees: f32) -> Vec3 {
     let phi = latitude_degrees.to_radians();
     let (sin_phi, cos_phi) = (phi.sin(), phi.cos());
     let (sin_dec, cos_dec) = (declination.sin(), declination.cos());

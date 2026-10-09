@@ -179,6 +179,19 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                 .chain(LOOK_FIELDS)
                 .collect::<Vec<_>>(),
         );
+        // The computed sky's presets (Phase 50e): its air and clouds in one step.
+        ui.horizontal(|ui| {
+            ui.label("Sky preset");
+            egui::ComboBox::from_id_salt("sky preset")
+                .selected_text("Choose…")
+                .show_ui(ui, |ui| {
+                    for name in ackee_engine::scene::sky_presets::BUILT_IN {
+                        if ui.selectable_label(false, name.replace('_', " ")).clicked() {
+                            state.report(editor.apply_sky_preset(name));
+                        }
+                    }
+                });
+        });
         egui::Grid::new("exposure").num_columns(2).show(ui, |ui| {
             ui.label("Exposure").on_hover_text(
                 "The multiplier above, the camera's own aperture and shutter, or metered from                  the frame",

@@ -258,6 +258,10 @@ enum AssetCommand {
     EditPrefab(PathBuf),
     /// Write a prefab based on this one beside it.
     MakeVariant(PathBuf),
+    /// Write a calibrated `*.sky.ron` beside an HDRI (Phase 50).
+    MakeSky(PathBuf),
+    /// Make a sky asset the scene's sky, its sun light matched.
+    UseSky(PathBuf),
 }
 
 /// The right-click menu of a tile.
@@ -277,6 +281,15 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
         AssetCommand::Reveal(path.clone()),
     );
     item(ui, "Copy Path", AssetCommand::CopyPath(path.clone()));
+    let name = path.to_string_lossy().to_ascii_lowercase();
+    if name.ends_with(".hdr") || name.ends_with(".exr") {
+        ui.separator();
+        item(ui, "Make Sky", AssetCommand::MakeSky(path.clone()));
+    }
+    if name.ends_with(".sky.ron") {
+        ui.separator();
+        item(ui, "Use as Sky", AssetCommand::UseSky(path.clone()));
+    }
     if entry.kind == AssetKind::Prefab {
         ui.separator();
         item(ui, "Edit Prefab", AssetCommand::EditPrefab(path.clone()));
@@ -386,6 +399,24 @@ fn run(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             state.dialog = Some(Dialog::RenameAsset { path, name });
+        }
+        AssetCommand::MakeSky(path) => {
+            let made = editor.make_sky(&path, ackee_editor_core::sky_tools::DEFAULT_SKY_LUX);
+            if let Some(sky) = state.report(made) {
+                state.notify(format!(
+                    "Made {}; Use as Sky makes it the scene's",
+                    sky.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            refresh(state);
+        }
+        AssetCommand::UseSky(path) => {
+            if let Some(sun) = state.report(editor.use_sky(&path)) {
+                state.notify(match sun {
+                    Some(sun) => format!("The sky and its sun ({:.1} klx) are the scene's", sun.illuminance),
+                    None => "The sky is the scene's; it has no sun to match".to_owned(),
+                });
+            }
         }
         AssetCommand::EditPrefab(path) => {
             if state.report(editor.open_prefab(&path)).is_some() {

@@ -844,6 +844,22 @@ public:
 };
 ACKEE_REGISTER(CppMechanic);
 
+// Every ABI 1.33 call from gameplay code, like `Skywatcher` in the Rust probe.
+class CppSkywatcher : public ackee::Component {
+    ACKEE_COMPONENT(CppSkywatcher)
+public:
+    ACKEE_PROPERTY(bool, taken) = false;
+
+    void change_sky() {
+        taken = sky_set("skies/noon.sky.ron") && sky_blend("skies/dusk.sky.ron", 3.0f) && sky_blend("", 0.0f);
+        sky_rotation(45.0f);
+        sky_exposure(-1.0f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(change_sky))
+};
+ACKEE_REGISTER(CppSkywatcher);
+
 // Tests (ABI 1.30), like `FailsOnFrame` and `PassesQuietly` in the Rust probe.
 class CppFailsOnFrame : public ackee::Component {
     ACKEE_COMPONENT(CppFailsOnFrame)

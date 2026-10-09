@@ -1571,6 +1571,56 @@ pub fn probe_abi_1_30() -> PathBuf {
     .clone()
 }
 
+/// Builds the frozen ABI 1.32 probe module and returns its path.
+pub fn probe_abi_1_32() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_32");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_32", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_32 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_32"))
+    })
+    .clone()
+}
+
+/// Every ABI 1.33 call through a probe's sky component (Phase 50): what it asks for reaches
+/// the engine's requests, in order, in both languages.
+pub fn check_sky(host: &mut ackee_script_host::ScriptHost, world: &mut ackee_ecs::World, type_name: &str) {
+    use ackee_scene::{EngineRequests, SkyRequest};
+    world.insert_resource(EngineRequests::default());
+    let entity = world.spawn_bundle((ackee_scene::Transform::default(),));
+    host.add_script(world, entity, type_name).unwrap();
+    host.call_function(world, entity, type_name, "change_sky", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.change_sky: {error}"));
+    let requests = world.resource::<EngineRequests>().unwrap();
+    assert_eq!(
+        requests.sky,
+        [
+            SkyRequest::Set(Some("skies/noon.sky.ron".into())),
+            SkyRequest::Blend(Some("skies/dusk.sky.ron".into()), 3.0),
+            SkyRequest::Blend(None, 0.0),
+            SkyRequest::Rotation(45.0),
+            SkyRequest::Exposure(-1.0),
+        ],
+        "{type_name}"
+    );
+    assert_eq!(
+        host.get_property(world, entity, type_name, "taken"),
+        Some(ackee_reflect::PropertyValue::Bool(true)),
+        "{type_name}"
+    );
+}
+
 /// Builds the frozen ABI 1.31 probe module and returns its path.
 pub fn probe_abi_1_31() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();

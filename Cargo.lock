@@ -60,6 +60,8 @@ dependencies = [
  "glam 0.33.7",
  "gltf",
  "image",
+ "ron",
+ "serde",
  "serde_json",
 ]
 
@@ -3945,6 +3947,10 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_31"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_32"
 version = "0.1.0"
 
 [[package]]

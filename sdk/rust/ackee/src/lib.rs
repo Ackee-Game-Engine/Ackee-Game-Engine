@@ -68,6 +68,7 @@ mod terrain;
 mod text;
 mod time;
 mod transform;
+mod sky;
 mod vehicles;
 mod weather;
 

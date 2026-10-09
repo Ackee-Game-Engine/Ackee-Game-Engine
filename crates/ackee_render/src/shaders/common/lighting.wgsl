@@ -30,7 +30,8 @@ struct Frame {
     extra_colors: array<vec4<f32>, 3>,
     // The environment's irradiance / PI as L2 spherical harmonics (rgb).
     sh: array<vec4<f32>, 9>,
-    // x: sky intensity (0 without an environment), y: the specular cube map's last mip
+    // x: sky intensity (0 without an environment), y: the specular cube map's last mip,
+    // z: the sky's rotation around +Y in radians (Phase 50)
     environment: vec4<f32>,
     // The light probe volume: first probe (w: 1 when there is a volume), distance between
     // probes, probes along each axis.
@@ -1503,8 +1504,18 @@ fn layered_area_light_contribution(surface: LayeredSurface, light: LocalLight, p
     return diffuse + specular;
 }
 
+// A world direction as the environment's cube maps and harmonics are laid out: turned by the
+// sky's rotation (Phase 50), which `sky::cook` would have baked in had it been fixed.
+fn env_dir(d: vec3<f32>) -> vec3<f32> {
+    let a = frame.environment.z;
+    let c = cos(a);
+    let s = sin(a);
+    return vec3<f32>(c * d.x + s * d.z, d.y, c * d.z - s * d.x);
+}
+
 // Irradiance / PI from the environment's spherical harmonics (sh_basis in environment.rs).
-fn sh_irradiance(n: vec3<f32>) -> vec3<f32> {
+fn sh_irradiance(world_n: vec3<f32>) -> vec3<f32> {
+    let n = env_dir(world_n);
     let s = frame.sh;
     return s[0].rgb * 0.282095
         + s[1].rgb * (0.488603 * n.y)
@@ -1550,7 +1561,7 @@ fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v:
     } else if frame.environment.x <= 0.0 {
         reflected = frame.ambient_color.rgb * f0 * 0.5;
     } else {
-        let prefiltered = textureSampleLevel(environment_specular, environment_sampler, reflect(-v, n), roughness * frame.environment.y).rgb;
+        let prefiltered = textureSampleLevel(environment_specular, environment_sampler, env_dir(reflect(-v, n)), roughness * frame.environment.y).rgb;
         let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
         reflected = prefiltered * (f0 * brdf.x + brdf.y) * frame.environment.x;
     }

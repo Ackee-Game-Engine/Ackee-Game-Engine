@@ -172,7 +172,8 @@ struct SkyUniform {
     inverse_view_proj: [[f32; 4]; 4],
     /// xyz: camera position, w: intensity
     camera: [f32; 4],
-    /// xy: one over the frame's size, z: 1 when there is fog in front of the sky
+    /// xy: one over the frame's size, z: 1 when there is fog in front of the sky, w: the sky's
+    /// rotation in radians
     fog: [f32; 4],
 }
 
@@ -246,6 +247,8 @@ pub(crate) struct EnvironmentGpu {
     pub max_mip: f32,
     /// Multiplies the sky and its lighting.
     pub intensity: f32,
+    /// The sky's rotation around +Y, in radians (Phase 50).
+    pub rotation: f32,
     pub present: bool,
 }
 
@@ -342,6 +345,7 @@ impl EnvironmentGpu {
             sh: [[0.0; 4]; 9],
             max_mip: 0.0,
             intensity: 1.0,
+            rotation: 0.0,
             present: false,
         }
     }
@@ -405,7 +409,7 @@ impl EnvironmentGpu {
                 1.0 / size.0.max(1) as f32,
                 1.0 / size.1.max(1) as f32,
                 f32::from(u8::from(fog)),
-                0.0,
+                self.rotation,
             ],
         };
         queue.write_buffer(&self.sky_uniform, 0, bytemuck::bytes_of(&uniform));

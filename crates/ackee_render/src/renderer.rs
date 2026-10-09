@@ -1806,6 +1806,8 @@ pub(crate) struct FrameSettings {
     outline: Option<crate::toon::OutlineSettings>,
     atmosphere: Option<crate::atmosphere::AtmosphereSettings>,
     environment_intensity: f32,
+    /// The sky's rotation around +Y in radians ([`Renderer::set_environment_rotation`]).
+    environment_rotation: f32,
     wind: WindFrame,
     previous_wind_seconds: f32,
     /// How each foliage set sways ([`Renderer::set_foliage_wind`]).
@@ -5458,6 +5460,7 @@ impl Renderer {
             outline: None,
             atmosphere: None,
             environment_intensity: environment.intensity,
+            environment_rotation: 0.0,
             wind: WindFrame::default(),
             previous_wind_seconds: 0.0,
             foliage_sway: Default::default(),
@@ -6472,6 +6475,21 @@ impl RenderFrame {
 }
 
 impl Renderer {
+    /// Turns the environment's sky and lighting around +Y by `degrees`, the way a sky asset's
+    /// `rotation` would (Phase 50): gameplay's `sky_rotation`, without cooking it again.
+    pub fn set_environment_rotation(&mut self, degrees: f32) {
+        let radians = degrees.to_radians();
+        self.assets.settings.environment_rotation = radians;
+        if let Some(frame) = self.frame.eager() {
+            frame.environment.rotation = radians;
+        }
+    }
+
+    /// The sky's rotation in degrees ([`Renderer::set_environment_rotation`]).
+    pub fn environment_rotation(&self) -> f32 {
+        self.assets.settings.environment_rotation.to_degrees()
+    }
+
     /// Multiplies the environment's sky and lighting (1 by default).
     pub fn set_environment_intensity(&mut self, intensity: f32) {
         self.assets.settings.environment_intensity = intensity.max(0.0);
@@ -12154,6 +12172,7 @@ impl RenderFrame {
             outline,
             atmosphere,
             environment_intensity,
+            environment_rotation,
             wind,
             previous_wind_seconds,
             foliage_sway,
@@ -12210,6 +12229,7 @@ impl RenderFrame {
         self.toon = toon;
         self.outline = outline;
         self.environment.intensity = environment_intensity;
+        self.environment.rotation = environment_rotation;
         self.wind = wind;
         self.previous_wind_seconds = previous_wind_seconds;
         self.foliage_sway = foliage_sway;
@@ -14233,7 +14253,7 @@ impl RenderFrame {
             environment: [
                 self.environment.shading_intensity(),
                 self.environment.max_mip,
-                0.0,
+                self.environment.rotation,
                 0.0,
             ],
             shadow_params: [

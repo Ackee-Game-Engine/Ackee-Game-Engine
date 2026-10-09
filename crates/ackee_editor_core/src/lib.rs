@@ -43,6 +43,7 @@ pub mod reference_view;
 pub mod rooms;
 mod sandbox;
 pub mod sequencer;
+pub mod sky_tools;
 mod sub_levels;
 pub use sub_levels::SubLevelFile;
 pub mod terrain;

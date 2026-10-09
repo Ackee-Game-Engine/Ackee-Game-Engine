@@ -552,6 +552,20 @@ fn cook_one(
                 }
             }
         }
+        "ron" if name.ends_with(".sky.ron") => {
+            // A sky asset (Phase 50): cooked to its lighting here, under its own name, so a
+            // scene that names it loads the cooked environment from the pack.
+            let text = utf8(name, &bytes)?;
+            let asset = ackee_asset::sky::SkyAsset::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            let source = ackee_asset::sky::load_source(&asset, path)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            let sky = ackee_asset::sky::cook(&asset, &source);
+            (
+                CookKind::Environment,
+                ackee_asset::cooked::encode_environment(&sky.environment),
+                true,
+            )
+        }
         "hdr" => {
             let image = ackee_asset::environment::HdrImage::decode(&bytes)
                 .map_err(|e| format!("cannot decode `{name}`: {e}"))?;

@@ -65,6 +65,11 @@ impl<T> From<Option<T>> for EffectOverride<T> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenderProfile {
+    /// The sky: an image or a `*.sky.ron` under the asset directory, blended to over two
+    /// seconds when the profile takes hold (Phase 50d). A volume replaces the sky rather than
+    /// mixing it field by field, as it does the grade.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sky: Option<String>,
     /// Multiplies the sky image, for the skybox and its lighting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky_intensity: Option<f32>,
@@ -156,6 +161,7 @@ impl RenderProfile {
     /// over the profile file it names.
     pub fn over(&self, other: &Self) -> Self {
         Self {
+            sky: other.sky.clone().or_else(|| self.sky.clone()),
             sky_intensity: other.sky_intensity.or(self.sky_intensity),
             exposure: other.exposure.or(self.exposure),
             exposure_mode: other.exposure_mode.or(self.exposure_mode),
@@ -187,6 +193,7 @@ impl RenderProfile {
     /// scene has before any volume: the default everything else blends away from.
     pub fn from_environment(environment: &EnvironmentDesc) -> Self {
         Self {
+            sky: environment.skybox.clone(),
             sky_intensity: Some(environment.sky_intensity),
             exposure: Some(environment.exposure),
             exposure_mode: Some(environment.exposure_mode),
@@ -214,6 +221,8 @@ impl RenderProfile {
 /// The scene-wide rendering settings in force this frame: what the volumes blended to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderSettings {
+    /// The sky in force: the scene's `skybox`, or a profile's `sky`.
+    pub sky: Option<String>,
     pub sky_intensity: f32,
     pub exposure: f32,
     pub exposure_mode: Option<ExposureModeDesc>,
@@ -257,6 +266,7 @@ impl RenderSettings {
     /// The settings a scene has with no volumes: its `environment` section.
     pub fn from_environment(environment: &EnvironmentDesc) -> Self {
         Self {
+            sky: environment.skybox.clone(),
             sky_intensity: environment.sky_intensity,
             exposure: environment.exposure,
             exposure_mode: environment.exposure_mode,
@@ -472,6 +482,12 @@ pub fn blend(base: &RenderSettings, volumes: &[BlendedVolume]) -> (RenderSetting
         {
             settings.grading = value.clone();
             from("grading");
+        }
+        if let Some(value) = &p.sky
+            && t >= 0.5
+        {
+            settings.sky = Some(value.clone());
+            from("sky");
         }
         if let Some(value) = p.depth_of_field
             && t >= 0.5

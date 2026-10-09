@@ -5,7 +5,8 @@ struct Sky {
     inverse_view_proj: mat4x4<f32>,
     // xyz: camera position, w: intensity
     camera: vec4<f32>,
-    // xy: one over the frame's width and height, z: 1 when there is fog to look through
+    // xy: one over the frame's width and height, z: 1 when there is fog to look through,
+    // w: the sky's rotation around +Y in radians (Phase 50)
     fog: vec4<f32>,
 };
 
@@ -36,7 +37,10 @@ fn vs_sky(@builtin(vertex_index) index: u32) -> SkyOut {
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     let far = sky.inverse_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
     let direction = normalize(far.xyz / far.w - sky.camera.xyz);
-    let radiance = textureSampleLevel(sky_texture, sky_sampler, direction, 0.0).rgb;
+    let c = cos(sky.fog.w);
+    let s = sin(sky.fog.w);
+    let turned = vec3<f32>(c * direction.x + s * direction.z, direction.y, c * direction.z - s * direction.x);
+    let radiance = textureSampleLevel(sky_texture, sky_sampler, turned, 0.0).rgb;
     var colour = radiance * sky.camera.w;
     if sky.fog.z > 0.0 {
         let uv = in.position.xy * sky.fog.xy;

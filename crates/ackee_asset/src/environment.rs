@@ -106,7 +106,7 @@ impl std::fmt::Debug for CubeMap {
 }
 
 /// The direction through a face coordinate, `u` and `v` in -1..=1 (v down).
-fn face_direction(face: usize, u: f32, v: f32) -> Vec3 {
+pub(crate) fn face_direction(face: usize, u: f32, v: f32) -> Vec3 {
     match face {
         0 => Vec3::new(1.0, -v, -u),
         1 => Vec3::new(-1.0, -v, u),
@@ -154,14 +154,14 @@ impl CubeMap {
         Self { size, texels }
     }
 
-    fn texel_coordinates(size: u32, x: u32, y: u32) -> (f32, f32) {
+    pub(crate) fn texel_coordinates(size: u32, x: u32, y: u32) -> (f32, f32) {
         (
             2.0 * (x as f32 + 0.5) / size as f32 - 1.0,
             2.0 * (y as f32 + 0.5) / size as f32 - 1.0,
         )
     }
 
-    fn texel(&self, face: usize, x: u32, y: u32) -> Vec3 {
+    pub(crate) fn texel(&self, face: usize, x: u32, y: u32) -> Vec3 {
         Vec3::from(
             self.texels[face * (self.size * self.size) as usize + (y * self.size + x) as usize],
         )
@@ -202,7 +202,7 @@ impl CubeMap {
     }
 
     /// The solid angle of a texel at face coordinates `(u, v)`.
-    fn texel_solid_angle(size: u32, u: f32, v: f32) -> f32 {
+    pub(crate) fn texel_solid_angle(size: u32, u: f32, v: f32) -> f32 {
         let texel = 2.0 / size as f32;
         texel * texel / (1.0 + u * u + v * v).powf(1.5)
     }
@@ -266,12 +266,15 @@ fn distribution_ggx(n_dot_h: f32, roughness: f32) -> f32 {
 impl Environment {
     /// Cooks an equirectangular image.
     pub fn from_equirectangular(image: &HdrImage, settings: EnvironmentSettings) -> Self {
-        let skybox = CubeMap::from_fn(settings.skybox_size, |d| image.sample(d));
+        Self::from_fn(|d| image.sample(d), settings)
+    }
+
+    /// Cooks any sky given as radiance by direction (a sky asset's adjusted image, Phase 50).
+    pub fn from_fn(sky: impl Fn(Vec3) -> Vec3, settings: EnvironmentSettings) -> Self {
+        let skybox = CubeMap::from_fn(settings.skybox_size, &sky);
 
         // Blurrier copies of the sky, so each GGX sample reads the mip matching its footprint.
-        let mut source = vec![CubeMap::from_fn(settings.specular_size, |d| {
-            image.sample(d)
-        })];
+        let mut source = vec![CubeMap::from_fn(settings.specular_size, &sky)];
         while source.last().expect("one level").size > 1 {
             let next = source.last().expect("one level").downsample();
             source.push(next);
@@ -363,6 +366,64 @@ impl Environment {
             skybox,
             specular,
             irradiance,
+        }
+    }
+
+    /// This environment `t` of the way to `other` (Phase 50d): every cube texel and SH
+    /// coefficient mixed linearly, `other` resampled to this one's sizes where they differ.
+    /// Plain arithmetic in a set order, so a blend's frames are the same bytes every run.
+    pub fn lerp(&self, other: &Environment, t: f32) -> Environment {
+        let mix = |a: &CubeMap, b: &CubeMap| {
+            if a.size == b.size {
+                CubeMap {
+                    size: a.size,
+                    texels: a
+                        .texels
+                        .iter()
+                        .zip(&b.texels)
+                        .map(|(x, y)| Vec3::from(*x).lerp(Vec3::from(*y), t).to_array())
+                        .collect(),
+                }
+            } else {
+                let mut i = 0;
+                CubeMap::from_fn(a.size, |d| {
+                    let x = Vec3::from(a.texels[i]);
+                    i += 1;
+                    x.lerp(b.sample(d), t)
+                })
+            }
+        };
+        let specular = self
+            .specular
+            .iter()
+            .enumerate()
+            .map(|(mip, a)| {
+                // A sky with fewer mips gives its roughest for the rest.
+                let b = &other.specular[mip.min(other.specular.len() - 1)];
+                mix(a, b)
+            })
+            .collect();
+        Environment {
+            skybox: mix(&self.skybox, &other.skybox),
+            specular,
+            irradiance: std::array::from_fn(|i| {
+                Vec3::from(self.irradiance[i])
+                    .lerp(Vec3::from(other.irradiance[i]), t)
+                    .to_array()
+            }),
+        }
+    }
+
+    /// The same sizes as this one, black: what a sky blends from or to when there is none.
+    pub fn black_like(&self) -> Environment {
+        let black = |c: &CubeMap| CubeMap {
+            size: c.size,
+            texels: vec![[0.0; 3]; c.texels.len()],
+        };
+        Environment {
+            skybox: black(&self.skybox),
+            specular: self.specular.iter().map(black).collect(),
+            irradiance: [[0.0; 3]; 9],
         }
     }
 

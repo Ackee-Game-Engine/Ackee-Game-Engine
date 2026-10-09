@@ -21,6 +21,7 @@ pub mod meshlets;
 pub mod micromap;
 pub mod probes;
 pub mod skin_sections;
+pub mod sky;
 pub mod sky_exposure;
 mod source_image;
 mod tangents;
@@ -99,6 +100,13 @@ pub fn load_environment(
     };
     if cooked::is_cooked_environment(&bytes) {
         return cooked::decode_environment(&bytes).map_err(unsupported);
+    }
+    // A sky asset (Phase 50): its image, turned, tinted and exposed as it says.
+    if path.to_string_lossy().ends_with(".sky.ron") {
+        let text = std::str::from_utf8(&bytes).map_err(|e| unsupported(e.to_string()))?;
+        let asset = sky::SkyAsset::parse(text).map_err(unsupported)?;
+        let source = sky::load_source(&asset, path).map_err(unsupported)?;
+        return Ok(sky::cook(&asset, &source).environment);
     }
     let image = environment::HdrImage::decode(&bytes).map_err(unsupported)?;
     Ok(environment::Environment::from_equirectangular(

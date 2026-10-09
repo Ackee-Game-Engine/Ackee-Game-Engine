@@ -67,6 +67,7 @@ pub mod schedule;
 mod scripting;
 pub mod sequences;
 pub mod simulation;
+pub mod sky;
 pub mod sound_containers;
 pub mod sound_occlusion;
 pub mod surface;

@@ -1,0 +1,15 @@
+[package]
+name = "ackee_voice"
+description = "Voice chat: Opus frames, voice activity and push-to-talk, a jitter buffer, and a router that honours mutes (Phase 61c)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+opus.workspace = true
+
+[lints]
+workspace = true

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/ackee_core",
     "crates/ackee_ecs",
+    "crates/ackee_voice",
     "crates/ackee_reflect",
     "crates/ackee_reflect_derive",
     "crates/ackee_platform",
@@ -108,6 +109,7 @@ authors = ["Ackee Engine contributors"]
 
 [workspace.dependencies]
 ackee_core = { path = "crates/ackee_core" }
+ackee_voice = { path = "crates/ackee_voice" }
 ackee_platform_services = { path = "crates/ackee_platform_services" }
 ackee_ecs = { path = "crates/ackee_ecs" }
 ackee_reflect = { path = "crates/ackee_reflect" }
@@ -187,6 +189,8 @@ kira = { version = "0.12", default-features = false, features = [
     "flac",
 ] }
 libloading = "0.8.9"
+# Voice chat (Phase 61c): libopus, BSD-3-Clause, built from source by opusic-sys with CMake.
+opus = "0.4.0"
 # Builds ackee_ngx's C++ shim against the DLSS SDK when one is configured.
 cc = "1.4"
 # The raw D3D12 and Vulkan handles behind wgpu's objects, for DLSS (ackee_upscale). These are

@@ -138,6 +138,11 @@ mod tests {
         let d = added.add("d.ron").unwrap();
         assert_eq!(added.scenes.last().unwrap().namespace, 1, "free again");
         assert_eq!((c, d), (3, 4), "handles are never reused");
+        // A save records the scenes whose entities have arrived; none have yet.
+        assert!(added.to_descs().is_empty());
+        for scene in &mut added.scenes {
+            scene.loaded = true;
+        }
         let saved = AddedScenes::from_descs(&added.to_descs());
         assert_eq!(saved.scenes.len(), 3);
         assert!(saved.scenes.iter().all(|s| s.loaded));

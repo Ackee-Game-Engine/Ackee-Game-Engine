@@ -1,0 +1,20 @@
+// The sea round Isla's island (Phase 52): an ocean whose waves follow the weather, so the
+// clear morning leaves it nearly flat and the storm raises it, and the rain rings it.
+(
+    shape: Ocean,
+    level: 0.0,
+    depth: 15.0,
+    shore: 10.0,
+    waves: Some((
+        wind_speed: 8.0,
+        fetch: 40000.0,
+        direction: 215.0,
+        spread: 0.5,
+        choppiness: 0.55,
+        count: 16,
+        seed: 21,
+        follow_weather: true,
+    )),
+    absorption: (0.45, 0.09, 0.06),
+    scattering: (0.015, 0.06, 0.08),
+)

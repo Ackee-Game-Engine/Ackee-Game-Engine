@@ -1,0 +1,19 @@
+// The island's sea (Phase 52): an ocean at the height the terrain's beaches meet, with a
+// light swell off the open water. Shared by the island and the buggy.
+(
+    shape: Ocean,
+    level: 0.0,
+    depth: 20.0,
+    shore: 12.0,
+    waves: Some((
+        wind_speed: 6.0,
+        fetch: 50000.0,
+        direction: 100.0,
+        spread: 0.5,
+        choppiness: 0.5,
+        count: 16,
+        seed: 7,
+    )),
+    absorption: (0.45, 0.09, 0.06),
+    scattering: (0.015, 0.06, 0.08),
+)

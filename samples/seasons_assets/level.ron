@@ -227,12 +227,10 @@
         ),
         (
             name: Some("Sea"),
-            // The water the beaches meet, five metres above the terrain's base.
-            // Far larger than the camera's far plane, so the frame never finds the edge of it:
-            // at 900 m across, the far side of the water was a hard dark line across the sky.
-            transform: (translation: (0.0, 5.0, 0.0), scale: (8000.0, 1.0, 8000.0)),
-            mesh: Some(Plane(uv_repeat: 1.0)),
-            material: Some((template: Transparent, base_color: (0.05, 0.25, 0.38, 0.82), roughness: 0.07, metallic: 0.1)),
+            // The water the beaches meet, five metres above the terrain's base: an ocean, so it
+            // reaches the horizon, and its waves follow the weather (Phase 52).
+            transform: (translation: (0.0, 5.0, 0.0)),
+            water_body: Some((asset: "water/sea.water.ron")),
         ),
 
         // ----- The hut, its banner and the lee behind it ------------------------------------------

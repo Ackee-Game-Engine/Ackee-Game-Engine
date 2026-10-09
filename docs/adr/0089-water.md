@@ -78,5 +78,7 @@ second body, so there is one set of waves; a river laid into the sea runs above 
   disagree because they read the same field at the same time.
 - A sea that follows the weather is bounded at four times its designed height, so a storm on a
   calm lake stays a lake.
-- What is not built (FFT cascades, ripples and wakes, viewport spline handles, sensor events,
-  the island and seasons samples' oceans) is listed in the roadmap's as-built notes.
+- The island, buggy and seasons samples' seas are ocean bodies; the seasons sea follows its
+  weather.
+- What is not built (FFT cascades, ripples and wakes, viewport spline handles, sensor events)
+  is listed in the roadmap's as-built notes.

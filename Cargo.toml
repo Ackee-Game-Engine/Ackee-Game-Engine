@@ -4,6 +4,7 @@ members = [
     "crates/ackee_core",
     "crates/ackee_ecs",
     "crates/ackee_voice",
+    "crates/ackee_destruction",
     "crates/ackee_reflect",
     "crates/ackee_reflect_derive",
     "crates/ackee_platform",
@@ -111,6 +112,7 @@ authors = ["Ackee Engine contributors"]
 [workspace.dependencies]
 ackee_core = { path = "crates/ackee_core" }
 ackee_voice = { path = "crates/ackee_voice" }
+ackee_destruction = { path = "crates/ackee_destruction" }
 ackee_platform_services = { path = "crates/ackee_platform_services" }
 ackee_ecs = { path = "crates/ackee_ecs" }
 ackee_reflect = { path = "crates/ackee_reflect" }

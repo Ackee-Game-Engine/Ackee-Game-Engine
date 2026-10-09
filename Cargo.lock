@@ -146,6 +146,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_destruction"
+version = "0.1.0"
+dependencies = [
+ "ron",
+ "serde",
+]
+
+[[package]]
 name = "ackee_ecs"
 version = "0.1.0"
 dependencies = [

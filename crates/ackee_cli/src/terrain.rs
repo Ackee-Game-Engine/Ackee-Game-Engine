@@ -254,7 +254,7 @@ pub fn cmd_terrain(
             )?;
             asset.save(&manifest).map_err(|e| e.to_string())?;
             println!(
-                "scattered {} trees, {} props and {} runtime points",
+                "scattered {} trees and {} props; {} layers grow at runtime",
                 placed.trees,
                 placed.props.len(),
                 placed.runtime

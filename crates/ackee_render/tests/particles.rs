@@ -409,22 +409,37 @@ fn soft_particles_fade_into_the_scene_behind_them() {
     let soft = draw(&mut renderer, 1.0);
     save(&hard, "particles_hard.png");
     save(&soft, "particles_soft.png");
-    let brightness = |image: &ImageData| -> u64 {
+    // Each row's brightness. The camera looks along the floor, so a view ray that passes a
+    // particle more than a few rows above the floor's edge meets the floor well over a metre
+    // behind it: only the last rows before the edge fade, and the rows above are untouched.
+    let rows = |image: &ImageData| -> Vec<u64> {
         image
             .rgba8
             .as_chunks::<4>()
             .0
-            .iter()
-            .map(|p| u64::from(p[0]))
-            .sum()
+            .chunks(160)
+            .map(|row| row.iter().map(|p| u64::from(p[0])).sum())
+            .collect()
     };
+    let (hard_rows, soft_rows) = (rows(&hard), rows(&soft));
+    let edge = hard_rows
+        .iter()
+        .rposition(|&b| b > 0)
+        .expect("the cloud is drawn");
+    let band = |rows: &[u64]| rows[edge - 1..=edge].iter().sum::<u64>();
+    let far = |rows: &[u64]| rows[..edge - 3].iter().sum::<u64>();
     assert!(
-        brightness(&soft) * 10 < brightness(&hard) * 9,
-        "soft {} against hard {}",
-        brightness(&soft),
-        brightness(&hard)
+        band(&soft_rows) * 10 < band(&hard_rows) * 8,
+        "the band above the floor fades: soft {} against hard {}",
+        band(&soft_rows),
+        band(&hard_rows)
     );
-    assert!(brightness(&soft) > 0, "still drawn");
+    assert!(
+        far(&soft_rows) * 100 >= far(&hard_rows) * 99 && far(&soft_rows) > 0,
+        "far from the floor they are the same: soft {} against hard {}",
+        far(&soft_rows),
+        far(&hard_rows)
+    );
 }
 
 /// Phase 41c: on the Full tier, particles that fall through the floor with a depth collision
@@ -450,8 +465,8 @@ fn depth_collision_keeps_particles_on_the_floor() {
         max_particles: 300,
         lifetime: [10.0, 10.0],
         speed: [0.0, 0.0],
-        area: [2.5, 0.2, 1.0],
-        gravity: [0.0, -6.0, 0.0],
+        area: [2.5, 0.05, 0.5],
+        gravity: [0.0, -0.24, 0.0],
         size: [0.15, 0.15],
         color_start: [1.0, 1.0, 1.0, 1.0],
         color_end: [1.0, 1.0, 1.0, 1.0],
@@ -460,7 +475,11 @@ fn depth_collision_keeps_particles_on_the_floor() {
         ..Default::default()
     };
     let draw = |renderer: &mut Renderer, collision| {
-        // Born at 1 m and fallen for a second: well under the floor at 0.
+        // Born within 5 cm of the floor at 0 and fallen 12 cm in a second: 7 to 17 cm under
+        // it, out of sight. The depth collision only takes a particle less than a metre
+        // behind the surface in front of it, measured along the view ray, so that one far
+        // behind a wall is not drawn on the wall; the camera looks along the floor, where
+        // 17 cm under it is nearly a metre along the ray.
         let (mut world, _) = scene(fall(collision), 1.0);
         world.spawn_bundle((
             Transform::default(),
@@ -626,13 +645,16 @@ fn mesh_particles_draw_as_tinted_meshes() {
         }
         world
     };
+    // The tint's 0.1 of green and blue is linear: through the display transform it comes out
+    // near 100 of 255 (a white cube, tinted, is about (232, 99, 99)), so red is well over the
+    // other two rather than the others near nothing.
     let red = |image: &ImageData| {
         image
             .rgba8
             .as_chunks::<4>()
             .0
             .iter()
-            .filter(|p| p[0] > 150 && p[1] < 70 && p[2] < 70)
+            .filter(|p| p[0] > 150 && p[1] < 130 && p[2] < 130)
             .count()
     };
     quiet(&mut renderer);

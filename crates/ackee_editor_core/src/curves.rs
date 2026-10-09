@@ -43,18 +43,26 @@ pub fn split_at(curve: &mut CurveDesc, t: f32) -> usize {
     insert_key(curve, t, value)
 }
 
+/// Where a key moved to `to` goes among `keys` (which no longer hold it): after any key
+/// already at that time, whichever way it came, so the key that was there keeps its place and
+/// an end key stays the end.
+fn place<K>(keys: &[K], to: f32, t: impl Fn(&K) -> f32) -> usize {
+    keys.partition_point(|k| t(k) <= to)
+}
+
 /// Moves key `index` to `t` and `value`, returning where it is now.
 pub fn move_key(curve: &mut CurveDesc, index: usize, t: f32, value: f32) -> usize {
-    let Some(key) = curve.keys.get_mut(index) else {
+    if index >= curve.keys.len() {
         return index;
-    };
-    *key = CurveKey {
+    }
+    curve.keys.remove(index);
+    let key = CurveKey {
         t: clamp_t(t),
         value,
     };
-    let key = *key;
-    sorted(&mut curve.keys, |k| k.t);
-    find(&curve.keys, &key)
+    let at = place(&curve.keys, key.t, |k| k.t);
+    curve.keys.insert(at, key);
+    at
 }
 
 /// Removes key `index`, unless it is the last one. Whether it went.
@@ -102,13 +110,14 @@ pub fn split_color_at(gradient: &mut GradientDesc, t: f32) -> usize {
 
 /// Moves gradient key `index` to `t`, returning where it is now.
 pub fn move_color(gradient: &mut GradientDesc, index: usize, t: f32) -> usize {
-    let Some(key) = gradient.keys.get_mut(index) else {
+    if index >= gradient.keys.len() {
         return index;
-    };
+    }
+    let mut key = gradient.keys.remove(index);
     key.t = clamp_t(t);
-    let key = *key;
-    sorted(&mut gradient.keys, |k| k.t);
-    find(&gradient.keys, &key)
+    let at = place(&gradient.keys, key.t, |k| k.t);
+    gradient.keys.insert(at, key);
+    at
 }
 
 /// Removes gradient key `index`, unless it is the last one. Whether it went.

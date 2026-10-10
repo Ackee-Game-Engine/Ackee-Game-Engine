@@ -65,9 +65,15 @@ fn a_thousand_agents_go_through_a_door_without_piling_up_and_replay_to_the_bit()
         (crowd.hash(), worst, in_walls, through)
     };
     let (hash, worst, in_walls, through) = run();
-    assert!(worst < 0.12, "no two agents overlap by more than 12 cm: {worst}");
+    assert!(
+        worst < 0.12,
+        "no two agents overlap by more than 12 cm: {worst}"
+    );
     assert_eq!(in_walls, 0, "nobody ends up in the wall");
-    assert!(through > 150, "the door flows: {through} through in a minute");
+    assert!(
+        through > 150,
+        "the door flows: {through} through in a minute"
+    );
     assert_eq!(run().0, hash, "the same crowd steps to the same bits");
 }
 
@@ -120,12 +126,18 @@ fn far_agents_move_only_on_their_turn() {
     // And it covers as much ground as one that moved every tick.
     let near_walked = crowd.agent(near).unwrap().position.y;
     let far_walked = crowd.agent(far).unwrap().position.y;
-    assert!((near_walked - far_walked).abs() < 0.3, "{near_walked} {far_walked}");
+    assert!(
+        (near_walked - far_walked).abs() < 0.3,
+        "{near_walked} {far_walked}"
+    );
 }
 
 #[test]
 fn slots_are_reused_lowest_first_and_goals_change() {
-    let mut crowd = Crowd::new(CrowdSettings::default(), Walkable::open(Vec2::ZERO, 1.0, 20, 20));
+    let mut crowd = Crowd::new(
+        CrowdSettings::default(),
+        Walkable::open(Vec2::ZERO, 1.0, 20, 20),
+    );
     let ids: Vec<AgentId> = (0..4)
         .map(|i| crowd.add(Vec2::new(2.0 + i as f32, 2.0), Vec2::splat(10.0)))
         .collect();
@@ -141,7 +153,10 @@ fn slots_are_reused_lowest_first_and_goals_change() {
 
 #[test]
 fn an_agent_arrives_and_stops() {
-    let mut crowd = Crowd::new(CrowdSettings::default(), Walkable::open(Vec2::ZERO, 0.5, 40, 40));
+    let mut crowd = Crowd::new(
+        CrowdSettings::default(),
+        Walkable::open(Vec2::ZERO, 0.5, 40, 40),
+    );
     let id = crowd.add(Vec2::new(2.0, 2.0), Vec2::new(12.0, 12.0));
     for _ in 0..600 {
         crowd.step(1.0 / 30.0, &[]);

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 46
+#define ACKEE_API_VERSION_MINOR 48
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -160,6 +160,30 @@
 // The first minor version with full-body IK, [`AckeeApi::fbik_set_effector`] to
 // [`AckeeApi::fbik_effector_error`] (Phase 65).
 #define ACKEE_FULL_BODY_MINOR 46
+
+// The first minor version with required components and observers,
+// [`AckeeApi::component_require`] to [`AckeeApi::event_trigger`] (Phase 66).
+#define ACKEE_REACTIVITY_MINOR 47
+
+// [`AckeeApi::observer_add`]: the observer is called when the component `subject` is added to
+// an entity that did not have it.
+#define ACKEE_OBSERVE_ADDED 0
+
+// When the component `subject` changes (or is replaced) on an entity that already had it.
+#define ACKEE_OBSERVE_CHANGED 1
+
+// When the component `subject` is about to be removed, or its entity despawned.
+#define ACKEE_OBSERVE_REMOVED 2
+
+// When the event `subject` is triggered on an entity ([`AckeeApi::event_trigger`]).
+#define ACKEE_OBSERVE_EVENT 3
+
+// The first minor version with the agents of walking crowds, [`AckeeApi::crowd_agent_count`]
+// to [`AckeeApi::crowd_agent`] (Phase 67).
+#define ACKEE_CROWD_AGENTS_MINOR 48
+
+// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
+#define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
 // [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
 #define ACKEE_NO_MEMBER UINT32_MAX
@@ -963,6 +987,12 @@
 // The size of [`AckeeApi`] as ABI 1.45 laid it out, which is where the 1.46 entries begin.
 #define ACKEE_API_1_45_SIZE 3144
 
+// The size of [`AckeeApi`] as ABI 1.46 laid it out, which is where the 1.47 entries begin.
+#define ACKEE_API_1_46_SIZE 3192
+
+// The size of [`AckeeApi`] as ABI 1.47 laid it out, which is where the 1.48 entries begin.
+#define ACKEE_API_1_47_SIZE 3224
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1494,6 +1524,19 @@ typedef struct {
     // 1 at the clip's own rate.
     float speed;
 } AckeeVatMember;
+
+// An agent of a walking crowd (ABI 1.48). Positions are relative to the crowd's entity, on
+// its ground plane (y is 0).
+typedef struct {
+    AckeeVec3 position;
+    // Metres per second.
+    AckeeVec3 velocity;
+    AckeeVec3 goal;
+    // 1 once the agent has arrived at its goal, else 0.
+    uint32_t arrived;
+    // How far it is from the camera, which sets how often it steers: 0 near, 1 mid, 2 far.
+    uint32_t band;
+} AckeeCrowdAgent;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -3471,6 +3514,60 @@ typedef struct {
                                 const char *effector,
                                 size_t effector_length,
                                 float *out);
+    // From now on, whenever `component` is added to an entity that lacks `required`, a
+    // `required` with its defaults is added too, at once, before anything else sees the
+    // entity. False for a name the host does not know, an engine component it cannot add with
+    // its defaults as `required`, and a component requiring itself.
+    bool (*component_require)(void *host,
+                              const char *component,
+                              size_t component_length,
+                              const char *required,
+                              size_t required_length);
+    // Calls the function `function` of the script component `component` on `observer` with
+    // the entity a trigger happened to, each time it happens: `kind` is one of the
+    // `ACKEE_OBSERVE_*` constants and `subject` the component (added, changed, removed) or the
+    // event (event) it watches. Returns the observer's id, or 0 when refused: a dead
+    // `observer` or one without the component, a function that does not take one entity, an
+    // unknown kind, or an unknown or empty subject. The observer ends with
+    // [`AckeeApi::observer_remove`], or when its entity is despawned.
+    uint32_t (*observer_add)(void *host,
+                             AckeeEntity observer,
+                             const char *component,
+                             size_t component_length,
+                             const char *function,
+                             size_t function_length,
+                             uint32_t kind,
+                             const char *subject,
+                             size_t subject_length);
+    // Ends an observer; calls it has already queued are dropped. False for an id that is not
+    // an observer.
+    bool (*observer_remove)(void *host, uint32_t id);
+    // Triggers the event `event` on `entity`, for the event observers of that name at the end
+    // of the stage. False for a dead entity or an empty name.
+    bool (*event_trigger)(void *host, AckeeEntity entity, const char *event, size_t event_length);
+    // How many agents a walking crowd has; 0 for an entity that is not one.
+    uint32_t (*crowd_agent_count)(void *host, AckeeEntity entity);
+    // How many of a walking crowd's agents have arrived at their goals; 0 for an entity that
+    // is not one.
+    uint32_t (*crowd_arrived_count)(void *host, AckeeEntity entity);
+    // Adds an agent at `position` walking to `goal`, drawn as a new member; its id, or
+    // [`ACKEE_NO_CROWD_AGENT`] for an entity that is not a walking crowd.
+    uint32_t (*crowd_agent_add)(void *host,
+                                AckeeEntity entity,
+                                const AckeeVec3 *position,
+                                const AckeeVec3 *goal);
+    // Removes an agent. False for an entity that is not a walking crowd, or an id that is not
+    // one of its agents.
+    bool (*crowd_agent_remove)(void *host, AckeeEntity entity, uint32_t agent);
+    // Gives an agent a new goal; it walks again even if it had arrived. False for an entity
+    // that is not a walking crowd, or an id that is not one of its agents.
+    bool (*crowd_agent_set_goal)(void *host,
+                                 AckeeEntity entity,
+                                 uint32_t agent,
+                                 const AckeeVec3 *goal);
+    // An agent of a walking crowd. False for an entity that is not one, or an id that is not
+    // one of its agents.
+    bool (*crowd_agent)(void *host, AckeeEntity entity, uint32_t agent, AckeeCrowdAgent *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

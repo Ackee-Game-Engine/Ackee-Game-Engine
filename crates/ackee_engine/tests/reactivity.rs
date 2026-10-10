@@ -56,7 +56,9 @@ fn chain() -> Vec<String> {
             Arc::new(move |world: &mut World, entity: Entity| {
                 let n = world.get::<Sprout>(entity).map_or(0, |s| s.0);
                 let health = world.has::<Health>(entity);
-                log.lock().unwrap().push(format!("bloom {n} health {health}"));
+                log.lock()
+                    .unwrap()
+                    .push(format!("bloom {n} health {health}"));
             }),
         );
     }
@@ -98,7 +100,11 @@ fn expected() -> Vec<String> {
         .iter()
         .map(|n| format!("sprout {n}"))
         .collect();
-    lines.extend([0, 2, 4, 6].iter().map(|n| format!("bloom {n} health true")));
+    lines.extend(
+        [0, 2, 4, 6]
+            .iter()
+            .map(|n| format!("bloom {n} health true")),
+    );
     lines
 }
 

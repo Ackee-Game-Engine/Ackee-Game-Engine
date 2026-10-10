@@ -34,7 +34,10 @@ impl Log {
     }
 }
 
-fn logging_requirement<T: Component + Default>(log: &Log, name: &'static str) -> ackee_ecs::RequireFn {
+fn logging_requirement<T: Component + Default>(
+    log: &Log,
+    name: &'static str,
+) -> ackee_ecs::RequireFn {
     let log = log.clone();
     Arc::new(move |world: &mut World, entity: Entity| {
         log.push(format!("insert {name}"));
@@ -182,7 +185,10 @@ fn changed_observers_see_changes_since_the_last_flush() {
         world.observe(
             Trigger::Changed(body),
             Arc::new(move |world: &mut World, entity: Entity| {
-                log.push(format!("changed to {}", world.get::<Body>(entity).unwrap().0));
+                log.push(format!(
+                    "changed to {}",
+                    world.get::<Body>(entity).unwrap().0
+                ));
             }),
         );
     }

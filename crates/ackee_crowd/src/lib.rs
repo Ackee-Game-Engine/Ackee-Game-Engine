@@ -293,7 +293,9 @@ impl Crowd {
                 dt
             };
             agent.velocity = velocity;
-            agent.position = self.walkable.slide(agent.position, velocity * step, agent.radius);
+            agent.position = self
+                .walkable
+                .slide(agent.position, velocity * step, agent.radius);
             agent.arrived =
                 agent.position.distance_squared(agent.goal) <= settings.arrive_distance.powi(2);
         }
@@ -384,7 +386,9 @@ fn preferred_velocity(
     if distance <= settings.arrive_distance {
         return Vec2::ZERO;
     }
-    let field = walkable.cell_of(agent.goal).and_then(|cell| fields.get(&cell));
+    let field = walkable
+        .cell_of(agent.goal)
+        .and_then(|cell| fields.get(&cell));
     let direction = field
         .and_then(|field| field.direction_at(walkable, agent.position))
         .unwrap_or(to_goal / distance);

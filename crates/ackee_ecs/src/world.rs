@@ -273,7 +273,11 @@ impl World {
     pub fn components_of(&self, entity: Entity) -> Vec<ComponentId> {
         self.entities
             .location(entity)
-            .map(|location| self.archetypes[location.archetype.index()].components.to_vec())
+            .map(|location| {
+                self.archetypes[location.archetype.index()]
+                    .components
+                    .to_vec()
+            })
             .unwrap_or_default()
     }
 

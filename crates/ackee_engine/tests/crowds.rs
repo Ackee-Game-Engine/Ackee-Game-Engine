@@ -80,7 +80,11 @@ fn a_walking_crowd_spawns_heads_for_its_goals_and_repeats_to_the_bit() {
     load(&mut world, &dir);
     let market = support::named(&world, "Market");
     assert_eq!(crowd_agent_count(&world, market), 200);
-    let walk = world.get::<VatCrowd>(market).unwrap().clip_index("Walk").unwrap();
+    let walk = world
+        .get::<VatCrowd>(market)
+        .unwrap()
+        .clip_index("Walk")
+        .unwrap();
     assert_eq!(world.get::<VatCrowd>(market).unwrap().members.len(), 200);
 
     step(&mut world, 120);
@@ -96,16 +100,42 @@ fn a_walking_crowd_spawns_heads_for_its_goals_and_repeats_to_the_bit() {
     assert_eq!(member.position.z, agent.position.y);
 
     // Gameplay adds one and sends it somewhere.
-    let added = crowd_agent_add(&mut world, market, Vec2::new(0.0, -5.0), Vec2::new(0.0, -25.0));
+    let added = crowd_agent_add(
+        &mut world,
+        market,
+        Vec2::new(0.0, -5.0),
+        Vec2::new(0.0, -25.0),
+    );
     assert_ne!(added, NO_AGENT);
     assert_eq!(crowd_agent_count(&world, market), 201);
-    assert!(crowd_agent_set_goal(&mut world, market, added, Vec2::new(5.0, -25.0)));
+    assert!(crowd_agent_set_goal(
+        &mut world,
+        market,
+        added,
+        Vec2::new(5.0, -25.0)
+    ));
     let plain = world.spawn();
-    assert_eq!(crowd_agent_add(&mut world, plain, Vec2::ZERO, Vec2::ZERO), NO_AGENT);
+    assert_eq!(
+        crowd_agent_add(&mut world, plain, Vec2::ZERO, Vec2::ZERO),
+        NO_AGENT
+    );
 
     step(&mut world, 1200);
+    // About 67 agents share each goal point and none overlaps another, so only the first one
+    // or two are within the half metre that counts as arrived; the rest stand packed round it,
+    // which 67 agents of 0.3 m do within about 2.6 m.
+    let sim = world.get::<CrowdSim>(market).unwrap();
+    let gathered = sim
+        .crowd
+        .agents()
+        .filter(|(_, a)| a.position.distance(a.goal) <= 4.0)
+        .count();
+    assert!(
+        gathered > 150,
+        "after twenty seconds most are at their goals: {gathered}"
+    );
     let arrived = crowd_arrived_count(&world, market);
-    assert!(arrived > 150, "after twenty seconds most are there: {arrived}");
+    assert!(arrived >= 3, "one at least at each goal: {arrived}");
     let hash = world.get::<VatCrowd>(market).unwrap().hash();
 
     // A second world stepped the same way agrees to the bit.
@@ -113,8 +143,12 @@ fn a_walking_crowd_spawns_heads_for_its_goals_and_repeats_to_the_bit() {
     load(&mut again, &dir);
     let market_again = support::named(&again, "Market");
     step(&mut again, 120);
-    let added_again =
-        crowd_agent_add(&mut again, market_again, Vec2::new(0.0, -5.0), Vec2::new(0.0, -25.0));
+    let added_again = crowd_agent_add(
+        &mut again,
+        market_again,
+        Vec2::new(0.0, -5.0),
+        Vec2::new(0.0, -25.0),
+    );
     crowd_agent_set_goal(&mut again, market_again, added_again, Vec2::new(5.0, -25.0));
     step(&mut again, 1200);
     assert_eq!(again.get::<VatCrowd>(market_again).unwrap().hash(), hash);

@@ -92,8 +92,14 @@ impl Walkable {
     pub fn hits(&self, point: Vec2, radius: f32) -> bool {
         let local = (point - self.origin) / self.cell;
         let reach = radius / self.cell;
-        let (x0, x1) = ((local.x - reach).floor() as i64, (local.x + reach).floor() as i64);
-        let (y0, y1) = ((local.y - reach).floor() as i64, (local.y + reach).floor() as i64);
+        let (x0, x1) = (
+            (local.x - reach).floor() as i64,
+            (local.x + reach).floor() as i64,
+        );
+        let (y0, y1) = (
+            (local.y - reach).floor() as i64,
+            (local.y + reach).floor() as i64,
+        );
         for y in y0..=y1 {
             for x in x0..=x1 {
                 if !self.is_blocked(x, y) {
@@ -147,7 +153,10 @@ impl Neighbours {
         let mut cells: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
         for (slot, agent) in agents.iter().enumerate() {
             if let Some(agent) = agent {
-                cells.entry(Self::key(reach, agent.position)).or_default().push(slot);
+                cells
+                    .entry(Self::key(reach, agent.position))
+                    .or_default()
+                    .push(slot);
             }
         }
         Self { reach, cells }

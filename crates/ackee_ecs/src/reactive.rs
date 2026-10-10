@@ -24,7 +24,7 @@
 //! Whatever observers do (insert, remove, spawn, trigger) is itself observed; a flush runs until
 //! nothing is pending, at most [`MAX_OBSERVER_ROUNDS`] rounds, and leaves the rest for the next.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use crate::component::{Component, ComponentId};
@@ -80,8 +80,9 @@ pub(crate) struct Reactivity {
     next: u64,
     /// Triggers that happened since the last flush, in order.
     pending: Vec<(Trigger, Entity)>,
-    /// Entities whose Removed observers have already run for a despawn under way.
-    notified: BTreeSet<Entity>,
+    /// Entities whose Removed observers have already run for a despawn under way. Only asked
+    /// whether it holds an entity, never walked, so its order cannot reach a result.
+    notified: HashSet<Entity>,
 }
 
 impl std::fmt::Debug for Reactivity {

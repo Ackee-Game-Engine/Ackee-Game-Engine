@@ -112,7 +112,7 @@ pub fn play(world: &mut World, path: &str, volume: f32, position: Option<Vec3>) 
     let start = tick(world);
     let audio = world.resource_mut::<Audio>()?;
     let handle = audio.next_handle();
-    let seed = 0x5_1A7_0000_u64 ^ u64::from(handle.0).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let seed = 0x51A7_0000_u64 ^ u64::from(handle.0).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     audio.note(AudioEvent::Synth {
         handle,
         bus: Bus::Sfx,
@@ -152,12 +152,8 @@ fn place(synth: &PlayingSynth, listener: &ackee_audio::Listener) {
     };
     match synth.position {
         Some(position) => {
-            let mix = ackee_audio::spatial::mix(
-                listener,
-                position,
-                synth.volume,
-                &Spatial::default(),
-            );
+            let mix =
+                ackee_audio::spatial::mix(listener, position, synth.volume, &Spatial::default());
             control.set_mix(mix.gain, mix.pan);
         }
         None => control.set_mix(synth.volume, 0.0),
@@ -165,7 +161,11 @@ fn place(synth: &PlayingSynth, listener: &ackee_audio::Listener) {
 }
 
 /// Does `f` to a playing synth, writing the event down and handing it to its voice.
-fn with_synth(world: &mut World, handle: u32, event: impl FnOnce(&Program) -> Option<Event>) -> bool {
+fn with_synth(
+    world: &mut World,
+    handle: u32,
+    event: impl FnOnce(&Program) -> Option<Event>,
+) -> bool {
     let now = tick(world);
     let Some(synth) = world
         .resource_mut::<Synths>()
@@ -284,7 +284,8 @@ pub fn synth_hashes(world: &World) -> BTreeMap<String, u64> {
     };
     let now = tick(world);
     let per_tick = step(world) * f64::from(REPORT_RATE);
-    let frame = |tick: u64, start: u64| ((tick.saturating_sub(start)) as f64 * per_tick).round() as usize;
+    let frame =
+        |tick: u64, start: u64| ((tick.saturating_sub(start)) as f64 * per_tick).round() as usize;
     synths
         .playing
         .iter()
@@ -301,7 +302,10 @@ pub fn synth_hashes(world: &World) -> BTreeMap<String, u64> {
                 frame(now, synth.start),
                 &events,
             );
-            (format!("{handle} {}", synth.path), ackee_synth::hash(&samples))
+            (
+                format!("{handle} {}", synth.path),
+                ackee_synth::hash(&samples),
+            )
         })
         .collect()
 }

@@ -147,10 +147,9 @@ fn numbers(literal: Option<&PropertyLiteral>) -> Result<Vec<f32>, String> {
         None => Ok(Vec::new()),
         Some(PropertyLiteral::Vector(v)) => Ok(v.iter().map(|x| *x as f32).collect()),
         Some(PropertyLiteral::Number(n)) => Ok(vec![*n as f32]),
-        Some(PropertyLiteral::List(items)) => items
-            .iter()
-            .map(|item| number(Some(item), 0.0))
-            .collect(),
+        Some(PropertyLiteral::List(items)) => {
+            items.iter().map(|item| number(Some(item), 0.0)).collect()
+        }
         Some(other) => Err(format!("{other:?} is not a list of numbers")),
     }
 }
@@ -241,9 +240,22 @@ impl Program {
                 .outputs
                 .iter()
                 .position(|o| *o == link.from.1)
-                .ok_or_else(|| format!("`{}` has no output `{}`", entries[from].1.title, link.from.1))?;
-            if !entries[to].1.inputs.iter().any(|(name, _)| *name == link.to.1) {
-                return Err(format!("`{}` has no input `{}`", entries[to].1.title, link.to.1));
+                .ok_or_else(|| {
+                    format!(
+                        "`{}` has no output `{}`",
+                        entries[from].1.title, link.from.1
+                    )
+                })?;
+            if !entries[to]
+                .1
+                .inputs
+                .iter()
+                .any(|(name, _)| *name == link.to.1)
+            {
+                return Err(format!(
+                    "`{}` has no input `{}`",
+                    entries[to].1.title, link.to.1
+                ));
             }
             if wires
                 .insert((to, link.to.1.as_str()), (from, output))
@@ -282,7 +294,12 @@ impl Program {
             .iter()
             .position(|(n, _)| n.key == "synth.Output")
             .ok_or("a synth graph has an Output node")?;
-        if entries.iter().filter(|(n, _)| n.key == "synth.Output").count() != 1 {
+        if entries
+            .iter()
+            .filter(|(n, _)| n.key == "synth.Output")
+            .count()
+            != 1
+        {
             return Err("a synth graph has one Output node".into());
         }
         let mut needed = vec![false; entries.len()];
@@ -326,24 +343,33 @@ impl Program {
                     .ok_or_else(|| here(format!("cannot load `{path}`")))
             };
             let kind = match entry.key {
-                "synth.Oscillator" => Kind::Oscillator(wave(text(setting("wave"), "Sine").map_err(here)?)),
+                "synth.Oscillator" => {
+                    Kind::Oscillator(wave(text(setting("wave"), "Sine").map_err(here)?))
+                }
                 "synth.Wavetable" => {
                     let table = numbers(setting("table")).map_err(here)?;
-                    let table: Vec<f32> = if table.is_empty() { vec![0.0, 1.0, 0.0, -1.0] } else { table };
+                    let table: Vec<f32> = if table.is_empty() {
+                        vec![0.0, 1.0, 0.0, -1.0]
+                    } else {
+                        table
+                    };
                     Kind::Wavetable(table.into())
                 }
-                "synth.Noise" => Kind::Noise(match text(setting("color"), "White").map_err(here)? {
-                    "Pink" => NoiseColor::Pink,
-                    "Brown" => NoiseColor::Brown,
-                    _ => NoiseColor::White,
-                }),
+                "synth.Noise" => {
+                    Kind::Noise(match text(setting("color"), "White").map_err(here)? {
+                        "Pink" => NoiseColor::Pink,
+                        "Brown" => NoiseColor::Brown,
+                        _ => NoiseColor::White,
+                    })
+                }
                 "synth.Sampler" => Kind::Sampler {
                     data: sample("sample")?,
                     loop_start: number(setting("loop_start"), 0.0).map_err(here)?,
                     loop_end: number(setting("loop_end"), 0.0).map_err(here)?,
                     autoplay: match setting("autoplay") {
                         None => false,
-                        Some(PropertyLiteral::Bool(b)) => *b,
+                        Some(PropertyLiteral::Bool(true)) => true,
+                        Some(PropertyLiteral::Bool(false)) => false,
                         Some(_) => return Err(here("`autoplay` is true or false".into())),
                     },
                 },
@@ -358,7 +384,9 @@ impl Program {
                 "synth.Reverb" => Kind::Reverb,
                 "synth.Compressor" => Kind::Compressor,
                 "synth.Delay" => Kind::Delay {
-                    max_seconds: number(setting("max_seconds"), 2.0).map_err(here)?.clamp(0.01, 10.0),
+                    max_seconds: number(setting("max_seconds"), 2.0)
+                        .map_err(here)?
+                        .clamp(0.01, 10.0),
                 },
                 "synth.Mixer" => Kind::Mixer,
                 "synth.Add" => Kind::Add,
@@ -371,7 +399,11 @@ impl Program {
                 },
                 "synth.Sequencer" => {
                     let steps = numbers(setting("steps")).map_err(here)?;
-                    Kind::Sequencer(if steps.is_empty() { vec![1.0].into() } else { steps.into() })
+                    Kind::Sequencer(if steps.is_empty() {
+                        vec![1.0].into()
+                    } else {
+                        steps.into()
+                    })
                 }
                 "synth.Parameter" => {
                     let name = text(setting("name"), "").map_err(here)?;

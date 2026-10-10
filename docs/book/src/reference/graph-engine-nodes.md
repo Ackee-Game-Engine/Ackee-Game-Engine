@@ -198,6 +198,19 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.sound_clear_reverb` | `bus`: i32, `seconds`: f32 | `Result`: bool | `sound_clear_reverb` |
 | `native.sound_set_reverb` | `bus`: i32, `mix`: f32, `feedback`: f32, `damping`: f32, `pre_delay`: f32, `seconds`: f32 | `Result`: bool | `sound_set_reverb` |
 
+## Audio / Synths
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.fire_synth_trigger` | `synth`: u32, `trigger`: string | `Result`: bool | `synth_trigger` |
+| `native.play_synth` | `path`: asset, `volume`: f32 | `Result`: u32 | `synth_play` |
+| `native.play_synth_at` | `path`: asset, `position`: vec3, `volume`: f32 | `Result`: u32 | `synth_play_at` |
+| `native.set_synth_parameter` | `synth`: u32, `parameter`: string, `value`: f32 | `Result`: bool | `synth_set` |
+| `native.set_synth_position` | `synth`: u32, `position`: vec3 | `Result`: bool | `synth_set_position` |
+| `native.stop_synth` | `synth`: u32, `fade`: f32 | `Result`: bool | `synth_stop` |
+| `native.synth_parameter` (pure) | `synth`: u32, `parameter`: string | `found`: bool, `value`: f32 | `synth_get` |
+| `native.synth_playing` (pure) | `synth`: u32 | `Result`: bool | `synth_playing` |
+
 ## Characters
 
 | Node | Inputs | Outputs | ABI calls |
@@ -595,12 +608,30 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.set_camera_focus_distance` | `entity`: entity, `metres`: f32 |  | `camera_set_focus_distance` |
 | `native.set_exposure_compensation` | `entity`: entity, `stops`: f32 |  | `camera_set_exposure_compensation` |
 
+## Rendering / Crowds
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.add_crowd_member` | `entity`: entity, `position`: vec3, `yaw`: f32, `scale`: f32, `clip`: u32, `time`: f32, `speed`: f32 | `Result`: i32 | `vat_add_member` |
+| `native.crowd_member` (pure) | `entity`: entity, `member`: u32 | `found`: bool, `position`: vec3, `yaw`: f32, `scale`: f32, `clip`: i32, `time`: f32, `speed`: f32 | `vat_member` |
+| `native.crowd_member_count` (pure) | `entity`: entity | `Result`: i32 | `vat_member_count` |
+| `native.play_crowd_clip` | `entity`: entity, `member`: u32, `clip`: string, `time`: f32, `speed`: f32 | `Result`: bool | `vat_play` |
+| `native.set_crowd_member` | `entity`: entity, `member`: u32, `position`: vec3, `yaw`: f32, `scale`: f32, `clip`: u32, `time`: f32, `speed`: f32 | `Result`: bool | `vat_set_member` |
+
 ## Rendering / Materials
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.material_parameter` (pure) | `name`: string | `Result`: vec4 | `material_parameter_get` |
 | `native.set_material_parameter` | `name`: string, `value`: vec4 |  | `material_parameter_set` |
+
+## Rendering / Post Effects
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.enable_post_effect` | `effect`: string, `enabled`: bool | `Result`: bool | `post_effect_enable` |
+| `native.post_effect_parameter` (pure) | `effect`: string, `parameter`: string | `found`: bool, `value`: vec4 | `post_effect_get` |
+| `native.set_post_effect_parameter` | `effect`: string, `parameter`: string, `value`: vec4 | `Result`: bool | `post_effect_set` |
 
 ## Rendering / Sky
 

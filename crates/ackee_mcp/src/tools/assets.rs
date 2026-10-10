@@ -726,7 +726,7 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         AssetKind::Terrain => ackee_engine::terrain::TerrainManifest::parse(text, path)
             .map(drop)
             .or_else(|e| refuse(e.to_string())),
-        AssetKind::Graph | AssetKind::AnimationGraph => {
+        AssetKind::Graph | AssetKind::AnimationGraph | AssetKind::SynthGraph => {
             ackee_engine::graph::GraphAsset::parse(text, path)
                 .map(drop)
                 .or_else(|e| refuse(e.to_string()))

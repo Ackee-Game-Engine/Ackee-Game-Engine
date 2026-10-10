@@ -182,7 +182,7 @@ mod tests {
             &body("Lake(shore: [(0.0, 0.0), (40.0, 0.0), (20.0, 30.0)])"),
             2.0,
         );
-        assert!(lake.indices.len() > 100 && lake.indices.len() % 3 == 0);
+        assert!(lake.indices.len() > 100 && lake.indices.len().is_multiple_of(3));
         assert!(lake.positions.iter().all(|p| p[1] == 5.0));
         // Nothing far outside the triangle.
         assert!(lake.positions.iter().all(|p| p[0] > -6.0 && p[2] < 36.0));

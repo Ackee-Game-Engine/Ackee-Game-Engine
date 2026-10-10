@@ -18,7 +18,13 @@ pub fn install(host: &mut ScriptHost) {
 }
 
 impl SynthApi for EngineSynths {
-    fn play(&self, world: &mut World, path: &str, volume: f32, at: Option<[f32; 3]>) -> Option<u32> {
+    fn play(
+        &self,
+        world: &mut World,
+        path: &str,
+        volume: f32,
+        at: Option<[f32; 3]>,
+    ) -> Option<u32> {
         crate::synths::play(world, path, volume, at.map(Vec3::from))
     }
 

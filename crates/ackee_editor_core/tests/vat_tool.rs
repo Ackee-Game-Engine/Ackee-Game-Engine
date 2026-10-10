@@ -63,7 +63,11 @@ fn the_vat_tool_makes_an_entity_a_crowd() {
     assert_eq!(preview.asset, "crowds/spectators.vat.ron");
     assert_eq!(preview.vertices, 432);
     assert_eq!(
-        preview.clips.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        preview
+            .clips
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>(),
         ["Wave", "Idle"]
     );
     let frames: u32 = preview.clips.iter().map(|(_, f)| f).sum();

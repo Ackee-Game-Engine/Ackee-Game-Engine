@@ -6774,7 +6774,13 @@ fn synths() -> Vec<Native> {
                 let at = v3(&args[1]);
                 // SAFETY: the path and the point are readable for the call.
                 let synth = unsafe {
-                    (HOST_API.synth_play_at)(host, path.as_ptr().cast(), path.len(), &at, float(&args[2]))
+                    (HOST_API.synth_play_at)(
+                        host,
+                        path.as_ptr().cast(),
+                        path.len(),
+                        &at,
+                        float(&args[2]),
+                    )
                 };
                 Ok(Some(PropertyValue::U32(synth)))
             },
@@ -6793,7 +6799,13 @@ fn synths() -> Vec<Native> {
                 let name = text(&args[1]);
                 // SAFETY: the name is readable for the call.
                 let set = unsafe {
-                    (HOST_API.synth_set)(host, unsigned(&args[0]), name.as_ptr().cast(), name.len(), float(&args[2]))
+                    (HOST_API.synth_set)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[2]),
+                    )
                 };
                 Ok(Some(PropertyValue::Bool(set)))
             },
@@ -6812,7 +6824,13 @@ fn synths() -> Vec<Native> {
                 let mut value = 0.0f32;
                 // SAFETY: the name is readable and the float writable.
                 let found = unsafe {
-                    (HOST_API.synth_get)(host, unsigned(&args[0]), name.as_ptr().cast(), name.len(), &mut value)
+                    (HOST_API.synth_get)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &mut value,
+                    )
                 };
                 Ok(Some(results(vec![
                     ("found", PropertyValue::Bool(found)),
@@ -6830,7 +6848,12 @@ fn synths() -> Vec<Native> {
                 let name = text(&args[1]);
                 // SAFETY: the name is readable for the call.
                 let fired = unsafe {
-                    (HOST_API.synth_trigger)(host, unsigned(&args[0]), name.as_ptr().cast(), name.len())
+                    (HOST_API.synth_trigger)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                    )
                 };
                 Ok(Some(PropertyValue::Bool(fired)))
             },
@@ -7091,7 +7114,7 @@ fn render_extras() -> Vec<Native> {
         ("speed", TypeDesc::F32),
     ];
     let mut set_inputs = vec![entity(), ("member", TypeDesc::U32)];
-    set_inputs.extend(member_inputs);
+    set_inputs.extend(member_inputs.clone());
     let mut add_inputs = vec![entity()];
     add_inputs.extend(member_inputs);
     vec![
@@ -7153,7 +7176,12 @@ fn render_extras() -> Vec<Native> {
                 let member = crowd_member(&args[2..]);
                 // SAFETY: `member` is readable for the call.
                 let set = unsafe {
-                    (HOST_API.vat_set_member)(host, target(me, &args[0]), unsigned(&args[1]), &member)
+                    (HOST_API.vat_set_member)(
+                        host,
+                        target(me, &args[0]),
+                        unsigned(&args[1]),
+                        &member,
+                    )
                 };
                 Ok(Some(PropertyValue::Bool(set)))
             },
@@ -7169,11 +7197,13 @@ fn render_extras() -> Vec<Native> {
                 // SAFETY: `member` is readable for the call.
                 let index =
                     unsafe { (HOST_API.vat_add_member)(host, target(me, &args[0]), &member) };
-                Ok(Some(PropertyValue::I32(if index == ackee_script_api::ACKEE_NO_MEMBER {
-                    -1
-                } else {
-                    index as i32
-                })))
+                Ok(Some(PropertyValue::I32(
+                    if index == ackee_script_api::ACKEE_NO_MEMBER {
+                        -1
+                    } else {
+                        index as i32
+                    },
+                )))
             },
         )
         .at("Rendering|Crowds", &["vat_add_member"]),
@@ -7239,7 +7269,10 @@ fn render_extras() -> Vec<Native> {
         context(
             "post_effect_parameter",
             PURE,
-            &[("effect", TypeDesc::String), ("parameter", TypeDesc::String)],
+            &[
+                ("effect", TypeDesc::String),
+                ("parameter", TypeDesc::String),
+            ],
             Some(crate::natives::outputs_struct(
                 "post_effect_parameter",
                 &[("found", TypeDesc::Bool), ("value", TypeDesc::Vec4)],

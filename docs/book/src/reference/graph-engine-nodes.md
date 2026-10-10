@@ -202,6 +202,30 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.global` (pure) | `name`: string | `Result`: f64 | `global_get` |
 | `native.set_global` | `name`: string, `value`: f64 |  | `global_set` |
 
+## Game / Lobbies
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.create_lobby` | `max_members`: u32, `public`: bool | `Result`: u64 | `lobby_create` |
+| `native.host_over_relay` |  | `Result`: bool | `net_host_relay` |
+| `native.invite_to_lobby` |  | `Result`: bool | `lobby_invite` |
+| `native.join_lobby` | `lobby`: u64 | `Result`: bool | `lobby_join` |
+| `native.join_over_relay` |  | `Result`: bool | `net_join_relay` |
+| `native.leave_lobby` |  |  | `lobby_leave` |
+| `native.take_lobby_invite` |  | `Result`: u64 | `lobby_take_invite` |
+
+## Game / Platform
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.achievement_unlocked` (pure) | `id`: string | `Result`: bool | `achievement_unlocked` |
+| `native.get_stat` (pure) | `name`: string | `Result`: f64 | `stat_get` |
+| `native.overlay_active` (pure) |  | `Result`: bool | `overlay_active` |
+| `native.set_presence` | `key`: string, `value`: string |  | `presence_set` |
+| `native.set_stat` | `name`: string, `value`: f64 | `Result`: bool | `stat_set` |
+| `native.submit_score` | `board`: string, `score`: i64 |  | `leaderboard_submit` |
+| `native.unlock_achievement` | `id`: string | `Result`: bool | `achievement_unlock` |
+
 ## Game / Saves
 
 | Node | Inputs | Outputs | ABI calls |
@@ -548,3 +572,5 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `crash_reports_pending` | consent to crash reports and telemetry is the player's, asked by the game's own settings screen (ADR 0074): it is not gameplay |
 | `event_bind` | graphs bind with `event.Bind.<Component>.<event>` nodes, which name the handler |
 | `event_unbind` | graphs unbind with `event.Unbind.<Component>.<event>` nodes |
+| `test_fail` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |
+| `test_pass` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |

@@ -1,12 +1,15 @@
 //! The tracking allocator (Phase 47b): its tags add up to its own total, a block is taken off
-//! the tag it was counted under wherever it is freed, and a tag costs nothing measurable while
+//! the tag it was counted under wherever it is freed, past its ledger's limit blocks are
+//! counted in `overflow` and the counts stay whole, and a tag costs nothing measurable while
 //! counting is off.
 //!
-//! One test, because the allocator and its counts are the whole process's.
+//! One test, because the allocator and its counts are the whole process's. It runs under Miri
+//! too, with fewer allocations timed and the timings not compared, since an interpreter's
+//! timings say nothing about the machine's.
 
 #![expect(
     unsafe_code,
-    reason = "timing the allocator against the system's, called directly"
+    reason = "resizing through the allocator, and timing it against the system's, called directly"
 )]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -119,6 +122,44 @@ fn the_tracking_allocator_counts_by_tag() {
     // What the tags hold adds up to what the allocator counted.
     assert!(tags_match_the_total());
 
+    // Freed on another thread, a block is still taken off the tag it was counted under.
+    let sent = {
+        let _level = LEVEL.enter();
+        vec![0u8; 3000]
+    };
+    assert_eq!(live("level") - before, 3000);
+    std::thread::spawn(move || drop(sent)).join().unwrap();
+    assert_eq!(live("level"), before, "freed on another thread");
+
+    // Resized by the allocator itself: growing a small block moves it, shrinking a large one
+    // usually does not (the system decides, and under Miri every resize moves). Either way it
+    // stays under its tag, at its new size.
+    let small = Layout::from_size_align(24, 8).unwrap();
+    let large = Layout::from_size_align(1 << 20, 8).unwrap();
+    let mut moved = 0;
+    for (from, to) in [(small, large.size()), (large, large.size() - 4096)] {
+        let block = {
+            let _level = LEVEL.enter();
+            // SAFETY: a non-zero layout.
+            unsafe { ALLOCATOR.alloc(from) }
+        };
+        assert!(!block.is_null());
+        assert_eq!(live("level") - before, from.size() as i64);
+        // SAFETY: the block came from this allocator with `from`, and `to` is non-zero.
+        let resized = unsafe { ALLOCATOR.realloc(block, from, to) };
+        assert!(!resized.is_null());
+        if resized != block {
+            moved += 1;
+        }
+        assert_eq!(live("level") - before, to as i64, "{from:?} to {to}");
+        let to = Layout::from_size_align(to, 8).unwrap();
+        // SAFETY: the block came from this allocator with this layout.
+        unsafe { ALLOCATOR.dealloc(resized, to) };
+        assert_eq!(live("level"), before);
+    }
+    eprintln!("of two resizes, {moved} moved");
+    assert!(tags_match_the_total());
+
     // Blocks made with counting off are never counted, so freeing them with it on takes
     // nothing from any tag.
     memory::set_enabled(false);
@@ -132,11 +173,59 @@ fn the_tracking_allocator_counts_by_tag() {
     assert_eq!(live("level"), level);
     assert!(tags_match_the_total());
 
+    // Blocks counted with counting on are taken off their tag when freed with it off, and a
+    // block made with it off and grown with it on stays uncounted.
+    let counted = {
+        let _level = LEVEL.enter();
+        vec![0u8; 5000]
+    };
+    memory::set_enabled(false);
+    let mut uncounted = Vec::<u8>::with_capacity(100);
+    assert_eq!(live("level") - before, 5000);
+    drop(counted);
+    assert_eq!(live("level"), before, "freed with counting off");
+    memory::set_enabled(true);
+    {
+        let _level = LEVEL.enter();
+        uncounted.reserve_exact(10_000);
+    }
+    assert_eq!(live("level"), before, "grown, but never counted");
+    drop(uncounted);
+    assert_eq!(live("level"), before);
+    assert!(tags_match_the_total());
+
+    // Past the ledger's limit, a block is counted in `overflow` instead of its tag; freeing it
+    // takes nothing from anywhere, and the blocks remembered before are still taken off.
+    let remembered = {
+        let _level = LEVEL.enter();
+        vec![0u8; 700]
+    };
+    let lost_before = memory::report()
+        .tag(memory::OVERFLOW_TAG)
+        .unwrap()
+        .allocations;
+    let limit = memory::block_limit();
+    memory::set_block_limit(0);
+    let lost = {
+        let _level = LEVEL.enter();
+        vec![0u8; 900]
+    };
+    let report = memory::report();
+    let overflow = report.tag(memory::OVERFLOW_TAG).unwrap();
+    assert!(overflow.allocations > lost_before);
+    assert_eq!((overflow.live_bytes, overflow.live_allocations), (0, 0));
+    assert_eq!(live("level") - before, 700, "the lost block is in no tag");
+    drop(lost);
+    drop(remembered);
+    assert_eq!(live("level"), before);
+    assert!(tags_match_the_total());
+    memory::set_block_limit(limit);
+
     // Off, a tag is one load: allocating inside tags costs what allocating outside them
     // does, and the allocator costs what the system's does, within the noise of a shared
     // machine.
     memory::set_enabled(false);
-    let n = 200_000;
+    let n = if cfg!(miri) { 200 } else { 200_000 };
     time(n, None);
     let bare = time(n, None);
     let tagged = time(n, Some(&LEVEL));
@@ -146,6 +235,9 @@ fn the_tracking_allocator_counts_by_tag() {
         "{n} allocations, counting off: {bare:?} untagged, {tagged:?} in tags; \
          {system:?} through the system allocator, {tracking:?} through the tracking one"
     );
+    if cfg!(miri) {
+        return;
+    }
     assert!(
         tagged.as_secs_f64() < bare.as_secs_f64() * 1.25 + 0.002,
         "{tagged:?} against {bare:?}"

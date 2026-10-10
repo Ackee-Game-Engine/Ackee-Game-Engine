@@ -21,6 +21,8 @@ struct MotionOut {
     @location(2) uv: vec2<f32>,
     @location(3) uv1: vec2<f32>,
     @location(4) normal: vec3<f32>,
+    // How much of the mesh draws where its impostor fades in (common/foliage.wgsl).
+    @location(5) @interpolate(flat) fade: f32,
 };
 
 @vertex
@@ -35,6 +37,7 @@ fn vs_foliage_motion(v: FoliageVertex) -> MotionOut {
     out.uv1 = v.uv1;
     // Scaling is uniform, so turning the normal is enough (as in foliage.wgsl).
     out.normal = rotate_by(v.rotation, v.normal);
+    out.fade = foliage_mesh_fade(v.placement.xyz);
     return out;
 }
 
@@ -66,13 +69,18 @@ fn motion_targets(in: MotionOut) -> MotionTargets {
 
 @fragment
 fn fs_foliage_motion(in: MotionOut) -> MotionTargets {
+    if !foliage_keeps(in.clip_position.xy, in.fade) {
+        discard;
+    }
     return motion_targets(in);
 }
 
 @fragment
 fn fs_foliage_motion_masked(in: MotionOut) -> MotionTargets {
     material_screen_gradients(in.uv, in.uv1);
-    if material_albedo(in.uv, in.uv1).a < material.alpha.x {
+    if material_albedo(in.uv, in.uv1).a < material.alpha.x
+        || !foliage_keeps(in.clip_position.xy, in.fade)
+    {
         discard;
     }
     return motion_targets(in);

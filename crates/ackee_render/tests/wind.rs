@@ -135,6 +135,7 @@ fn grass(renderer: &mut Renderer) -> Handle<GpuFoliage> {
             shadows: false,
             wind_strength: 0.5,
             wind_frequency: 1.0,
+            impostor: None,
         }],
     })
 }

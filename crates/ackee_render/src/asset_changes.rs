@@ -45,6 +45,9 @@ pub(crate) enum AssetChange {
     /// A material named a diffusion profile the scene had not used, and it took the next
     /// index: the subsurface pass's table gains it at the same index.
     DiffusionProfile(crate::subsurface::DiffusionProfile),
+    /// An impostor was asked for ([`crate::Renderer::bake_impostor`]): the frame draws its
+    /// meshes into its atlas before anything draws it.
+    ImpostorBake(crate::impostor::ImpostorBake),
     /// A virtual mesh was uploaded ([`crate::Renderer::upload_virtual_mesh`]): the streamer
     /// takes its descriptors into the resident arrays, where the assets half already said they
     /// would go, and loads its root pages.

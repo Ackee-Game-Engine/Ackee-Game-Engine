@@ -18,6 +18,8 @@ fn vs_foliage(v: FoliageVertex) -> VertexOut {
     out.world_tangent = vec4<f32>(rotate_by(v.rotation, v.tangent.xyz), v.tangent.w);
     out.uv1 = v.uv1;
     out.meshlet = MESHLET_NONE;
-    out.fade = 1.0;
+    // Fading out where the layer's impostor fades in (impostor.rs): `lod_keeps` keeps the
+    // cells the impostor leaves.
+    out.fade = foliage_mesh_fade(v.placement.xyz);
     return out;
 }

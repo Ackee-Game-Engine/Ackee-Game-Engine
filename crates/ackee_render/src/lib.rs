@@ -47,6 +47,7 @@ pub mod grading;
 pub mod graph;
 pub mod hair;
 mod hair_pass;
+pub mod impostor;
 pub mod mega_geometry;
 pub mod meshlets;
 mod morphs;
@@ -136,8 +137,8 @@ pub use exposure::{
 pub use faces::{EyeParams, SkinParams, SurfaceKind, TeethParams, WRINKLE_MAPS, WrinkleDrive};
 pub use flares::LensFlare;
 pub use foliage::{
-    FoliageDesc, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc, FoliageRenderer,
-    GpuFoliage, MAX_FOLIAGE_LODS,
+    FoliageDesc, FoliageImpostor, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc,
+    FoliageRenderer, GpuFoliage, MAX_FOLIAGE_LODS,
 };
 pub use frame_generation::{PresentRecord, PresentedImage};
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
@@ -151,6 +152,7 @@ pub use hair::{
     HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
+pub use impostor::{GpuImpostor, ImpostorSettings};
 pub use morphs::VERTEX_MORPH_SLOTS;
 pub use native_caps::NativeCaps;
 pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};

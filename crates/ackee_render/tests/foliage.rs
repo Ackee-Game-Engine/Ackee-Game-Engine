@@ -121,6 +121,7 @@ fn levels_of_detail_and_cull_distance_match_on_both_tiers() {
             shadows: false,
             wind_strength: 0.0,
             wind_frequency: 1.0,
+            impostor: None,
         }],
     });
     // Rows of cubes stretching away, split into two patches, and a huge cube 120 m out.
@@ -213,6 +214,7 @@ fn tall_layer(renderer: &mut Renderer, shadows: bool, wind: f32) -> Handle<GpuFo
             shadows,
             wind_strength: wind,
             wind_frequency: 1.0,
+            impostor: None,
         }],
     })
 }

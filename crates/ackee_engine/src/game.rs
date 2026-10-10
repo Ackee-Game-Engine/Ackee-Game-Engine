@@ -3164,8 +3164,14 @@ pub fn release_entity(world: &mut World, member: Entity) {
         }
         if let Some(foliage) = world.get_mut::<crate::terrain_foliage::TerrainFoliage>(member) {
             let materials = std::mem::take(&mut foliage.materials);
+            let impostors = std::mem::take(&mut foliage.impostors);
             for material in materials {
                 release_material(world, material);
+            }
+            if let Some(renderer) = world.resource_mut::<Renderer>() {
+                for impostor in impostors {
+                    renderer.destroy_impostor(impostor);
+                }
             }
         }
         let material = world
@@ -6762,7 +6768,18 @@ pub fn mesh_source(path: &Path) -> std::path::PathBuf {
 
 fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {
     if !cache.models.contains_key(path) {
-        store_model(cache, path, ackee_asset::load_gltf(path));
+        // A spline that lays a mesh (a road, Phase 51c) is a model too: built from the curve
+        // when it is first asked for, cooked or loose alike.
+        let decoded = match path.to_string_lossy().ends_with(".spline.ron") {
+            true => ackee_terragen::spline::load_model(path).map_err(|reason| {
+                ackee_asset::AssetError::Unsupported {
+                    path: path.to_owned(),
+                    reason,
+                }
+            }),
+            false => ackee_asset::load_gltf(path),
+        };
+        store_model(cache, path, decoded);
     }
     cache.models.get(path)
 }

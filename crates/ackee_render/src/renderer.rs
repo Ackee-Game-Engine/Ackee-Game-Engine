@@ -1782,6 +1782,7 @@ pub(crate) struct FramePools {
     foliage_sets: PoolSnapshot<crate::foliage::GpuFoliage>,
     vat_sets: PoolSnapshot<crate::vat::GpuVat>,
     grooms: PoolSnapshot<GpuGroom>,
+    impostors: PoolSnapshot<crate::impostor::GpuImpostor>,
 }
 
 /// What the schedule set for a frame, rather than what the world holds.
@@ -4056,6 +4057,10 @@ pub(crate) struct RenderAssets {
     vat_sets: SharedPool<crate::vat::GpuVat>,
     /// The layout a VAT's bind group is made against, which the frame half's pipelines bind.
     vat_layout: wgpu::BindGroupLayout,
+    /// Every impostor asked for (Phase 51g), and the layout and sampler one is made with.
+    impostors: SharedPool<crate::impostor::GpuImpostor>,
+    impostor_layout: wgpu::BindGroupLayout,
+    impostor_sampler: wgpu::Sampler,
     /// Whether mesh buffers are bound as storage buffers (the voxelizer reads them there).
     mesh_storage: bool,
     /// What the assets half changed since the last frame was read, for the next packet to
@@ -4396,6 +4401,10 @@ pub(crate) struct RenderFrame {
     foliage_sway: crate::foliage::FoliageSways,
     /// Crowds' pipelines (built the first frame one is drawn) and instance buffer.
     vat: crate::vat::VatGpu,
+    /// Impostors' pipelines (built the first time one is baked or drawn), and the bakes the
+    /// assets half asked for since the last frame.
+    impostor: crate::impostor::ImpostorGpu,
+    impostor_bakes: Vec<crate::impostor::ImpostorBake>,
     /// The scene as voxels around the camera, for dynamic global illumination. `None` where
     /// the GPU has no compute shaders or storage buffers, whatever tier is set.
     voxels: Option<VoxelClipmap>,
@@ -5483,6 +5492,24 @@ impl Renderer {
             ),
             [&shaders.vat, &shaders.vat_shadow, &shaders.vat_motion],
         );
+        let mut impostor = crate::impostor::ImpostorGpu::new(&device);
+        impostor.set_inputs(
+            &foliage_inputs(
+                &shaders,
+                frame_layout,
+                &material_layout,
+                &shadow_light_layout,
+                &screen_space,
+                cache,
+            ),
+            foliage.layer_layout(),
+            [
+                &shaders.impostor,
+                &shaders.impostor_motion,
+                &shaders.impostor_bake,
+                &shaders.impostor_mip,
+            ],
+        );
         let frame_textures = FrameTextures::default();
         let frame_bind_group = clusters.frame_bind_group(
             &device,
@@ -5679,6 +5706,9 @@ impl Renderer {
                 foliage_sets: SharedPool::new(),
                 vat_sets: SharedPool::new(),
                 vat_layout: vat.layout().clone(),
+                impostors: SharedPool::new(),
+                impostor_layout: impostor.layout().0.clone(),
+                impostor_sampler: impostor.layout().1.clone(),
                 mesh_storage,
                 pending: Default::default(),
                 grooms: SharedPool::new(),
@@ -5838,6 +5868,8 @@ impl Renderer {
                 foliage_layers: Default::default(),
                 foliage_sway: Default::default(),
                 vat,
+                impostor,
+                impostor_bakes: Vec::new(),
                 voxels,
                 mesh_storage,
                 probes,
@@ -6435,6 +6467,7 @@ impl RenderFrame {
                 AssetChange::DiffusionProfile(profile) => {
                     self.subsurface.profile_index(profile);
                 }
+                AssetChange::ImpostorBake(bake) => self.impostor_bakes.push(bake),
                 AssetChange::VirtualMesh {
                     name,
                     header,
@@ -7478,6 +7511,23 @@ impl RenderFrame {
             ),
             [&shaders.vat, &shaders.vat_shadow, &shaders.vat_motion],
         );
+        self.impostor.set_inputs(
+            &foliage_inputs(
+                &shaders,
+                frame_layout,
+                &self.material_layout,
+                &self.shadow_light_layout,
+                &self.screen_space,
+                cache,
+            ),
+            self.foliage.layer_layout(),
+            [
+                &shaders.impostor,
+                &shaders.impostor_motion,
+                &shaders.impostor_bake,
+                &shaders.impostor_mip,
+            ],
+        );
         self.overlay = overlay;
         self.ui = ui;
         self.post = post;
@@ -7753,6 +7803,69 @@ impl Renderer {
 
     pub fn vat(&self, vat: Handle<crate::GpuVat>) -> Option<&crate::GpuVat> {
         self.assets.vat_sets.get(vat)
+    }
+
+    /// Bakes an octahedral impostor of meshes, each with its material, as they stand in their
+    /// own space (Phase 51g). The handle is good at once; the atlas is drawn at the start of the
+    /// next frame, before anything draws it. Give it to a foliage layer
+    /// ([`crate::FoliageImpostor`]) to draw it in the distance.
+    pub fn bake_impostor(
+        &mut self,
+        parts: &[(Handle<GpuMesh>, Handle<Material>)],
+        settings: crate::ImpostorSettings,
+    ) -> Handle<crate::GpuImpostor> {
+        let bounds = crate::impostor::bounding_sphere(
+            parts
+                .iter()
+                .filter_map(|(mesh, _)| self.assets.meshes.get(*mesh))
+                .map(|mesh| (mesh.bounds().min, mesh.bounds().max)),
+        );
+        let impostor = crate::impostor::ImpostorGpu::create(
+            &self.assets.device,
+            &self.assets.queue,
+            (&self.assets.impostor_layout, &self.assets.impostor_sampler),
+            settings,
+            bounds,
+        );
+        let handle = self.assets.impostors.insert(impostor);
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::ImpostorBake(
+                crate::impostor::ImpostorBake {
+                    impostor: handle,
+                    parts: parts.to_vec(),
+                },
+            ));
+        handle
+    }
+
+    pub fn impostor(&self, impostor: Handle<crate::GpuImpostor>) -> Option<&crate::GpuImpostor> {
+        self.assets.impostors.get(impostor)
+    }
+
+    pub fn destroy_impostor(&mut self, impostor: Handle<crate::GpuImpostor>) {
+        self.assets.impostors.remove(impostor);
+    }
+
+    /// An impostor's atlas as baked: its colour and coverage (premultiplied, sRGB) and its
+    /// normal and depth, the top level of each. For tests and tools; it is baked with the frame
+    /// after it was asked for.
+    pub fn read_impostor_atlas(
+        &self,
+        impostor: Handle<crate::GpuImpostor>,
+    ) -> Result<[ImageData; 2], RenderError> {
+        let gpu = self
+            .assets
+            .impostors
+            .get(impostor)
+            .ok_or_else(|| RenderError::Readback("no such impostor".into()))?;
+        let [albedo, normal_depth] = gpu.textures();
+        let frame = self.frame.sync();
+        Ok([
+            read_texture(&frame.device, &frame.queue, albedo)?,
+            read_texture(&frame.device, &frame.queue, normal_depth)?,
+        ])
     }
 
     pub fn destroy_vat(&mut self, vat: Handle<crate::GpuVat>) {
@@ -13623,6 +13736,7 @@ impl Renderer {
             foliage_sets: self.assets.foliage_sets.snapshot(),
             vat_sets: self.assets.vat_sets.snapshot(),
             grooms: self.assets.grooms.snapshot(),
+            impostors: self.assets.impostors.snapshot(),
         }
     }
 
@@ -13639,6 +13753,7 @@ impl Renderer {
             + self.assets.foliage_sets.copies()
             + self.assets.vat_sets.copies()
             + self.assets.grooms.copies()
+            + self.assets.impostors.copies()
     }
 
     /// How many of the uploads' writes into existing resources are waiting for the next frame
@@ -14120,6 +14235,19 @@ impl RenderFrame {
         }
         // And what else changed, into what the frame built from it.
         self.apply_asset_changes(changes.changes);
+        // Impostors asked for since the last frame are baked before anything draws them: their
+        // meshes may live only in the arena, which is the frame's (Phase 51g).
+        if !self.impostor_bakes.is_empty() {
+            let bakes = std::mem::take(&mut self.impostor_bakes);
+            self.impostor.bake(
+                &self.device,
+                &self.queue,
+                &bakes,
+                &self.drawn.impostors,
+                (&self.drawn.meshes, self.geometry.as_ref()),
+                &self.drawn.materials,
+            );
+        }
         // Earlier frames' GPU timings, if the GPU has reported them.
         if let Some(timer) = self.gpu_timer.as_mut() {
             timer.collect(&self.device);
@@ -16455,7 +16583,11 @@ impl RenderFrame {
             (camera.position, &view_proj),
             &cascade_view_projs,
             &self.scalability,
+            &self.drawn.impostors,
         );
+        if foliage_frame.has_impostors() {
+            self.impostor.ensure_pipelines(&self.device);
+        }
         let vat_frame = self.vat.prepare(
             &self.device,
             &self.queue,
@@ -16502,6 +16634,7 @@ impl RenderFrame {
             foliage_candidates: foliage_frame.candidates,
             foliage_instances: foliage_frame.drawn,
             foliage_shadow_instances: foliage_frame.shadow_instances,
+            foliage_impostors: foliage_frame.impostor_instances,
             vat_instances: vat_frame.instances,
             vat_shadow_instances: vat_frame.shadow_instances,
             vat_draws: vat_frame.forward_draws(),
@@ -17223,6 +17356,7 @@ impl RenderFrame {
             ref foliage,
             ref foliage_layers,
             ref vat,
+            ref impostor,
             ref voxels,
             ref probes,
             ref reflection_probes,
@@ -17253,6 +17387,7 @@ impl RenderFrame {
             ref foliage_sets,
             ref vat_sets,
             grooms: ref hair_grooms,
+            ref impostors,
             ..
         } = *drawn;
         // What a draw names: an asset, or a copy the frame made (a garment's).
@@ -18079,6 +18214,7 @@ impl RenderFrame {
                             foliage_frame,
                             (asset_meshes, arena),
                             materials,
+                            (impostor, impostors),
                         );
                         vat.draw_motion(
                             pass,
@@ -18455,6 +18591,7 @@ impl RenderFrame {
                     (asset_meshes, arena),
                     materials,
                     depth_reuse,
+                    (impostor, impostors),
                 );
                 vat.draw_forward(
                     pass,
@@ -20753,6 +20890,10 @@ struct BuiltShaders {
     vat: String,
     vat_shadow: String,
     vat_motion: String,
+    impostor: String,
+    impostor_motion: String,
+    impostor_bake: String,
+    impostor_mip: String,
     probe_rays: String,
     probe_blend: String,
     probe_classify: String,
@@ -20950,6 +21091,10 @@ impl BuiltShaders {
             vat: sources.build("vat.wgsl", defines)?,
             vat_shadow: sources.build("vat_shadow.wgsl", defines)?,
             vat_motion: sources.build("vat_motion.wgsl", defines)?,
+            impostor: sources.build("impostor.wgsl", defines)?,
+            impostor_motion: sources.build("impostor_motion.wgsl", defines)?,
+            impostor_bake: sources.build("impostor_bake.wgsl", defines)?,
+            impostor_mip: sources.build("impostor_mip.wgsl", defines)?,
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
             probe_rays: sources.build("probe_rays.wgsl", defines)?,
             probe_blend: sources.build("probe_blend.wgsl", defines)?,

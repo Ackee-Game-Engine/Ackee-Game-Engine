@@ -1,5 +1,6 @@
 // Pines the forest scatter writes into the highlands' tiles, each with a trunk to walk round
-// (and that the navmesh goes round).
+// (and that the navmesh goes round). From 400 m out they are octahedral impostors baked from the
+// far model when the level loads, the far model fading out over the next 60 m as they fade in.
 (
     version: 1,
     lods: [
@@ -14,4 +15,5 @@
     wind: (strength: 0.04, frequency: 0.4),
     shadows: true,
     collider: Some((radius: 0.35, height: 9.0)),
+    impostor: Some((distance: 400.0, fade: 60.0)),
 )

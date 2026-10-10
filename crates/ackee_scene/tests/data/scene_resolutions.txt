@@ -6,7 +6,7 @@ gallery_assets/level.ron 8 9429d7adad262a56
 gi_assets/level.ron 20 ae846e790462a368
 graph_interop_assets/level.ron 8 83190e434b97c108
 harbour_assets/level.ron 17 dd394430524b256f
-highlands_assets/level.ron 5 d8da762fb080462b
+highlands_assets/level.ron 6 728bd35314888c97
 hound_assets/level.ron 17 bebb507eefe02f16
 import_gallery_assets/level.ron 22 631ebe2891fbcfcb
 lights_assets/level.ron 744 a1cf856dcd9e9abe

@@ -82,8 +82,9 @@ pub struct AddedSceneDesc {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct EnvironmentDesc {
-    /// An equirectangular HDR image (`.hdr`, relative to the asset directory) shown as the sky
-    /// and lighting the scene (image-based lighting).
+    /// The sky image (relative to the asset directory) shown as the sky and lighting the scene
+    /// (image-based lighting): an equirectangular `.hdr` or `.exr`, or a `*.sky.ron` sky asset
+    /// that turns, tints, exposes and grounds one (Phase 50).
     #[reflect(asset, label = "Sky")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skybox: Option<String>,
@@ -91,6 +92,20 @@ pub struct EnvironmentDesc {
     #[reflect(range(0.0, 4.0))]
     #[serde(skip_serializing_if = "is_one_f32")]
     pub sky_intensity: f32,
+    /// How much of the sky image shows, and lights the scene, over a computed sky
+    /// (`sky_atmosphere`) when the scene has both (Phase 50d): 0 is the computed sky alone, as
+    /// a scene with both always drew, 1 the image with the computed sky's clouds, haze and fog
+    /// over it. A render volume or a weather preset can fade it, into the computed sky at dusk.
+    #[reflect(range(0.0, 1.0), label = "Image over computed sky")]
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub image_sky_weight: f32,
+    /// A star catalogue (the Yale Bright Star Catalogue's `catalog` text, relative to the
+    /// asset directory) whose stars the computed sky draws at night in place of its hashed
+    /// field, turned by the latitude and the weather's clock (Phase 50e). The engine ships
+    /// none: the catalogue is public domain, and a project puts it in its own content.
+    #[reflect(asset)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub star_catalogue: Option<String>,
     /// The manual exposure multiplier, and what `exposure_mode: None` means. Every scene
     /// written before the physical camera has only this, and renders exactly as it did.
     #[reflect(range(0.1, 4.0), label = "Exposure multiplier")]
@@ -1047,6 +1062,8 @@ impl Default for EnvironmentDesc {
         Self {
             skybox: None,
             sky_intensity: 1.0,
+            image_sky_weight: 0.0,
+            star_catalogue: None,
             exposure: 1.0,
             exposure_mode: None,
             bloom_threshold: 1.0,
@@ -2916,6 +2933,20 @@ pub struct AtmosphereDesc {
     /// How wide the moon looks, in degrees. The second directional light is the moon, and it
     /// gets a flat disc of this size; zero draws none.
     pub moon_angular_diameter: f32,
+    /// How bright the Milky Way is drawn at night, 0 for none (Phase 50e). A band along the
+    /// galactic plane, turned with the stars by the latitude and the weather's clock.
+    #[reflect(range(0.0, 4.0))]
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub milky_way: f32,
+    /// Draw the moon as a sphere lit for the weather's date, with its phase and a textured
+    /// face, rather than a flat disc (Phase 50e).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub moon_phase: bool,
+    /// How bright the moon's dark side is with the Earth's light on it, as a fraction of the
+    /// lit side's light, strongest at new moon. About 0.02 on Earth.
+    #[reflect(range(0.0, 0.2))]
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub earthshine: f32,
 }
 
 impl Default for AtmosphereDesc {
@@ -2937,6 +2968,9 @@ impl Default for AtmosphereDesc {
             sun_angular_diameter: 0.545,
             limb_darkening: 0.6,
             moon_angular_diameter: 0.52,
+            milky_way: 0.0,
+            moon_phase: false,
+            earthshine: 0.0,
         }
     }
 }
@@ -3219,6 +3253,13 @@ pub struct ReflectionProbeDesc {
     /// How far inside the box's edge it fades into whatever is behind it, in meters.
     #[reflect(step = 0.1, range(0.0, 50.0))]
     pub blend: f32,
+    /// Where the cube captured from it at bake time is kept, relative to the asset directory
+    /// (Phase 50f): `ackee bake --reflections` (or the editor's Capture Reflections) draws the
+    /// scene from the probe's centre into it, and the Downlevel tier, which cannot trace
+    /// probes, lights a camera inside the box from it. The Full tier traces its own.
+    #[reflect(asset)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captured: Option<String>,
 }
 
 impl Default for ReflectionProbeDesc {
@@ -3226,6 +3267,7 @@ impl Default for ReflectionProbeDesc {
         Self {
             size: [10.0, 6.0, 10.0],
             blend: 1.0,
+            captured: None,
         }
     }
 }
@@ -6002,6 +6044,8 @@ mod tests {
             [
                 "skybox",
                 "sky_intensity",
+                "image_sky_weight",
+                "star_catalogue",
                 "exposure",
                 "bloom_threshold",
                 "bloom_intensity",

@@ -71,8 +71,10 @@ fn the_tree_is_edited_node_by_node_with_undo() {
     doc.remove_tree_node(NodeId(2)).unwrap();
     assert_eq!(doc.tree().unwrap().walk().len(), 2);
     // Each change was one undo step.
+    // Undoing the removal and the move leaves the bark first and the rest after it.
     assert!(doc.undo() && doc.undo());
-    assert_eq!(doc.tree().unwrap().children[1].id, NodeId(2));
+    let ids: Vec<NodeId> = doc.tree().unwrap().children.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [NodeId(2), added]);
     // What is saved reads back the same.
     doc.save().unwrap();
     let saved = GraphAsset::load(&path).unwrap();

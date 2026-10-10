@@ -945,7 +945,11 @@ impl GraphAsset {
             }
             _ => {}
         }
-        let mut asset: Self = ron::from_str(text).map_err(parse_error)?;
+        // `tree: (...)` as the writer puts it, not `tree: Some((...))`.
+        let mut asset: Self = ron::Options::default()
+            .with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
+            .from_str(text)
+            .map_err(parse_error)?;
         asset.normalize();
         Ok(asset)
     }

@@ -10,6 +10,52 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 `Failed`, a tick or more later, and its outputs are set when it completes. See
 [Visual scripting](../visual-scripting.md#engine-functions) for how the nodes are used.
 
+## AI / Behaviour
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.behaviour_running` (pure) | `entity`: entity | `Result`: bool | `behaviour_running` |
+| `native.behaviour_task` (pure) | `entity`: entity | `Result`: string | `behaviour_task` |
+| `native.finish_behaviour_task` | `entity`: entity, `task`: string, `succeeded`: bool | `Result`: bool | `behaviour_finish_task` |
+| `native.set_behaviour_running` | `entity`: entity, `running`: bool | `Result`: bool | `behaviour_set_running` |
+| `native.start_behaviour` | `entity`: entity, `tree`: asset | `Result`: bool | `behaviour_start` |
+
+## AI / Blackboard
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.blackboard_bool` (pure) | `entity`: entity, `key`: string | `Result`: bool | `blackboard_get_bool` |
+| `native.blackboard_entity` (pure) | `entity`: entity, `key`: string | `Result`: entity | `blackboard_get_entity` |
+| `native.blackboard_float` (pure) | `entity`: entity, `key`: string | `Result`: f32 | `blackboard_get_float` |
+| `native.blackboard_int` (pure) | `entity`: entity, `key`: string | `Result`: i32 | `blackboard_get_int` |
+| `native.blackboard_is_set` (pure) | `entity`: entity, `key`: string | `Result`: bool | `blackboard_is_set` |
+| `native.blackboard_name` (pure) | `entity`: entity, `key`: string | `Result`: string | `blackboard_get_name` |
+| `native.blackboard_vector` (pure) | `entity`: entity, `key`: string | `Result`: vec3 | `blackboard_get_vector` |
+| `native.clear_blackboard_key` | `entity`: entity, `key`: string | `Result`: bool | `blackboard_clear` |
+| `native.set_blackboard_bool` | `entity`: entity, `key`: string, `value`: bool | `Result`: bool | `blackboard_set_bool` |
+| `native.set_blackboard_entity` | `entity`: entity, `key`: string, `value`: entity | `Result`: bool | `blackboard_set_entity` |
+| `native.set_blackboard_float` | `entity`: entity, `key`: string, `value`: f32 | `Result`: bool | `blackboard_set_float` |
+| `native.set_blackboard_int` | `entity`: entity, `key`: string, `value`: i32 | `Result`: bool | `blackboard_set_int` |
+| `native.set_blackboard_name` | `entity`: entity, `key`: string, `value`: string | `Result`: bool | `blackboard_set_name` |
+| `native.set_blackboard_vector` | `entity`: entity, `key`: string, `value`: vec3 | `Result`: bool | `blackboard_set_vector` |
+
+## AI / Perception
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.forget_perception` | `entity`: entity | `Result`: bool | `perception_forget` |
+| `native.perception_sense` (pure) | `entity`: entity, `source`: entity | `Result`: i32 | `perception_sense` |
+| `native.perception_target` (pure) | `entity`: entity | `Result`: entity | `perception_target` |
+| `native.report_damage` | `victim`: entity, `instigator`: entity, `amount`: f32 |  | `perception_damage` |
+| `native.report_noise` | `position`: vec3, `loudness`: f32, `instigator`: entity |  | `perception_noise` |
+
+## AI / Queries
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.env_query` (pure) | `entity`: entity, `query`: asset | `found`: bool, `points`: array<vec3>, `scores`: array<f32> | `env_query` |
+| `native.env_query_best` (pure) | `entity`: entity, `query`: asset | `found`: bool, `point`: vec3 | `env_query` |
+
 ## Animation
 
 | Node | Inputs | Outputs | ABI calls |
@@ -202,6 +248,30 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.global` (pure) | `name`: string | `Result`: f64 | `global_get` |
 | `native.set_global` | `name`: string, `value`: f64 |  | `global_set` |
 
+## Game / Lobbies
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.create_lobby` | `max_members`: u32, `public`: bool | `Result`: u64 | `lobby_create` |
+| `native.host_over_relay` |  | `Result`: bool | `net_host_relay` |
+| `native.invite_to_lobby` |  | `Result`: bool | `lobby_invite` |
+| `native.join_lobby` | `lobby`: u64 | `Result`: bool | `lobby_join` |
+| `native.join_over_relay` |  | `Result`: bool | `net_join_relay` |
+| `native.leave_lobby` |  |  | `lobby_leave` |
+| `native.take_lobby_invite` |  | `Result`: u64 | `lobby_take_invite` |
+
+## Game / Platform
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.achievement_unlocked` (pure) | `id`: string | `Result`: bool | `achievement_unlocked` |
+| `native.get_stat` (pure) | `name`: string | `Result`: f64 | `stat_get` |
+| `native.overlay_active` (pure) |  | `Result`: bool | `overlay_active` |
+| `native.set_presence` | `key`: string, `value`: string |  | `presence_set` |
+| `native.set_stat` | `name`: string, `value`: f64 | `Result`: bool | `stat_set` |
+| `native.submit_score` | `board`: string, `score`: i64 |  | `leaderboard_submit` |
+| `native.unlock_achievement` | `id`: string | `Result`: bool | `achievement_unlock` |
+
 ## Game / Saves
 
 | Node | Inputs | Outputs | ABI calls |
@@ -214,8 +284,13 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.add_scene` (latent) | `path`: asset | `handle`: u32 | `scene_add`, `scene_added_state` |
+| `native.change_scene` | `path`: asset | `Result`: bool | `scene_change` |
 | `native.load_scene` | `path`: asset |  | `scene_load` |
 | `native.reload_scene` |  |  | `scene_reload` |
+| `native.remove_scene` | `handle`: u32 | `Result`: bool | `scene_remove` |
+| `native.scene_added` (pure) | `handle`: u32 | `Result`: bool | `scene_added_state` |
+| `native.scene_change_progress` (pure) |  | `Result`: f32 | `scene_change_progress` |
 
 ## Input / Actions
 
@@ -543,3 +618,5 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `crash_reports_pending` | consent to crash reports and telemetry is the player's, asked by the game's own settings screen (ADR 0074): it is not gameplay |
 | `event_bind` | graphs bind with `event.Bind.<Component>.<event>` nodes, which name the handler |
 | `event_unbind` | graphs unbind with `event.Unbind.<Component>.<event>` nodes |
+| `test_fail` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |
+| `test_pass` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |

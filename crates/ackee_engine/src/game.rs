@@ -430,10 +430,12 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         .add_system(
             Stage::FixedUpdate,
             // Exclusive: a track writes any component, through the script host or the engine's
-            // registry. After the interpolation has kept last tick's transforms.
+            // registry. After the interpolation has kept last tick's transforms, and after net
+            // input, so the exclusive systems do not split those two apart.
             system(crate::property_animation::animate_properties)
                 .label(PROPERTY_ANIMATION)
                 .after(INTERPOLATION)
+                .after(NET_INPUT)
                 .before(SCRIPTS_FIXED),
         )
         .add_system(

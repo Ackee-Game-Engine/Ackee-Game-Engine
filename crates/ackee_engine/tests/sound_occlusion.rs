@@ -98,7 +98,10 @@ fn occlusion(sim: &Simulation, handle: SoundHandle) -> f32 {
 fn a_wall_between_listener_and_source_lowers_it_by_the_set_amount() {
     let mut sim = start("wall", WALLED);
     let behind = hum(&mut sim, Vec3::new(10.0, 0.0, 0.0));
-    let beside = hum(&mut sim, Vec3::new(0.0, 0.0, 10.0));
+    // The mirror image of `behind` across the camera, with nothing in the way: the same
+    // distance and the same angle off the camera's axis, so panning and the rear cue treat the
+    // two alike.
+    let beside = hum(&mut sim, Vec3::new(-10.0, 0.0, 0.0));
     sim.step().unwrap();
     // A quarter of a second at sixty ticks: fifteen ticks to get all the way.
     for _ in 0..20 {
@@ -107,7 +110,7 @@ fn a_wall_between_listener_and_source_lowers_it_by_the_set_amount() {
     assert_eq!(occlusion(&sim, behind), 1.0);
     assert_eq!(occlusion(&sim, beside), 0.0, "nothing between");
     let level = |g: f32| 20.0 * g.log10();
-    // The two are the same distance away, so the wall is the whole difference.
+    // The wall is the whole difference.
     let lowered = level(gain(&sim, behind)) - level(gain(&sim, beside));
     assert!((lowered + 15.0).abs() < 1e-3, "{lowered} dB");
 }

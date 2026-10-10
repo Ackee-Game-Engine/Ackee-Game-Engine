@@ -133,6 +133,8 @@ fn a_target_behind_a_wall_is_not_seen() {
 #[test]
 fn what_is_out_of_sight_is_remembered_for_a_while() {
     let mut sim = yard("memory");
+    // Sight starts once physics has made the bodies, on the second step.
+    sim.step().unwrap();
     sim.step().unwrap();
     let open = named(sim.world(), "Open");
     let watcher = named(sim.world(), "Watcher");

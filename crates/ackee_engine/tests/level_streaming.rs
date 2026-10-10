@@ -37,8 +37,8 @@ fn assets(name: &str) -> PathBuf {
             entities: [
                 (id: Some(1), name: Some("Camera"), camera: Some(())),
                 (id: Some(2), name: Some("Player"), streaming_source: Some(())),
-                (id: Some(3), name: Some("East gate"), transform: (translation: (50.0, 0.0, 0.0)),
-                 streaming_volume: Some((half_extents: (10.0, 10.0, 10.0), levels: ["levels/east.ron"], margin: 15.0))),
+                (id: Some(3), name: Some("East gate"), transform: (translation: (55.0, 0.0, 0.0)),
+                 streaming_volume: Some((half_extents: (15.0, 10.0, 10.0), levels: ["levels/east.ron"], margin: 15.0))),
                 (id: Some(4), name: Some("West gate"), transform: (translation: (-50.0, 0.0, 0.0)),
                  streaming_volume: Some((half_extents: (10.0, 10.0, 10.0), levels: ["levels/west.ron"], margin: 15.0))),
             ],
@@ -167,7 +167,8 @@ fn a_walk_through_the_volumes_replays_byte_identically_with_a_slow_disk() {
     let has = |f: usize, name: &str| fast[f].contains(&format!("Some(\"{name}\")"));
     // Not at the start.
     assert!(!has(0, "east robot") && !has(0, "west robot"));
-    // The east gate's box begins at x 40: in from then, and kept within its margin.
+    // The east gate's box is x 40 to 70: in from 40, and kept within its margin (to x 85) as
+    // the player goes on to x 80 and turns back.
     let east_in = (0..FRAMES).find(|&f| has(f, "east robot")).unwrap();
     assert!((40..=42).contains(&east_in), "east in on frame {east_in}");
     assert!(has(79, "east robot") && has(100, "east robot"));

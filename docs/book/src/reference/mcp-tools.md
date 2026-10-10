@@ -480,7 +480,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| room \| portal | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| room \| portal | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -972,13 +972,13 @@ Returns: the component types and the engine functions, each with what it takes a
 
 Lists the project's graph files and which one is open.
 
-Two kinds of file live in a project. A component graph (`*.graph.ron`) is in a graph module and defines a component type; an animation graph (`*.animgraph.ron`) is one of a character's assets and lives under the asset root, so it has no module. Both are listed by default.
+Three kinds of file live in a project. A component graph (`*.graph.ron`) is in a graph module and defines a component type; an animation graph (`*.animgraph.ron`) is one of a character's assets and a behaviour graph (`*.behaviour.ron`) one of an agent's, and both live under the asset root, so they have no module. All are listed by default.
 
 Permission: `read`
 
 | Argument | Type | | Description |
 |---|---|---|---|
-| `kind` | component \| animation | optional | List only graphs of this kind; both otherwise |
+| `kind` | component \| animation \| behaviour | optional | List only graphs of this kind; all of them otherwise |
 
 Returns: one entry per graph with its path, its kind, its graph module (component graphs only) and whether it is open and unsaved.
 
@@ -1005,7 +1005,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `path` | path | required | Where to write it |
-| `kind` | component \| function_library \| macro_library \| types \| animation | optional | What it holds; a component by default |
+| `kind` | component \| function_library \| macro_library \| types \| animation \| behaviour | optional | What it holds; a component by default |
 
 Returns: the graph as `graph.describe` reports it.
 
@@ -1884,6 +1884,21 @@ Permission: `build`. Streams progress and can be cancelled
 | `output` | bool | optional | Also return every line |
 
 Returns: how many tests passed and failed, the names that failed, and the output when it was asked for.
+
+### `test.game`
+
+Runs the tests the project's modules contain (`ackee test`) and summarizes them.
+
+A test is a component (`#[ackee::test]` in Rust, `ACKEE_TEST` in C++) that loads a scene headless, plays it for a number of frames (replaying an input recording if it names one) and checks the world. Each runs in a process of its own, with save slots of its own. A failure names its frame and message.
+
+Permission: `build`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `filter` | string | optional | Only tests whose name contains this |
+| `output` | bool | optional | Also return every line |
+
+Returns: how many tests passed and failed, and each failure's test, frame and message.
 
 ## `build`
 

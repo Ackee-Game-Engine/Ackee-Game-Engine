@@ -8,6 +8,8 @@
 // `import ackee;` expose the same entities and can be mixed in one program.
 module;
 
+// ease.hpp and mathf.hpp leave out their GCC optimize pragmas here (see either header).
+#define ACKEE_BUILDING_MODULE
 #include <ackee/core.hpp>
 #include <ackee/mathf.hpp>
 #include <ackee/strings.hpp>

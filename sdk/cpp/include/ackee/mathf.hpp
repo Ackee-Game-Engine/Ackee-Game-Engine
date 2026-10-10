@@ -35,8 +35,10 @@
 #endif
 
 // GCC fuses a multiply and an add into an FMA wherever the target has one (-march=native,
-// -mfma), whatever the language mode, which changes bits; this header asks it not to.
-#if defined(__GNUC__) && !defined(__clang__)
+// -mfma), whatever the language mode, which changes bits; this header asks it not to. Not in
+// the `ackee` module, where GCC 14 crashes writing the pragma's options (an internal compiler
+// error in cp/module.cc); the module's target passes -ffp-contract=off instead.
+#if defined(__GNUC__) && !defined(__clang__) && !defined(ACKEE_BUILDING_MODULE)
 #pragma GCC push_options
 #pragma GCC optimize("fp-contract=off")
 #endif
@@ -565,6 +567,6 @@ inline constexpr std::uint32_t fingerprint_value = 0x6ab8bbafu;
 } // namespace mathf
 } // namespace ackee
 
-#if defined(__GNUC__) && !defined(__clang__)
+#if defined(__GNUC__) && !defined(__clang__) && !defined(ACKEE_BUILDING_MODULE)
 #pragma GCC pop_options
 #endif

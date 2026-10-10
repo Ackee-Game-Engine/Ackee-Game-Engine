@@ -2651,15 +2651,24 @@ Split-screen stays rejected while there is one camera (the Bevy review), so this
 
 ## Phase 64: Procedural audio. Milestone: "Synth" *(planned, after Phase 40, waits for a game's sound designer)*
 A sound graph asset (`*.synth.ron`), edited in the graph editor widget and run on the audio thread, in the manner of Unreal's MetaSounds:
-- [ ] **64a — Nodes.**
+- [x] **64a — Nodes.**
+  *As built (2026-10-10, [ADR 0099](adr/0099-synths-render-offline-to-be-heard-the-same.md)).*
+  - **`*.synth.ron`** is a graph asset of `kind: Synth`, opened in the graph editor with a palette of synth nodes only (`registry/synth.rs`); every pin carries an `F32` signal, and a synth graph has one event graph, no variables, functions or macros, and exactly one Output. It is checked for types and cycles and never compiled to bytecode; a module that holds one is told to play it as a sound.
+  - **Nodes:** Oscillator (sine, saw, square with a pulse width, triangle; PolyBLEP edges), Wavetable, Noise (white, pink, brown), Sample Player (loop points, autoplay), Granular Player, ADSR, Curve, LFO, Filter, EQ, Reverb, Compressor, Delay, Mixer, Add, Multiply, Map Range, Semitones, Smooth, Clock (its own tempo, or the music's beats through 40e's clock), Sequencer, Parameter, Trigger and Output. The filters, reverb and compressor are Phase 40's.
+  - **`ackee_synth`** builds a `Program` from the asset (the nodes that reach the Output, in order) and runs it as a `Voice`, 64 samples a block; `ackee cook` builds each synth and decodes its samples (`CookKind::Synth`). The content browser knows the files and opens them in the graph editor.
   - Generators: oscillators (sine, saw, square, triangle, wavetable) and noise (white, pink, brown).
   - Sample players with loop points and granular playback.
   - Envelopes (ADSR, curves) and LFOs.
   - Phase 40's filters and effects.
   - Mixers, delays, a step sequencer and a clock locked to 40e's music clock.
   - Triggers and parameters (`synth_set(handle, "rpm", v)`) from gameplay.
-- [ ] **64b — Determinism and tests.** Each graph can be rendered offline to a buffer, byte-identically for a seed, so its tests compare samples. Live playback is the same graph on kira's thread. Tests: an engine-RPM synth renders identically in C++- and Rust-driven runs; a graph's CPU cost stays under a stated budget per voice.
-- [ ] **64c — ABI 1.44 and both SDKs,** with Phase 46's vehicle engine sound as the sample.
+- [x] **64b — Determinism and tests.** Each graph can be rendered offline to a buffer, byte-identically for a seed, so its tests compare samples. Live playback is the same graph on kira's thread. Tests: an engine-RPM synth renders identically in C++- and Rust-driven runs; a graph's CPU cost stays under a stated budget per voice.
+  *As built (2026-10-10).*
+  - **Offline:** `ackee_synth::render(program, rate, seed, frames, events)` with events at the start of their block; the sine is a polynomial held to its range and noise a SplitMix generator, so the same program, seed and events give the same bytes. **Live:** the same `Voice` as a custom kira sound (`Command::Custom`), built on its first buffer at the device's rate, fed gameplay's events through a channel and placed by the game thread's gain and pan.
+  - **The report** renders each synth again offline at 48 kHz from the fixed ticks gameplay's calls were made on and hashes the samples (`synths`), so a run with or without an audio device reports the same, and parity compares it between C++ and Rust.
+  - **Tested:** the sine within 5e-6 of the platform's and exactly 1 at its peak; an oscillator crosses zero 440 times a second; a render is the same bytes whatever the buffer sizes; the revs raise the engine's pitch; triggers, envelopes and the sequencer; samples loop and grains play; a delay echoes; a stop fades the voice out; bad graphs are refused with reasons; a second of the engine renders well within 20 ms per voice in a release build (250 ms in debug). In the engine, the buggy's drive replays to the same synth hash twice and a longer drive to a different one; the buggy parity row passes with the C++ and Rust modules.
+- [x] **64c — ABI 1.44 and both SDKs,** with Phase 46's vehicle engine sound as the sample.
+  *As built.* **ABI 1.45** (Phase 63 took 1.44): `synth_play`, `synth_play_at`, `synth_set`, `synth_get`, `synth_trigger`, `synth_set_position`, `synth_stop` and `synth_playing`; `SynthHandle` and the calls in both SDKs, graph nodes under Audio|Synths, `Synthesist` / `CppSynthesist` probes and a frozen 1.44 probe that still loads. The buggy's engine is `terrain_assets/engine.synth.ron` (a saw at the firing rate, a square an octave down, throttle-driven pink noise through a low-pass that opens with the revs, and a backfire), played at the car with its revs and throttle set each step and the backfire fired on each gear change, in both languages.
 
 ## Phase 65: Rigs and full-body IK. Milestone: "Puppeteer" *(planned, waits for a game's animators)*
 Phase 35 built feet; Phase 20's rigs have two-bone, chain and look-at IK.

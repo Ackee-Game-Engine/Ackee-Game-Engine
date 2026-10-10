@@ -169,6 +169,10 @@ fn the_scene_watcher_does_not_take_a_loaded_scene_for_an_edited_one() {
 /// before it, and the version is peeked without loading.
 #[test]
 fn a_damaged_save_slot_loads_its_backup_and_its_version_is_peeked() {
+    // The log the editor's Problems panel lists errors from, installed before the app installs
+    // its own. Another test in this process may have installed one first, in which case there
+    // is nothing here to read.
+    let log = ackee_engine::core::log::init_with_capture(1000);
     let mut sim = run("save_slots", false);
     sim.world_mut()
         .insert_resource(ackee_engine::game::SaveSettings { version: 4 });
@@ -208,4 +212,20 @@ fn a_damaged_save_slot_loads_its_backup_and_its_version_is_peeked() {
         "{:?}",
         report.globals
     );
+    // The Problems output says the slot was damaged, which slot, and why.
+    match log {
+        Some(log) => {
+            let lines = log.lines();
+            let problem = lines
+                .iter()
+                .find(|line| line.contains("ERROR") && line.contains("loaded its backup"))
+                .unwrap_or_else(|| panic!("no error was logged: {lines:#?}"));
+            assert!(problem.contains("slot1"), "{problem}");
+            assert!(
+                problem.contains("the save is damaged: its checksum is"),
+                "the reason is given: {problem}"
+            );
+        }
+        None => eprintln!("skipping the log check: a logger was already installed"),
+    }
 }

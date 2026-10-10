@@ -142,8 +142,14 @@ fn fetch_cloud_saves(backend: &dyn PlatformServices, dir: &Path) {
             continue;
         }
         if let Some(data) = backend.cloud_read(&name) {
-            let _ = std::fs::create_dir_all(dir);
-            match std::fs::write(&local, data) {
+            // Written as a save slot is (Phase 39a), so a crash while fetching leaves no half a
+            // slot that would then count as there and never be fetched again.
+            let written = String::from_utf8(data)
+                .map_err(|_| "it is not text".to_string())
+                .and_then(|text| {
+                    ackee_scene::save_slot::write_text(&local, &text).map_err(|e| e.to_string())
+                });
+            match written {
                 Ok(()) => ackee_core::log::info!(save = %local.display(), "a cloud save fetched"),
                 Err(error) => {
                     ackee_core::log::warn!(%error, save = %local.display(), "a cloud save could not be written")

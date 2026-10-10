@@ -600,6 +600,17 @@ public:
     ACKEE_PROPERTY(std::int32_t, spheres) = 0;
     ACKEE_PROPERTY(std::int32_t, boxes) = 0;
     ACKEE_PROPERTY(std::int32_t, capsules) = 0;
+    // What each query found first and second, and what the sensor `sensor` names (set by the
+    // test) overlaps, so the results are compared by entity and in order.
+    ACKEE_PROPERTY(ackee::Entity, sphere_first);
+    ACKEE_PROPERTY(ackee::Entity, sphere_second);
+    ACKEE_PROPERTY(ackee::Entity, box_first);
+    ACKEE_PROPERTY(ackee::Entity, box_second);
+    ACKEE_PROPERTY(ackee::Entity, capsule_first);
+    ACKEE_PROPERTY(ackee::Entity, capsule_second);
+    ACKEE_PROPERTY(ackee::Entity, sensor);
+    ACKEE_PROPERTY(ackee::Entity, sensor_first);
+    ACKEE_PROPERTY(ackee::Entity, sensor_second);
     ACKEE_PROPERTY(bool, resize_ok) = false;
 
     void volume(std::int32_t bus, float value) {
@@ -610,9 +621,24 @@ public:
 
     void overlaps(float x, float y, float z, float size) {
         const ackee::Vec3 at{x, y, z};
-        spheres = static_cast<std::int32_t>(overlap_sphere(at, size).size());
-        boxes = static_cast<std::int32_t>(overlap_box(at, ackee::Vec3{size, size, size}, ackee::Quat::identity()).size());
-        capsules = static_cast<std::int32_t>(overlap_capsule(at, size, size * 0.5f, ackee::Quat::identity()).size());
+        const auto nth = [](const std::vector<ackee::Entity>& found, std::size_t n) {
+            return n < found.size() ? found[n] : ackee::Entity{};
+        };
+        const auto found_spheres = overlap_sphere(at, size);
+        spheres = static_cast<std::int32_t>(found_spheres.size());
+        sphere_first = nth(found_spheres, 0);
+        sphere_second = nth(found_spheres, 1);
+        const auto found_boxes = overlap_box(at, ackee::Vec3{size, size, size}, ackee::Quat::identity());
+        boxes = static_cast<std::int32_t>(found_boxes.size());
+        box_first = nth(found_boxes, 0);
+        box_second = nth(found_boxes, 1);
+        const auto found_capsules = overlap_capsule(at, size, size * 0.5f, ackee::Quat::identity());
+        capsules = static_cast<std::int32_t>(found_capsules.size());
+        capsule_first = nth(found_capsules, 0);
+        capsule_second = nth(found_capsules, 1);
+        const auto sensed = overlaps_of(sensor, ackee::LayerMask::all());
+        sensor_first = nth(sensed, 0);
+        sensor_second = nth(sensed, 1);
     }
 
     void resize(float half_height) { resize_ok = resize_character(half_height); }

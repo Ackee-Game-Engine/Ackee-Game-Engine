@@ -443,6 +443,9 @@ pub struct PhysicsSnapshot {
     bone_by_collider: HashMap<ColliderHandle, u16>,
     terrain_tiles: HashMap<(Entity, (u32, u32)), terrain::TerrainTileRecord>,
     vehicles: HashMap<Entity, vehicle::VehicleRecord>,
+    /// The characters riding a kinematic body, and where that body was (Phase 39d): a
+    /// rewind on a lift must carry the character from where the lift was then.
+    platforms: HashMap<Entity, (Entity, Transform)>,
     water_time: f64,
 }
 
@@ -1176,6 +1179,7 @@ impl Physics {
             bone_by_collider: self.bone_by_collider.clone(),
             terrain_tiles: self.terrain_tiles.clone(),
             vehicles: self.vehicles.clone(),
+            platforms: self.platforms.clone(),
             water_time: self.water.time,
         }
     }
@@ -1210,6 +1214,9 @@ impl Physics {
         self.bone_by_collider = s.bone_by_collider;
         self.terrain_tiles = s.terrain_tiles;
         self.vehicles = s.vehicles;
+        // What each character stood on at the snapshot, not what it stands on now: riding
+        // carries it by how far the platform moved since then.
+        self.platforms = s.platforms;
         self.water.time = s.water_time;
         self.broken_joints.clear();
         self.fixed = s.fixed;
@@ -1277,6 +1284,7 @@ impl Physics {
             self.remove_bones(entity);
         }
         self.vehicles.clear();
+        self.platforms.clear();
         self.events.clear();
         self.force_events.clear();
         self.broken_joints.clear();

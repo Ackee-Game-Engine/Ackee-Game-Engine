@@ -1680,8 +1680,9 @@ fn bus_of(bus: i32) -> Option<ackee::Bus> {
 
 impl Behaviour for Mixer {}
 
-/// Every ABI 1.26 call from gameplay code: a bus's volume, the three overlap queries and a
-/// character's resize. `CppShipper` in the C++ probe does exactly the same.
+/// Every ABI 1.26 call from gameplay code: a bus's volume, the three overlap queries (with what
+/// they found, in order, beside a sensor's overlaps) and a character's resize. `CppShipper` in
+/// the C++ probe does exactly the same.
 #[derive(Component, Debug, Default)]
 pub struct Shipper {
     #[property]
@@ -1694,6 +1695,26 @@ pub struct Shipper {
     boxes: i32,
     #[property]
     capsules: i32,
+    /// What each query found first and second, and what the sensor `sensor` names (set by
+    /// the test) overlaps, so the results are compared by entity and in order.
+    #[property]
+    sphere_first: Entity,
+    #[property]
+    sphere_second: Entity,
+    #[property]
+    box_first: Entity,
+    #[property]
+    box_second: Entity,
+    #[property]
+    capsule_first: Entity,
+    #[property]
+    capsule_second: Entity,
+    #[property]
+    sensor: Entity,
+    #[property]
+    sensor_first: Entity,
+    #[property]
+    sensor_second: Entity,
     #[property]
     resize_ok: bool,
 }
@@ -1710,13 +1731,18 @@ impl Shipper {
     fn overlaps(&mut self, ctx: &mut Context<'_>, x: f32, y: f32, z: f32, size: f32) {
         let at = ackee::Vec3::new(x, y, z);
         let all = ackee::LayerMask::ALL;
-        self.spheres = ctx.overlap_sphere(at, size, all).len() as i32;
-        self.boxes = ctx
-            .overlap_box(at, ackee::Vec3::splat(size), ackee::Quat::IDENTITY, all)
-            .len() as i32;
-        self.capsules = ctx
-            .overlap_capsule(at, size, size * 0.5, ackee::Quat::IDENTITY, all)
-            .len() as i32;
+        let nth = |found: &[Entity], n: usize| found.get(n).copied().unwrap_or_default();
+        let spheres = ctx.overlap_sphere(at, size, all);
+        self.spheres = spheres.len() as i32;
+        (self.sphere_first, self.sphere_second) = (nth(&spheres, 0), nth(&spheres, 1));
+        let boxes = ctx.overlap_box(at, ackee::Vec3::splat(size), ackee::Quat::IDENTITY, all);
+        self.boxes = boxes.len() as i32;
+        (self.box_first, self.box_second) = (nth(&boxes, 0), nth(&boxes, 1));
+        let capsules = ctx.overlap_capsule(at, size, size * 0.5, ackee::Quat::IDENTITY, all);
+        self.capsules = capsules.len() as i32;
+        (self.capsule_first, self.capsule_second) = (nth(&capsules, 0), nth(&capsules, 1));
+        let sensed = ctx.overlaps_of(self.sensor, all);
+        (self.sensor_first, self.sensor_second) = (nth(&sensed, 0), nth(&sensed, 1));
     }
 
     #[function]

@@ -772,6 +772,9 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             // on by the step.
             system(|world: &mut World| {
                 crate::render_extras::activate_vat_crowds(world);
+                // Crowds that walk (Phase 67) move their members before they play on.
+                crate::crowds::activate_crowds(world);
+                crate::crowds::step_crowds(world);
                 crate::render_extras::step_vat_crowds(world);
             })
             .label(VAT_CROWDS)
@@ -3139,6 +3142,8 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
 /// script despawns ([`ackee_script_host::ScriptHost::set_despawn_cleanup`]), so every way an
 /// entity leaves frees the same things.
 pub fn release_entity(world: &mut World, member: Entity) {
+    // Remove observers first (Phase 66b), while everything the entity holds is still there.
+    world.notify_despawn(member);
     {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();

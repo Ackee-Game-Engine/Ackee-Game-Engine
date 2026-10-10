@@ -146,6 +146,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_crowd"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "glam 0.33.7",
+]
+
+[[package]]
 name = "ackee_destruction"
 version = "0.1.0"
 dependencies = [
@@ -221,6 +229,7 @@ dependencies = [
  "ackee_bake",
  "ackee_character",
  "ackee_core",
+ "ackee_crowd",
  "ackee_destruction",
  "ackee_ecs",
  "ackee_gameplay",
@@ -4199,6 +4208,14 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_45"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_46"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_47"
 version = "0.1.0"
 
 [[package]]

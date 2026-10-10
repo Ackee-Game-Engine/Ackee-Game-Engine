@@ -851,6 +851,29 @@ struct Spatial {
     friend bool operator==(const Spatial&, const Spatial&) = default;
 };
 
+/// One agent of a walking crowd (ABI 1.48), relative to the crowd's entity.
+struct CrowdAgent {
+    Vec3 position{};
+    /// Metres per second.
+    Vec3 velocity{};
+    Vec3 goal{};
+    /// Whether it has arrived at its goal.
+    bool arrived = false;
+    /// How far it is from the camera, which sets how often it steers: 0 near, 1 mid, 2 far.
+    std::uint32_t band = 0;
+    friend bool operator==(const CrowdAgent&, const CrowdAgent&) = default;
+};
+
+/// What an observer watches (ABI 1.47), for `Component::observe`: a component added to an entity
+/// that did not have it, changed on one that did, or about to be removed (or its entity
+/// despawned); or an event triggered on an entity (`Component::trigger_event`).
+enum class Observe : std::uint32_t {
+    added = ACKEE_OBSERVE_ADDED,
+    changed = ACKEE_OBSERVE_CHANGED,
+    removed = ACKEE_OBSERVE_REMOVED,
+    event = ACKEE_OBSERVE_EVENT,
+};
+
 /// A synth playing (ABI 1.45), from `Component::play_synth`; 0 is none.
 struct SynthHandle {
     std::uint32_t handle = 0;
@@ -2292,6 +2315,110 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.48: crowd agents --------------------------------------------------------------
+    //
+    // A crowd with a `walk` section steps its members as agents, each walking to a goal round the
+    // blocked ground and the other agents. An agent is named by its id, which is its own until it
+    // is removed; a freed id is reused, lowest first, by the next agent added, and a removed
+    // agent's member stays standing where it was. Places are relative to the crowd's entity and
+    // on its ground: the y given is ignored and the y read back is 0. On an older host no entity
+    // is a walking crowd: as the Rust SDK.
+
+    /// Whether the host has the ABI 1.48 calls.
+    [[nodiscard]] bool has_crowd_agents() const { return api().abi_minor >= ACKEE_CROWD_AGENTS_MINOR; }
+    /// How many agents a walking crowd has; 0 for an entity that is not one.
+    [[nodiscard]] std::uint32_t crowd_agent_count(Entity crowd) const {
+        return has_crowd_agents() ? api().crowd_agent_count(context().host, crowd.raw()) : 0;
+    }
+    /// How many of a walking crowd's agents have arrived at their goals.
+    [[nodiscard]] std::uint32_t crowd_arrived_count(Entity crowd) const {
+        return has_crowd_agents() ? api().crowd_arrived_count(context().host, crowd.raw()) : 0;
+    }
+    /// Adds an agent at `at` walking to `goal`; its id. None for an entity that is not a walking
+    /// crowd.
+    std::optional<std::uint32_t> add_crowd_agent(Entity crowd, Vec3 at, Vec3 goal) {
+        if (!has_crowd_agents()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 raw_at{at.x, at.y, at.z};
+        const AckeeVec3 raw_goal{goal.x, goal.y, goal.z};
+        const std::uint32_t agent = api().crowd_agent_add(context().host, crowd.raw(), &raw_at, &raw_goal);
+        if (agent == ACKEE_NO_CROWD_AGENT) {
+            return std::nullopt;
+        }
+        return agent;
+    }
+    /// Removes an agent. False for an id that is not one of the crowd's agents.
+    bool remove_crowd_agent(Entity crowd, std::uint32_t agent) {
+        return has_crowd_agents() && api().crowd_agent_remove(context().host, crowd.raw(), agent);
+    }
+    /// Sends an agent to a new goal; it walks again even if it had arrived. False for an id that is
+    /// not one of the crowd's agents.
+    bool set_crowd_agent_goal(Entity crowd, std::uint32_t agent, Vec3 goal) {
+        const AckeeVec3 raw{goal.x, goal.y, goal.z};
+        return has_crowd_agents() && api().crowd_agent_set_goal(context().host, crowd.raw(), agent, &raw);
+    }
+    /// An agent of a walking crowd.
+    [[nodiscard]] std::optional<CrowdAgent> crowd_agent(Entity crowd, std::uint32_t agent) const {
+        AckeeCrowdAgent out{};
+        if (!has_crowd_agents() || !api().crowd_agent(context().host, crowd.raw(), agent, &out)) {
+            return std::nullopt;
+        }
+        return CrowdAgent{Vec3{out.position.x, out.position.y, out.position.z},
+                          Vec3{out.velocity.x, out.velocity.y, out.velocity.z},
+                          Vec3{out.goal.x, out.goal.y, out.goal.z}, out.arrived != 0, out.band};
+    }
+
+    // ----- ABI 1.47: required components and observers ---------------------------------------
+    //
+    // A component can bring the components it needs, and a component's function can observe what
+    // happens to entities. Components are named as gameplay names them elsewhere: a module's
+    // component (`module.Type`, or a short name only one module uses), or an engine component by
+    // its name (`Transform`, `PointLight`). An observer's function takes one `ackee::Entity`, the
+    // one the trigger happened to; the engine calls it at the start of its next update or fixed
+    // update after the trigger, in the order the triggers happened and, for one trigger, in the
+    // order the observers were added. Additions, changes and events are seen at the end of the
+    // stage they happen in; removals at once, while the component is still there. On an older
+    // host nothing can be required or observed: as the Rust SDK.
+
+    /// Whether the host has the ABI 1.47 calls.
+    [[nodiscard]] bool has_reactivity() const { return api().abi_minor >= ACKEE_REACTIVITY_MINOR; }
+    /// From now on, whenever `component` is added to an entity that lacks `required`, a `required`
+    /// with its defaults is added too, at once. False for a name the engine does not know, an engine
+    /// component it cannot add with its defaults, and a component requiring itself.
+    bool require_component(std::string_view component, std::string_view required) {
+        return has_reactivity()
+            && api().component_require(context().host, component.data(), component.size(), required.data(),
+                                       required.size());
+    }
+    /// Calls the function `function` of the component `component` on `observer` with the entity a
+    /// trigger happens to, each time it happens: `kind` says what is watched, `subject` the component
+    /// (added, changed, removed) or the event. The function must take one `ackee::Entity`. The
+    /// observer's id, for `stop_observing`; none when refused: a dead `observer` or one without the
+    /// component, a function that does not take one entity, or an unknown component or empty event
+    /// to watch. The observer also ends when its entity is despawned.
+    std::optional<std::uint32_t> observe(Entity observer, std::string_view component, std::string_view function,
+                                         Observe kind, std::string_view subject) {
+        if (!has_reactivity()) {
+            return std::nullopt;
+        }
+        const std::uint32_t id =
+            api().observer_add(context().host, observer.raw(), component.data(), component.size(), function.data(),
+                               function.size(), static_cast<std::uint32_t>(kind), subject.data(), subject.size());
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return id;
+    }
+    /// Ends an observer; calls it has already queued are dropped. False for an id that is not an
+    /// observer.
+    bool stop_observing(std::uint32_t id) { return has_reactivity() && api().observer_remove(context().host, id); }
+    /// Triggers the event `event` on `e`, for the observers of `Observe::event` with that name at the
+    /// end of the stage. False for a dead entity or an empty name.
+    bool trigger_event(Entity e, std::string_view event) {
+        return has_reactivity() && api().event_trigger(context().host, e.raw(), event.data(), event.size());
     }
 
     // ----- ABI 1.46: full-body IK -------------------------------------------------------------

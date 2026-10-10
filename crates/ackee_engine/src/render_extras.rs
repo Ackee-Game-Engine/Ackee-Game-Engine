@@ -297,6 +297,9 @@ pub fn activate_vat_crowds(world: &mut World) {
         let mut crowd = VatCrowd::new(loaded.asset.clone(), members, &desc.vat, desc.shadows);
         crowd.material = material;
         let _ = world.insert(entity, crowd);
+        if let Some(walk) = desc.walk.clone() {
+            let _ = world.insert(entity, crate::crowds::PendingCrowdWalk(walk));
+        }
     }
 }
 

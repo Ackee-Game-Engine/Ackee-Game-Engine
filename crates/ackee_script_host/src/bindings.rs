@@ -209,6 +209,10 @@ impl ScriptHost {
         self.end_play_one(world, entity, &qualified);
         self.bindings
             .retain(|b| !(b.listener == entity && b.component == qualified));
+        // Its observers (ABI 1.47) end with it.
+        crate::api_reactivity::drop_observers(world, |o| {
+            o.observer == entity && o.component == qualified
+        });
         world.remove_by_id(entity, id)
     }
 

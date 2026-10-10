@@ -43,6 +43,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppConcierge",
             "probe_cpp20.CppCouch",
             "probe_cpp20.CppCrowded",
+            "probe_cpp20.CppCrowder",
             "probe_cpp20.CppDirector",
             "probe_cpp20.CppDiver",
             "probe_cpp20.CppFailsOnFrame",
@@ -58,6 +59,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppMixer",
             "probe_cpp20.CppNavigator",
             "probe_cpp20.CppNetter",
+            "probe_cpp20.CppObserver",
             "probe_cpp20.CppParallel",
             "probe_cpp20.CppPassesQuietly",
             "probe_cpp20.CppPlacard",
@@ -87,6 +89,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppConcierge",
             "probe_cpp23.CppCouch",
             "probe_cpp23.CppCrowded",
+            "probe_cpp23.CppCrowder",
             "probe_cpp23.CppDirector",
             "probe_cpp23.CppDiver",
             "probe_cpp23.CppFailsOnFrame",
@@ -102,6 +105,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppMixer",
             "probe_cpp23.CppNavigator",
             "probe_cpp23.CppNetter",
+            "probe_cpp23.CppObserver",
             "probe_cpp23.CppParallel",
             "probe_cpp23.CppPassesQuietly",
             "probe_cpp23.CppPlacard",
@@ -842,6 +846,36 @@ fn cpp_players_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_players(&mut host, &mut world, &format!("{target}.CppCouch"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.48: a walking crowd's agents from C++ gameplay code, through the same check the Rust
+/// probe runs (`crowd_agents_from_gameplay_code`).
+#[test]
+fn cpp_crowd_agents_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_crowd_agents(&mut host, &mut world, &format!("{target}.CppCrowder"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.47: required components and observers from C++ gameplay code, through the same check
+/// the Rust probe runs (`reactivity_from_gameplay_code`).
+#[test]
+fn cpp_reactivity_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_reactivity(&mut host, &mut world, &format!("{target}.CppObserver"));
         host.unload_all(&mut world);
     }
 }

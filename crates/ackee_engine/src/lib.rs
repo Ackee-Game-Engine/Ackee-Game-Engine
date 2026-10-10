@@ -45,6 +45,8 @@ pub mod game;
 /// where the script host reaches them too.
 pub use ackee_scene::gameplay;
 pub mod accessibility;
+pub mod crowd_agents_api;
+pub mod crowds;
 pub mod hair;
 pub mod impact_sounds;
 pub mod import_report;
@@ -66,6 +68,7 @@ pub mod privacy_prompt;
 pub mod probe_keyframes;
 pub mod profile_stream;
 pub mod property_animation;
+pub mod reactivity_api;
 pub mod render_extras;
 pub mod render_extras_api;
 pub mod render_volumes;

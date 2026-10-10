@@ -35,6 +35,7 @@ mod component;
 mod entity;
 mod error;
 mod query;
+mod reactive;
 mod system;
 mod world;
 
@@ -50,5 +51,6 @@ pub use query::{
     Access, Added, Changed, QueryChunk, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData, With,
     Without,
 };
+pub use reactive::{MAX_OBSERVER_ROUNDS, ObserverFn, ObserverId, RequireFn, Trigger};
 pub use system::{SystemAccess, SystemWorld, WorldView};
 pub use world::{ResourceGuard, World};

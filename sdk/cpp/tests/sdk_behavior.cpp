@@ -2225,6 +2225,76 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.48: crowd agents.
+struct CrowdAgentsProbe : ackee::Component {
+    using ackee::Component::add_crowd_agent;
+    using ackee::Component::crowd_agent;
+    using ackee::Component::crowd_agent_count;
+    using ackee::Component::crowd_arrived_count;
+    using ackee::Component::has_crowd_agents;
+    using ackee::Component::remove_crowd_agent;
+    using ackee::Component::set_crowd_agent_goal;
+};
+
+std::string g_crowd_agent_calls;
+std::uint32_t fake_crowd_agent_count(void*, AckeeEntity e) { return e.index == 9 ? 30 : 0; }
+std::uint32_t fake_crowd_arrived_count(void*, AckeeEntity e) { return e.index == 9 ? 4 : 0; }
+std::uint32_t fake_crowd_agent_add(void*, AckeeEntity e, const AckeeVec3* position, const AckeeVec3* goal) {
+    g_crowd_agent_calls += std::format("add {} {} {} {} {};", e.index, position->x, position->z, goal->x, goal->z);
+    return e.index == 9 ? 30 : ACKEE_NO_CROWD_AGENT;
+}
+bool fake_crowd_agent_remove(void*, AckeeEntity e, std::uint32_t agent) {
+    g_crowd_agent_calls += std::format("remove {} {};", e.index, agent);
+    return e.index == 9 && agent < 30;
+}
+bool fake_crowd_agent_set_goal(void*, AckeeEntity e, std::uint32_t agent, const AckeeVec3* goal) {
+    g_crowd_agent_calls += std::format("goal {} {} {} {};", e.index, agent, goal->x, goal->z);
+    return e.index == 9 && agent < 30;
+}
+bool fake_crowd_agent(void*, AckeeEntity e, std::uint32_t agent, AckeeCrowdAgent* out) {
+    if (e.index != 9 || agent >= 30) {
+        return false;
+    }
+    *out = AckeeCrowdAgent{AckeeVec3{1.0f, 0.0f, 2.0f}, AckeeVec3{0.5f, 0.0f, -0.5f}, AckeeVec3{20.0f, 0.0f, 10.0f},
+                           agent == 3 ? 1u : 0u, 2};
+    return true;
+}
+
+// ABI 1.47: required components and observers.
+struct ReactivityProbe : ackee::Component {
+    using ackee::Component::has_reactivity;
+    using ackee::Component::observe;
+    using ackee::Component::require_component;
+    using ackee::Component::stop_observing;
+    using ackee::Component::trigger_event;
+};
+
+std::string g_reactivity_calls;
+bool fake_component_require(void*, const char* component, std::size_t component_length, const char* required,
+                            std::size_t required_length) {
+    const std::string_view wanted(component, component_length);
+    const std::string_view needed(required, required_length);
+    g_reactivity_calls += std::format("require {} {};", wanted, needed);
+    return wanted != needed && needed != "Nothing";
+}
+std::uint32_t fake_observer_add(void*, AckeeEntity observer, const char* component, std::size_t component_length,
+                                const char* function, std::size_t function_length, std::uint32_t kind,
+                                const char* subject, std::size_t subject_length) {
+    const std::string_view watched(subject, subject_length);
+    g_reactivity_calls += std::format("observe {} {} {} {} {};", observer.index,
+                                      std::string_view(component, component_length),
+                                      std::string_view(function, function_length), kind, watched);
+    return observer.index == 7 && watched != "Nothing" ? 40 + kind : 0;
+}
+bool fake_observer_remove(void*, std::uint32_t id) {
+    g_reactivity_calls += std::format("stop {};", id);
+    return id == 41;
+}
+bool fake_event_trigger(void*, AckeeEntity e, const char* event, std::size_t length) {
+    g_reactivity_calls += std::format("trigger {} {};", e.index, std::string_view(event, length));
+    return e.index == 6 && length != 0;
+}
+
 // ABI 1.46: full-body IK.
 struct FullBodyProbe : ackee::Component {
     using ackee::Component::clear_effector;
@@ -3347,6 +3417,16 @@ const AckeeApi g_api{
     fake_fbik_set_joint,
     fake_fbik_set_body,
     fake_fbik_effector_error,
+    fake_component_require,
+    fake_observer_add,
+    fake_observer_remove,
+    fake_event_trigger,
+    fake_crowd_agent_count,
+    fake_crowd_arrived_count,
+    fake_crowd_agent_add,
+    fake_crowd_agent_remove,
+    fake_crowd_agent_set_goal,
+    fake_crowd_agent,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -4164,6 +4244,93 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.48: crowd agents, here and on 1.47.
+    {
+        CrowdAgentsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_crowd_agent_calls.clear();
+        const ackee::Entity crowd = ackee::Entity(AckeeEntity{9, 1});
+        const ackee::Entity other = ackee::Entity(AckeeEntity{3, 1});
+        check(probe.has_crowd_agents() && probe.crowd_agent_count(crowd) == 30 && probe.crowd_agent_count(other) == 0 &&
+                  probe.crowd_arrived_count(crowd) == 4 && probe.crowd_arrived_count(other) == 0,
+              "a walking crowd's counts");
+        check(probe.add_crowd_agent(crowd, ackee::Vec3{0.0f, 5.0f, -5.0f}, ackee::Vec3{20.0f, 0.0f, 10.0f}) == 30u &&
+                  !probe.add_crowd_agent(other, ackee::Vec3{}, ackee::Vec3{}),
+              "agents added");
+        const std::optional<ackee::CrowdAgent> agent = probe.crowd_agent(crowd, 3);
+        check(agent ==
+                      ackee::CrowdAgent{ackee::Vec3{1.0f, 0.0f, 2.0f}, ackee::Vec3{0.5f, 0.0f, -0.5f},
+                                        ackee::Vec3{20.0f, 0.0f, 10.0f}, true, 2} &&
+                  !probe.crowd_agent(crowd, 4)->arrived && !probe.crowd_agent(crowd, 30) &&
+                  !probe.crowd_agent(other, 0),
+              "an agent read");
+        check(probe.set_crowd_agent_goal(crowd, 3, ackee::Vec3{-20.0f, 1.0f, 10.0f}) &&
+                  !probe.set_crowd_agent_goal(crowd, 30, ackee::Vec3{}) && probe.remove_crowd_agent(crowd, 3) &&
+                  !probe.remove_crowd_agent(other, 3),
+              "agents sent and removed");
+        check(g_crowd_agent_calls ==
+                  "add 9 0 -5 20 10;add 3 0 0 0 0;goal 9 3 -20 10;goal 9 30 0 0;remove 9 3;remove 3 3;",
+              std::format("the calls: {}", g_crowd_agent_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_CROWD_AGENTS_MINOR - 1;
+        old_api.crowd_agent_count = nullptr;
+        old_api.crowd_arrived_count = nullptr;
+        old_api.crowd_agent_add = nullptr;
+        old_api.crowd_agent_remove = nullptr;
+        old_api.crowd_agent_set_goal = nullptr;
+        old_api.crowd_agent = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_crowd_agents() && probe.crowd_agent_count(crowd) == 0 &&
+                  probe.crowd_arrived_count(crowd) == 0 &&
+                  !probe.add_crowd_agent(crowd, ackee::Vec3{}, ackee::Vec3{}) && !probe.remove_crowd_agent(crowd, 3) &&
+                  !probe.set_crowd_agent_goal(crowd, 3, ackee::Vec3{}) && !probe.crowd_agent(crowd, 3),
+              "an older host has no crowd agents");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.47: required components and observers, here and on 1.46.
+    {
+        ReactivityProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_reactivity_calls.clear();
+        const ackee::Entity me = ackee::Entity(AckeeEntity{7, 3});
+        const ackee::Entity hero = ackee::Entity(AckeeEntity{6, 1});
+        check(probe.has_reactivity() && probe.require_component("Ward", "Shield") &&
+                  !probe.require_component("Ward", "Ward") && !probe.require_component("Ward", "Nothing"),
+              "requirements");
+        check(probe.observe(me, "CppObserver", "seen", ackee::Observe::added, "Shield") == 40u &&
+                  probe.observe(me, "CppObserver", "heard", ackee::Observe::event, "ping") == 43u &&
+                  !probe.observe(hero, "CppObserver", "lost", ackee::Observe::removed, "Shield") &&
+                  !probe.observe(me, "CppObserver", "seen", ackee::Observe::added, "Nothing"),
+              "observers added");
+        const std::optional<std::uint32_t> changed =
+            probe.observe(me, "CppObserver", "seen", ackee::Observe::changed, "Ward");
+        check(changed == 41u && probe.stop_observing(*changed) && !probe.stop_observing(99), "an observer stopped");
+        check(probe.trigger_event(hero, "ping") && !probe.trigger_event(hero, "") && !probe.trigger_event(me, "ping"),
+              "events triggered");
+        check(g_reactivity_calls == "require Ward Shield;require Ward Ward;require Ward Nothing;observe 7 CppObserver "
+                                    "seen 0 Shield;observe 7 CppObserver heard 3 ping;observe 6 CppObserver lost 2 "
+                                    "Shield;observe 7 CppObserver seen 0 Nothing;observe 7 CppObserver seen 1 Ward;stop "
+                                    "41;stop 99;trigger 6 ping;trigger 6 ;trigger 7 ping;",
+              std::format("the calls: {}", g_reactivity_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_REACTIVITY_MINOR - 1;
+        old_api.component_require = nullptr;
+        old_api.observer_add = nullptr;
+        old_api.observer_remove = nullptr;
+        old_api.event_trigger = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_reactivity() && !probe.require_component("Ward", "Shield") &&
+                  !probe.observe(me, "CppObserver", "seen", ackee::Observe::added, "Shield") &&
+                  !probe.stop_observing(41) && !probe.trigger_event(hero, "ping"),
+              "an older host has no reactivity");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

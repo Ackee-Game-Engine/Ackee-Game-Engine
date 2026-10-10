@@ -1,0 +1,80 @@
+# ADR 0101: Requirements are met at once, observers run at the flush, removals are told first
+
+- **Status:** Accepted (Phase 66)
+- **Date:** 2026-10-10
+
+## Context
+
+Phase 66 asked for two things.
+
+- **Required components.** A component declares components it requires, and they are inserted
+  with defaults when it is added, once and in a fixed order.
+- **Observers.** Systems that run when a component is added, changed or removed, or when a module
+  event is triggered on an entity. They must run at the command flush in the schedule's serial
+  order (ADR 0034), so they never make a run depend on threads. Hook-maintained hierarchies stay
+  rejected (ADR 0009). A despawn must fire remove observers before Phase 30a's cleanup.
+
+The roadmap also tied requirements to Phase 26's data components. Phase 26 is not built, so
+requirements apply to the components that exist: engine components and modules' behaviour
+components.
+
+## Decision
+
+### Requirements live in the world and are met inside the insert
+
+`World::require(component, required, constructor)` records a requirement, keyed by component id.
+When `component` is added to an entity, by `insert`, `insert_by_id` or a spawned bundle, the
+insert meets its requirements before it returns. Each one the entity lacks is inserted through its
+constructor, in declaration order, which recursively meets that component's own requirements. A
+requirement already met is skipped. That gives "once, in a fixed order" with no extra machinery,
+and no one, whether a system, an observer or the renderer, ever sees the entity without what it
+requires.
+
+### Additions, changes and events are queued; the flush runs them
+
+`World::observe(trigger, fn)` registers an observer. An addition or an event pushes the trigger
+onto the world's pending list, and nothing runs at that moment. `World::apply_commands`, which the
+schedule calls at the end of every stage after merging the per-system command queues in serial
+order, applies the commands and then flushes. The flush handles each pending trigger in the order
+it happened, running its observers in registration order, and repeats while observers cause more
+triggers, up to 64 rounds.
+
+Changes are not queued: change ticks already record them. The flush asks each Changed observer
+which entities' components changed since it last looked, in entity order. Because the flush is
+serial and its input is the serially merged commands, an observer chain is the same at any
+thread count.
+
+### Removals are told before they happen
+
+A removal is different: once it happens, nothing is left to read. Removed observers therefore run
+immediately, before the component leaves, on `World::remove` and for every component of a
+despawned entity. This is still deterministic, because structural removals happen only where a
+`&mut World` exists, in serial order. The engine's despawn (`release_entity`, used by both
+`despawn_entity` and the script host's cleanup) calls `World::notify_despawn` first, so remove
+observers see the entity whole before its materials and scene id are released. The despawn
+afterwards does not tell them a second time.
+
+### Gameplay observers are queued for the script host
+
+A module's observer is a function of one of its components, on an entity, registered through ABI
+1.47. Its ECS closure does not call into the script host, which may be borrowed at that moment.
+Instead it queues the call, and the host drains the queue on the main thread in FIFO order. The
+queue keeps the flush's order, and a call whose observer entity or component has gone is
+dropped.
+
+### No cost when unused
+
+The hot paths check `World::reactive()`, which is false until something requires or observes.
+A world with no requirements and no observers inserts, removes and despawns exactly as before,
+and every existing replay is unchanged.
+
+## Consequences
+
+- An observer that loops (each round causing another trigger) is cut off after 64 rounds and
+  resumes at the next flush, rather than hanging the frame.
+- A gameplay Removed observer runs after the removal, when the host drains its queue. Engine
+  observers, which run in the closure, see the component before it goes.
+- Requirements and observers are not saved: modules declare them again when they load, as they
+  do their other run-time setup.
+- Phase 26's data components will meet requirements and fire observers through the same world
+  calls once they exist, with no change to this design.

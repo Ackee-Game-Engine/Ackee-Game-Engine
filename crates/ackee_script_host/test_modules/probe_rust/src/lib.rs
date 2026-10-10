@@ -1100,6 +1100,8 @@ ackee::module!(
         Crowded,
         Synthesist,
         Reacher,
+        Observer,
+        Crowder,
         Diver,
         Shipper,
         Heard,
@@ -1156,6 +1158,8 @@ ackee::module!(
         Crowded,
         Synthesist,
         Reacher,
+        Observer,
+        Crowder,
         Diver,
         Shipper,
         Heard,
@@ -3067,6 +3071,172 @@ impl Reacher {
 }
 
 impl Behaviour for Reacher {}
+
+/// Every ABI 1.47 call from gameplay code (Phase 66): components required (an engine one by
+/// another, and this one by an engine one), observers added for a component added and removed
+/// and for an event, one stopped, and an event triggered; `seen`, `heard` and `lost` are what
+/// the observers call. `CppObserver` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Observer {
+    #[property]
+    required: bool,
+    #[property]
+    chained: bool,
+    #[property]
+    itself: bool,
+    #[property]
+    unknown: bool,
+    #[property]
+    added: bool,
+    #[property]
+    removed: bool,
+    #[property]
+    event: bool,
+    #[property]
+    no_function: bool,
+    #[property]
+    no_subject: bool,
+    #[property]
+    elsewhere: bool,
+    #[property]
+    stopped: bool,
+    #[property]
+    stale: bool,
+    #[property]
+    triggered: bool,
+    #[property]
+    unnamed: bool,
+    /// Calls to `seen`, `heard` and `lost`, and the entity the latest was about.
+    #[property]
+    seen: i32,
+    #[property]
+    heard: i32,
+    #[property]
+    lost: i32,
+    #[property]
+    subject: Entity,
+}
+
+#[ackee::functions]
+impl Observer {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, hero: Entity) {
+        self.required = ctx.require_component("Ward", "Shield");
+        self.chained = ctx.require_component("Shield", "Observer");
+        self.itself = ctx.require_component("Ward", "Ward");
+        self.unknown = ctx.require_component("Ward", "Nothing");
+        let me = ctx.entity();
+        self.added = ctx
+            .observe(me, "Observer", "seen", Observe::Added("Shield"))
+            .is_some();
+        self.removed = ctx
+            .observe(me, "Observer", "lost", Observe::Removed("Shield"))
+            .is_some();
+        self.event = ctx
+            .observe(me, "Observer", "heard", Observe::Event("ping"))
+            .is_some();
+        self.no_function = ctx
+            .observe(me, "Observer", "nothing", Observe::Added("Shield"))
+            .is_none();
+        self.no_subject = ctx
+            .observe(me, "Observer", "seen", Observe::Added("Nothing"))
+            .is_none();
+        self.elsewhere = ctx
+            .observe(hero, "Observer", "seen", Observe::Added("Shield"))
+            .is_none();
+        let changed = ctx.observe(me, "Observer", "seen", Observe::Changed("Ward"));
+        self.stopped = changed.is_some_and(|id| ctx.stop_observing(id));
+        self.stale = changed.is_some_and(|id| !ctx.stop_observing(id));
+        self.triggered = ctx.trigger_event(hero, "ping");
+        self.unnamed = ctx.trigger_event(hero, "");
+    }
+
+    #[function]
+    fn seen(&mut self, subject: Entity) {
+        self.seen += 1;
+        self.subject = subject;
+    }
+
+    #[function]
+    fn heard(&mut self, subject: Entity) {
+        self.heard += 1;
+        self.subject = subject;
+    }
+
+    #[function]
+    fn lost(&mut self, subject: Entity) {
+        self.lost += 1;
+        self.subject = subject;
+    }
+}
+
+impl Behaviour for Observer {}
+
+/// Every ABI 1.48 call from gameplay code (Phase 67): a walking crowd's agents counted, one
+/// added (with a y that is dropped) and one refused, one read, sent somewhere else and removed.
+/// `CppCrowder` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Crowder {
+    #[property]
+    agents: i32,
+    #[property]
+    arrived: i32,
+    #[property]
+    added: i32,
+    #[property]
+    refused: bool,
+    /// Agent 3 as it reads.
+    #[property]
+    x: f32,
+    #[property]
+    height: f32,
+    #[property]
+    z: f32,
+    #[property]
+    pace: f32,
+    #[property]
+    goal_z: f32,
+    #[property]
+    there: bool,
+    #[property]
+    band: i32,
+    #[property]
+    missing: bool,
+    #[property]
+    sent: bool,
+    #[property]
+    removed: bool,
+    #[property]
+    stale: bool,
+}
+
+#[ackee::functions]
+impl Crowder {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, crowd: Entity) {
+        self.agents = ctx.crowd_agent_count(crowd) as i32;
+        self.arrived = ctx.crowd_arrived_count(crowd) as i32;
+        self.added = ctx
+            .add_crowd_agent(crowd, Vec3::new(0.0, 5.0, -5.0), Vec3::new(20.0, 0.0, 10.0))
+            .map_or(-1, |agent| agent as i32);
+        let me = ctx.entity();
+        self.refused = ctx.add_crowd_agent(me, Vec3::ZERO, Vec3::ZERO).is_none();
+        let agent = ctx.crowd_agent(crowd, 3).unwrap_or_default();
+        self.x = agent.position.x;
+        self.height = agent.position.y;
+        self.z = agent.position.z;
+        self.pace = agent.velocity.x;
+        self.goal_z = agent.goal.z;
+        self.there = agent.arrived;
+        self.band = agent.band as i32;
+        self.missing = ctx.crowd_agent(crowd, 30).is_none();
+        self.sent = ctx.set_crowd_agent_goal(crowd, 3, Vec3::new(-20.0, 1.0, 10.0));
+        self.removed = ctx.remove_crowd_agent(crowd, 3);
+        self.stale = !ctx.remove_crowd_agent(crowd, 30);
+    }
+}
+
+impl Behaviour for Crowder {}
 
 /// Every ABI 1.44 call from gameplay code (Phase 63): a crowd's members read, placed, added
 /// and played, and a post effect's parameter. `CppCrowded` in the C++ probe does the same.

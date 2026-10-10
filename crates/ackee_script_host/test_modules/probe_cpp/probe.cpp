@@ -1033,6 +1033,113 @@ public:
 };
 ACKEE_REGISTER(CppReacher);
 
+// Every ABI 1.47 call from gameplay code, like `Observer` in the Rust probe.
+class CppObserver : public ackee::Component {
+    ACKEE_COMPONENT(CppObserver)
+public:
+    ACKEE_PROPERTY(bool, required) = false;
+    ACKEE_PROPERTY(bool, chained) = false;
+    ACKEE_PROPERTY(bool, itself) = false;
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(bool, added) = false;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, event) = false;
+    ACKEE_PROPERTY(bool, no_function) = false;
+    ACKEE_PROPERTY(bool, no_subject) = false;
+    ACKEE_PROPERTY(bool, elsewhere) = false;
+    ACKEE_PROPERTY(bool, stopped) = false;
+    ACKEE_PROPERTY(bool, stale) = false;
+    ACKEE_PROPERTY(bool, triggered) = false;
+    ACKEE_PROPERTY(bool, unnamed) = false;
+    ACKEE_PROPERTY(std::int32_t, seen) = 0;
+    ACKEE_PROPERTY(std::int32_t, heard) = 0;
+    ACKEE_PROPERTY(std::int32_t, lost) = 0;
+    ACKEE_PROPERTY(ackee::Entity, subject);
+
+    void play(ackee::Entity hero) {
+        required = require_component("Ward", "Shield");
+        chained = require_component("Shield", "CppObserver");
+        itself = require_component("Ward", "Ward");
+        unknown = require_component("Ward", "Nothing");
+        const ackee::Entity me = entity();
+        added = observe(me, "CppObserver", "on_seen", ackee::Observe::added, "Shield").has_value();
+        removed = observe(me, "CppObserver", "on_lost", ackee::Observe::removed, "Shield").has_value();
+        event = observe(me, "CppObserver", "on_heard", ackee::Observe::event, "ping").has_value();
+        no_function = !observe(me, "CppObserver", "nothing", ackee::Observe::added, "Shield");
+        no_subject = !observe(me, "CppObserver", "on_seen", ackee::Observe::added, "Nothing");
+        elsewhere = !observe(hero, "CppObserver", "on_seen", ackee::Observe::added, "Shield");
+        const std::optional<std::uint32_t> changed =
+            observe(me, "CppObserver", "on_seen", ackee::Observe::changed, "Ward");
+        stopped = changed && stop_observing(*changed);
+        stale = changed && !stop_observing(*changed);
+        triggered = trigger_event(hero, "ping");
+        unnamed = trigger_event(hero, "");
+    }
+    void on_seen(ackee::Entity who) {
+        seen += 1;
+        subject = who;
+    }
+    void on_heard(ackee::Entity who) {
+        heard += 1;
+        subject = who;
+    }
+    void on_lost(ackee::Entity who) {
+        lost += 1;
+        subject = who;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("hero")),
+                    ACKEE_FUNCTION(on_seen, ackee::params("subject")),
+                    ACKEE_FUNCTION(on_heard, ackee::params("subject")),
+                    ACKEE_FUNCTION(on_lost, ackee::params("subject")))
+};
+ACKEE_REGISTER(CppObserver);
+
+// Every ABI 1.48 call from gameplay code, like `Crowder` in the Rust probe.
+class CppCrowder : public ackee::Component {
+    ACKEE_COMPONENT(CppCrowder)
+public:
+    ACKEE_PROPERTY(std::int32_t, agents) = 0;
+    ACKEE_PROPERTY(std::int32_t, arrived) = 0;
+    ACKEE_PROPERTY(std::int32_t, added) = 0;
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(float, x) = 0.0f;
+    ACKEE_PROPERTY(float, height) = 0.0f;
+    ACKEE_PROPERTY(float, z) = 0.0f;
+    ACKEE_PROPERTY(float, pace) = 0.0f;
+    ACKEE_PROPERTY(float, goal_z) = 0.0f;
+    ACKEE_PROPERTY(bool, there) = false;
+    ACKEE_PROPERTY(std::int32_t, band) = 0;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, sent) = false;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, stale) = false;
+
+    void play(ackee::Entity crowd) {
+        agents = static_cast<std::int32_t>(crowd_agent_count(crowd));
+        arrived = static_cast<std::int32_t>(crowd_arrived_count(crowd));
+        const std::optional<std::uint32_t> agent =
+            add_crowd_agent(crowd, ackee::Vec3{0.0f, 5.0f, -5.0f}, ackee::Vec3{20.0f, 0.0f, 10.0f});
+        added = agent ? static_cast<std::int32_t>(*agent) : -1;
+        refused = !add_crowd_agent(entity(), ackee::Vec3{}, ackee::Vec3{});
+        const ackee::CrowdAgent walker = crowd_agent(crowd, 3).value_or(ackee::CrowdAgent{});
+        x = walker.position.x;
+        height = walker.position.y;
+        z = walker.position.z;
+        pace = walker.velocity.x;
+        goal_z = walker.goal.z;
+        there = walker.arrived;
+        band = static_cast<std::int32_t>(walker.band);
+        missing = !crowd_agent(crowd, 30);
+        sent = set_crowd_agent_goal(crowd, 3, ackee::Vec3{-20.0f, 1.0f, 10.0f});
+        removed = remove_crowd_agent(crowd, 3);
+        stale = !remove_crowd_agent(crowd, 30);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("crowd")))
+};
+ACKEE_REGISTER(CppCrowder);
+
 // Every ABI 1.44 call from gameplay code, like `Crowded` in the Rust probe.
 class CppCrowded : public ackee::Component {
     ACKEE_COMPONENT(CppCrowded)

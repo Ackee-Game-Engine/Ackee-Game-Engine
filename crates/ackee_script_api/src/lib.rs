@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 46;
+pub const ACKEE_API_VERSION_MINOR: u32 = 48;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -187,6 +187,23 @@ pub const ACKEE_SYNTH_MINOR: u32 = 45;
 /// The first minor version with full-body IK, [`AckeeApi::fbik_set_effector`] to
 /// [`AckeeApi::fbik_effector_error`] (Phase 65).
 pub const ACKEE_FULL_BODY_MINOR: u32 = 46;
+/// The first minor version with required components and observers,
+/// [`AckeeApi::component_require`] to [`AckeeApi::event_trigger`] (Phase 66).
+pub const ACKEE_REACTIVITY_MINOR: u32 = 47;
+/// [`AckeeApi::observer_add`]: the observer is called when the component `subject` is added to
+/// an entity that did not have it.
+pub const ACKEE_OBSERVE_ADDED: u32 = 0;
+/// When the component `subject` changes (or is replaced) on an entity that already had it.
+pub const ACKEE_OBSERVE_CHANGED: u32 = 1;
+/// When the component `subject` is about to be removed, or its entity despawned.
+pub const ACKEE_OBSERVE_REMOVED: u32 = 2;
+/// When the event `subject` is triggered on an entity ([`AckeeApi::event_trigger`]).
+pub const ACKEE_OBSERVE_EVENT: u32 = 3;
+/// The first minor version with the agents of walking crowds, [`AckeeApi::crowd_agent_count`]
+/// to [`AckeeApi::crowd_agent`] (Phase 67).
+pub const ACKEE_CROWD_AGENTS_MINOR: u32 = 48;
+/// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
+pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
 pub const ACKEE_NO_MEMBER: u32 = u32::MAX;
 /// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
@@ -4026,6 +4043,114 @@ pub struct AckeeApi {
         effector_length: usize,
         out: *mut f32,
     ) -> bool,
+
+    // ----- ABI 1.47 -------------------------------------------------------------------------
+    // Reactivity (Phase 66): components that bring the components they need, and observers
+    // called when a component is added, changed or removed, or an event is triggered on an
+    // entity. Components are named as gameplay names them elsewhere: a module's component
+    // `module.Type` (or a short name only one module uses), or an engine component by its name
+    // (`Transform`, `PointLight`). An observer is a function of a script component taking one
+    // entity, the one the trigger happened to; the host calls it at the start of its next
+    // update or fixed update after the trigger, in the order the triggers happened and, for
+    // one trigger, in the order the observers were added. Added, changed and event triggers are
+    // seen at the end of the stage they happen in; removals at once, while the component is
+    // still there.
+    /// From now on, whenever `component` is added to an entity that lacks `required`, a
+    /// `required` with its defaults is added too, at once, before anything else sees the
+    /// entity. False for a name the host does not know, an engine component it cannot add with
+    /// its defaults as `required`, and a component requiring itself.
+    pub component_require: unsafe extern "C" fn(
+        host: *mut c_void,
+        component: *const c_char,
+        component_length: usize,
+        required: *const c_char,
+        required_length: usize,
+    ) -> bool,
+    /// Calls the function `function` of the script component `component` on `observer` with
+    /// the entity a trigger happened to, each time it happens: `kind` is one of the
+    /// `ACKEE_OBSERVE_*` constants and `subject` the component (added, changed, removed) or the
+    /// event (event) it watches. Returns the observer's id, or 0 when refused: a dead
+    /// `observer` or one without the component, a function that does not take one entity, an
+    /// unknown kind, or an unknown or empty subject. The observer ends with
+    /// [`AckeeApi::observer_remove`], or when its entity is despawned.
+    pub observer_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        observer: AckeeEntity,
+        component: *const c_char,
+        component_length: usize,
+        function: *const c_char,
+        function_length: usize,
+        kind: u32,
+        subject: *const c_char,
+        subject_length: usize,
+    ) -> u32,
+    /// Ends an observer; calls it has already queued are dropped. False for an id that is not
+    /// an observer.
+    pub observer_remove: unsafe extern "C" fn(host: *mut c_void, id: u32) -> bool,
+    /// Triggers the event `event` on `entity`, for the event observers of that name at the end
+    /// of the stage. False for a dead entity or an empty name.
+    pub event_trigger: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        event: *const c_char,
+        event_length: usize,
+    ) -> bool,
+
+    // ----- ABI 1.48 -------------------------------------------------------------------------
+    // Crowd agents (Phase 67): the agents of a crowd that walks (a VAT crowd whose scene
+    // section has a `walk`), each with a goal it steers to around the others and the blocked
+    // ground. Positions and goals are relative to the crowd's entity and on its ground
+    // plane: a call ignores the y it is given and answers with y 0. An agent is named by its
+    // id, which is its own until it is removed; a freed id is reused, lowest first, by the next
+    // agent added. A removed agent's member stays standing where it was.
+    /// How many agents a walking crowd has; 0 for an entity that is not one.
+    pub crowd_agent_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// How many of a walking crowd's agents have arrived at their goals; 0 for an entity that
+    /// is not one.
+    pub crowd_arrived_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// Adds an agent at `position` walking to `goal`, drawn as a new member; its id, or
+    /// [`ACKEE_NO_CROWD_AGENT`] for an entity that is not a walking crowd.
+    pub crowd_agent_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        position: *const AckeeVec3,
+        goal: *const AckeeVec3,
+    ) -> u32,
+    /// Removes an agent. False for an entity that is not a walking crowd, or an id that is not
+    /// one of its agents.
+    pub crowd_agent_remove:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, agent: u32) -> bool,
+    /// Gives an agent a new goal; it walks again even if it had arrived. False for an entity
+    /// that is not a walking crowd, or an id that is not one of its agents.
+    pub crowd_agent_set_goal: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        agent: u32,
+        goal: *const AckeeVec3,
+    ) -> bool,
+    /// An agent of a walking crowd. False for an entity that is not one, or an id that is not
+    /// one of its agents.
+    pub crowd_agent: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        agent: u32,
+        out: *mut AckeeCrowdAgent,
+    ) -> bool,
+}
+
+/// An agent of a walking crowd (ABI 1.48). Positions are relative to the crowd's entity, on
+/// its ground plane (y is 0).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeCrowdAgent {
+    pub position: AckeeVec3,
+    /// Metres per second.
+    pub velocity: AckeeVec3,
+    pub goal: AckeeVec3,
+    /// 1 once the agent has arrived at its goal, else 0.
+    pub arrived: u32,
+    /// How far it is from the camera, which sets how often it steers: 0 near, 1 mid, 2 far.
+    pub band: u32,
 }
 
 /// A member of a crowd (ABI 1.44).
@@ -4638,7 +4763,13 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, synth_play) == ACKEE_API_1_44_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, fbik_set_effector) == ACKEE_API_1_44_SIZE + 8 * 8);
     assert!(std::mem::offset_of!(AckeeApi, fbik_set_effector) == ACKEE_API_1_45_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_45_SIZE + 6 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, component_require) == ACKEE_API_1_45_SIZE + 6 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, component_require) == ACKEE_API_1_46_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, crowd_agent_count) == ACKEE_API_1_46_SIZE + 4 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, crowd_agent_count) == ACKEE_API_1_47_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_47_SIZE + 6 * 8);
+    assert!(size_of::<AckeeCrowdAgent>() == 44);
+    assert!(std::mem::offset_of!(AckeeCrowdAgent, arrived) == 36);
     assert!(size_of::<AckeeVatMember>() == 32);
     assert!(size_of::<AckeeDestructibleState>() == 16);
     assert!(size_of::<AckeeConnectionEvent>() == 12);
@@ -4775,6 +4906,14 @@ pub const ACKEE_API_1_44_SIZE: usize = 3080;
 /// The size of [`AckeeApi`] as ABI 1.45 laid it out, which is where the 1.46 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_45_SIZE: usize = 3144;
+
+/// The size of [`AckeeApi`] as ABI 1.46 laid it out, which is where the 1.47 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_46_SIZE: usize = 3192;
+
+/// The size of [`AckeeApi`] as ABI 1.47 laid it out, which is where the 1.48 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_47_SIZE: usize = 3224;
 
 #[cfg(test)]
 mod tests {

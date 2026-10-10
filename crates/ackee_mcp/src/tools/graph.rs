@@ -1564,6 +1564,7 @@ fn describe(
                 GraphKind::MacroLibrary => "macro_library",
                 GraphKind::Animation => "animation",
                 GraphKind::Behaviour => "behaviour",
+                GraphKind::Synth => "synth",
                 GraphKind::Types => "types",
             }),
         ),

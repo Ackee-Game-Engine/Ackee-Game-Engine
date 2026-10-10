@@ -383,7 +383,10 @@ pub enum AudioEvent {
         value: f32,
     },
     /// A synth's trigger fired.
-    SynthTrigger { handle: SoundHandle, trigger: String },
+    SynthTrigger {
+        handle: SoundHandle,
+        trigger: String,
+    },
 }
 
 /// The words a report line gives filter settings: the low-pass and the high-pass, then the EQ
@@ -2529,7 +2532,8 @@ fn audio_thread(
                 quantize,
                 fade,
             } => {
-                let control = music.get_or_insert_with(|| start_music(&mut mixer, track.bus, &music_clock));
+                let control =
+                    music.get_or_insert_with(|| start_music(&mut mixer, track.bus, &music_clock));
                 let stems = track
                     .stems
                     .iter()
@@ -2554,7 +2558,8 @@ fn audio_thread(
                 quantize,
                 volume,
             } => {
-                let control = music.get_or_insert_with(|| start_music(&mut mixer, Bus::Music, &music_clock));
+                let control =
+                    music.get_or_insert_with(|| start_music(&mut mixer, Bus::Music, &music_clock));
                 let sound =
                     source(&mut cache, &pinned, &path, stream_over).and_then(|data| match data {
                         Source::Static(d) => {

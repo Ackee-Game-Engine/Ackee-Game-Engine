@@ -187,7 +187,12 @@ pub fn synth_nodes() -> &'static [SynthNode] {
             key: "synth.Eq",
             title: "EQ Band",
             category: EFFECTS,
-            inputs: &[("In", 0.0), ("Frequency", 1000.0), ("Gain", 0.0), ("Q", 0.7)],
+            inputs: &[
+                ("In", 0.0),
+                ("Frequency", 1000.0),
+                ("Gain", 0.0),
+                ("Q", 0.7),
+            ],
             outputs: &["Out"],
             settings: &[],
             tooltip: "Phase 40's peaking band: Gain in decibels at Frequency",
@@ -355,9 +360,12 @@ pub(super) fn node(
 ) -> Result<NodeDef, ResolveError> {
     let key = format!("synth.{rest}");
     let entry = synth_node(&key).ok_or(ResolveError::Unknown)?;
-    for (name, _) in settings {
+    for name in settings.keys() {
         let Some(setting) = entry.settings.iter().find(|s| s.name == name) else {
-            return Err(invalid(format!("`{}` has no setting `{name}`", entry.title)));
+            return Err(invalid(format!(
+                "`{}` has no setting `{name}`",
+                entry.title
+            )));
         };
         if let (SynthSettingKind::Choice(choices), Some(PropertyLiteral::Text(value))) =
             (setting.what, settings.get(name))
@@ -401,7 +409,10 @@ mod tests {
     #[test]
     fn every_node_resolves_and_settings_are_checked() {
         for entry in synth_nodes() {
-            let rest = entry.key.strip_prefix("synth.").expect("keys are `synth.*`");
+            let rest = entry
+                .key
+                .strip_prefix("synth.")
+                .expect("keys are `synth.*`");
             let def = node(rest, &BTreeMap::new()).expect(entry.key);
             assert_eq!(def.pins.len(), entry.inputs.len() + entry.outputs.len());
         }

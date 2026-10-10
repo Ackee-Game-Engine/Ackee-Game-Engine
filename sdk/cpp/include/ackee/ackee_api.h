@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 44
+#define ACKEE_API_VERSION_MINOR 45
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -152,6 +152,10 @@
 // The first minor version with crowds and post effects, [`AckeeApi::vat_member_count`] to
 // [`AckeeApi::post_effect_enable`] (Phase 63).
 #define ACKEE_RENDER_EXTRAS_MINOR 44
+
+// The first minor version with synths, [`AckeeApi::synth_play`] to
+// [`AckeeApi::synth_playing`] (Phase 64).
+#define ACKEE_SYNTH_MINOR 45
 
 // [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
 #define ACKEE_NO_MEMBER UINT32_MAX
@@ -948,6 +952,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.43 laid it out, which is where the 1.44 entries begin.
 #define ACKEE_API_1_43_SIZE 3016
+
+// The size of [`AckeeApi`] as ABI 1.44 laid it out, which is where the 1.45 entries begin.
+#define ACKEE_API_1_44_SIZE 3080
 
 typedef int32_t AckeeStatus;
 
@@ -3387,6 +3394,35 @@ typedef struct {
                             float *out);
     // Turns a post effect on or off. False where there is no such effect.
     bool (*post_effect_enable)(void *host, const char *effect, size_t effect_length, bool enabled);
+    // Starts a synth heard everywhere at once. Its handle, or 0 for a graph that does not
+    // build.
+    uint32_t (*synth_play)(void *host, const char *path, size_t path_length, float volume);
+    // Starts a synth heard from a point in the world.
+    uint32_t (*synth_play_at)(void *host,
+                              const char *path,
+                              size_t path_length,
+                              const AckeeVec3 *position,
+                              float volume);
+    // Sets a parameter by name. False for a synth or parameter that is not there.
+    bool (*synth_set)(void *host,
+                      uint32_t synth,
+                      const char *parameter,
+                      size_t parameter_length,
+                      float value);
+    // A parameter as gameplay last set it (its default before that).
+    bool (*synth_get)(void *host,
+                      uint32_t synth,
+                      const char *parameter,
+                      size_t parameter_length,
+                      float *out);
+    // Fires a trigger by name.
+    bool (*synth_trigger)(void *host, uint32_t synth, const char *trigger, size_t trigger_length);
+    // Moves where a synth is heard from.
+    bool (*synth_set_position)(void *host, uint32_t synth, const AckeeVec3 *position);
+    // Fades a synth out over `seconds` and ends it.
+    bool (*synth_stop)(void *host, uint32_t synth, float seconds);
+    // Whether a synth is playing: started and not stopped.
+    bool (*synth_playing)(void *host, uint32_t synth);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

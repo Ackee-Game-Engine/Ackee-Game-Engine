@@ -198,6 +198,19 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.sound_clear_reverb` | `bus`: i32, `seconds`: f32 | `Result`: bool | `sound_clear_reverb` |
 | `native.sound_set_reverb` | `bus`: i32, `mix`: f32, `feedback`: f32, `damping`: f32, `pre_delay`: f32, `seconds`: f32 | `Result`: bool | `sound_set_reverb` |
 
+## Audio / Synths
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.fire_synth_trigger` | `synth`: u32, `trigger`: string | `Result`: bool | `synth_trigger` |
+| `native.play_synth` | `path`: asset, `volume`: f32 | `Result`: u32 | `synth_play` |
+| `native.play_synth_at` | `path`: asset, `position`: vec3, `volume`: f32 | `Result`: u32 | `synth_play_at` |
+| `native.set_synth_parameter` | `synth`: u32, `parameter`: string, `value`: f32 | `Result`: bool | `synth_set` |
+| `native.set_synth_position` | `synth`: u32, `position`: vec3 | `Result`: bool | `synth_set_position` |
+| `native.stop_synth` | `synth`: u32, `fade`: f32 | `Result`: bool | `synth_stop` |
+| `native.synth_parameter` (pure) | `synth`: u32, `parameter`: string | `found`: bool, `value`: f32 | `synth_get` |
+| `native.synth_playing` (pure) | `synth`: u32 | `Result`: bool | `synth_playing` |
+
 ## Characters
 
 | Node | Inputs | Outputs | ABI calls |

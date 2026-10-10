@@ -16,12 +16,19 @@ pub(crate) struct Builder {
 }
 
 impl Builder {
-    pub fn node(&mut self, key: &str, pins: &[(&str, f32)], settings: &[(&str, PropertyLiteral)]) -> NodeId {
+    pub fn node(
+        &mut self,
+        key: &str,
+        pins: &[(&str, f32)],
+        settings: &[(&str, PropertyLiteral)],
+    ) -> NodeId {
         let id = NodeId(self.nodes.len() as u32 + 1);
         let mut node = Node::new(id, format!("synth.{key}"), [0.0, 0.0]);
         for (name, value) in pins {
-            node.pins
-                .insert((*name).to_owned(), PropertyLiteral::Number(f64::from(*value)));
+            node.pins.insert(
+                (*name).to_owned(),
+                PropertyLiteral::Number(f64::from(*value)),
+            );
         }
         for (name, value) in settings {
             node.settings.insert((*name).to_owned(), value.clone());
@@ -74,11 +81,20 @@ pub(crate) fn engine() -> Builder {
     // Four strokes: a firing every other turn of each of four cylinders: rpm / 30.
     let hz = b.node(
         "MapRange",
-        &[("InLow", 0.0), ("InHigh", 9000.0), ("OutLow", 0.0), ("OutHigh", 300.0)],
+        &[
+            ("InLow", 0.0),
+            ("InHigh", 9000.0),
+            ("OutLow", 0.0),
+            ("OutHigh", 300.0),
+        ],
         &[],
     );
     b.wire(rpm, "Out", hz, "In");
-    let saw = b.node("Oscillator", &[("Amplitude", 0.5)], &[("wave", text("Saw"))]);
+    let saw = b.node(
+        "Oscillator",
+        &[("Amplitude", 0.5)],
+        &[("wave", text("Saw"))],
+    );
     b.wire(hz, "Out", saw, "Frequency");
     let rasp = b.node("Noise", &[("Amplitude", 0.08)], &[("color", text("Pink"))]);
     let mix = b.node("Add", &[], &[]);
@@ -86,7 +102,12 @@ pub(crate) fn engine() -> Builder {
     b.wire(rasp, "Out", mix, "B");
     let cutoff = b.node(
         "MapRange",
-        &[("InLow", 900.0), ("InHigh", 6500.0), ("OutLow", 400.0), ("OutHigh", 4000.0)],
+        &[
+            ("InLow", 900.0),
+            ("InHigh", 6500.0),
+            ("OutLow", 400.0),
+            ("OutHigh", 4000.0),
+        ],
         &[],
     );
     b.wire(rpm, "Out", cutoff, "In");
@@ -139,7 +160,10 @@ fn a_render_is_the_same_bytes_whatever_the_buffers() {
     let b = render(&program, RATE, 7, RATE as usize, &events);
     assert_eq!(hash(&a), hash(&b));
     // Another seed changes the noise, so the bytes.
-    assert_ne!(hash(&render(&program, RATE, 8, RATE as usize, &events)), hash(&a));
+    assert_ne!(
+        hash(&render(&program, RATE, 8, RATE as usize, &events)),
+        hash(&a)
+    );
     // A live voice pulled in buffers of any size gives the same bytes, its events applied
     // before the same blocks.
     for size in [1usize, 37, 64, 500, 4096] {
@@ -169,7 +193,13 @@ fn the_revs_raise_the_pitch() {
     let program = engine().build();
     let rpm = program.parameter("rpm").unwrap();
     let pitch = |value: f32| {
-        let samples = render(&program, RATE, 3, RATE as usize, &[(0, Event::Set(rpm, value))]);
+        let samples = render(
+            &program,
+            RATE,
+            3,
+            RATE as usize,
+            &[(0, Event::Set(rpm, value))],
+        );
         // Upward crossings of the saw's fundamental over the last half second.
         samples[RATE as usize / 2..]
             .windows(2)
@@ -221,12 +251,22 @@ fn triggers_envelopes_and_sequencers() {
     let loud: Vec<bool> = samples
         .chunks(RATE as usize / 4)
         // From a tenth into the beat, past the release of the note before, to two fifths.
-        .map(|beat| beat[beat.len() / 10..beat.len() * 2 / 5].iter().any(|f| f[0].abs() > 0.5))
+        .map(|beat| {
+            beat[beat.len() / 10..beat.len() * 2 / 5]
+                .iter()
+                .any(|f| f[0].abs() > 0.5)
+        })
         .collect();
     assert_eq!(loud, [true, false, true, true, true, false, true, true]);
     // A trigger fired at a frame starts the curve in that frame's block.
     let hit = program.trigger("hit").unwrap();
-    let with_hit = render(&program, RATE, 1, RATE as usize, &[(RATE as usize / 8, Event::Trigger(hit))]);
+    let with_hit = render(
+        &program,
+        RATE,
+        1,
+        RATE as usize,
+        &[(RATE as usize / 8, Event::Trigger(hit))],
+    );
     let without = render(&program, RATE, 1, RATE as usize, &[]);
     let block = RATE as usize / 8 / BLOCK * BLOCK;
     assert_eq!(with_hit[..block], without[..block]);
@@ -251,7 +291,11 @@ fn samples_loop_and_grains_play() {
             ("autoplay", PropertyLiteral::Bool(true)),
         ],
     );
-    let grains = b.node("Granular", &[("Position", 0.5)], &[("sample", text("tone.wav"))]);
+    let grains = b.node(
+        "Granular",
+        &[("Position", 0.5)],
+        &[("sample", text("tone.wav"))],
+    );
     let mix = b.node("Mixer", &[("Gain2", 0.0)], &[]);
     b.wire(player, "Out", mix, "In1");
     b.wire(grains, "Out", mix, "In2");
@@ -261,7 +305,11 @@ fn samples_loop_and_grains_play() {
     let program = Arc::new(Program::from_graph(&b.asset(), &samples).unwrap());
     // Looping, it is still playing a second later, though the file lasts a tenth.
     let played = render(&program, RATE, 1, RATE as usize, &[]);
-    assert!(played[RATE as usize - 100..].iter().any(|f| f[0].abs() > 0.5));
+    assert!(
+        played[RATE as usize - 100..]
+            .iter()
+            .any(|f| f[0].abs() > 0.5)
+    );
     assert_eq!(Program::samples_of(&b.asset()), ["tone.wav"]);
     // A file that cannot be loaded is an error that names it.
     let error = Program::from_graph(&b.asset(), &|_| None).unwrap_err();
@@ -272,12 +320,22 @@ fn samples_loop_and_grains_play() {
 fn a_delay_echoes() {
     let mut b = Builder::default();
     let hit = b.node("Trigger", &[], &[("name", text("hit"))]);
-    let delay = b.node("Delay", &[("Time", 0.1), ("Feedback", 0.0), ("Mix", 1.0)], &[]);
+    let delay = b.node(
+        "Delay",
+        &[("Time", 0.1), ("Feedback", 0.0), ("Mix", 1.0)],
+        &[],
+    );
     b.wire(hit, "Out", delay, "In");
     let out = b.node("Output", &[], &[]);
     b.wire(delay, "Out", out, "In");
     let program = b.build();
-    let samples = render(&program, RATE, 1, RATE as usize / 2, &[(0, Event::Trigger(0))]);
+    let samples = render(
+        &program,
+        RATE,
+        1,
+        RATE as usize / 2,
+        &[(0, Event::Trigger(0))],
+    );
     let loudest = samples
         .iter()
         .enumerate()
@@ -290,9 +348,19 @@ fn a_delay_echoes() {
 #[test]
 fn a_stop_fades_the_voice_out() {
     let program = engine().build();
-    let samples = render(&program, RATE, 1, RATE as usize, &[(RATE as usize / 2, Event::Stop(0.1))]);
+    let samples = render(
+        &program,
+        RATE,
+        1,
+        RATE as usize,
+        &[(RATE as usize / 2, Event::Stop(0.1))],
+    );
     assert!(samples[RATE as usize / 4].iter().any(|v| v.abs() > 0.0));
-    assert!(samples[RATE as usize * 2 / 3..].iter().all(|f| *f == [0.0, 0.0]));
+    assert!(
+        samples[RATE as usize * 2 / 3..]
+            .iter()
+            .all(|f| *f == [0.0, 0.0])
+    );
 }
 
 #[test]

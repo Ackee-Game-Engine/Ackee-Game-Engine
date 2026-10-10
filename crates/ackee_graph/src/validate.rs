@@ -195,7 +195,9 @@ impl GraphAsset {
                         ),
                     ));
                 }
-                if !self.variables.is_empty() || !self.functions.is_empty() || !self.macros.is_empty()
+                if !self.variables.is_empty()
+                    || !self.functions.is_empty()
+                    || !self.macros.is_empty()
                 {
                     out.push(Diagnostic::error(
                         asset(),

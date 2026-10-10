@@ -9,7 +9,11 @@ use crate::api::with_host;
 use crate::api_gameplay::text;
 use crate::{ScriptHost, SynthApi};
 
-fn with_synths<T>(host: *mut c_void, default: T, f: impl FnOnce(&dyn SynthApi, &mut World) -> T) -> T {
+fn with_synths<T>(
+    host: *mut c_void,
+    default: T,
+    f: impl FnOnce(&dyn SynthApi, &mut World) -> T,
+) -> T {
     with_host(host, None, |state, world| {
         // SAFETY: the host outlives the callbacks it runs (see `HostState::script_host`).
         let api = unsafe { state.script_host.as_ref() }.and_then(ScriptHost::synth_api)?;
@@ -46,11 +50,15 @@ pub(crate) unsafe extern "C" fn synth_play_at(
     volume: f32,
 ) -> u32 {
     // SAFETY: the module passes a valid string and a readable point.
-    let (Some(path), Some(at)) = (unsafe { text(path, path_length) }, unsafe { point(position) })
-    else {
+    let (Some(path), Some(at)) = (unsafe { text(path, path_length) }, unsafe {
+        point(position)
+    }) else {
         return 0;
     };
-    with_synths(host, None, |api, world| api.play(world, path, volume, Some(at))).unwrap_or(0)
+    with_synths(host, None, |api, world| {
+        api.play(world, path, volume, Some(at))
+    })
+    .unwrap_or(0)
 }
 
 pub(crate) unsafe extern "C" fn synth_set(
@@ -64,7 +72,9 @@ pub(crate) unsafe extern "C" fn synth_set(
     let Some(parameter) = (unsafe { text(parameter, parameter_length) }) else {
         return false;
     };
-    with_synths(host, false, |api, world| api.set(world, synth, parameter, value))
+    with_synths(host, false, |api, world| {
+        api.set(world, synth, parameter, value)
+    })
 }
 
 pub(crate) unsafe extern "C" fn synth_get(

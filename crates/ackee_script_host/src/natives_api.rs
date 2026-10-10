@@ -6773,7 +6773,13 @@ fn synths() -> Vec<Native> {
                 let at = v3(&args[1]);
                 // SAFETY: the path and the point are readable for the call.
                 let synth = unsafe {
-                    (HOST_API.synth_play_at)(host, path.as_ptr().cast(), path.len(), &at, float(&args[2]))
+                    (HOST_API.synth_play_at)(
+                        host,
+                        path.as_ptr().cast(),
+                        path.len(),
+                        &at,
+                        float(&args[2]),
+                    )
                 };
                 Ok(Some(PropertyValue::U32(synth)))
             },
@@ -6792,7 +6798,13 @@ fn synths() -> Vec<Native> {
                 let name = text(&args[1]);
                 // SAFETY: the name is readable for the call.
                 let set = unsafe {
-                    (HOST_API.synth_set)(host, unsigned(&args[0]), name.as_ptr().cast(), name.len(), float(&args[2]))
+                    (HOST_API.synth_set)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[2]),
+                    )
                 };
                 Ok(Some(PropertyValue::Bool(set)))
             },
@@ -6811,7 +6823,13 @@ fn synths() -> Vec<Native> {
                 let mut value = 0.0f32;
                 // SAFETY: the name is readable and the float writable.
                 let found = unsafe {
-                    (HOST_API.synth_get)(host, unsigned(&args[0]), name.as_ptr().cast(), name.len(), &mut value)
+                    (HOST_API.synth_get)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &mut value,
+                    )
                 };
                 Ok(Some(results(vec![
                     ("found", PropertyValue::Bool(found)),
@@ -6829,7 +6847,12 @@ fn synths() -> Vec<Native> {
                 let name = text(&args[1]);
                 // SAFETY: the name is readable for the call.
                 let fired = unsafe {
-                    (HOST_API.synth_trigger)(host, unsigned(&args[0]), name.as_ptr().cast(), name.len())
+                    (HOST_API.synth_trigger)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                    )
                 };
                 Ok(Some(PropertyValue::Bool(fired)))
             },

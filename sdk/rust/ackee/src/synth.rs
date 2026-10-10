@@ -43,7 +43,12 @@ impl Context<'_> {
     }
 
     /// Starts a synth heard from a point in the world.
-    pub fn play_synth_at(&mut self, path: &str, position: Vec3, volume: f32) -> Option<SynthHandle> {
+    pub fn play_synth_at(
+        &mut self,
+        path: &str,
+        position: Vec3,
+        volume: f32,
+    ) -> Option<SynthHandle> {
         if !self.has_synths() {
             return None;
         }
@@ -94,7 +99,12 @@ impl Context<'_> {
         // SAFETY: `trigger` is valid for its length.
         self.has_synths()
             && unsafe {
-                (self.api().synth_trigger)(self.raw.host, synth.0, trigger.as_ptr().cast(), trigger.len())
+                (self.api().synth_trigger)(
+                    self.raw.host,
+                    synth.0,
+                    trigger.as_ptr().cast(),
+                    trigger.len(),
+                )
             }
     }
 

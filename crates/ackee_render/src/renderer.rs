@@ -16661,8 +16661,11 @@ impl RenderFrame {
         let sky_events_drawn = self.sky_events.active();
         // Lens flares (Phase 63a), read against the depth pyramid where one is built and a frame
         // has filled it; on a renderer's first frame, against the depth target.
-        let flare_pyramid =
-            occlusion && self.meshlets.as_ref().is_some_and(MeshletRenderer::pyramid_filled);
+        let flare_pyramid = occlusion
+            && self
+                .meshlets
+                .as_ref()
+                .is_some_and(MeshletRenderer::pyramid_filled);
         self.flares.prepare(
             &self.device,
             &self.queue,

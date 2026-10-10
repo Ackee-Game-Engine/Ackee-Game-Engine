@@ -59,7 +59,7 @@ pub(crate) struct Context<'a> {
 
 /// A seeded generator: SplitMix64.
 #[derive(Debug, Clone, Copy)]
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64, stream: u64) -> Self {
@@ -118,7 +118,7 @@ fn wave_at(wave: Wave, phase: f32, dt: f32, width: f32) -> f32 {
 
 /// A grain of the granular player.
 #[derive(Debug, Clone, Copy)]
-struct Grain {
+pub(crate) struct Grain {
     /// Where in the sample, in its frames.
     position: f64,
     /// Its age and length, in output samples.
@@ -246,7 +246,7 @@ impl State {
         kind: &Kind,
         inputs: &[[f32; BLOCK]],
         outputs: &mut [f32],
-        mut context: Context<'_>,
+        context: Context<'_>,
     ) {
         let rate = context.rate;
         let (out, rest) = outputs.split_at_mut(BLOCK);
@@ -420,7 +420,8 @@ impl State {
                 },
             ) => {
                 for i in 0..BLOCK {
-                    let [gate, attack, decay, sustain, release] = [0, 1, 2, 3, 4].map(|k| inputs[k][i]);
+                    let [gate, attack, decay, sustain, release] =
+                        [0, 1, 2, 3, 4].map(|k| inputs[k][i]);
                     if gate > 0.5 && *last_gate <= 0.5 {
                         *stage = 1;
                     } else if gate <= 0.5 && *last_gate > 0.5 {
@@ -670,9 +671,14 @@ impl State {
             }
             (Kind::MapRange, _) => {
                 for i in 0..BLOCK {
-                    let [x, in_low, in_high, out_low, out_high] = [0, 1, 2, 3, 4].map(|k| inputs[k][i]);
+                    let [x, in_low, in_high, out_low, out_high] =
+                        [0, 1, 2, 3, 4].map(|k| inputs[k][i]);
                     let span = in_high - in_low;
-                    let t = if span == 0.0 { 0.0 } else { ((x - in_low) / span).clamp(0.0, 1.0) };
+                    let t = if span == 0.0 {
+                        0.0
+                    } else {
+                        ((x - in_low) / span).clamp(0.0, 1.0)
+                    };
                     out[i] = out_low + (out_high - out_low) * t;
                 }
             }

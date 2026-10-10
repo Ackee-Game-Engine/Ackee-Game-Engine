@@ -93,3 +93,36 @@ force event with whether it passed a threshold the pair asked for itself, so gam
 - Sound files under `samples/` that are new are FLAC written uncompressed by
   `scripts/make_impact_sounds.py`, since `samples/**/*.wav` goes to Git LFS.
 - HRTF waits until a headphone setting or VR asks for it, as the roadmap says.
+
+## Addendum: the audit's gaps (2026-10-10)
+
+An audit of Phase 40 found the samples did not show occlusion or ducking, and a few decisions
+above did not hold up. What changed:
+
+- **Ducking is followed on the calling thread too.** The device ducks by its meters, which the
+  record cannot hear, so the record follows each `[[audio.duck]]` with a model of its own: a key
+  bus's level is the loudest sound playing on it (or on a bus playing into it), as loud as its
+  file peaks times its volume and what distance and walls leave of a positional one; the gain
+  moves frame by frame at the duck's attack and release. Where the target changes, a report
+  line says so (`duck <bus> <dB> frame <n>`). Each keyed file is decoded once to know its peak
+  and length; a file that streams is never decoded whole and counts for nothing. The model is not
+  the meter: a loud file with a quiet passage is loud all the way through. It is what a replay
+  can compare.
+- **Occlusion is a report line after all**, against what *Occlusion* above says: each change of
+  a sound's target is `occlusion <h> <target> frame <n>`. Where things are is in the report, but
+  which walls the rays met is not, and parity should compare what was heard. And a sound starts
+  at its first ray's target, so a short sound behind a wall is muffled from its first sample.
+- **Container lines name their frame** (`... frame <n>`), so two runs are compared on when, not
+  only on what.
+- **Impacts cross the rule's own threshold.** The physics marks a pair's first step over the
+  lowest threshold; a pair whose force crossed its own rule's higher threshold later in the same
+  contact was never heard. The engine now keeps which pairs were over their rule's threshold
+  last step and plays on the step one goes over. The rate limit applies only to bodies that move:
+  marking the fixed ground as well silenced every other impact on it.
+- **EQ bands in snapshots, and one band at a time.** A snapshot carries `low_shelf`, `peak` and
+  `high_shelf` beside its cutoffs; `Audio::set_bus_eq` and `set_voice_eq` set one band and keep
+  the rest. The gameplay ABI's calls for them are a later ABI's.
+- **The DSP's maths is `libm`'s**, not the platform's: the biquads' sines and cosines, the
+  shelves' powers, the log-scale blends, the compressor's and limiter's decibels and the reverb's
+  decay. With the four operations rounded alike everywhere, the same input gives the same bytes on
+  every platform as well as in any buffer size (ADR 0099 relies on it).

@@ -83,3 +83,24 @@ read by the synth on the same thread.
   and a node that a game needs is added to the table.
 - One voice per synth: a polyphonic instrument is several synths, or several generators mixed
   in one graph.
+
+## Addendum: the music's clock, and the same bytes on every platform (2026-10-10)
+
+An audit found that a Clock following the music never ticked offline: the fixed tempo an offline
+render was given said "beat 0" on every block. A tempo source is now asked where the music is at
+a block's first sample, given the voice's sample count and rate (`TempoSource::now(sample,
+rate)`), so a source that keeps no time of its own (`FixedTempo`, which can start part way into
+the music) counts it from the voice's samples, and the live `MusicClock` ignores them.
+
+The report's render no longer runs a music-locked clock at its own tempo. The engine writes down
+each music request against its tick (`MusicLog`), and the render follows a `RecordedTempo` built
+from it the way the live music lands tracks: at once with nothing playing, otherwise on the
+playing track's next beat or bar line, heard until a stop's fade ends. The live music starts a
+track when the audio thread reaches the request, up to a buffer after its tick; the report holds
+the tick.
+
+"The same bytes" held per platform only: the filters and the semitone ratio used the platform's
+`sin_cos`, `exp`, `exp2` and `powf`. They, and the rest of Phase 40's DSP the nodes reuse, now
+take `libm`'s, which is written from operations IEEE 754 rounds identically everywhere (ADR
+0078's addendum). A test pins the hash of the shipped engine's drive, so a platform that rounded
+differently would fail it.

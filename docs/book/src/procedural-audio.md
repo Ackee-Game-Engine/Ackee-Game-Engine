@@ -50,7 +50,7 @@ The buggy's full engine is `samples/terrain_assets/engine.synth.ron`. It has 17 
 |---|---|
 | Generators | **Oscillator** (sine, saw, square with a pulse width, triangle), **Wavetable** (a single cycle, read with interpolation), **Noise** (white, pink, brown), **Sample Player** (a file, from its start on each rising trigger, looping between `loop_start` and `loop_end`), **Granular Player** (windowed grains around a position, with a size, density, spread and rate) |
 | Shaping | **ADSR Envelope** (gated), **Curve** (points from each trigger), **LFO** |
-| Filters and effects | **Filter** (low-pass, high-pass, band-pass), **EQ** (a peaking band), **Reverb**, **Compressor**, **Delay** (time, feedback and mix, up to `max_seconds`) |
+| Filters and effects | **Filter** (low-pass or high-pass), **EQ** (a peaking band), **Reverb**, **Compressor**, **Delay** (time, feedback and mix, up to `max_seconds`) |
 | Mixing and maths | **Mixer** (four inputs, each with a gain), **Add**, **Multiply**, **Map Range**, **Semitones** (a ratio), **Smooth** |
 | Time | **Clock** (triggers at a tempo, or on the music's beats when `music` is set), **Sequencer** (steps, advanced on each clock trigger) |
 | Gameplay | **Parameter** (a named number gameplay sets, smoothed), **Trigger** (a named pulse gameplay fires), **Output** (the signal, its pan and gain) |
@@ -61,7 +61,10 @@ like the rest of the mix. A trigger is a one-sample pulse, so anything that take
 
 A Clock with `music` set follows the music that is playing (Phase 40e). It reads the music
 track's position and tempo each block, so a synth's arpeggio lands on the music's beats. With no
-music playing, it keeps its own `Bpm`.
+music playing, it keeps its own `Bpm`. The report's offline render (below) follows the music
+the run asked for: each track from the tick it was asked for on, landing on the beat or bar the
+live music lands it on. Live, a track starts when the audio thread reaches the request, up to a
+buffer after that tick, so a live clock can be that much off the report's.
 
 ## From gameplay
 
@@ -103,10 +106,15 @@ nodes under **Audio|Synths**.
 
 ## Determinism
 
-A synth renders the same samples every time for the same seed and the same events. Its oscillators
-use a polynomial sine and its noise a SplitMix generator, with no platform maths. Events take
-effect at the start of a 64-sample block. `ackee_synth::render(program, rate, seed, frames,
-events)` renders a synth offline into a buffer, and a synth's tests compare those samples.
+A synth renders the same samples every time for the same seed and the same events, on every
+platform. Its oscillators use a polynomial sine and its noise a SplitMix generator; the filters,
+the EQ, the reverb, the compressor and the semitone ratio take their sines, logarithms and powers
+from `libm`, which is built from the operations IEEE 754 rounds the same way everywhere, never
+from the platform's maths library. Events take effect at the start of a 64-sample block.
+`ackee_synth::render(program, rate, seed, frames, events)` renders a synth offline into a buffer
+(`render_with_tempo` with a music clock to follow), and a synth's tests compare those samples;
+one pins the hash of the shipped engine's drive, so a platform that rounded differently would
+fail it.
 
 The engine plays the same `Voice` live on kira's thread. Each set, trigger and stop is
 timestamped with the fixed tick it was made on. At the end of a run, the report renders each synth
@@ -115,9 +123,12 @@ offline from its start to the end, at 48 kHz, and records the hash of the sample
 so the parity check holds the buggy's engine sound to the bit. A run without an audio device
 plays nothing but reports the same.
 
-Each voice has a CPU budget. `ackee_synth`'s tests render a second of the engine synth and hold
-it under 20 ms in release builds (2% of one core per voice). This leaves room for dozens of
-synths alongside the rest of the mix.
+Each voice has a CPU budget. `ackee_synth`'s tests render a second of the shipped engine synth
+(all 17 nodes, driven through a rev, a backfire and a lift) and hold it under 10 ms in a release
+build. Measured, it takes about 2.4 ms a second of audio (0.24% of one core), 3.2 µs a 64-sample
+block and 0.04 ms a 60 fps frame's worth, on the reference machine (see
+[`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#a-synth-voice-phase-64)).
+That leaves room for many synths alongside the rest of the mix.
 
 ## In the editor and the cook
 

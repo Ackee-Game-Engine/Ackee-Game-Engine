@@ -122,7 +122,7 @@ compressor = { threshold_db = -18, ratio = 3 }
 
 [audio.snapshots.underwater]
 sfx = { volume = 0.6, low_pass = 600 }
-ambience = { low_pass = 400 }
+ambience = { low_pass = 400, peak = { freq = 2500, gain_db = -6, q = 2 } }
 
 [audio.snapshots.pause]
 music = { volume = 0.4 }
@@ -138,26 +138,55 @@ EQ bands (a low shelf, a peak and a high shelf), off until something sets them:
 ```rust
 audio::set_bus_filter(world, Bus::Music, FilterSettings::low_pass(800.0), 0.5);
 audio::set_voice_filter(world, radio_loop, FilterSettings::high_pass(400.0), 0.0);
+// One EQ band (0 the low shelf, 1 the peak, 2 the high shelf), the cutoffs and the other
+// bands left where they were:
+audio::set_bus_eq(world, Bus::Music, 1, EqBand { freq: 3_000.0, gain_db: -6.0, q: 1.4 }, 0.5);
+audio::set_voice_eq(world, radio_loop, 2, EqBand { freq: 4_000.0, gain_db: 5.0, q: 0.7 }, 0.0);
 ```
 
 The low-pass and high-pass fall 12 dB an octave past their cutoff. Like the reverb, the filters
 are Ackee's own rather than kira's, so they are measured without a device and give the same
-output whatever the buffer size.
+output whatever the buffer size, and their maths is `libm`'s rather than the platform's, so the
+same on every platform.
+
+Gameplay modules set the cutoffs (ABI 1.27's `set_bus_filter` and `set_sound_filter`, in the
+[gameplay API](gameplay-api.md)); setting an EQ band from a module waits for a later ABI. Until
+then a module's EQ comes from snapshots, and native code sets bands with the calls above.
 
 **Snapshots** blend bus settings by name: a weight of 1 is all the way in, 0 out. A snapshot's
 volume multiplies the bus's, so the player's own slider still counts; its cutoffs blend on a
-logarithmic scale. Blends move with the game's clock, so one asked for over a second is all
+logarithmic scale, and its EQ bands (`low_shelf`, `peak`, `high_shelf`, each `{ freq, gain_db,
+q }` with a Q of 0.707 when left out) blend their frequencies the same way and their gains in
+decibels. Blends move with the game's clock, so one asked for over a second is all
 the way in sixty frames later at 60 frames a second, on every machine:
 
 ```rust
 audio::blend_snapshot(world, "underwater", 1.0, 0.5); // false: no such snapshot
 ```
 
-Bus filters, voice filters and snapshots are report lines:
+Bus filters, voice filters and snapshots are report lines (EQ bands follow the cutoffs once any
+is not flat):
 
 ```text
-"bus music filter lp 800 hp 0 0.5", "loop 3 filter lp 20000 hp 400 0", "snapshot underwater 1 0.5"
+"bus music filter lp 800 hp 0 0.5", "loop 3 filter lp 20000 hp 400 0", "snapshot underwater 1 0.5",
+"bus music filter lp 800 hp 0 eq 200 0 0.707 eq 3000 -6 1.4 eq 5000 0 0.707 0.5"
 ```
+
+**Ducking** is the device's: a bus's effect follows its key bus's meter. The report cannot hear
+the meter, so the record follows each `[[audio.duck]]` on its own: it takes the key bus's level
+to be the loudest sound playing on it (or on a bus playing into it), as loud as its file peaks
+(each file decoded once to know) times its volume and what distance and walls leave of a
+positional one, and moves the gain frame by frame at the duck's attack and release
+(`Audio::duck_gain_db`). Each change of where the ducking is heading is a report line with the
+frame it happened on:
+
+```text
+"duck ambience -6 frame 212", "duck ambience 0 frame 240"
+```
+
+A file's peak is not the meter's running level, so a loud file with a quiet passage counts as
+loud all the way through; and a sound that streams counts for nothing, since the record never
+decodes one whole. The device ducks by what it measures.
 
 ## Sound containers
 
@@ -195,10 +224,11 @@ in its file, and a short one that would have finished by then never comes back. 
 voice of higher priority takes the place of a lower one. Voices end when their file would have,
 at their pitch, whether or not there is a device, so the report and a replay agree.
 
-The report says what each voice chose and when one went virtual or came back:
+The report says what each voice chose and on which frame, and when one went virtual or came
+back:
 
 ```text
-"container 4 sounds/steps.sound.ron sfx sounds/step2.wav 0.912 1.031",
+"container 4 sounds/steps.sound.ron sfx sounds/step2.wav 0.912 1.031 frame 37",
 "voice 2 virtual", "voice 2 real 0.25"
 ```
 
@@ -253,12 +283,15 @@ min_interval = 0.2                     # seconds a body waits before another imp
 
 The physics reports every contact over the lowest threshold, without changing the
 `ContactForce` events gameplay hears (those still need a collider's own
-`force_event_threshold`). On the tick a contact first goes over its threshold, the first rule
-that matches the pair plays its container at the moving body, from 0.3 of its volume at the
-threshold to all of it at eight times; a body that made an impact sound less than
-`min_interval` ago makes no other. The impacts come in the physics' order and draw from the
-sound random numbers, so a run plays the same impacts on the same ticks in every language.
-The ragdoll playground knocks this way.
+`force_event_threshold`). The first rule that matches a pair is its rule, and on the tick the
+pair's force goes over that rule's threshold (it was not over it the tick before) the rule plays
+its container at the moving body, from 0.3 of its volume at the threshold to all of it at eight
+times. So a crate set down gently and then knocked hard knocks when it is knocked, though its
+contact began under the threshold. A moving body that made an impact sound less than
+`min_interval` ago makes no other; the ground and walls, which do not move, are never held back,
+so two crates landing on one floor both knock. The impacts come in the physics' order and draw
+from the sound random numbers, so a run plays the same impacts on the same ticks in every
+language. The ragdoll playground knocks this way.
 
 ## Walls and rooms
 
@@ -282,9 +315,18 @@ doorway and the length of the corridor off. A sound every way to which is shut i
 through the walls, fully occluded. This works without an `[audio.occlusion]` section; the
 section adds the rays.
 
-The work is done in handle order on the fixed tick, off the parallel part, so it gives the same
-result whatever the number of threads. Occlusion is not a report line: it follows from where
-things are, and the report already says that.
+A sound starts where its first ray puts it, so a footstep behind a wall is muffled from its
+first sample rather than easing in after it has ended. The work is done in handle order on the
+fixed tick, off the parallel part, so it gives the same result whatever the number of threads.
+Each change of a sound's target is a report line with its frame (a sound heard in the clear from
+its start writes none):
+
+```text
+"occlusion 12 1 frame 96", "occlusion 12 0 frame 140"
+```
+
+The seasons sample plays Isla's footsteps at her feet, and the hut's walls (a collider on the
+layer its `[audio.occlusion]` names) muffle the ones she takes behind it.
 
 ## Sounds that arrive late
 
@@ -404,11 +446,14 @@ them with their blend (see [The editor](editor.md)).
 Decoded sounds are cached under a budget (64 MiB by default) and the entries that have gone
 longest unused are dropped once it is over; a clip a loop is still playing is never dropped.
 Long sounds can **stream** instead: set `stream_over_kb` under `[audio]` in `ackee.toml`, and a
-sound whose file is larger than that many kilobytes is decoded as it plays rather than whole,
-holding only its compressed bytes (a few minutes of music decoded whole is ten times its file
-or more). An empty file named `<sound>.stream` beside a sound (`music/theme.ogg.stream`) makes
-it stream whatever its size. A streamed sound is read again each time it starts and never
-enters the cache. On the web everything is decoded whole.
+sound whose file is larger than that many kilobytes is decoded as it plays rather than whole (a
+few minutes of music decoded whole is ten times its file or more). An empty file named
+`<sound>.stream` beside a sound (`music/theme.ogg.stream`) makes it stream whatever its size. A
+streamed sound is read from the disk or the pack a piece at a time as it plays, so a track of
+any length holds a fixed few hundred kilobytes; it never enters the cache. The cook packs the
+side-cars and stores a marked sound as it is, since a compressed pack entry can only be read
+whole (Ogg, FLAC and MP3 are always stored as they are; an unmarked WAV over the size limit that
+the pack compressed is read whole). On the web everything is decoded whole.
 
 Sounds can be WAV, Ogg Vorbis, MP3 or FLAC.
 

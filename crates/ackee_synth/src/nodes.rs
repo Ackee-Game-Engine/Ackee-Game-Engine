@@ -8,7 +8,7 @@ use ackee_audio::reverb::{Reverb, ReverbSettings};
 use crate::{BLOCK, Kind, NoiseColor, ParameterDef, Wave};
 
 /// `sin(2π · phase)` for any phase, by a polynomial on a quarter of the cycle: the same bits on
-/// every platform, within 4e-6 of the true sine.
+/// every platform, within a few millionths of the true sine.
 pub fn sine(phase: f32) -> f32 {
     let x = phase - phase.floor();
     // sin(2πx) = -sin(2π(x - 1/2)), and t = x - 1/2 is in [-1/2, 1/2).
@@ -26,7 +26,9 @@ pub fn sine(phase: f32) -> f32 {
         * (1.0
             + z2 * (-1.0 / 6.0
                 + z2 * (1.0 / 120.0 + z2 * (-1.0 / 5040.0 + z2 * (1.0 / 362_880.0)))));
-    -s
+    // The series overshoots by a few millionths at the peak: held to the sine's own range, so
+    // a peak is exactly the amplitude asked for and never louder.
+    -s.clamp(-1.0, 1.0)
 }
 
 /// The music's tempo and where it is, for clocks that follow it: `(beats a minute, beats

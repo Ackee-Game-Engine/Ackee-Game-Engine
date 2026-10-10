@@ -881,6 +881,14 @@ public:
     ACKEE_PROPERTY(bool, haptic) = false;
     ACKEE_PROPERTY(bool, deck) = false;
     ACKEE_PROPERTY(std::int32_t, events) = 0;
+    ACKEE_PROPERTY(bool, rebound) = false;
+    ACKEE_PROPERTY(bool, pad_rebound) = false;
+    ACKEE_PROPERTY(bool, jumps_rebound) = false;
+    ACKEE_PROPERTY(bool, menu_pushed) = false;
+    ACKEE_PROPERTY(float, look_x) = 0.0f;
+    ACKEE_PROPERTY(bool, popped) = false;
+    ACKEE_PROPERTY(bool, popped_again) = false;
+    ACKEE_PROPERTY(float, look_after) = 0.0f;
     ACKEE_PROPERTY(bool, pushed) = false;
     ACKEE_PROPERTY(bool, removed) = false;
 
@@ -905,6 +913,17 @@ public:
         haptic = haptic_pulse(pad, false, 1.0f, 0.1f);
         deck = on_steam_deck();
         events = static_cast<std::int32_t>(player_events().size());
+        // The keyboard pressed D this frame: Jump is D for player 0 now. The pad pressed
+        // nothing new, so player 1 has nothing to rebind to.
+        rebound = player_rebind(0, "", "Jump");
+        pad_rebound = player_rebind(1, "", "Jump");
+        jumps_rebound = player_action_down(0, "Jump");
+        // Player 0's menu has a Look vector, read while it is open.
+        menu_pushed = player_push_context(0, "Menu");
+        look_x = player_vector(0, "Look").x;
+        popped = player_pop_context(0, "Menu");
+        popped_again = player_pop_context(0, "Menu");
+        look_after = player_vector(0, "Look").x;
         pushed = player_push_context(1, "Menu");
         removed = remove_player(1);
     }

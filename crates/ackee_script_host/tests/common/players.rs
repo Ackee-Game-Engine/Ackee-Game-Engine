@@ -1,5 +1,6 @@
 //! The ABI 1.41 check both probes run (Phase 60): a keyboard player and a PlayStation pad
-//! player, the pad with motion and adaptive triggers and no haptics.
+//! player, the pad with motion and adaptive triggers and no haptics. Every 1.41 call is made
+//! and its answer checked, the per-player rebind, context pop and vector included.
 
 use ackee_ecs::World;
 use ackee_platform::{
@@ -13,7 +14,10 @@ use ackee_script_host::ScriptHost;
 const MAP: &str = r#"(
     actions: { "Jump": [Key(Space), PadButton(South)] },
     axes: { "MoveRight": (negative: [Key(KeyA)], positive: [Key(KeyD)], analog: [(axis: LeftStickX)]) },
-    contexts: { "Menu": (actions: { "Accept": (bindings: [Key(Enter)]) }) },
+    contexts: { "Menu": (
+        actions: { "Accept": (bindings: [Key(Enter)]) },
+        vectors: { "Look": (x: (negative: [Key(KeyA)], positive: [Key(KeyD)])) },
+    ) },
 )"#;
 
 /// `type_name`'s `play` makes every 1.41 call; both probes must report the same.
@@ -75,6 +79,14 @@ pub fn check_players(host: &mut ScriptHost, world: &mut World, type_name: &str) 
         ("haptic", PropertyValue::Bool(false)),
         ("deck", PropertyValue::Bool(false)),
         ("events", PropertyValue::I32(0)),
+        ("rebound", PropertyValue::Bool(true)),
+        ("pad_rebound", PropertyValue::Bool(false)),
+        ("jumps_rebound", PropertyValue::Bool(true)),
+        ("menu_pushed", PropertyValue::Bool(true)),
+        ("look_x", PropertyValue::F32(1.0)),
+        ("popped", PropertyValue::Bool(true)),
+        ("popped_again", PropertyValue::Bool(false)),
+        ("look_after", PropertyValue::F32(0.0)),
         ("pushed", PropertyValue::Bool(true)),
         ("removed", PropertyValue::Bool(true)),
     ];
@@ -93,5 +105,18 @@ pub fn check_players(host: &mut ScriptHost, world: &mut World, type_name: &str) 
             })
         ]
     );
-    assert_eq!(world.resource::<LocalPlayers>().unwrap().count(), 1);
+    let players = world.resource::<LocalPlayers>().unwrap();
+    assert_eq!(players.count(), 1);
+    // The rebinding is player 0's own, held for their bindings file: D, which their keyboard
+    // pressed.
+    assert_eq!(
+        players
+            .player(0)
+            .unwrap()
+            .map
+            .overrides()
+            .actions
+            .get("Jump"),
+        Some(&vec![ackee_platform::Binding::Key(KeyCode::KeyD)])
+    );
 }

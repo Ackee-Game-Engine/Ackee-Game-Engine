@@ -1738,6 +1738,22 @@ fn frozen_abi_1_41_module_still_loads() {
         .unwrap();
     let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
     assert_eq!(info.name, "probe_abi_1_41");
+    // Two local players have joined, so the count the module reads is the host's answer and
+    // not the zero a missing call would leave.
+    let (input, map) = (
+        ackee_platform::Input::default(),
+        ackee_platform::InputMap::default(),
+    );
+    let mut players = ackee_platform::LocalPlayers::default();
+    for device in [
+        ackee_platform::PlayerDevice::KeyboardMouse,
+        ackee_platform::PlayerDevice::Pad(0),
+    ] {
+        players.add(device, &input, &map).unwrap();
+    }
+    world.insert_resource(input);
+    world.insert_resource(map);
+    world.insert_resource(players);
     let ty = "probe_abi_1_41.Keeper";
     let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
     host.add_script(&mut world, entity, ty).unwrap();
@@ -1748,7 +1764,11 @@ fn frozen_abi_1_41_module_still_loads() {
     assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
     assert_eq!(get("table_holds_1_41"), Some(PropertyValue::Bool(true)));
     assert_eq!(get("locale_length"), Some(PropertyValue::I32(2)));
-    assert_eq!(get("players"), Some(PropertyValue::I32(0)), "nobody joined");
+    assert_eq!(
+        get("players"),
+        Some(PropertyValue::I32(2)),
+        "the two who joined, through 1.41's player_count"
+    );
     host.unload_all(&mut world);
 }
 

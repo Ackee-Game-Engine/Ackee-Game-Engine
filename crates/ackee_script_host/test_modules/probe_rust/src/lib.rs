@@ -2867,6 +2867,22 @@ pub struct Couch {
     #[property]
     events: i32,
     #[property]
+    rebound: bool,
+    #[property]
+    pad_rebound: bool,
+    #[property]
+    jumps_rebound: bool,
+    #[property]
+    menu_pushed: bool,
+    #[property]
+    look_x: f32,
+    #[property]
+    popped: bool,
+    #[property]
+    popped_again: bool,
+    #[property]
+    look_after: f32,
+    #[property]
     pushed: bool,
     #[property]
     removed: bool,
@@ -2902,6 +2918,17 @@ impl Couch {
         self.haptic = ctx.haptic_pulse(pad, false, 1.0, 0.1);
         self.deck = ctx.on_steam_deck();
         self.events = ctx.player_events().len() as i32;
+        // The keyboard pressed D this frame: Jump is D for player 0 now. The pad pressed
+        // nothing new, so player 1 has nothing to rebind to.
+        self.rebound = ctx.player_rebind(0, "", "Jump");
+        self.pad_rebound = ctx.player_rebind(1, "", "Jump");
+        self.jumps_rebound = ctx.player_action_down(0, "Jump");
+        // Player 0's menu has a Look vector, read while it is open.
+        self.menu_pushed = ctx.player_push_context(0, "Menu");
+        self.look_x = ctx.player_vector(0, "Look").x;
+        self.popped = ctx.player_pop_context(0, "Menu");
+        self.popped_again = ctx.player_pop_context(0, "Menu");
+        self.look_after = ctx.player_vector(0, "Look").x;
         self.pushed = ctx.player_push_context(1, "Menu");
         self.removed = ctx.remove_player(1);
     }

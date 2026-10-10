@@ -290,9 +290,11 @@ impl ServerSession {
         self.kicked.contains(&peer)
     }
 
-    /// Whether `id` is a level entity (present when the server started).
+    /// Whether `id` is a level entity: present when the server started, or authored in a scene
+    /// added since, whose ids are derived as the level's are (Phase 43e). Clients have these from
+    /// their own load; they are never sent as spawns.
     pub fn is_level_entity(&self, id: NetId) -> bool {
-        self.level.contains(&id)
+        self.level.contains(&id) || !id.is_allocated()
     }
 
     /// The ids of entities spawned after the level loaded.
@@ -381,6 +383,8 @@ pub struct ClientSession {
     /// Every seat a plan has named, by token hash: the id it had last, to follow players who
     /// come back under another id.
     seat_ids: HashMap<u64, u64>,
+    /// The added scenes the server last listed (Phase 43e).
+    server_scenes: scenes::ServerScenes,
 }
 
 /// Makes a new connection to the same server, for a client to rejoin with.
@@ -728,6 +732,7 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         migration: None,
         migration_plan: Vec::new(),
         seat_ids: HashMap::new(),
+        server_scenes: Default::default(),
     });
     world.insert_resource(NetRole::Client);
     release_time(world);
@@ -1333,7 +1338,7 @@ fn server_send(world: &mut World) {
     // Entities that appeared since the level loaded, and ones that went away.
     let mut spawned = Vec::new();
     for (entity, id, replicated) in world.query_ref::<(Entity, &NetId, &Replicated)>() {
-        if session.level.contains(id) || session.dynamic.contains_key(id) {
+        if session.is_level_entity(*id) || session.dynamic.contains_key(id) {
             continue;
         }
         let Some(prefab) = world.get::<PrefabSource>(entity) else {
@@ -1771,6 +1776,8 @@ fn client_receive(world: &mut World) {
             }
         }
     }
+    // Scenes this machine added itself go again: the server decides (Phase 43e).
+    scenes::hold_to_server(world, &session);
 
     // Unreliable: the server's word on our input timing, and unreliable RPCs.
     let mut unreliable_calls = Vec::new();

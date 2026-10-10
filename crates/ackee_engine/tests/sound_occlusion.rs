@@ -118,12 +118,20 @@ fn a_wall_between_listener_and_source_lowers_it_by_the_set_amount() {
 #[test]
 fn occlusion_eases_in_over_its_time() {
     let mut sim = start("ease", WALLED);
-    let behind = hum(&mut sim, Vec3::new(10.0, 0.0, 0.0));
-    sim.step().unwrap();
+    // Heard in the clear first, then moved behind the wall.
+    let moving = hum(&mut sim, Vec3::new(-10.0, 0.0, 0.0));
+    for _ in 0..3 {
+        sim.step().unwrap();
+    }
+    assert_eq!(occlusion(&sim, moving), 0.0);
+    sim.world_mut()
+        .resource_mut::<Audio>()
+        .unwrap()
+        .set_position(moving, Vec3::new(10.0, 0.0, 0.0));
     let mut seen = Vec::new();
     for _ in 0..16 {
         sim.step().unwrap();
-        seen.push(occlusion(&sim, behind));
+        seen.push(occlusion(&sim, moving));
     }
     assert!(seen.windows(2).all(|w| w[1] >= w[0]), "{seen:?}");
     assert!(
@@ -131,6 +139,42 @@ fn occlusion_eases_in_over_its_time() {
         "a tick's share first: {seen:?}"
     );
     assert_eq!(*seen.last().unwrap(), 1.0);
+    // The turn behind the wall is a report line, naming the frame it happened on.
+    let lines = ackee_engine::game::GameReport::capture(sim.world()).sounds;
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == &format!("occlusion {moving} 1 frame 4")),
+        "{lines:?}"
+    );
+}
+
+/// A sound that starts behind a wall is muffled from its first tick, so a footstep there is
+/// not heard in the clear for the quarter of a second occlusion takes to ease in.
+#[test]
+fn a_sound_that_starts_behind_a_wall_starts_muffled() {
+    let mut sim = start("starts_behind", WALLED);
+    let behind = hum(&mut sim, Vec3::new(10.0, 0.0, 0.0));
+    let beside = hum(&mut sim, Vec3::new(-10.0, 0.0, 0.0));
+    sim.step().unwrap();
+    assert_eq!(
+        occlusion(&sim, behind),
+        0.0,
+        "not played until the frame's end"
+    );
+    sim.step().unwrap();
+    assert_eq!(occlusion(&sim, behind), 1.0);
+    assert_eq!(occlusion(&sim, beside), 0.0);
+    let lines = ackee_engine::game::GameReport::capture(sim.world()).sounds;
+    let occluded: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("occlusion "))
+        .collect();
+    assert_eq!(
+        occluded,
+        [&format!("occlusion {behind} 1 frame 2")],
+        "{lines:?}"
+    );
 }
 
 #[test]

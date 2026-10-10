@@ -62,6 +62,7 @@ fn samples_simulate_identically_in_every_language() {
                 input.as_deref(),
                 layers,
                 &sample.graphics,
+                &project.manifest.audio,
                 recording.clone(),
                 frames,
                 &dir,

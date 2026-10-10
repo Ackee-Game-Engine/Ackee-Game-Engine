@@ -276,7 +276,11 @@ sfx = { volume = 0.5, low_pass = 600 }
             // Every one-shot as reports have always listed it, then which bus it went to.
             "sounds/thunder.wav",
             "sound dialogue sounds/thunder.wav 1",
-            "snapshot underwater 1 1"
+            "snapshot underwater 1 1",
+            // Dialogue ducks the music (the default 12 dB, from -40 dBFS): the record follows
+            // it from the frame the line is heard to the frame it ends, a second later.
+            "duck music -12 frame 1",
+            "duck music 0 frame 60"
         ]
     );
 }

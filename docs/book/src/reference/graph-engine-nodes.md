@@ -10,6 +10,52 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 `Failed`, a tick or more later, and its outputs are set when it completes. See
 [Visual scripting](../visual-scripting.md#engine-functions) for how the nodes are used.
 
+## AI / Behaviour
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.behaviour_running` (pure) | `entity`: entity | `Result`: bool | `behaviour_running` |
+| `native.behaviour_task` (pure) | `entity`: entity | `Result`: string | `behaviour_task` |
+| `native.finish_behaviour_task` | `entity`: entity, `task`: string, `succeeded`: bool | `Result`: bool | `behaviour_finish_task` |
+| `native.set_behaviour_running` | `entity`: entity, `running`: bool | `Result`: bool | `behaviour_set_running` |
+| `native.start_behaviour` | `entity`: entity, `tree`: asset | `Result`: bool | `behaviour_start` |
+
+## AI / Blackboard
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.blackboard_bool` (pure) | `entity`: entity, `key`: string | `Result`: bool | `blackboard_get_bool` |
+| `native.blackboard_entity` (pure) | `entity`: entity, `key`: string | `Result`: entity | `blackboard_get_entity` |
+| `native.blackboard_float` (pure) | `entity`: entity, `key`: string | `Result`: f32 | `blackboard_get_float` |
+| `native.blackboard_int` (pure) | `entity`: entity, `key`: string | `Result`: i32 | `blackboard_get_int` |
+| `native.blackboard_is_set` (pure) | `entity`: entity, `key`: string | `Result`: bool | `blackboard_is_set` |
+| `native.blackboard_name` (pure) | `entity`: entity, `key`: string | `Result`: string | `blackboard_get_name` |
+| `native.blackboard_vector` (pure) | `entity`: entity, `key`: string | `Result`: vec3 | `blackboard_get_vector` |
+| `native.clear_blackboard_key` | `entity`: entity, `key`: string | `Result`: bool | `blackboard_clear` |
+| `native.set_blackboard_bool` | `entity`: entity, `key`: string, `value`: bool | `Result`: bool | `blackboard_set_bool` |
+| `native.set_blackboard_entity` | `entity`: entity, `key`: string, `value`: entity | `Result`: bool | `blackboard_set_entity` |
+| `native.set_blackboard_float` | `entity`: entity, `key`: string, `value`: f32 | `Result`: bool | `blackboard_set_float` |
+| `native.set_blackboard_int` | `entity`: entity, `key`: string, `value`: i32 | `Result`: bool | `blackboard_set_int` |
+| `native.set_blackboard_name` | `entity`: entity, `key`: string, `value`: string | `Result`: bool | `blackboard_set_name` |
+| `native.set_blackboard_vector` | `entity`: entity, `key`: string, `value`: vec3 | `Result`: bool | `blackboard_set_vector` |
+
+## AI / Perception
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.forget_perception` | `entity`: entity | `Result`: bool | `perception_forget` |
+| `native.perception_sense` (pure) | `entity`: entity, `source`: entity | `Result`: i32 | `perception_sense` |
+| `native.perception_target` (pure) | `entity`: entity | `Result`: entity | `perception_target` |
+| `native.report_damage` | `victim`: entity, `instigator`: entity, `amount`: f32 |  | `perception_damage` |
+| `native.report_noise` | `position`: vec3, `loudness`: f32, `instigator`: entity |  | `perception_noise` |
+
+## AI / Queries
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.env_query` (pure) | `entity`: entity, `query`: asset | `found`: bool, `points`: array<vec3>, `scores`: array<f32> | `env_query` |
+| `native.env_query_best` (pure) | `entity`: entity, `query`: asset | `found`: bool, `point`: vec3 | `env_query` |
+
 ## Animation
 
 | Node | Inputs | Outputs | ABI calls |

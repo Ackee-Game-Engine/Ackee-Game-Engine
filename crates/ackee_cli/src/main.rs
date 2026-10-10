@@ -234,7 +234,7 @@ fn cmd_terrain(args: &[String]) -> Result<(), String> {
     };
     let parsed = parse(
         rest,
-        &[],
+        &["--water", "--gpu", "--cpu"],
         &[
             "--out",
             "--seed",
@@ -245,6 +245,13 @@ fn cmd_terrain(args: &[String]) -> Result<(), String> {
             "--range",
             "--splat",
             "--props",
+            "--threshold",
+            "--width",
+            "--depth",
+            "--min-length",
+            "--obstacles",
+            "--terrain",
+            "--node",
         ],
     )?;
     terrain::cmd_terrain(action, &parsed.positional, &parsed.options)

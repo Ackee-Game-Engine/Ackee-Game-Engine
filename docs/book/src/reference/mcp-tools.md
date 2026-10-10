@@ -806,7 +806,7 @@ Returns: the stack and the tiles rebuilt.
 
 Scatters trees, rocks and props over a terrain by rule.
 
-The `*.scatter.ron` becomes a layer of the stack: Poisson-disk points per cell, kept where each layer's slope, height, biome and splat conditions hold. Trees are written into the tiles (and block the navmesh); with `place_props`, props are added to the scene under one group entity.
+The `*.scatter.ron` becomes a layer of the stack: Poisson-disk points per cell (or along a spline, or in a box), kept where each layer's slope, height, biome and splat conditions hold and clear of the scatter's `obstacles`. Trees are written into the tiles (and block the navmesh); with `place_props`, props are added to the scene under one group entity; with `keep_clear`, the scene's colliders on the terrain become its obstacles.
 
 Permission: `edit`. Streams progress and can be cancelled
 
@@ -816,6 +816,7 @@ Permission: `edit`. Streams progress and can be cancelled
 | `scatter` | path | required | The scatter file, under the asset root |
 | `text` | string | optional | The scatter's RON, to write first |
 | `place_props` | bool | optional | Add the props to the scene |
+| `keep_clear` | bool | optional | Write the scene's colliders on the terrain into the scatter's `obstacles` first |
 
 Returns: the stack, the tiles rebuilt, the number of trees and props, and the group entity's scene id when props were placed.
 

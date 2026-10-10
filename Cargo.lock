@@ -603,6 +603,7 @@ dependencies = [
  "ackee_audio",
  "ackee_graph",
  "kira",
+ "libm",
 ]
 
 [[package]]

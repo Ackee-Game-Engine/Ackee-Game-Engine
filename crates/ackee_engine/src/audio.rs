@@ -748,6 +748,14 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
                 crate::music::play(world, root, &path, Quantize::from_index(quantize), fade);
                 continue;
             }
+            AudioRequest::MusicStop { quantize, fade } => {
+                let quantize = Quantize::from_index(quantize);
+                crate::synths::note_music(world, None, quantize, fade);
+                if let Some(audio) = world.resource_mut::<Audio>() {
+                    audio.music_stop(quantize, fade);
+                }
+                continue;
+            }
             AudioRequest::Container {
                 handle,
                 path,
@@ -903,9 +911,7 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
             AudioRequest::MusicIntensity { value, seconds } => {
                 audio.music_intensity(value, seconds)
             }
-            AudioRequest::MusicStop { quantize, fade } => {
-                audio.music_stop(Quantize::from_index(quantize), fade)
-            }
+            AudioRequest::MusicStop { .. } => {}
         }
     }
 }

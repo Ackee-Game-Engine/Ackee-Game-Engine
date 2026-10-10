@@ -129,6 +129,7 @@ pub use components::{
 pub use debug_lines::DebugLine;
 pub use dlss_device::allow_dlss;
 pub use dynamic_resolution::{DynamicResolution, FrameTiming, ResolutionController};
+pub use environment::DOWNLEVEL_MAX_BACKDROP_SIZE;
 pub use error::RenderError;
 pub use exposure::{
     AutoExposure, Exposure, MIDDLE_GREY, PhysicalCamera, ev100_from_luminance, exposure_from_ev100,

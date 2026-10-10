@@ -678,7 +678,7 @@ impl ClusterData {
             },
             wgpu::BindGroupEntry {
                 binding: 8,
-                resource: wgpu::BindingResource::TextureView(&environment.specular),
+                resource: wgpu::BindingResource::TextureView(environment.specular_view()),
             },
             wgpu::BindGroupEntry {
                 binding: 9,

@@ -585,6 +585,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri gives the platform's exp a deliberate error, so there is no exact value to compare"
+    )]
     fn exp_is_within_two_ulps_of_the_platforms() {
         let mut x = -100.0f32;
         while x < 88.0 {

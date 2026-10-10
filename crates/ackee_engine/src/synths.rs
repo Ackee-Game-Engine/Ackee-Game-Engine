@@ -1,0 +1,311 @@
+//! Synths in the engine (Phase 64): `*.synth.ron` graphs played on the audio thread,
+//! controlled from gameplay by handle, and kept in the run's report to the bit.
+//!
+//! A synth is built once per asset ([`ackee_synth::Program`], its sample files decoded through
+//! the asset root) and played as a voice of its own on kira's thread. Gameplay sets its
+//! parameters and fires its triggers by name; each reaches the voice at the start of its next
+//! block. Every call is also written down against the fixed tick it was made on, so the report
+//! can render each synth offline from its start to the run's end and hash the samples: two runs
+//! that drove a synth the same way, from C++ or from Rust, report the same hash, and that is
+//! what the parity check compares. A run without an audio device plays nothing and reports the
+//! same.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::Arc;
+
+use ackee_audio::music::MusicClock;
+use ackee_audio::{Audio, AudioEvent, Bus, SoundHandle, Spatial};
+use ackee_core::FixedTime;
+use ackee_core::math::Vec3;
+use ackee_ecs::World;
+use ackee_synth::{Event, Program, SampleData, SynthControl, SynthSoundData, TempoSource};
+
+use crate::game::GameAssets;
+
+/// The rate a synth is rendered at for the report.
+pub const REPORT_RATE: u32 = 48_000;
+
+/// The music's clock, as a synth's clocks follow it.
+struct MusicTempo(Arc<MusicClock>);
+
+impl TempoSource for MusicTempo {
+    fn now(&self) -> Option<(f64, f64)> {
+        self.0.now()
+    }
+}
+
+/// One synth gameplay started.
+#[derive(Debug)]
+struct PlayingSynth {
+    path: String,
+    program: Arc<Program>,
+    seed: u64,
+    volume: f32,
+    /// Where it is heard from, or `None` for everywhere at once.
+    position: Option<Vec3>,
+    /// The fixed tick it started on, and what was done to it since, by tick.
+    start: u64,
+    log: Vec<(u64, Event)>,
+    stopped: bool,
+    control: Option<SynthControl>,
+}
+
+/// Every synth asset built, and every synth started this run, by handle.
+#[derive(Debug, Default)]
+pub struct Synths {
+    programs: HashMap<String, Arc<Program>>,
+    playing: BTreeMap<u32, PlayingSynth>,
+}
+
+/// Builds a `*.synth.ron` (relative to `asset_root`), its samples decoded from beside it.
+pub fn load_program(asset_root: &Path, path: &str) -> Result<Program, String> {
+    let text = ackee_vfs::read_to_string(asset_root.join(path))
+        .map_err(|e| format!("cannot read `{path}`: {e}"))?;
+    let samples = |file: &str| -> Option<Arc<SampleData>> {
+        ackee_audio::decode_mono(&asset_root.join(file))
+            .ok()
+            .map(|(rate, frames)| Arc::new(SampleData { rate, frames }))
+    };
+    Program::parse(&text, &asset_root.join(path), &samples).map_err(|e| format!("`{path}`: {e}"))
+}
+
+fn tick(world: &World) -> u64 {
+    world.resource::<FixedTime>().map_or(0, FixedTime::tick)
+}
+
+fn step(world: &World) -> f64 {
+    world
+        .resource::<FixedTime>()
+        .map_or(1.0 / 60.0, |t| f64::from(t.step_secs()))
+}
+
+/// Starts a synth: everywhere at once, or at `position`. Its handle, or `None` (logged) for an
+/// asset that does not build.
+pub fn play(world: &mut World, path: &str, volume: f32, position: Option<Vec3>) -> Option<u32> {
+    let root = world
+        .resource::<GameAssets>()
+        .map(|a| a.root.clone())
+        .unwrap_or_default();
+    if world.resource::<Synths>().is_none() {
+        world.insert_resource(Synths::default());
+    }
+    let program = match world
+        .resource::<Synths>()
+        .and_then(|s| s.programs.get(path).cloned())
+    {
+        Some(program) => program,
+        None => match load_program(&root, path) {
+            Ok(program) => {
+                let program = Arc::new(program);
+                if let Some(synths) = world.resource_mut::<Synths>() {
+                    synths.programs.insert(path.to_owned(), program.clone());
+                }
+                program
+            }
+            Err(error) => {
+                ackee_core::log::warn!(%error, "a synth does not play");
+                return None;
+            }
+        },
+    };
+    let start = tick(world);
+    let audio = world.resource_mut::<Audio>()?;
+    let handle = audio.next_handle();
+    let seed = 0x51A7_0000_u64 ^ u64::from(handle.0).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    audio.note(AudioEvent::Synth {
+        handle,
+        bus: Bus::Sfx,
+        path: path.into(),
+        volume,
+    });
+    let control = audio.has_output().then(|| {
+        let tempo: Arc<dyn TempoSource> = Arc::new(MusicTempo(audio.music_clock()));
+        let (control, data) = SynthSoundData::new(program.clone(), seed, Some(tempo));
+        audio.play_custom(Bus::Sfx, data.into_boxed());
+        control
+    });
+    let listener = audio.listener();
+    let synth = PlayingSynth {
+        path: path.to_owned(),
+        program,
+        seed,
+        volume,
+        position,
+        start,
+        log: Vec::new(),
+        stopped: false,
+        control,
+    };
+    place(&synth, &listener);
+    world
+        .resource_mut::<Synths>()?
+        .playing
+        .insert(handle.0, synth);
+    Some(handle.0)
+}
+
+/// Sets where the listener hears a synth from.
+fn place(synth: &PlayingSynth, listener: &ackee_audio::Listener) {
+    let Some(control) = &synth.control else {
+        return;
+    };
+    match synth.position {
+        Some(position) => {
+            let mix =
+                ackee_audio::spatial::mix(listener, position, synth.volume, &Spatial::default());
+            control.set_mix(mix.gain, mix.pan);
+        }
+        None => control.set_mix(synth.volume, 0.0),
+    }
+}
+
+/// Does `f` to a playing synth, writing the event down and handing it to its voice.
+fn with_synth(
+    world: &mut World,
+    handle: u32,
+    event: impl FnOnce(&Program) -> Option<Event>,
+) -> bool {
+    let now = tick(world);
+    let Some(synth) = world
+        .resource_mut::<Synths>()
+        .and_then(|s| s.playing.get_mut(&handle))
+        .filter(|s| !s.stopped)
+    else {
+        return false;
+    };
+    let Some(event) = event(&synth.program) else {
+        return false;
+    };
+    synth.log.push((now, event));
+    if let Some(control) = &synth.control {
+        control.send(event);
+    }
+    if let Event::Stop(_) = event {
+        synth.stopped = true;
+    }
+    true
+}
+
+/// Sets a synth's parameter by name. False for a synth or parameter that is not there.
+pub fn set(world: &mut World, handle: u32, parameter: &str, value: f32) -> bool {
+    let set = with_synth(world, handle, |p| {
+        p.parameter(parameter).map(|i| Event::Set(i, value))
+    });
+    if set && let Some(audio) = world.resource_mut::<Audio>() {
+        audio.note(AudioEvent::SynthSet {
+            handle: SoundHandle(handle),
+            parameter: parameter.to_owned(),
+            value,
+        });
+    }
+    set
+}
+
+/// Fires a synth's trigger by name.
+pub fn trigger(world: &mut World, handle: u32, name: &str) -> bool {
+    let fired = with_synth(world, handle, |p| p.trigger(name).map(Event::Trigger));
+    if fired && let Some(audio) = world.resource_mut::<Audio>() {
+        audio.note(AudioEvent::SynthTrigger {
+            handle: SoundHandle(handle),
+            trigger: name.to_owned(),
+        });
+    }
+    fired
+}
+
+/// Fades a synth out over `seconds` and ends it.
+pub fn stop(world: &mut World, handle: u32, seconds: f32) -> bool {
+    let stopped = with_synth(world, handle, |_| Some(Event::Stop(seconds)));
+    if stopped && let Some(audio) = world.resource_mut::<Audio>() {
+        audio.note(AudioEvent::Stop {
+            handle: SoundHandle(handle),
+            seconds,
+        });
+    }
+    stopped
+}
+
+/// Moves a positioned synth (or places one that played everywhere).
+pub fn set_position(world: &mut World, handle: u32, position: Vec3) -> bool {
+    let listener = world
+        .resource::<Audio>()
+        .map(Audio::listener)
+        .unwrap_or_default();
+    match world
+        .resource_mut::<Synths>()
+        .and_then(|s| s.playing.get_mut(&handle))
+    {
+        Some(synth) => {
+            synth.position = Some(position);
+            place(synth, &listener);
+            true
+        }
+        None => false,
+    }
+}
+
+/// A synth's parameter as gameplay last set it (its default before that).
+pub fn parameter(world: &World, handle: u32, name: &str) -> Option<f32> {
+    let synth = world.resource::<Synths>()?.playing.get(&handle)?;
+    let index = synth.program.parameter(name)?;
+    let set = synth.log.iter().rev().find_map(|(_, event)| match event {
+        Event::Set(i, value) if *i == index => Some(*value),
+        _ => None,
+    });
+    Some(set.unwrap_or(synth.program.parameters()[index].default))
+}
+
+/// Whether a synth is playing: started, and not stopped.
+pub fn is_playing(world: &World, handle: u32) -> bool {
+    world
+        .resource::<Synths>()
+        .and_then(|s| s.playing.get(&handle))
+        .is_some_and(|s| !s.stopped)
+}
+
+/// Each frame: positioned synths are heard from where the listener is now.
+pub fn update_synths(world: &mut World) {
+    let Some(listener) = world.resource::<Audio>().map(Audio::listener) else {
+        return;
+    };
+    if let Some(synths) = world.resource_mut::<Synths>() {
+        for synth in synths.playing.values().filter(|s| s.position.is_some()) {
+            place(synth, &listener);
+        }
+    }
+}
+
+/// Each synth of the run rendered offline from its start to now at [`REPORT_RATE`], hashed:
+/// `"<handle> <path>"` to the hash. The same calls on the same ticks give the same hashes.
+pub fn synth_hashes(world: &World) -> BTreeMap<String, u64> {
+    let Some(synths) = world.resource::<Synths>() else {
+        return BTreeMap::new();
+    };
+    let now = tick(world);
+    let per_tick = step(world) * f64::from(REPORT_RATE);
+    let frame =
+        |tick: u64, start: u64| ((tick.saturating_sub(start)) as f64 * per_tick).round() as usize;
+    synths
+        .playing
+        .iter()
+        .map(|(handle, synth)| {
+            let events: Vec<(usize, Event)> = synth
+                .log
+                .iter()
+                .map(|(tick, event)| (frame(*tick, synth.start), *event))
+                .collect();
+            let samples = ackee_synth::render(
+                &synth.program,
+                REPORT_RATE,
+                synth.seed,
+                frame(now, synth.start),
+                &events,
+            );
+            (
+                format!("{handle} {}", synth.path),
+                ackee_synth::hash(&samples),
+            )
+        })
+        .collect()
+}

@@ -32,6 +32,8 @@ pub enum AssetKind {
     Graph,
     /// An animation graph (`*.animgraph.ron`): a character's pose tree, not a component.
     AnimationGraph,
+    /// A synth graph (`*.synth.ron`, Phase 64): a sound made of signal nodes.
+    SynthGraph,
     /// A `*.rig.ron`: the chains inverse kinematics and look-at work on.
     Rig,
     /// A `*.retarget.ron`: which joint plays which humanoid role.
@@ -70,6 +72,7 @@ impl AssetKind {
             Self::InputRecording => "Input recording",
             Self::Graph => "Graph",
             Self::AnimationGraph => "Animation graph",
+            Self::SynthGraph => "Synth graph",
             Self::Rig => "Rig",
             Self::Retarget => "Retarget profile",
             Self::FaceCapture => "Facial performance",
@@ -149,6 +152,13 @@ pub fn classify(path: &Path) -> AssetKind {
                 .ends_with(ackee_engine::graph::ANIMATION_GRAPH_EXTENSION) =>
         {
             AssetKind::AnimationGraph
+        }
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::graph::SYNTH_GRAPH_EXTENSION) =>
+        {
+            AssetKind::SynthGraph
         }
         "ron"
             if path

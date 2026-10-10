@@ -1592,6 +1592,12 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
         }
         GizmoShape::StormCell => Stroke::new(1.8, Color32::from_rgb(120, 130, 160)),
         GizmoShape::WindMotor => Stroke::new(1.5, Color32::from_rgb(140, 230, 200)),
+        GizmoShape::RigBefore => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(170, 170, 190, 140))
+        }
+        GizmoShape::RigAfter => Stroke::new(1.8, Color32::from_rgb(120, 230, 255)),
+        GizmoShape::RigEffector => Stroke::new(1.8, Color32::from_rgb(255, 110, 110)),
+        GizmoShape::RigConstraint => Stroke::new(1.4, Color32::from_rgb(255, 200, 90)),
         GizmoShape::NavArea => Stroke::new(1.4, Color32::from_rgb(70, 150, 255)),
         GizmoShape::ReverbZone => Stroke::new(1.4, Color32::from_rgb(120, 200, 180)),
         GizmoShape::ReverbZoneInner => {
@@ -1702,11 +1708,20 @@ fn draw_character_gizmos(
     entity: ackee_engine::ecs::Entity,
     rect: Rect,
 ) {
-    if !state.model.gizmos.any() {
+    let debugging = state
+        .model
+        .rig_debug
+        .is_some_and(|debug| debug.entity == entity);
+    if !state.model.gizmos.any() && !debugging {
         return;
     }
     let joint = state.model.selected_joint;
-    for line in editor.character_lines(entity, joint, state.model.gizmos) {
+    let mut lines = editor.character_lines(entity, joint, state.model.gizmos);
+    // The rig debugger's step, over everything else (Phase 65c).
+    if let Some(debug) = state.model.rig_debug.filter(|debug| debug.entity == entity) {
+        lines.extend(editor.rig_debug_lines(entity, debug.step, debug.view));
+    }
+    for line in lines {
         if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
             painter.line_segment([p, q], gizmo_stroke(line.shape));
         }

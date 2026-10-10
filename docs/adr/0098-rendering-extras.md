@@ -1,0 +1,85 @@
+# ADR 0098: Flares read depth, crowds bake on the CPU and play on the step, effects are WGSL behind one interface
+
+- **Status:** Accepted (Phase 63)
+- **Date:** 2026-10-09
+
+## Context
+
+Phase 63 asked for three rendering extras:
+
+- lens flares from the sun and bright lights, hidden by depth and faded by clouds, on both tiers;
+- vertex animation textures: a bake tool and a material path that plays them on instanced meshes
+  with a per-instance clip, time and speed, which is how Phase 67's crowds will be drawn;
+- post effects a game supplies at Phase 23 D1's stages, in WGSL against a fixed interface,
+  with parameters set at run time.
+
+Each had to leave a frame without it exactly as it was, and each had to give the same frames
+from C++ and Rust.
+
+## Decision
+
+### Flares: quads on the CPU's line, occlusion per pixel from depth
+
+The CPU projects each flaring light and lays its elements out on the line through the screen's
+centre. They go to the GPU as instanced quads, a few dozen at most. Occlusion is sixteen depth
+taps per pixel round the light, read from the depth pyramid on the Full tier when the frame built
+one, and from the depth target otherwise. It is not a query or a readback, so a flare is never a
+frame late and both tiers do it. The cloud fade evaluates `common/clouds.wgsl`'s column in the
+vertex stage: the same field the shading's sun term reads, so a flare dims under the cloud that
+shades the ground. Brightness is divided by the exposure, so a flare is an artistic choice and
+not a measurement of the light.
+
+### VAT: baked on the CPU in f32, frames chosen on the CPU, members as vertex attributes
+
+The bake skins the mesh on the CPU, frame by frame, with the same palette code the animator
+uses, so a baked frame is the skinned pose to the bit (the test compares them). Clips sit one
+after another in two RGBA32F textures, 4,096 texels wide, row-major by frame then vertex. Any mesh
+fits under the device's width limit, and the vertex stage finds a texel with one multiply and
+one divide.
+
+The CPU decides which two frames each member is between, and how far. The GPU never sees a clip,
+a time or a speed, only `frames: (a, b, t)` per instance. Phase 67 will drive members from
+data-component systems on the fixed step, so crowds play on the step here as well: the
+members' times are game state, hashed into the report, and the same in a replay and on a
+headless server. Members reach the GPU as an instance vertex buffer, as foliage's do, with
+the last frame's placement and frames for the motion vectors. The Downlevel tier draws them
+with no storage buffers. The pipelines are built the first frame a crowd is drawn, so the many
+renderers the tests make pay nothing.
+
+Culling is per member on the CPU (a sphere from the bake's bounds); shadows take every member.
+A compute cull like foliage's would win only past tens of thousands of members, and Phase 67c
+will measure that against the reference GPU.
+
+### Post effects: one interface, validated when added, frame settings carry them
+
+An effect is a function `effect(input: PostInput) -> vec4<f32>`. The engine puts the
+interface (bindings, `PostInput`, helpers) in front of it and its entry points after it, and
+validates the whole with naga when the effect is added. A broken effect is refused with
+naga's message, and the frame never fails on it. The list of effects and their parameters
+lives in the frame's settings, so a render thread draws the parameters the simulation set for
+that frame.
+
+The stages map onto the existing chain without restructuring the composite:
+
+- **before tonemapping:** the effect draws the post chain's source into a scratch texture,
+  which is then copied back. The upscaled texture gained `COPY_DST` for it.
+- **after tonemapping** and **before the UI:** the composite writes into one of two display
+  scratch textures, effects ping-pong between them, the debug lines go between the two
+  stages, and the last effect writes the output.
+
+An identity effect is byte-identical at every stage. After tonemapping the stage runs after
+FXAA or FSR 1 where they run, not between the tonemap and them. That is the honest place without
+splitting the composite, which D1 may still do.
+
+The game keeps its own copy of every effect's parameters. Gameplay reads back what it set on
+a headless run, and the report shows it.
+
+## Consequences
+
+- A scene without flares, crowds or effects adds no pass, no pipeline and no texture: its frames
+  are unchanged, which the tests check byte for byte.
+- A crowd's mesh must be the one baked, vertex for vertex; loading checks the count.
+- Tangents on a crowd are the mesh's, turned and squared to the animated normal: right for a
+  crowd's normal maps, not exact.
+- Post effects are not per-material shaders; materials stay templates (ADR 0006).
+- ABI 1.44 adds eight calls: five for crowd members and three for post-effect parameters by name.

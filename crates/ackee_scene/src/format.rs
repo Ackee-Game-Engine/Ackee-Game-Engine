@@ -244,6 +244,11 @@ pub struct EnvironmentDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ambient_2d: Option<[f32; 3]>,
+    /// The game's own post effects (Phase 63c): `*.post.ron` files, relative to the asset
+    /// directory, each named by its file's stem.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub post_effects: Vec<String>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
 }
@@ -1072,6 +1077,7 @@ impl Default for EnvironmentDesc {
             floating_origin: None,
             physics_2d: None,
             ambient_2d: None,
+            post_effects: Vec::new(),
             seed: 1,
         }
     }
@@ -1335,6 +1341,12 @@ pub struct EntityDesc {
     /// The mesh squashes and springs back (see [`crate::destruction::SoftBodyDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soft_body: Option<crate::destruction::SoftBodyDesc>,
+    /// The light flares in the camera's lens (see [`crate::render_extras::LensFlareDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lens_flare: Option<crate::render_extras::LensFlareDesc>,
+    /// A crowd of a baked mesh (see [`crate::render_extras::VatCrowdDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vat_crowd: Option<crate::render_extras::VatCrowdDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -5892,7 +5904,9 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         skeleton_2d,
         world_canvas,
         destructible,
-        soft_body
+        soft_body,
+        lens_flare,
+        vat_crowd
     );
     for component in &instance.components {
         match merged
@@ -7356,6 +7370,8 @@ mod tests {
             world_canvas: Some(Default::default()),
             destructible: Some(Default::default()),
             soft_body: Some(Default::default()),
+            lens_flare: Some(Default::default()),
+            vat_crowd: Some(Default::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

@@ -42,7 +42,7 @@ fn rotation_of(matrix: &Mat4) -> Quat {
 
 /// Sets the model-space rotations of `joints` (listed parents first), writing the local
 /// rotations that produce them, blended in by `weight`.
-fn write_rotations(
+pub(crate) fn write_rotations(
     skeleton: &Skeleton,
     pose: &mut [JointPose],
     model: &ModelPose,

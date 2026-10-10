@@ -185,6 +185,39 @@ impl GraphAsset {
                     out.push(Diagnostic::error(asset(), problem));
                 }
             }
+            GraphKind::Synth => {
+                if self.event_graphs.len() != 1 {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!(
+                            "a synth graph has one graph of signals, not {}",
+                            self.event_graphs.len()
+                        ),
+                    ));
+                }
+                if !self.variables.is_empty()
+                    || !self.functions.is_empty()
+                    || !self.macros.is_empty()
+                {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a synth graph takes gameplay's values through Parameter nodes, and has \
+                         no variables, functions or macros",
+                    ));
+                }
+                let outputs = self
+                    .event_graphs
+                    .iter()
+                    .flat_map(|g| &g.nodes)
+                    .filter(|n| n.key == "synth.Output")
+                    .count();
+                if outputs != 1 {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!("a synth graph has one Output node, not {outputs}"),
+                    ));
+                }
+            }
             GraphKind::Animation => {
                 if self.event_graphs.len() != 1 {
                     out.push(Diagnostic::error(

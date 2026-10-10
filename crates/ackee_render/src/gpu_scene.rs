@@ -290,6 +290,12 @@ pub struct RenderStats {
     pub foliage_instances: u32,
     /// Foliage instances drawn into the shadow cascades, summed over the cascades.
     pub foliage_shadow_instances: u32,
+    /// VAT crowds' instances in the view (Phase 63b).
+    pub vat_instances: u32,
+    /// VAT crowds' instances drawn into the shadow maps.
+    pub vat_shadow_instances: u32,
+    /// Instanced draws the forward pass made for VAT crowds: one a crowd in view.
+    pub vat_draws: u32,
     /// Meshes in this frame's top-level acceleration structure (0 when nothing traced).
     pub ray_instances: u32,
     /// Bottom-level acceleration structures built or refitted this frame: one per mesh the

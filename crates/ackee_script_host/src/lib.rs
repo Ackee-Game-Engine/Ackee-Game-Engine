@@ -30,6 +30,7 @@ mod api_debug;
 mod api_destruction;
 mod api_display;
 mod api_frameworks;
+mod api_full_body;
 mod api_gameplay;
 mod api_graphics;
 mod api_hierarchy;
@@ -42,8 +43,10 @@ mod api_players;
 mod api_privacy;
 mod api_ragdoll;
 mod api_reflect;
+mod api_render_extras;
 mod api_scenes;
 mod api_storefront;
+mod api_synth;
 pub use api_storefront::TestState;
 mod api_sky;
 mod api_terrain;
@@ -177,6 +180,9 @@ pub struct ScriptHost {
     agent_api: Option<Box<dyn AgentApi>>,
     connection_api: Option<Box<dyn ConnectionApi>>,
     destruction_api: Option<Box<dyn DestructionApi>>,
+    render_extras_api: Option<Box<dyn RenderExtrasApi>>,
+    synth_api: Option<Box<dyn SynthApi>>,
+    full_body_api: Option<Box<dyn FullBodyApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -566,6 +572,91 @@ pub trait DestructionApi: Send + Sync + std::fmt::Debug {
     ) -> bool;
 }
 
+/// What the engine answers the ABI 1.45 calls with (Phase 64): synths, which `ackee_engine`
+/// plays. Installed as [`ActionApi`] is; without one, nothing plays.
+pub trait SynthApi: Send + Sync + std::fmt::Debug {
+    /// A synth's handle, or `None` for a graph that does not build.
+    fn play(&self, world: &mut World, path: &str, volume: f32, at: Option<[f32; 3]>)
+    -> Option<u32>;
+    fn set(&self, world: &mut World, synth: u32, parameter: &str, value: f32) -> bool;
+    fn get(&self, world: &World, synth: u32, parameter: &str) -> Option<f32>;
+    fn trigger(&self, world: &mut World, synth: u32, trigger: &str) -> bool;
+    fn set_position(&self, world: &mut World, synth: u32, position: [f32; 3]) -> bool;
+    fn stop(&self, world: &mut World, synth: u32, seconds: f32) -> bool;
+    fn playing(&self, world: &World, synth: u32) -> bool;
+}
+
+/// What the engine answers the ABI 1.46 calls with (Phase 65): full-body IK on a humanoid's
+/// rig, which `ackee_engine` solves. Installed as [`ActionApi`] is; without one, every call
+/// answers as for an entity that is not a humanoid.
+pub trait FullBodyApi: Send + Sync + std::fmt::Debug {
+    /// Pulls an effector towards a world-space position, and a rotation where one is given.
+    fn set_effector(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        effector: &str,
+        position: Vec3,
+        rotation: Option<Quat>,
+        weight: f32,
+    ) -> bool;
+    /// Holds an effector's joint where the animation puts it.
+    fn pin_effector(&self, world: &mut World, entity: Entity, effector: &str, weight: f32) -> bool;
+    fn clear_effector(&self, world: &mut World, entity: Entity, effector: &str) -> bool;
+    fn set_joint(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        joint: &str,
+        stiffness: f32,
+        max_degrees: f32,
+    ) -> bool;
+    fn set_body(&self, world: &mut World, entity: Entity, body_pull: f32, lean: f32) -> bool;
+    /// How far the effector ended from its target at the last solve; `None` before one.
+    fn effector_error(&self, world: &World, entity: Entity, effector: &str) -> Option<f32>;
+}
+
+/// A crowd's member as the ABI 1.44 calls carry it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CrowdMember {
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub scale: f32,
+    pub clip: u32,
+    pub time: f32,
+    pub speed: f32,
+}
+
+/// What the engine answers the ABI 1.44 calls with (Phase 63): crowds drawn from vertex
+/// animation textures and the game's post effects, whose systems live in `ackee_engine`.
+/// Installed as [`ActionApi`] is; without one, every call answers as for an entity that is not
+/// a crowd and an effect that is not there.
+pub trait RenderExtrasApi: Send + Sync + std::fmt::Debug {
+    fn member_count(&self, world: &World, entity: Entity) -> u32;
+    fn member(&self, world: &World, entity: Entity, member: u32) -> Option<CrowdMember>;
+    fn set_member(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        member: u32,
+        value: CrowdMember,
+    ) -> bool;
+    /// The new member's index.
+    fn add_member(&self, world: &mut World, entity: Entity, value: CrowdMember) -> Option<u32>;
+    fn play(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        member: u32,
+        clip: &str,
+        time: f32,
+        speed: f32,
+    ) -> bool;
+    fn post_set(&self, world: &mut World, effect: &str, parameter: &str, value: [f32; 4]) -> bool;
+    fn post_get(&self, world: &World, effect: &str, parameter: &str) -> Option<[f32; 4]>;
+    fn post_enable(&self, world: &mut World, effect: &str, enabled: bool) -> bool;
+}
+
 /// What the engine answers the ABI 1.31 calls with (Phase 45): blackboards, behaviour trees,
 /// perception and environment queries, whose systems live in `ackee_engine`. Installed as
 /// [`ActionApi`] is; without one, every call answers as for an entity with none of them.
@@ -821,6 +912,9 @@ impl ScriptHost {
             agent_api: None,
             connection_api: None,
             destruction_api: None,
+            render_extras_api: None,
+            synth_api: None,
+            full_body_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -935,6 +1029,37 @@ impl ScriptHost {
 
     pub fn destruction_api(&self) -> Option<&dyn DestructionApi> {
         self.destruction_api.as_deref()
+    }
+
+    /// Answers the ABI 1.44 crowd and post effect calls through `api` (see
+    /// [`RenderExtrasApi`]). `None` makes them answer as for entities and effects that are not
+    /// there.
+    pub fn set_render_extras_api(&mut self, api: Option<Box<dyn RenderExtrasApi>>) {
+        self.render_extras_api = api;
+    }
+
+    pub fn render_extras_api(&self) -> Option<&dyn RenderExtrasApi> {
+        self.render_extras_api.as_deref()
+    }
+
+    /// Answers the ABI 1.45 synth calls through `api` (see [`SynthApi`]). `None` makes them
+    /// answer as for a synth that is not there.
+    pub fn set_synth_api(&mut self, api: Option<Box<dyn SynthApi>>) {
+        self.synth_api = api;
+    }
+
+    pub fn synth_api(&self) -> Option<&dyn SynthApi> {
+        self.synth_api.as_deref()
+    }
+
+    /// Answers the ABI 1.46 full-body IK calls through `api` (see [`FullBodyApi`]). `None`
+    /// makes them answer as for an entity that is not a humanoid.
+    pub fn set_full_body_api(&mut self, api: Option<Box<dyn FullBodyApi>>) {
+        self.full_body_api = api;
+    }
+
+    pub fn full_body_api(&self) -> Option<&dyn FullBodyApi> {
+        self.full_body_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

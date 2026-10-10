@@ -2395,6 +2395,76 @@ impl Editor {
         })
     }
 
+    /// The VAT tool (Phase 63b): writes a `crowds/<name>.vat.ron` that bakes `clips` of
+    /// `model` (every clip it has when empty), bakes it once to check it and to say what it
+    /// makes, and makes the entity a crowd of it. One undoable edit.
+    pub fn bake_vat(
+        &mut self,
+        entity: Entity,
+        model: &str,
+        clips: Vec<ackee_engine::scene::render_extras::VatClipDesc>,
+    ) -> Result<VatPreview, String> {
+        use ackee_engine::scene::render_extras::{VatCrowdDesc, VatSourceDesc};
+        let desc = self
+            .description(entity)
+            .ok_or("the entity has no scene description")?;
+        let stem: String = desc
+            .name
+            .clone()
+            .unwrap_or_else(|| "crowd".into())
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let relative = format!("crowds/{stem}.vat.ron");
+        let source = VatSourceDesc {
+            model: model.to_owned(),
+            primitive: None,
+            clips,
+        };
+        let path = self.asset_root.join(&relative);
+        std::fs::create_dir_all(path.parent().expect("under the asset root"))
+            .map_err(|e| format!("cannot write `{relative}`: {e}"))?;
+        let text = ron::ser::to_string_pretty(&source, ron::ser::PrettyConfig::default())
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("cannot write `{relative}`: {e}"))?;
+        let (asset, _, _) = match ackee_engine::render_extras::bake_vat(&self.asset_root, &relative)
+        {
+            Ok(baked) => baked,
+            Err(error) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(error);
+            }
+        };
+        let vat = relative.clone();
+        self.modify(entity, "Bake VAT", None, move |desc| {
+            let mut section = desc.vat_crowd.clone().unwrap_or_default();
+            section.vat = vat;
+            if section.instances.is_empty() && section.grid.is_none() {
+                section.instances = vec![Default::default()];
+            }
+            desc.vat_crowd = Some(VatCrowdDesc { ..section });
+        })?;
+        let (width, height) = asset.texture_size();
+        Ok(VatPreview {
+            asset: relative,
+            vertices: asset.vertex_count,
+            frames: asset.frame_count,
+            clips: asset
+                .clips
+                .iter()
+                .map(|c| (c.name.clone(), c.frames))
+                .collect(),
+            texture: (width, height),
+            bytes: u64::from(width) * u64::from(height) * 32,
+        })
+    }
+
     /// The fracture tool (Phase 62a): writes a `fractures/<name>.fracture.ron` for the entity's
     /// shape (its box collider, its cube, or its glTF model) with `settings`, breaks it once to
     /// check it and to say what it makes, and makes the entity destructible with it (an anchored
@@ -3965,6 +4035,20 @@ fn property_changes(
 
 /// The scene description of `transform`, keeping `previous`'s rotation angles (and
 /// `look_at`) when the rotation didn't change, so moving an entity doesn't rewrite them.
+/// What the VAT tool baked (see [`Editor::bake_vat`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VatPreview {
+    /// The VAT source, relative to the asset root.
+    pub asset: String,
+    pub vertices: u32,
+    pub frames: u32,
+    /// Each clip and its frames.
+    pub clips: Vec<(String, u32)>,
+    /// The two textures' size in texels, and what they take on the GPU together.
+    pub texture: (u32, u32),
+    pub bytes: u64,
+}
+
 /// What the fracture tool made (see [`Editor::fracture`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FracturePreview {

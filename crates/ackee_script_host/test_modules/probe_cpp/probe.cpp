@@ -963,6 +963,116 @@ public:
 };
 ACKEE_REGISTER(CppLifeline);
 
+// Every ABI 1.45 call from gameplay code, like `Synthesist` in the Rust probe.
+class CppSynthesist : public ackee::Component {
+    ACKEE_COMPONENT(CppSynthesist)
+public:
+    ACKEE_PROPERTY(std::int32_t, engine) = 0;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(std::int32_t, horn) = 0;
+    ACKEE_PROPERTY(bool, moved) = false;
+    ACKEE_PROPERTY(bool, revved) = false;
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(float, rpm) = 0.0f;
+    ACKEE_PROPERTY(bool, fired) = false;
+    ACKEE_PROPERTY(bool, playing) = false;
+    ACKEE_PROPERTY(bool, stopped) = false;
+
+    void play() {
+        const auto started = play_synth("engine.synth.ron", 0.8f);
+        engine = started ? static_cast<std::int32_t>(started->handle) : -1;
+        missing = !play_synth("nope.synth.ron", 1.0f);
+        const auto honk = play_synth_at("horn.synth.ron", ackee::Vec3{3.0f, 0.0f, 1.0f}, 1.0f);
+        horn = honk ? static_cast<std::int32_t>(honk->handle) : -1;
+        moved = honk && set_synth_position(*honk, ackee::Vec3{0.0f, 0.0f, 9.0f});
+        const ackee::SynthHandle synth = started.value_or(ackee::SynthHandle{});
+        revved = set_synth_parameter(synth, "rpm", 2500.0f);
+        unknown = set_synth_parameter(synth, "load", 1.0f);
+        rpm = synth_parameter(synth, "rpm").value_or(-1.0f);
+        fired = fire_synth_trigger(synth, "backfire");
+        playing = synth_playing(synth);
+        stopped = stop_synth(synth, 0.5f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
+};
+ACKEE_REGISTER(CppSynthesist);
+
+// Every ABI 1.46 call from gameplay code, like `Reacher` in the Rust probe.
+class CppReacher : public ackee::Component {
+    ACKEE_COMPONENT(CppReacher)
+public:
+    ACKEE_PROPERTY(bool, reached) = false;
+    ACKEE_PROPERTY(bool, turned) = false;
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(bool, elsewhere) = false;
+    ACKEE_PROPERTY(bool, pinned) = false;
+    ACKEE_PROPERTY(bool, cleared) = false;
+    ACKEE_PROPERTY(bool, stiffened) = false;
+    ACKEE_PROPERTY(bool, no_joint) = false;
+    ACKEE_PROPERTY(bool, leaning) = false;
+    ACKEE_PROPERTY(float, error) = 0.0f;
+    ACKEE_PROPERTY(bool, unsolved) = false;
+
+    void play(ackee::Entity hero) {
+        const ackee::Vec3 ledge{0.5f, 1.5f, 0.0f};
+        reached = set_effector(hero, "left_hand", ledge, std::nullopt, 1.0f);
+        turned = set_effector(hero, "head", ackee::Vec3{0.0f, 1.75f, 0.0f}, ackee::Quat::identity(), 0.5f);
+        unknown = set_effector(hero, "tail", ackee::Vec3{}, std::nullopt, 1.0f);
+        elsewhere = set_effector(entity(), "left_hand", ledge, std::nullopt, 1.0f);
+        pinned = pin_effector(hero, "left_foot", 1.0f);
+        cleared = clear_effector(hero, "head");
+        stiffened = set_ik_joint(hero, "spine", 0.5f, 30.0f);
+        no_joint = set_ik_joint(hero, "tail", 0.5f, 30.0f);
+        leaning = set_ik_body(hero, 0.25f, 0.75f);
+        error = effector_error(hero, "left_hand").value_or(-1.0f);
+        unsolved = !effector_error(hero, "head");
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("hero")))
+};
+ACKEE_REGISTER(CppReacher);
+
+// Every ABI 1.44 call from gameplay code, like `Crowded` in the Rust probe.
+class CppCrowded : public ackee::Component {
+    ACKEE_COMPONENT(CppCrowded)
+public:
+    ACKEE_PROPERTY(std::int32_t, members) = 0;
+    ACKEE_PROPERTY(std::int32_t, clip) = 0;
+    ACKEE_PROPERTY(float, speed) = 0.0f;
+    ACKEE_PROPERTY(bool, placed) = false;
+    ACKEE_PROPERTY(std::int32_t, added) = 0;
+    ACKEE_PROPERTY(bool, played) = false;
+    ACKEE_PROPERTY(float, strength) = 0.0f;
+    ACKEE_PROPERTY(bool, tuned) = false;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, disabled) = false;
+
+    void play(ackee::Entity crowd) {
+        members = static_cast<std::int32_t>(crowd_member_count(crowd));
+        const ackee::CrowdMember member = crowd_member(crowd, 4).value_or(ackee::CrowdMember{});
+        clip = static_cast<std::int32_t>(member.clip);
+        speed = member.speed;
+        ackee::CrowdMember walker = member;
+        walker.clip = 2;
+        walker.speed = 0.5f;
+        placed = set_crowd_member(crowd, 3, walker);
+        ackee::CrowdMember newcomer = walker;
+        newcomer.position = ackee::Vec3{4.0f, 0.0f, 0.0f};
+        const auto index = add_crowd_member(crowd, newcomer);
+        added = index ? static_cast<std::int32_t>(*index) : -1;
+        played = play_crowd_clip(crowd, 5, "wave", 0.5f, 2.0f);
+        const auto value = post_effect_parameter("vignette", "strength");
+        strength = value ? (*value)[0] : -1.0f;
+        tuned = set_post_effect_parameter("vignette", "strength", {0.7f, 0.0f, 0.0f, 1.0f});
+        missing = !post_effect_parameter("grain", "amount");
+        disabled = enable_post_effect("vignette", false);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("crowd")))
+};
+ACKEE_REGISTER(CppCrowded);
+
 // Every ABI 1.43 call from gameplay code, like `Rubble` in the Rust probe.
 class CppRubble : public ackee::Component {
     ACKEE_COMPONENT(CppRubble)

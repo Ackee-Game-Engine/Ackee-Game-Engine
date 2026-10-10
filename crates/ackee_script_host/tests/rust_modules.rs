@@ -39,6 +39,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.AlarmReader",
             "probe_rust.Concierge",
             "probe_rust.Couch",
+            "probe_rust.Crowded",
             "probe_rust.Despawner",
             "probe_rust.Director",
             "probe_rust.Diver",
@@ -63,6 +64,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Reacher",
             "probe_rust.Rig",
             "probe_rust.Rubble",
             "probe_rust.Ruler",
@@ -76,6 +78,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Streamer",
             "probe_rust.Strider",
             "probe_rust.Surveyor",
+            "probe_rust.Synthesist",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
             "probe_rust.Wayfarer",
@@ -1176,6 +1179,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.AlarmReader",
             "probe_rust.Concierge",
             "probe_rust.Couch",
+            "probe_rust.Crowded",
             "probe_rust.Director",
             "probe_rust.Diver",
             "probe_rust.Driver",
@@ -1199,6 +1203,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Reacher",
             "probe_rust.Rig",
             "probe_rust.Rubble",
             "probe_rust.Ruler",
@@ -1212,6 +1217,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Streamer",
             "probe_rust.Strider",
             "probe_rust.Surveyor",
+            "probe_rust.Synthesist",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
             "probe_rust.Wayfarer",
@@ -1484,6 +1490,126 @@ fn destruction_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_destruction(&mut host, &mut world, "probe_rust.Rubble");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.46: full-body IK from Rust gameplay code. The C++ half is
+/// `cpp_full_body_from_gameplay_code`; both go through `common::check_full_body`.
+#[test]
+fn full_body_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_full_body(&mut host, &mut world, "probe_rust.Reacher");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.45 (Phase 64's synths) loads on a newer host and finds
+/// `synth_playing` where 1.45 put it (Phase 65).
+#[test]
+fn frozen_abi_1_45_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_45())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_45");
+    let ty = "probe_abi_1_45.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_45"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("playing"),
+        Some(PropertyValue::Bool(false)),
+        "no synth here"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.45: synths from Rust gameplay code. The C++ half is
+/// `cpp_synths_from_gameplay_code`; both go through `common::check_synth`.
+#[test]
+fn synths_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_synth(&mut host, &mut world, "probe_rust.Synthesist");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.44 (Phase 63's crowds and post effects) loads on a newer host
+/// and finds `post_effect_enable` where 1.44 put it (Phase 64).
+#[test]
+fn frozen_abi_1_44_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_44())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_44");
+    let ty = "probe_abi_1_44.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_44"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("enabled"),
+        Some(PropertyValue::Bool(false)),
+        "no post effect here"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.44: crowds and post effects from Rust gameplay code. The C++ half is
+/// `cpp_render_extras_from_gameplay_code`; both go through `common::check_render_extras`.
+#[test]
+fn render_extras_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_render_extras(&mut host, &mut world, "probe_rust.Crowded");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.43 (Phase 62's destruction) loads on a newer host and finds
+/// `soft_body_set_compliance` where 1.43 put it (Phase 63).
+#[test]
+fn frozen_abi_1_43_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_43())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_43");
+    let ty = "probe_abi_1_43.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_43"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("softened"),
+        Some(PropertyValue::Bool(false)),
+        "no soft body here"
+    );
     host.unload_all(&mut world);
 }
 

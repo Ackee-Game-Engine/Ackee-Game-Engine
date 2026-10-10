@@ -307,6 +307,16 @@ pub(crate) fn load_module(
                 )],
             });
         }
+        if asset.kind == GraphKind::Synth {
+            return Err(ScriptError::GraphInvalid {
+                path,
+                messages: vec![format!(
+                    "a synth graph is a sound asset, not a module component: name it \
+                     `{stem}{}` and play it with `synth_play`",
+                    ackee_graph::SYNTH_GRAPH_EXTENSION
+                )],
+            });
+        }
         assets.push((path, stem, asset));
     }
     let registered = |stem: &str, asset: &GraphAsset| match asset.kind {
@@ -315,7 +325,8 @@ pub(crate) fn load_module(
         GraphKind::FunctionLibrary
         | GraphKind::MacroLibrary
         | GraphKind::Animation
-        | GraphKind::Behaviour => stem.to_owned(),
+        | GraphKind::Behaviour
+        | GraphKind::Synth => stem.to_owned(),
     };
     let mut registry = registry(host, world, name);
     // Types first, so components' variables and functions can use them.
@@ -347,11 +358,12 @@ pub(crate) fn load_module(
             GraphKind::FunctionLibrary => {
                 libraries.push((stem.clone(), Arc::new(vm::Program::new(graph))));
             }
-            // Macro libraries compile where they are used, and animation and behaviour graphs
-            // are refused above.
+            // Macro libraries compile where they are used, and animation, behaviour and synth
+            // graphs are refused above.
             GraphKind::MacroLibrary
             | GraphKind::Animation
             | GraphKind::Behaviour
+            | GraphKind::Synth
             | GraphKind::Types => {}
         }
     }

@@ -1097,6 +1097,9 @@ ackee::module!(
         Couch,
         Lifeline,
         Rubble,
+        Crowded,
+        Synthesist,
+        Reacher,
         Diver,
         Shipper,
         Heard,
@@ -1150,6 +1153,9 @@ ackee::module!(
         Couch,
         Lifeline,
         Rubble,
+        Crowded,
+        Synthesist,
+        Reacher,
         Diver,
         Shipper,
         Heard,
@@ -2956,6 +2962,170 @@ impl Lifeline {
 }
 
 impl Behaviour for Lifeline {}
+
+/// Every ABI 1.45 call from gameplay code (Phase 64): synths started, moved, played by
+/// parameter and trigger, and stopped. `CppSynthesist` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Synthesist {
+    #[property]
+    engine: i32,
+    #[property]
+    missing: bool,
+    #[property]
+    horn: i32,
+    #[property]
+    moved: bool,
+    #[property]
+    revved: bool,
+    #[property]
+    unknown: bool,
+    #[property]
+    rpm: f32,
+    #[property]
+    fired: bool,
+    #[property]
+    playing: bool,
+    #[property]
+    stopped: bool,
+}
+
+#[ackee::functions]
+impl Synthesist {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>) {
+        let engine = ctx.play_synth("engine.synth.ron", 0.8);
+        self.engine = engine.map_or(-1, |s| s.0 as i32);
+        self.missing = ctx.play_synth("nope.synth.ron", 1.0).is_none();
+        let horn = ctx.play_synth_at("horn.synth.ron", Vec3::new(3.0, 0.0, 1.0), 1.0);
+        self.horn = horn.map_or(-1, |s| s.0 as i32);
+        self.moved = horn.is_some_and(|h| ctx.set_synth_position(h, Vec3::new(0.0, 0.0, 9.0)));
+        let engine = engine.unwrap_or_default();
+        self.revved = ctx.set_synth_parameter(engine, "rpm", 2500.0);
+        self.unknown = ctx.set_synth_parameter(engine, "load", 1.0);
+        self.rpm = ctx.synth_parameter(engine, "rpm").unwrap_or(-1.0);
+        self.fired = ctx.fire_synth_trigger(engine, "backfire");
+        self.playing = ctx.synth_playing(engine);
+        self.stopped = ctx.stop_synth(engine, 0.5);
+    }
+}
+
+impl Behaviour for Synthesist {}
+
+/// Every ABI 1.46 call from gameplay code (Phase 65): full-body IK's effectors set, pinned and
+/// cleared, a joint and the body tuned, and an effector's error read. `CppReacher` in the C++
+/// probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Reacher {
+    #[property]
+    reached: bool,
+    #[property]
+    turned: bool,
+    #[property]
+    unknown: bool,
+    #[property]
+    elsewhere: bool,
+    #[property]
+    pinned: bool,
+    #[property]
+    cleared: bool,
+    #[property]
+    stiffened: bool,
+    #[property]
+    no_joint: bool,
+    #[property]
+    leaning: bool,
+    #[property]
+    error: f32,
+    #[property]
+    unsolved: bool,
+}
+
+#[ackee::functions]
+impl Reacher {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, hero: Entity) {
+        let ledge = Vec3::new(0.5, 1.5, 0.0);
+        self.reached = ctx.set_effector(hero, "left_hand", ledge, None, 1.0);
+        self.turned = ctx.set_effector(
+            hero,
+            "head",
+            Vec3::new(0.0, 1.75, 0.0),
+            Some(Quat::IDENTITY),
+            0.5,
+        );
+        self.unknown = ctx.set_effector(hero, "tail", Vec3::ZERO, None, 1.0);
+        let me = ctx.entity();
+        self.elsewhere = ctx.set_effector(me, "left_hand", ledge, None, 1.0);
+        self.pinned = ctx.pin_effector(hero, "left_foot", 1.0);
+        self.cleared = ctx.clear_effector(hero, "head");
+        self.stiffened = ctx.set_ik_joint(hero, "spine", 0.5, 30.0);
+        self.no_joint = ctx.set_ik_joint(hero, "tail", 0.5, 30.0);
+        self.leaning = ctx.set_ik_body(hero, 0.25, 0.75);
+        self.error = ctx.effector_error(hero, "left_hand").unwrap_or(-1.0);
+        self.unsolved = ctx.effector_error(hero, "head").is_none();
+    }
+}
+
+impl Behaviour for Reacher {}
+
+/// Every ABI 1.44 call from gameplay code (Phase 63): a crowd's members read, placed, added
+/// and played, and a post effect's parameter. `CppCrowded` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Crowded {
+    #[property]
+    members: i32,
+    #[property]
+    clip: i32,
+    #[property]
+    speed: f32,
+    #[property]
+    placed: bool,
+    #[property]
+    added: i32,
+    #[property]
+    played: bool,
+    #[property]
+    strength: f32,
+    #[property]
+    tuned: bool,
+    #[property]
+    missing: bool,
+    #[property]
+    disabled: bool,
+}
+
+#[ackee::functions]
+impl Crowded {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, crowd: Entity) {
+        self.members = ctx.crowd_member_count(crowd) as i32;
+        let member = ctx.crowd_member(crowd, 4).unwrap_or_default();
+        self.clip = member.clip as i32;
+        self.speed = member.speed;
+        let walker = ackee::CrowdMember {
+            clip: 2,
+            speed: 0.5,
+            ..member
+        };
+        self.placed = ctx.set_crowd_member(crowd, 3, walker);
+        let newcomer = ackee::CrowdMember {
+            position: Vec3::new(4.0, 0.0, 0.0),
+            ..walker
+        };
+        self.added = ctx
+            .add_crowd_member(crowd, newcomer)
+            .map_or(-1, |i| i as i32);
+        self.played = ctx.play_crowd_clip(crowd, 5, "wave", 0.5, 2.0);
+        self.strength = ctx
+            .post_effect_parameter("vignette", "strength")
+            .map_or(-1.0, |v| v[0]);
+        self.tuned = ctx.set_post_effect_parameter("vignette", "strength", [0.7, 0.0, 0.0, 1.0]);
+        self.missing = ctx.post_effect_parameter("grain", "amount").is_none();
+        self.disabled = ctx.enable_post_effect("vignette", false);
+    }
+}
+
+impl Behaviour for Crowded {}
 
 /// Every ABI 1.43 call from gameplay code (Phase 62): blows, a destructible's state and hash,
 /// and soft bodies. `CppRubble` in the C++ probe does the same.

@@ -35,6 +35,7 @@ mod environment;
 mod error;
 pub mod exposure;
 pub mod faces;
+pub mod flares;
 pub mod fog;
 pub mod foliage;
 mod frame_generation;
@@ -56,6 +57,7 @@ mod parameters;
 pub mod particles;
 mod pipeline_cache;
 mod post;
+pub mod post_effects;
 pub mod precipitation;
 mod presence;
 mod present_timing;
@@ -86,6 +88,7 @@ pub mod trails;
 pub mod two_d;
 pub mod ui;
 mod upscaling;
+pub mod vat;
 mod virtual_cull;
 pub mod virtual_geometry;
 mod virtual_geometry_cpu;
@@ -131,6 +134,7 @@ pub use exposure::{
     AutoExposure, Exposure, MIDDLE_GREY, PhysicalCamera, ev100_from_luminance, exposure_from_ev100,
 };
 pub use faces::{EyeParams, SkinParams, SurfaceKind, TeethParams, WRINKLE_MAPS, WrinkleDrive};
+pub use flares::LensFlare;
 pub use foliage::{
     FoliageDesc, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc, FoliageRenderer,
     GpuFoliage, MAX_FOLIAGE_LODS,
@@ -157,6 +161,7 @@ pub use post::{
     AmbientOcclusion, AntiAliasing, DEFAULT_SHARPNESS, PostSettings, RAY_TRACED_MAX_ROUGHNESS,
     ReflectionMode, ReflectionResolution, Reflections,
 };
+pub use post_effects::{PostEffect, PostStage};
 pub use precipitation::{
     DOWNLEVEL_DROPS, OCCLUSION_CELL, OCCLUSION_EXTENT, OCCLUSION_PERIOD, OCCLUSION_SIZE_DOWNLEVEL,
     OCCLUSION_SIZE_FULL, PrecipitationCounters, PrecipitationDropGpu, PrecipitationFrame,
@@ -194,6 +199,7 @@ pub use terrain::{
 };
 pub use toon::{OutlineSettings, ToonSettings};
 pub use trails::{Trail, TrailPoint, TrailRenderer};
+pub use vat::{GpuVat, VatInstance, VatRenderer};
 pub use virtual_geometry::{
     PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,
     VirtualSettings,

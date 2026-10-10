@@ -5,6 +5,7 @@ members = [
     "crates/ackee_ecs",
     "crates/ackee_voice",
     "crates/ackee_destruction",
+    "crates/ackee_synth",
     "crates/ackee_reflect",
     "crates/ackee_reflect_derive",
     "crates/ackee_platform",
@@ -97,6 +98,9 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_40",
     "crates/ackee_script_host/test_modules/probe_abi_1_41",
     "crates/ackee_script_host/test_modules/probe_abi_1_42",
+    "crates/ackee_script_host/test_modules/probe_abi_1_43",
+    "crates/ackee_script_host/test_modules/probe_abi_1_44",
+    "crates/ackee_script_host/test_modules/probe_abi_1_45",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.
@@ -114,6 +118,7 @@ authors = ["Ackee Engine contributors"]
 ackee_core = { path = "crates/ackee_core" }
 ackee_voice = { path = "crates/ackee_voice" }
 ackee_destruction = { path = "crates/ackee_destruction" }
+ackee_synth = { path = "crates/ackee_synth" }
 ackee_platform_services = { path = "crates/ackee_platform_services" }
 ackee_ecs = { path = "crates/ackee_ecs" }
 ackee_reflect = { path = "crates/ackee_reflect" }

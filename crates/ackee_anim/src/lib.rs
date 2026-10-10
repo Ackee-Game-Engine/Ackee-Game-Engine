@@ -16,6 +16,9 @@
 //!   written so that it plays on a rig bound in an A-pose as well as on one bound in a T.
 //! - [`ik`] -- two-bone IK, reaching chains, look-at with limits, foot alignment and spring
 //!   chains, as corrections to a pose.
+//! - [`fbik`] -- full-body IK: hips, head, hands and feet put where gameplay says, the body
+//!   moving and the spine bending to get them there, within each joint's stiffness and limits.
+//! - [`constraints`] -- the rig nodes' other solvers: spline IK, aim and constraints.
 //! - [`rig`] -- `*.rig.ron`: which chains of a skeleton those solvers work on, their targets
 //!   and their state.
 //! - [`face`] -- facial performances (`*.facecap.ron`), capture CSVs, face maps, Rhubarb's
@@ -28,7 +31,9 @@
 
 pub mod author;
 pub mod blend_space;
+pub mod constraints;
 pub mod face;
+pub mod fbik;
 pub mod graph;
 pub mod humanoid;
 pub mod ik;
@@ -43,9 +48,11 @@ pub mod sync;
 pub mod xpbd;
 
 pub use author::{RolePose, clip_from_poses};
+pub use constraints::ConstraintKind;
+pub use fbik::{Effector, EffectorGoal, FullBodyRig, Goal, JointSettings};
 pub use graph::{
     ClipEvent, ClipSet, FiredEvent, GraphState, MATCH_HALFLIFE, PoseArena, PoseExpr, PoseHandle,
-    REST, TickOutput,
+    REST, RigStep, TickOutput,
 };
 pub use humanoid::HumanoidRole;
 pub use inertialize::Inertializer;

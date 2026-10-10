@@ -50,4 +50,17 @@ inline constexpr float radians_to_degrees = 180.0f / std::numbers::pi_v<float>;
 inline constexpr const char* poses[3] = {"Idle", "Greet", "Walk"};
 inline constexpr std::uint32_t walk_pose = 2;
 
+// When the figure reaches out (Phase 65), how long it takes and how long it holds, in seconds;
+// and where its right hand goes, from where it stands.
+inline constexpr float reach_start = 0.5f;
+inline constexpr float reach_ease = 0.4f;
+inline constexpr float reach_hold = 0.8f;
+inline constexpr ackee::Vec3 reach_offset{-0.25f, 1.15f, 0.35f};
+
+/// Smoothstep.
+[[nodiscard]] inline float eased(float t) noexcept {
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    return t * t * (3.0f - 2.0f * t);
+}
+
 } // namespace studio

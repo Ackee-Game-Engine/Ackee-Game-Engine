@@ -80,6 +80,13 @@ needs more.
 | <a id="terrain-slots"></a>Tiles resident on the GPU | 128 | 128 | terrain | The streaming budget is clamped to it; the nearest tiles stream in first. | ADR 0028; `ackee_render::terrain::MAX_TERRAIN_SLOTS` |
 | <a id="foliage-lods"></a>Levels of detail in a foliage layer | 4 | 4 | layer | Later levels are not drawn. | `ackee_render::foliage::MAX_FOLIAGE_LODS` |
 
+## Scene
+
+| Limit | Full | Downlevel | Per | Past it | Set by |
+|---|---|---|---|---|---|
+| <a id="vat-texels"></a>Texels in a vertex animation texture (vertices times frames) | 67,108,864 | 67,108,864 | baked asset | The bake is refused: fewer frames a second, or fewer clips. | ADR 0098; `ackee_asset::vat::VAT_MAX_ROWS` |
+| <a id="post-effect-parameters"></a>Parameters of a game post effect | 16 | 16 | effect | The effect is refused when it loads. | ADR 0098; `ackee_scene::render_extras::MAX_POST_PARAMETERS` |
+
 ## Physics, networking and scripting
 
 | Limit | Full | Downlevel | Per | Past it | Set by |

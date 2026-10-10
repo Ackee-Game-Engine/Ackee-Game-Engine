@@ -50,6 +50,7 @@ pub mod voices;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -368,6 +369,24 @@ pub enum AudioEvent {
     MusicIntensity { value: f32, seconds: f32 },
     /// The music was faded out.
     MusicStop { quantize: Quantize, fade: f32 },
+    /// A synth started (Phase 64): its graph, on a bus, at a volume.
+    Synth {
+        handle: SoundHandle,
+        bus: Bus,
+        path: PathBuf,
+        volume: f32,
+    },
+    /// A synth's parameter was set.
+    SynthSet {
+        handle: SoundHandle,
+        parameter: String,
+        value: f32,
+    },
+    /// A synth's trigger fired.
+    SynthTrigger {
+        handle: SoundHandle,
+        trigger: String,
+    },
 }
 
 /// The words a report line gives filter settings: the low-pass and the high-pass, then the EQ
@@ -544,6 +563,20 @@ impl AudioEvent {
             AudioEvent::MusicStop { quantize, fade } => {
                 format!("music stop {} {}", quantize.name(), number(*fade))
             }
+            AudioEvent::Synth {
+                handle,
+                bus,
+                path,
+                volume,
+            } => format!("synth {handle} {} {bus} {}", file(path), number(*volume)),
+            AudioEvent::SynthSet {
+                handle,
+                parameter,
+                value,
+            } => format!("synth {handle} set {parameter} {}", number(*value)),
+            AudioEvent::SynthTrigger { handle, trigger } => {
+                format!("synth {handle} trigger {trigger}")
+            }
             AudioEvent::VoiceReal { handle, offset } => {
                 format!("voice {handle} real {}", number(*offset as f32))
             }
@@ -564,6 +597,11 @@ enum Command {
     Stream {
         bus: Bus,
         stream: stream::PcmStream,
+    },
+    /// A sound made elsewhere: a synth (Phase 64).
+    Custom {
+        bus: Bus,
+        sound: Box<dyn kira::sound::Sound>,
     },
     Play {
         bus: Bus,
@@ -813,6 +851,8 @@ pub struct Audio {
     /// The positional sounds the device finished, sent back from the audio thread (behind a
     /// lock only so that the resource is `Sync`).
     finished: Option<std::sync::Mutex<Receiver<SoundHandle>>>,
+    /// Where the music is, written by the audio thread (Phase 64).
+    music_clock: Arc<music::MusicClock>,
 }
 
 impl std::fmt::Debug for Audio {
@@ -837,13 +877,16 @@ impl Audio {
         let (sender, receiver) = channel();
         let (ready_send, ready_recv) = channel();
         let (finished_send, finished_recv) = channel();
+        let music_clock: Arc<music::MusicClock> = Arc::default();
+        let thread_clock = music_clock.clone();
         let thread = std::thread::Builder::new()
             .name("ackee-audio".into())
-            .spawn(move || audio_thread(receiver, ready_send, finished_send, budget))
+            .spawn(move || audio_thread(receiver, ready_send, finished_send, budget, thread_clock))
             .ok();
         match (thread, ready_recv.recv()) {
             (Some(thread), Ok(true)) => {
                 let mut audio = Self::silent();
+                audio.music_clock = music_clock;
                 audio.sender = Some(sender);
                 audio.thread = Some(thread);
                 audio.finished = Some(std::sync::Mutex::new(finished_recv));
@@ -879,6 +922,7 @@ impl Audio {
             intensity: 0.0,
             spatial: BTreeMap::new(),
             finished: None,
+            music_clock: Arc::default(),
         }
     }
 
@@ -952,6 +996,24 @@ impl Audio {
             path,
             volume,
         });
+    }
+
+    /// Plays a sound made elsewhere on `bus`: a synth's voice (Phase 64). What it plays is up
+    /// to it; the record is the caller's to write ([`Audio::note`]). Without a device it is
+    /// dropped.
+    pub fn play_custom(&mut self, bus: Bus, sound: Box<dyn kira::sound::Sound>) {
+        self.send(Command::Custom { bus, sound });
+    }
+
+    /// Writes an event in the record without doing anything: what a caller that plays
+    /// through [`Audio::play_custom`] tells the report.
+    pub fn note(&mut self, event: AudioEvent) {
+        self.events.push(event);
+    }
+
+    /// Where the music is, for synth clocks that follow it (Phase 64).
+    pub fn music_clock(&self) -> Arc<music::MusicClock> {
+        self.music_clock.clone()
     }
 
     /// Opens a stream on `bus` that the game feeds samples to, a player's voice (Phase 61c).
@@ -2158,9 +2220,21 @@ fn apply_spatial(voice: &mut Voice, listener: &Listener, now: Instant, placing: 
     }
 }
 
+/// A sound made elsewhere, as kira takes it.
+struct CustomSoundData(Box<dyn kira::sound::Sound>);
+
+impl kira::sound::SoundData for CustomSoundData {
+    type Error = ();
+    type Handle = ();
+
+    fn into_sound(self) -> Result<(Box<dyn kira::sound::Sound>, Self::Handle), Self::Error> {
+        Ok((self.0, ()))
+    }
+}
+
 /// Starts the music's sound on `bus`, for the rest of the run.
-fn start_music(mixer: &mut Mixer, bus: Bus) -> MusicControl {
-    let (data, control) = MusicSoundData::new();
+fn start_music(mixer: &mut Mixer, bus: Bus, clock: &Arc<music::MusicClock>) -> MusicControl {
+    let (data, control) = MusicSoundData::new(clock.clone());
     if let Err(error) = mixer.play_data(bus, data) {
         ackee_core::log::warn!(%error, "cannot start the music");
     }
@@ -2232,6 +2306,7 @@ fn audio_thread(
     ready: Sender<bool>,
     finished: Sender<SoundHandle>,
     budget: usize,
+    music_clock: Arc<music::MusicClock>,
 ) {
     let mut settings = AudioManagerSettings::<DefaultBackend>::default();
     settings.capacities.sub_track_capacity = VOICE_TRACKS;
@@ -2301,6 +2376,11 @@ fn audio_thread(
             Command::Stream { bus, stream } => {
                 if let Err(error) = mixer.play_data(bus, stream.data()) {
                     ackee_core::log::warn!(%error, "cannot play a stream");
+                }
+            }
+            Command::Custom { bus, sound } => {
+                if let Err(error) = mixer.play_data(bus, CustomSoundData(sound)) {
+                    ackee_core::log::warn!(%error, "cannot play a synth");
                 }
             }
             Command::Play { bus, path, volume } => {
@@ -2452,7 +2532,8 @@ fn audio_thread(
                 quantize,
                 fade,
             } => {
-                let control = music.get_or_insert_with(|| start_music(&mut mixer, track.bus));
+                let control =
+                    music.get_or_insert_with(|| start_music(&mut mixer, track.bus, &music_clock));
                 let stems = track
                     .stems
                     .iter()
@@ -2477,7 +2558,8 @@ fn audio_thread(
                 quantize,
                 volume,
             } => {
-                let control = music.get_or_insert_with(|| start_music(&mut mixer, Bus::Music));
+                let control =
+                    music.get_or_insert_with(|| start_music(&mut mixer, Bus::Music, &music_clock));
                 let sound =
                     source(&mut cache, &pinned, &path, stream_over).and_then(|data| match data {
                         Source::Static(d) => {
@@ -2765,6 +2847,18 @@ pub fn clip_seconds(path: &Path) -> Result<f64, String> {
 fn load_sound(path: &Path) -> Result<StaticSoundData, String> {
     let bytes = ackee_vfs::read(path).map_err(|e| e.to_string())?;
     StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())
+}
+
+/// Decodes a sound to one channel (left and right averaged) at its own rate, from a mounted
+/// pack or the disk: what a synth's sample and granular players play (Phase 64).
+pub fn decode_mono(path: &Path) -> Result<(u32, Vec<f32>), String> {
+    let data = load_sound(path)?;
+    let frames = data
+        .frames
+        .iter()
+        .map(|f| (f.left + f.right) * 0.5)
+        .collect();
+    Ok((data.sample_rate, frames))
 }
 
 fn linear_to_decibels(volume: f32) -> Decibels {

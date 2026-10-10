@@ -19,6 +19,8 @@
 //! bar line (the one it is on, if it is exactly on one) and fades the old track out from there.
 //! With nothing playing, everything starts at once.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use kira::Frame;
@@ -213,16 +215,50 @@ impl MusicControl {
     }
 }
 
+/// Where the music is, for what follows its beat (a synth's clock, Phase 64): the track heard
+/// now's tempo and how many beats into it the music is, as of the end of the last buffer the
+/// audio thread mixed.
+#[derive(Debug, Default)]
+pub struct MusicClock {
+    playing: AtomicBool,
+    bpm: AtomicU64,
+    beat: AtomicU64,
+}
+
+impl MusicClock {
+    /// `(beats a minute, beats since the heard track started)`, or `None` with no track heard.
+    pub fn now(&self) -> Option<(f64, f64)> {
+        self.playing.load(Ordering::Relaxed).then(|| {
+            (
+                f64::from_bits(self.bpm.load(Ordering::Relaxed)),
+                f64::from_bits(self.beat.load(Ordering::Relaxed)),
+            )
+        })
+    }
+
+    fn set(&self, heard: Option<(f64, f64)>) {
+        match heard {
+            Some((bpm, beat)) => {
+                self.bpm.store(bpm.to_bits(), Ordering::Relaxed);
+                self.beat.store(beat.to_bits(), Ordering::Relaxed);
+                self.playing.store(true, Ordering::Relaxed);
+            }
+            None => self.playing.store(false, Ordering::Relaxed),
+        }
+    }
+}
+
 /// The music as one of kira's sounds; play it on the music bus once.
 #[derive(Debug)]
 pub struct MusicSoundData {
     receiver: Receiver<MusicCommand>,
+    clock: Arc<MusicClock>,
 }
 
 impl MusicSoundData {
-    pub fn new() -> (Self, MusicControl) {
+    pub fn new(clock: Arc<MusicClock>) -> (Self, MusicControl) {
         let (sender, receiver) = channel();
-        (Self { receiver }, MusicControl { sender })
+        (Self { receiver, clock }, MusicControl { sender })
     }
 }
 
@@ -234,6 +270,7 @@ impl SoundData for MusicSoundData {
         Ok((
             Box::new(MusicSound {
                 receiver: self.receiver,
+                clock: self.clock,
                 rate: 0,
                 position: 0,
                 tracks: Vec::new(),
@@ -290,6 +327,7 @@ struct Stinger {
 
 struct MusicSound {
     receiver: Receiver<MusicCommand>,
+    clock: Arc<MusicClock>,
     /// The device's rate, from the first buffer's `dt`.
     rate: u32,
     /// Samples since the music started.
@@ -525,6 +563,12 @@ impl Sound for MusicSound {
         self.intensities = intensities;
         self.position += n as u64;
         let now = self.position;
+        // Where the heard track is, for synth clocks.
+        let heard = self.tracks.iter().rev().find(|t| t.origin <= now);
+        self.clock.set(heard.map(|track| {
+            let beats = (now - track.origin) as f64 / track.tempo.samples_per_beat(self.rate);
+            (track.tempo.bpm, beats)
+        }));
         // Tracks that have faded all the way out go, and stems and stingers that finished.
         self.tracks
             .retain(|t| t.fade_out.is_none_or(|r| r.start + r.length > now));
@@ -615,7 +659,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let (music, control) = MusicSoundData::new();
+        let (music, control) = MusicSoundData::new(Arc::default());
         manager.play(music).unwrap();
         let tempo = Tempo {
             bpm: 120.0,

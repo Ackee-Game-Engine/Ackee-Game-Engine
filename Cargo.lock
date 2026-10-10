@@ -240,6 +240,7 @@ dependencies = [
  "ackee_report",
  "ackee_scene",
  "ackee_script_host",
+ "ackee_synth",
  "ackee_terragen",
  "ackee_terrain",
  "ackee_vfs",
@@ -582,6 +583,15 @@ name = "ackee_steam"
 version = "0.1.0"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "ackee_synth"
+version = "0.1.0"
+dependencies = [
+ "ackee_audio",
+ "ackee_graph",
+ "kira",
 ]
 
 [[package]]
@@ -4177,6 +4187,18 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_42"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_43"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_44"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_45"
 version = "0.1.0"
 
 [[package]]

@@ -1,0 +1,53 @@
+// The buggy's engine (Phase 64): a synth graph the engine plays on the audio thread. A saw at
+// the firing rate (four cylinders, four strokes: the revs over thirty), a square an octave
+// down for the body, pink noise that grows with the throttle for the rasp, all through a
+// low-pass that opens with the revs; and a burst of brown noise when the `backfire` trigger
+// fires. Gameplay sets `rpm` and `throttle` each frame.
+(
+    version: 1,
+    kind: Synth,
+    event_graphs: [
+        (
+            name: "Synth",
+            nodes: [
+                (id: 1, key: "synth.Parameter", pos: (0.0, 0.0), settings: {"default": 900.0, "name": "rpm", "smoothing": 0.05}),
+                (id: 2, key: "synth.Parameter", pos: (0.0, 240.0), settings: {"default": 0.0, "name": "throttle", "smoothing": 0.08}),
+                (id: 3, key: "synth.MapRange", pos: (220.0, 0.0), pins: {"InHigh": 9000.0, "OutHigh": 300.0}),
+                (id: 4, key: "synth.Oscillator", pos: (460.0, -80.0), pins: {"Amplitude": 0.45}, settings: {"wave": "Saw"}),
+                (id: 5, key: "synth.Multiply", pos: (460.0, 60.0), pins: {"B": 0.5}),
+                (id: 6, key: "synth.Oscillator", pos: (680.0, 60.0), pins: {"Amplitude": 0.25, "PulseWidth": 0.3}, settings: {"wave": "Square"}),
+                (id: 7, key: "synth.Noise", pos: (460.0, 240.0), settings: {"color": "Pink"}),
+                (id: 8, key: "synth.MapRange", pos: (220.0, 240.0), pins: {"OutHigh": 0.12, "OutLow": 0.03}),
+                (id: 9, key: "synth.Multiply", pos: (680.0, 240.0)),
+                (id: 10, key: "synth.Trigger", pos: (0.0, 420.0), settings: {"name": "backfire"}),
+                (id: 11, key: "synth.Curve", pos: (220.0, 420.0), settings: {"points": [(0.0, 0.0), (0.005, 1.0), (0.12, 0.0)]}),
+                (id: 12, key: "synth.Noise", pos: (220.0, 560.0), settings: {"color": "Brown"}),
+                (id: 13, key: "synth.Multiply", pos: (460.0, 480.0)),
+                (id: 14, key: "synth.Mixer", pos: (920.0, 120.0), pins: {"Gain3": 1.0, "Gain4": 0.9}),
+                (id: 15, key: "synth.MapRange", pos: (680.0, -220.0), pins: {"InHigh": 6500.0, "InLow": 900.0, "OutHigh": 3500.0, "OutLow": 500.0}),
+                (id: 16, key: "synth.Filter", pos: (1140.0, 60.0), settings: {"mode": "LowPass"}),
+                (id: 17, key: "synth.Output", pos: (1360.0, 60.0), pins: {"Gain": 0.7}),
+            ],
+            links: [
+                (from: (1, "Out"), to: (3, "In")),
+                (from: (3, "Out"), to: (4, "Frequency")),
+                (from: (3, "Out"), to: (5, "A")),
+                (from: (5, "Out"), to: (6, "Frequency")),
+                (from: (2, "Out"), to: (8, "In")),
+                (from: (7, "Out"), to: (9, "A")),
+                (from: (8, "Out"), to: (9, "B")),
+                (from: (10, "Out"), to: (11, "Trigger")),
+                (from: (11, "Out"), to: (13, "A")),
+                (from: (12, "Out"), to: (13, "B")),
+                (from: (4, "Out"), to: (14, "In1")),
+                (from: (6, "Out"), to: (14, "In2")),
+                (from: (9, "Out"), to: (14, "In3")),
+                (from: (13, "Out"), to: (14, "In4")),
+                (from: (1, "Out"), to: (15, "In")),
+                (from: (14, "Out"), to: (16, "In")),
+                (from: (15, "Out"), to: (16, "Cutoff")),
+                (from: (16, "Out"), to: (17, "In")),
+            ],
+        ),
+    ],
+)

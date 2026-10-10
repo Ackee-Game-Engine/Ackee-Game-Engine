@@ -49,6 +49,7 @@ mod debug;
 mod destruction;
 mod display;
 pub mod ease;
+mod full_body;
 mod functions;
 mod gameplay;
 mod hierarchy;
@@ -64,11 +65,13 @@ mod players;
 mod privacy;
 mod ragdoll;
 mod reflect;
+mod render_extras;
 mod sky;
 mod sound;
 mod storefront;
 mod streaming;
 pub mod strings;
+mod synth;
 mod terrain;
 mod terrain_gen;
 mod text;
@@ -114,8 +117,10 @@ pub use reflect::{
     AArray, AString, ArgValue, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property,
     Value,
 };
+pub use render_extras::CrowdMember;
 pub use sound::{Rolloff, Spatial};
 pub use streaming::{AddedScene, SceneHandle};
+pub use synth::SynthHandle;
 pub use terrain::TerrainLayer;
 pub use terrain_gen::{Biome, ScatterPoint};
 pub use text::Font;
@@ -141,8 +146,8 @@ pub mod prelude {
         LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
         NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat,
         RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
-        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, VehicleInput, VehicleState, VehicleWheel,
-        Weather, WeatherEvent, WeatherSample, WindowMode, WindowState,
+        SynthHandle, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, VehicleInput, VehicleState,
+        VehicleWheel, Weather, WeatherEvent, WeatherSample, WindowMode, WindowState,
     };
 }
 

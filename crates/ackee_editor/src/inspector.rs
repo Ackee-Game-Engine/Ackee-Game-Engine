@@ -61,6 +61,8 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
     let shown = desc.clone();
     // The fracture tool's button asks; the request runs once the panel is drawn (Phase 62a).
     let mut fracture_request: Option<ackee_engine::scene::destruction::FractureSettings> = None;
+    // The VAT tool's model, when its Bake button was pressed (Phase 63b).
+    let mut vat_request: Option<String> = None;
     let layer_names: Vec<String> = editor
         .collision_layers()
         .map(|layers| layers.names().to_vec())
@@ -528,6 +530,21 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.soft_body.is_some()),
                     soft_body_ui,
                 );
+                optional(
+                    ui,
+                    "Lens Flare",
+                    &mut desc.lens_flare,
+                    !inherited(|t| t.lens_flare.is_some()),
+                    |ui, section| lens_flare_ui(ui, section, &root),
+                );
+                let request = &mut vat_request;
+                optional(
+                    ui,
+                    "Crowd",
+                    &mut desc.vat_crowd,
+                    !inherited(|t| t.vat_crowd.is_some()),
+                    |ui, section| crowd_ui(ui, section, &root, request),
+                );
             });
 
             // Everything about what the entity draws: the import report, the skeleton, the
@@ -555,6 +572,22 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
             });
         });
 
+    if let Some(model) = vat_request.filter(|_| editing) {
+        if let Some(preview) = state.report(editor.bake_vat(entity, &model, Vec::new())) {
+            state.push_notice(
+                format!(
+                    "`{}`: {} vertices, {} frames, {}×{} texels",
+                    preview.asset,
+                    preview.vertices,
+                    preview.frames,
+                    preview.texture.0,
+                    preview.texture.1
+                ),
+                false,
+            );
+        }
+        return;
+    }
     if let Some(settings) = fracture_request.filter(|_| editing) {
         if let Some(preview) = state.report(editor.fracture(entity, settings)) {
             state.push_notice(
@@ -1084,6 +1117,87 @@ fn destructible_ui(
             seed: tool.2,
             ..Default::default()
         });
+    }
+}
+
+/// A `lens_flare` section (Phase 63a): its flare asset (or the default flare) and how strong.
+fn lens_flare_ui(
+    ui: &mut Ui,
+    section: &mut ackee_engine::scene::render_extras::LensFlareDesc,
+    root: &Path,
+) {
+    let mut asset = section.flare.clone().unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label("Flare");
+        if asset_field(ui, &mut asset, root) {
+            section.flare = (!asset.is_empty()).then_some(asset.clone());
+        }
+    });
+    if section.flare.is_none() {
+        ui.label("The default flare: a glow, a halo and four ghosts");
+    }
+    egui::Grid::new("lens flare")
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| drag(ui, "Intensity", &mut section.intensity, 0.05));
+}
+
+/// A `vat_crowd` section (Phase 63b), and the VAT tool: a skinned model baked into a
+/// `crowds/<name>.vat.ron` with every clip it has, used by the crowd.
+fn crowd_ui(
+    ui: &mut Ui,
+    section: &mut ackee_engine::scene::render_extras::VatCrowdDesc,
+    root: &Path,
+    request: &mut Option<String>,
+) {
+    use ackee_engine::scene::render_extras::VatGridDesc;
+    ui.horizontal(|ui| {
+        ui.label("VAT");
+        asset_field(ui, &mut section.vat, root);
+    });
+    ui.checkbox(&mut section.shadows, "Casts shadows");
+    ui.label(format!(
+        "{} members placed one by one",
+        section.instances.len()
+    ));
+    let mut gridded = section.grid.is_some();
+    if ui.checkbox(&mut gridded, "A grid of members").changed() {
+        section.grid = gridded.then(VatGridDesc::default);
+    }
+    if let Some(grid) = &mut section.grid {
+        egui::Grid::new("crowd grid")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Columns");
+                ui.add(egui::DragValue::new(&mut grid.columns).range(1..=200));
+                ui.end_row();
+                ui.label("Rows");
+                ui.add(egui::DragValue::new(&mut grid.rows).range(1..=200));
+                ui.end_row();
+                drag(ui, "Spacing (m)", &mut grid.spacing, 0.05);
+                ui.label("Clip");
+                ui.text_edit_singleline(&mut grid.clip);
+                ui.end_row();
+                ui.label("Seed");
+                ui.add(egui::DragValue::new(&mut grid.seed));
+                ui.end_row();
+            });
+    }
+    // The tool: which model to bake.
+    let id = ui.id().with("vat tool");
+    let mut model: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label("Model");
+        asset_field(ui, &mut model, root);
+    });
+    ui.data_mut(|d| d.insert_temp(id, model.clone()));
+    if ui
+        .add_enabled(!model.is_empty(), egui::Button::new("Bake"))
+        .on_hover_text("Bake every clip of this skinned model into a VAT and use it")
+        .clicked()
+    {
+        *request = Some(model);
     }
 }
 
@@ -3031,7 +3145,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 43] = [
+        let engine: [(&str, bool, AddComponent); 45] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -3134,6 +3248,12 @@ fn add_component_menu(
             }),
             ("Soft Body", desc.soft_body.is_some(), |d| {
                 d.soft_body = Some(Default::default())
+            }),
+            ("Lens Flare", desc.lens_flare.is_some(), |d| {
+                d.lens_flare = Some(Default::default())
+            }),
+            ("Crowd", desc.vat_crowd.is_some(), |d| {
+                d.vat_crowd = Some(Default::default())
             }),
             ("Reverb Zone", desc.reverb_zone.is_some(), |d| {
                 d.reverb_zone = Some(ReverbZoneDesc::default())

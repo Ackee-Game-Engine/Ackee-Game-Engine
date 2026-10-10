@@ -2225,6 +2225,152 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.46: full-body IK.
+struct FullBodyProbe : ackee::Component {
+    using ackee::Component::clear_effector;
+    using ackee::Component::effector_error;
+    using ackee::Component::has_full_body;
+    using ackee::Component::pin_effector;
+    using ackee::Component::set_effector;
+    using ackee::Component::set_ik_body;
+    using ackee::Component::set_ik_joint;
+};
+
+std::string g_full_body_calls;
+bool fake_fbik_set_effector(void*, AckeeEntity e, const char* effector, std::size_t length, const AckeeVec3* position,
+                            const AckeeQuat* rotation, float weight) {
+    g_full_body_calls += std::format("set {} {} {} {};", std::string_view(effector, length), position->y,
+                                     rotation != nullptr, weight);
+    return e.index == 6 && std::string_view(effector, length) != "tail";
+}
+bool fake_fbik_pin_effector(void*, AckeeEntity e, const char* effector, std::size_t length, float weight) {
+    g_full_body_calls += std::format("pin {} {};", std::string_view(effector, length), weight);
+    return e.index == 6;
+}
+bool fake_fbik_clear_effector(void*, AckeeEntity e, const char* effector, std::size_t length) {
+    g_full_body_calls += std::format("clear {};", std::string_view(effector, length));
+    return e.index == 6;
+}
+bool fake_fbik_set_joint(void*, AckeeEntity e, const char* joint, std::size_t length, float stiffness,
+                         float max_degrees) {
+    g_full_body_calls += std::format("joint {} {} {};", std::string_view(joint, length), stiffness, max_degrees);
+    return e.index == 6 && std::string_view(joint, length) == "spine";
+}
+bool fake_fbik_set_body(void*, AckeeEntity e, float body_pull, float lean) {
+    g_full_body_calls += std::format("body {} {};", body_pull, lean);
+    return e.index == 6;
+}
+bool fake_fbik_effector_error(void*, AckeeEntity e, const char* effector, std::size_t length, float* out) {
+    if (e.index != 6 || std::string_view(effector, length) != "left_hand") {
+        return false;
+    }
+    *out = 0.125f;
+    return true;
+}
+
+// ABI 1.45: synths.
+struct SynthProbe : ackee::Component {
+    using ackee::Component::fire_synth_trigger;
+    using ackee::Component::has_synths;
+    using ackee::Component::play_synth;
+    using ackee::Component::play_synth_at;
+    using ackee::Component::set_synth_parameter;
+    using ackee::Component::set_synth_position;
+    using ackee::Component::stop_synth;
+    using ackee::Component::synth_parameter;
+    using ackee::Component::synth_playing;
+};
+
+std::string g_synth_calls;
+std::uint32_t fake_synth_play(void*, const char* path, std::size_t length, float volume) {
+    g_synth_calls += std::format("play {} {};", std::string_view(path, length), volume);
+    return std::string_view(path, length) == "engine.synth.ron" ? 4 : 0;
+}
+std::uint32_t fake_synth_play_at(void*, const char*, std::size_t, const AckeeVec3* at, float) {
+    g_synth_calls += std::format("at {};", at->x);
+    return 5;
+}
+bool fake_synth_set(void*, std::uint32_t synth, const char* name, std::size_t length, float value) {
+    g_synth_calls += std::format("set {} {} {};", synth, std::string_view(name, length), value);
+    return synth == 4 && std::string_view(name, length) == "rpm";
+}
+bool fake_synth_get(void*, std::uint32_t synth, const char*, std::size_t, float* out) {
+    if (synth != 4) {
+        return false;
+    }
+    *out = 2500.0f;
+    return true;
+}
+bool fake_synth_trigger(void*, std::uint32_t synth, const char* name, std::size_t length) {
+    g_synth_calls += std::format("trigger {} {};", synth, std::string_view(name, length));
+    return synth == 4;
+}
+bool fake_synth_set_position(void*, std::uint32_t synth, const AckeeVec3* at) {
+    g_synth_calls += std::format("move {} {};", synth, at->z);
+    return synth == 5;
+}
+bool fake_synth_stop(void*, std::uint32_t synth, float seconds) {
+    g_synth_calls += std::format("stop {} {};", synth, seconds);
+    return synth == 4;
+}
+bool fake_synth_playing(void*, std::uint32_t synth) { return synth == 4; }
+
+// ABI 1.44: crowds and post effects.
+struct ExtrasProbe : ackee::Component {
+    using ackee::Component::add_crowd_member;
+    using ackee::Component::crowd_member;
+    using ackee::Component::crowd_member_count;
+    using ackee::Component::enable_post_effect;
+    using ackee::Component::has_render_extras;
+    using ackee::Component::play_crowd_clip;
+    using ackee::Component::post_effect_parameter;
+    using ackee::Component::set_crowd_member;
+    using ackee::Component::set_post_effect_parameter;
+};
+
+std::string g_extras_calls;
+std::uint32_t fake_vat_member_count(void*, AckeeEntity e) { return e.index == 9 ? 12 : 0; }
+bool fake_vat_member(void*, AckeeEntity e, std::uint32_t member, AckeeVatMember* out) {
+    if (e.index != 9 || member >= 12) {
+        return false;
+    }
+    *out = AckeeVatMember{AckeeVec3{1.0f, 0.0f, 2.0f}, 0.5f, 1.0f, 1, 0.25f, 1.5f};
+    return true;
+}
+bool fake_vat_set_member(void*, AckeeEntity e, std::uint32_t member, const AckeeVatMember* value) {
+    g_extras_calls += std::format("set {} {} {};", member, value->clip, value->speed);
+    return e.index == 9 && member < 12;
+}
+std::uint32_t fake_vat_add_member(void*, AckeeEntity e, const AckeeVatMember*) {
+    return e.index == 9 ? 12 : ACKEE_NO_MEMBER;
+}
+bool fake_vat_play(void*, AckeeEntity e, std::uint32_t member, const char* clip, std::size_t length, float time,
+                   float speed) {
+    g_extras_calls += std::format("play {} {} {} {};", member, std::string_view(clip, length), time, speed);
+    return e.index == 9;
+}
+bool fake_post_effect_set(void*, const char* effect, std::size_t effect_length, const char* parameter,
+                          std::size_t parameter_length, float x, float, float, float w) {
+    g_extras_calls += std::format("post {} {} {} {};", std::string_view(effect, effect_length),
+                                  std::string_view(parameter, parameter_length), x, w);
+    return std::string_view(effect, effect_length) == "vignette";
+}
+bool fake_post_effect_get(void*, const char* effect, std::size_t effect_length, const char*, std::size_t,
+                          float* out) {
+    if (std::string_view(effect, effect_length) != "vignette") {
+        return false;
+    }
+    out[0] = 0.4f;
+    out[1] = 0.0f;
+    out[2] = 0.0f;
+    out[3] = 1.0f;
+    return true;
+}
+bool fake_post_effect_enable(void*, const char* effect, std::size_t effect_length, bool enabled) {
+    g_extras_calls += std::format("enable {} {};", std::string_view(effect, effect_length), enabled);
+    return std::string_view(effect, effect_length) == "vignette";
+}
+
 // ABI 1.43: destruction and soft bodies.
 struct DestructionProbe : ackee::Component {
     using ackee::Component::destructible_damage;
@@ -3179,6 +3325,28 @@ const AckeeApi g_api{
     fake_soft_body_impulse,
     fake_soft_body_volume,
     fake_soft_body_set_compliance,
+    fake_vat_member_count,
+    fake_vat_member,
+    fake_vat_set_member,
+    fake_vat_add_member,
+    fake_vat_play,
+    fake_post_effect_set,
+    fake_post_effect_get,
+    fake_post_effect_enable,
+    fake_synth_play,
+    fake_synth_play_at,
+    fake_synth_set,
+    fake_synth_get,
+    fake_synth_trigger,
+    fake_synth_set_position,
+    fake_synth_stop,
+    fake_synth_playing,
+    fake_fbik_set_effector,
+    fake_fbik_pin_effector,
+    fake_fbik_clear_effector,
+    fake_fbik_set_joint,
+    fake_fbik_set_body,
+    fake_fbik_effector_error,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3996,6 +4164,114 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.46: full-body IK, here and on 1.45.
+    {
+        FullBodyProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_full_body_calls.clear();
+        const ackee::Entity hero = ackee::Entity(AckeeEntity{6, 1});
+        const ackee::Entity other = ackee::Entity(AckeeEntity{3, 1});
+        check(probe.has_full_body() &&
+                  probe.set_effector(hero, "left_hand", ackee::Vec3{0.5f, 1.5f, 0.0f}, std::nullopt, 1.0f) &&
+                  probe.set_effector(hero, "head", ackee::Vec3{0.0f, 1.75f, 0.0f}, ackee::Quat::identity(), 0.5f) &&
+                  !probe.set_effector(hero, "tail", ackee::Vec3{}, std::nullopt, 1.0f) &&
+                  !probe.set_effector(other, "left_hand", ackee::Vec3{}, std::nullopt, 1.0f),
+              "effectors set");
+        check(probe.pin_effector(hero, "left_foot", 1.0f) && probe.clear_effector(hero, "head") &&
+                  probe.set_ik_joint(hero, "spine", 0.5f, 30.0f) && !probe.set_ik_joint(hero, "tail", 0.5f, 30.0f) &&
+                  probe.set_ik_body(hero, 0.25f, 0.75f) && !probe.set_ik_body(other, 1.0f, 1.0f),
+              "pins, joints and the body");
+        check(probe.effector_error(hero, "left_hand") == 0.125f && !probe.effector_error(hero, "head") &&
+                  !probe.effector_error(other, "left_hand"),
+              "an effector's error");
+        check(g_full_body_calls == "set left_hand 1.5 false 1;set head 1.75 true 0.5;set tail 0 false 1;set left_hand 0 "
+                                   "false 1;pin left_foot 1;clear head;joint spine 0.5 30;joint tail 0.5 30;body 0.25 "
+                                   "0.75;body 1 1;",
+              std::format("the calls: {}", g_full_body_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_FULL_BODY_MINOR - 1;
+        old_api.fbik_set_effector = nullptr;
+        old_api.fbik_effector_error = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_full_body() && !probe.set_effector(hero, "left_hand", ackee::Vec3{}, std::nullopt, 1.0f) &&
+                  !probe.effector_error(hero, "left_hand"),
+              "an older host has no full body");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.45: synths, here and on 1.44.
+    {
+        SynthProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_synth_calls.clear();
+        const auto engine = probe.play_synth("engine.synth.ron", 0.8f);
+        check(probe.has_synths() && engine == ackee::SynthHandle{4} && !probe.play_synth("nope.synth.ron", 1.0f),
+              "a synth starts by path");
+        const auto horn = probe.play_synth_at("horn.synth.ron", ackee::Vec3{3.0f, 0.0f, 1.0f}, 1.0f);
+        check(horn == ackee::SynthHandle{5} && probe.set_synth_position(*horn, ackee::Vec3{0.0f, 0.0f, 9.0f}),
+              "a synth at a point");
+        check(probe.set_synth_parameter(*engine, "rpm", 2500.0f) && !probe.set_synth_parameter(*engine, "load", 1.0f) &&
+                  probe.synth_parameter(*engine, "rpm") == 2500.0f && !probe.synth_parameter(*horn, "rpm") &&
+                  probe.fire_synth_trigger(*engine, "backfire") && probe.synth_playing(*engine) &&
+                  !probe.synth_playing(*horn) && probe.stop_synth(*engine, 0.5f),
+              "parameters, triggers and a stop");
+        check(g_synth_calls == "play engine.synth.ron 0.8;play nope.synth.ron 1;at 3;move 5 9;set 4 rpm 2500;set 4 load "
+                               "1;trigger 4 backfire;stop 4 0.5;",
+              std::format("the calls: {}", g_synth_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SYNTH_MINOR - 1;
+        old_api.synth_play = nullptr;
+        old_api.synth_set = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_synths() && !probe.play_synth("engine.synth.ron", 1.0f) &&
+                  !probe.set_synth_parameter(ackee::SynthHandle{4}, "rpm", 1.0f),
+              "an older host plays no synths");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.44: crowds and post effects, here and on 1.43.
+    {
+        ExtrasProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_extras_calls.clear();
+        const ackee::Entity crowd = ackee::Entity(AckeeEntity{9, 1});
+        const ackee::Entity other = ackee::Entity(AckeeEntity{3, 1});
+        check(probe.has_render_extras() && probe.crowd_member_count(crowd) == 12 &&
+                  probe.crowd_member_count(other) == 0,
+              "a crowd's size");
+        check(probe.crowd_member(crowd, 4) ==
+                      ackee::CrowdMember{ackee::Vec3{1.0f, 0.0f, 2.0f}, 0.5f, 1.0f, 1, 0.25f, 1.5f} &&
+                  !probe.crowd_member(crowd, 12) && !probe.crowd_member(other, 0),
+              "a member");
+        ackee::CrowdMember walker;
+        walker.clip = 2;
+        walker.speed = 0.5f;
+        check(probe.set_crowd_member(crowd, 3, walker) && probe.add_crowd_member(crowd, walker) == 12u &&
+                  !probe.add_crowd_member(other, walker) && probe.play_crowd_clip(crowd, 5, "wave", 0.5f, 2.0f),
+              "members placed and played");
+        check(probe.set_post_effect_parameter("vignette", "strength", {0.7f, 0.0f, 0.0f, 1.0f}) &&
+                  probe.post_effect_parameter("vignette", "strength") == std::array<float, 4>{0.4f, 0.0f, 0.0f, 1.0f} &&
+                  !probe.post_effect_parameter("grain", "amount") && probe.enable_post_effect("vignette", false),
+              "post effects");
+        check(g_extras_calls == "set 3 2 0.5;play 5 wave 0.5 2;post vignette strength 0.7 1;enable vignette false;",
+              std::format("the calls: {}", g_extras_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_RENDER_EXTRAS_MINOR - 1;
+        old_api.vat_member_count = nullptr;
+        old_api.post_effect_set = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_render_extras() && probe.crowd_member_count(crowd) == 0 &&
+                  !probe.set_post_effect_parameter("vignette", "strength", {1.0f, 0.0f, 0.0f, 0.0f}),
+              "an older host has no crowds");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

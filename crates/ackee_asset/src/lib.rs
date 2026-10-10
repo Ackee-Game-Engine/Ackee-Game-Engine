@@ -28,6 +28,7 @@ mod source_image;
 mod tangents;
 pub mod test_human;
 mod texture;
+pub mod vat;
 pub mod virtual_geometry;
 
 pub use cooked_texture::{

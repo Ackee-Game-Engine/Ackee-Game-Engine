@@ -34,6 +34,7 @@ mod dispatch;
 mod math;
 mod reference;
 mod structs;
+mod synth;
 mod timers;
 
 use std::collections::BTreeMap;
@@ -82,6 +83,9 @@ pub use dispatch::{ENTITY_COMPONENT, NET_COMPONENT};
 pub use math::{MathFn, MathOp};
 pub use reference::{node_reference, node_reference_path};
 pub use structs::{EnumOp, StructOp};
+pub use synth::{
+    FILTER_MODES, NOISES, SynthNode, SynthSetting, SynthSettingKind, WAVES, synth_node, synth_nodes,
+};
 pub use timers::{TIMERS_VARIABLE, TimerOp, timer_table_type, uses_timers};
 
 /// Which way a pin faces.
@@ -415,6 +419,8 @@ pub enum NodeOp {
     FunctionReturn,
     MacroEntry,
     MacroExit,
+    /// A signal node of a synth graph: `ackee_synth` builds it, never the bytecode compiler.
+    Synth,
     GetVariable(String),
     SetVariable(String),
     GetLocal(String),
@@ -857,7 +863,7 @@ impl NodeRegistry {
             // the engine runs for an animator or an agent, not a component, library or macro
             // library. Its own
             // functions and macros still resolve inside it, through `ctx.asset`.
-            GraphKind::Animation | GraphKind::Behaviour => {}
+            GraphKind::Animation | GraphKind::Behaviour | GraphKind::Synth => {}
             GraphKind::Types => {
                 // Qualified with the module, as a C++ or Rust module's types are.
                 let owner = name.split('.').next().unwrap_or(name);
@@ -998,7 +1004,7 @@ impl NodeRegistry {
 
     /// The definition of `node` where it sits.
     pub fn resolve(&self, node: &Node, ctx: &GraphContext<'_>) -> Result<NodeDef, ResolveError> {
-        if let Some(def) = self.fixed.get(&node.key) {
+        if let Some(def) = self.fixed.get(&node.key).filter(|_| !ctx.asset.is_synth()) {
             return Ok(def.clone());
         }
         let (family, rest) = node.key.split_once('.').ok_or(ResolveError::Unknown)?;
@@ -1006,6 +1012,9 @@ impl NodeRegistry {
             // Pose nodes exist only where poses do.
             "anim" if ctx.asset.is_animation() => animation::node(rest, &node.settings),
             "anim" => Err(ResolveError::Unknown),
+            // Signal nodes exist only in synth graphs, and only they.
+            "synth" if ctx.asset.is_synth() => synth::node(rest, &node.settings),
+            _ if ctx.asset.is_synth() => Err(ResolveError::Unknown),
             "event" if rest == "RepNotify" => builtins::rep_notify(&node.settings, ctx),
             "event" if rest.starts_with("Emit.") => {
                 dispatch::emit_node(self, &rest["Emit.".len()..], ctx)
@@ -1472,6 +1481,21 @@ impl NodeRegistry {
     /// registered components, libraries and the asset itself.
     pub fn catalog(&self, ctx: &GraphContext<'_>) -> Vec<CatalogEntry> {
         let mut out: Vec<CatalogEntry> = Vec::new();
+        // A synth graph holds signal nodes and nothing else.
+        if ctx.asset.is_synth() {
+            for entry in synth::synth_nodes() {
+                let node = Node::new(crate::asset::NodeId(0), entry.key, [0.0, 0.0]);
+                if let Ok(def) = self.resolve(&node, ctx) {
+                    out.push(CatalogEntry {
+                        key: def.key,
+                        title: def.title,
+                        category: def.category,
+                        settings: node.settings,
+                    });
+                }
+            }
+            return out;
+        }
         let animation = ctx.asset.is_animation();
         let mut push = |node: Node| {
             if let Ok(def) = self.resolve(&node, ctx) {

@@ -17,7 +17,7 @@ platformer_assets/level.ron 6 363b4787b59c7e09
 portrait_assets/level.ron 17 9c2a659d5671445c
 ragdoll_playground_assets/level.ron 25 15e9cf313311a15d
 reach_assets/level.ron 6 f71ede6f9c37b6a2
-seasons_assets/level.ron 16 b59e7a53d83d7f79
+seasons_assets/level.ron 17 a7cb2bed8565f540
 showroom_assets/level.ron 23 54a2be10fd071c3f
 terrain_assets/buggy.ron 10 0c179f8bb20ce07b
 terrain_assets/level.ron 12 41b32c6c22b5208b

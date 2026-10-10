@@ -77,8 +77,8 @@ pub struct RecordedTempo {
 
 impl RecordedTempo {
     /// The music `log` describes, as the live music plays it (`ackee_audio::music`): a track
-    /// asked for while another plays starts on that one's next beat or bar line; a stop fades
-    /// the track out from its line, and it is heard until the fade ends.
+    /// asked for while another plays starts on that one's next beat or bar line; the track it
+    /// replaces, or the one a stop ends, fades out from that line and is gone when the fade ends.
     pub fn from_log(log: &MusicLog, per_tick: f64, offset: u64) -> Self {
         let mut heard: Vec<Heard> = Vec::new();
         for &(tick, tempo, quantize, fade) in &log.0 {
@@ -92,19 +92,20 @@ impl RecordedTempo {
                     + h.tempo
                         .next_boundary(asked.saturating_sub(h.origin), quantize, REPORT_RATE)
             });
-            match tempo {
-                Some(tempo) => heard.push(Heard {
+            // The track playing fades out from where the change lands, and is gone when the
+            // fade ends, whether a new track replaces it or the music stops.
+            let fade = (f64::from(fade.max(0.0)) * f64::from(REPORT_RATE)).round() as u64;
+            if let Some(last) = heard.last_mut().filter(|_| playing.is_some()) {
+                let ends = lands + fade;
+                last.until = Some(last.until.map_or(ends, |until| until.min(ends)));
+            }
+            if let Some(tempo) = tempo {
+                heard.push(Heard {
                     from: lands,
                     until: None,
                     origin: lands,
                     tempo,
-                }),
-                None => {
-                    if let Some(last) = heard.last_mut().filter(|_| playing.is_some()) {
-                        let fade = (f64::from(fade.max(0.0)) * f64::from(REPORT_RATE)).round();
-                        last.until = Some(lands + fade as u64);
-                    }
-                }
+                });
             }
         }
         Self { heard, offset }

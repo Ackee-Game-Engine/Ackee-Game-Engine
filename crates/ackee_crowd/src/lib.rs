@@ -42,6 +42,9 @@ pub use grid::Walkable;
 /// An agent's place in its crowd.
 pub type AgentId = u32;
 
+/// How many times a step pushes overlapping agents apart.
+const PUSH_PASSES: usize = 3;
+
 /// How much attention an agent got on the last step.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Band {
@@ -299,6 +302,13 @@ impl Crowd {
 
     /// Pushes overlapping neighbours apart, half each, in slot order; walls still hold.
     fn push_apart(&mut self) {
+        // A few relaxation passes: a push that opens one gap can close another in a crush.
+        for _ in 0..PUSH_PASSES {
+            self.push_apart_once();
+        }
+    }
+
+    fn push_apart_once(&mut self) {
         let reach = self.settings.radius * 2.0;
         let neighbours = grid::Neighbours::build(&self.agents, reach.max(0.01));
         for slot in 0..self.agents.len() {

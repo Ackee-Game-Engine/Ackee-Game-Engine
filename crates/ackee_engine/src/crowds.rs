@@ -69,13 +69,17 @@ fn walkable_for(world: &World, walk: &CrowdWalkDesc, origin: Vec3) -> Walkable {
     let width = (((max[0] - min[0]) / cell).ceil().max(1.0) as usize).min(4096);
     let height = (((max[1] - min[1]) / cell).ceil().max(1.0) as usize).min(4096);
     let corner = Vec2::new(min[0], min[1]);
-    match world.resource::<ackee_nav::NavWorld>() {
+    let mut walkable = match world.resource::<ackee_nav::NavWorld>() {
         Some(nav) => Walkable::sample(corner, cell, width, height, |centre| {
             let at = Vec3::new(origin.x + centre.x, origin.y, origin.z + centre.y);
             nav.height(0, at).is_some()
         }),
         None => Walkable::open(corner, cell, width, height),
+    };
+    for [low, high] in &walk.blocked {
+        walkable.block(Vec2::new(low[0], low[1]), Vec2::new(high[0], high[1]));
     }
+    walkable
 }
 
 /// Makes the sims of crowds that walk, once their VAT crowds are in play.

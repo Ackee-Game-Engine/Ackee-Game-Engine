@@ -307,6 +307,10 @@ pub struct CrowdWalkDesc {
     pub area: Option<[[f32; 2]; 2]>,
     /// The walkable grid's cell, metres.
     pub cell: f32,
+    /// Rectangles no one walks through (stalls, a fountain), on top of what the navigation mesh
+    /// leaves out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<[[f32; 2]; 2]>,
     /// Each agent walks to one of these, in turn by its number.
     pub goals: Vec<[f32; 2]>,
     pub max_speed: f32,
@@ -328,6 +332,7 @@ impl Default for CrowdWalkDesc {
             spawn: [[-10.0, -10.0], [10.0, 10.0]],
             area: None,
             cell: 0.5,
+            blocked: Vec::new(),
             goals: Vec::new(),
             max_speed: 1.4,
             radius: 0.3,

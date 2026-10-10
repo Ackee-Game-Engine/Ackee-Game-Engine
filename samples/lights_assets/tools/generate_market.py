@@ -1,7 +1,7 @@
 """Generates the night market sample's scene and sky.
 
 Writes `level.ron` (the ground, two rows of stalls, 480 lanterns on strings over the aisle,
-20 stall lamps, the moon, the camera and a light probe volume) and `sky/night.hdr` (an
+20 stall lamps, the moon, the camera, a light probe volume and a crowd of 5,000 shoppers) and `sky/night.hdr` (an
 equirectangular night sky with a moon). The prefabs in `prefabs/` are written by hand.
 
 Run from anywhere with Python 3; the output is deterministic. After changing the scene, bake the
@@ -18,6 +18,7 @@ LANTERNS_PER_STRING = 20
 STALLS_PER_SIDE = 10
 LANTERN_PREFABS = ["prefabs/lantern_warm.ron", "prefabs/lantern_red.ron", "prefabs/lantern_teal.ron"]
 STALL_PREFABS = ["prefabs/stall_red.ron", "prefabs/stall_teal.ron", "prefabs/stall_gold.ron"]
+SHOPPERS = 5000
 
 
 def number(value):
@@ -94,6 +95,19 @@ def level():
                 f"transform: (translation: {vec(x, y, z)})",
                 f'components: [(type: "Flicker", properties: {{ "seed": {seed} }})]',
             ]))
+    # The shoppers (Phase 67): a walking VAT crowd over the whole square, heading for the ends of
+    # the aisle and the streets either side. The rows of stalls are blocked whole, so nobody
+    # squeezes through the gaps between them.
+    rows = ", ".join(
+        f"(({number(side * 6.0 - 1.7)}, -29.9), ({number(side * 6.0 + 1.7)}, 29.9))" for side in (-1, 1)
+    )
+    lines.append(entity([
+        'name: Some("Market crowd")',
+        "vat_crowd: Some((vat: \"robots.vat.ron\", walk: Some(("
+        f"agents: {SHOPPERS}, spawn: ((-38.0, -38.0), (38.0, 38.0)), area: Some(((-40.0, -40.0), (40.0, 40.0))), "
+        f"blocked: [{rows}], goals: [(0.0, -34.0), (0.0, 34.0), (-30.0, 0.0), (30.0, 0.0)], seed: 7)))))",
+        'components: [(type: "Shoppers", properties: { "interval": 2.0 })]',
+    ]))
     lines += ["    ],", ")", ""]
     return "\n".join(lines)
 

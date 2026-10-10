@@ -3135,6 +3135,8 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
 /// script despawns ([`ackee_script_host::ScriptHost::set_despawn_cleanup`]), so every way an
 /// entity leaves frees the same things.
 pub fn release_entity(world: &mut World, member: Entity) {
+    // Remove observers first (Phase 66b), while everything the entity holds is still there.
+    world.notify_despawn(member);
     {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();

@@ -1,0 +1,90 @@
+# Required components and observers
+
+Phase 66 adds two pieces of reactivity to the ECS. Both are opt-in: a world where nothing
+declares a requirement or registers an observer behaves exactly as it did before.
+
+- A component can **require** others. Adding it to an entity that lacks them adds them too, with
+  their defaults.
+- An **observer** runs when a component is added to an entity, changes, or is removed, or when
+  a named event is triggered on an entity.
+
+## Required components
+
+```rust
+// Every Hero has a Health and an Inventory, whoever adds it.
+ctx.require_component("my_game.Hero", "my_game.Health");
+ctx.require_component("my_game.Hero", "my_game.Inventory");
+```
+
+```cpp
+require_component("my_game.Hero", "my_game.Health");
+```
+
+A requirement is met when the component arrives: when a scene or prefab spawns it, when gameplay
+adds it, or when a bundle in engine code includes it. This happens before anything else can see
+the entity.
+
+- Requirements are met in the order they were declared.
+- A required component's own requirements follow at once.
+- A requirement the entity already meets is left alone, keeping that component's value.
+
+Each requirement is therefore inserted once, in a fixed order, whatever shape the requirements
+take. A component cannot require itself.
+
+In engine code, the same thing is `World::require` (with a constructor) or
+`World::require_default::<A, B>()`.
+
+## Observers
+
+```rust
+let me = ctx.entity();
+// When any entity gets a Burning component, call on_ignited(entity) on this one.
+ctx.observe(me, "my_game.FireAlarm", "on_ignited", Observe::Added("my_game.Burning"));
+// When a door is opened, wherever it is.
+ctx.observe(me, "my_game.FireAlarm", "on_door", Observe::Event("door_opened"));
+// And somewhere else:
+ctx.trigger_event(door, "door_opened");
+```
+
+```cpp
+observe(entity(), "my_game.FireAlarm", "on_ignited", ackee::Observe::added, "my_game.Burning");
+trigger_event(door, "door_opened");
+```
+
+An observer names a function of one of the module's components on an entity. That function is
+called with the entity the trigger happened to, as any other call to a component function is.
+`observe` returns an id that `stop_observing` takes. An observer whose entity is despawned stops
+by itself.
+
+| Trigger | When it runs |
+|---|---|
+| `Added` | The component was added to an entity that did not have it. |
+| `Changed` | The component's value changed on an entity that already had it, since the last flush. |
+| `Removed` | The component is about to be removed, or its entity despawned. |
+| `Event` | `trigger_event` fired the event on an entity. |
+
+## When observers run
+
+Added, Changed and Event observers run at the **command flush**, which the schedule runs at the
+end of every stage (ADR 0034). Triggers are handled in the order they happened, and each
+trigger's observers in the order they were registered. Whatever an observer does is observed in
+turn: inserting, removing, spawning or triggering. A flush keeps running until nothing is
+pending, up to 64 rounds, and anything still pending after that waits for the next flush.
+
+The flush is serial, so an observer never runs on a worker thread. Parallel systems queue their
+changes in their own command queues, which the stage merges in its serial order. A chain of
+observers therefore gives the same world, in the same order, at one thread or many.
+
+Removed observers run **before** the component goes, so they can still read it. A despawn tells
+them for every component of the entity before the engine frees what it held for that entity (its
+materials, terrain, groom and place in the scene's id map). In engine code, `World::notify_despawn`
+does this, and the despawn that follows does not tell them again.
+
+Gameplay observers (the functions above) are called on the main thread, in the same order, from
+a queue the script host drains. A Removed observer in gameplay code is called after the removal,
+with the entity it happened to.
+
+## What it is not
+
+Hierarchies are not kept by observers. Parenting stays above the ECS (ADR 0009), with its own
+calls.

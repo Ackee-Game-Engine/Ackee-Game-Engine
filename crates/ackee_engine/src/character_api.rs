@@ -59,6 +59,8 @@ pub fn install(host: &mut ScriptHost) {
     crate::synth_api::install(host);
     // And full-body IK's (ABI 1.46).
     crate::full_body_api::install(host);
+    // And reactivity's engine components (ABI 1.47).
+    crate::reactivity_api::install(host);
 }
 
 /// Makes sure `world` has a [`ScriptHost`] and that the host can reach the character systems.

@@ -58,6 +58,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Mover",
             "probe_rust.Navigator",
             "probe_rust.Netter",
+            "probe_rust.Observer",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
             "probe_rust.Placard",
@@ -1197,6 +1198,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Mover",
             "probe_rust.Navigator",
             "probe_rust.Netter",
+            "probe_rust.Observer",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
             "probe_rust.Placard",
@@ -1490,6 +1492,46 @@ fn destruction_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_destruction(&mut host, &mut world, "probe_rust.Rubble");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.47: required components and observers from Rust gameplay code. The C++ half is
+/// `cpp_reactivity_from_gameplay_code`; both go through `common::check_reactivity`.
+#[test]
+fn reactivity_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_reactivity(&mut host, &mut world, "probe_rust.Observer");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.46 (Phase 65's full-body IK) loads on a newer host and finds
+/// `fbik_effector_error` where 1.46 put it (Phase 66).
+#[test]
+fn frozen_abi_1_46_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_46())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_46");
+    let ty = "probe_abi_1_46.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_46"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("solved"),
+        Some(PropertyValue::Bool(false)),
+        "not a humanoid"
+    );
     host.unload_all(&mut world);
 }
 

@@ -64,6 +64,7 @@ mod physics;
 mod players;
 mod privacy;
 mod ragdoll;
+mod reactivity;
 mod reflect;
 mod render_extras;
 mod sky;
@@ -113,6 +114,7 @@ pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
 pub use players::{PadCapabilities, PadMotion, PlayerEvent, PlayerInfo, TriggerEffect};
 pub use privacy::{Consent, Sharing};
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
+pub use reactivity::Observe;
 pub use reflect::{
     AArray, AString, ArgValue, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property,
     Value,
@@ -144,8 +146,8 @@ pub mod prelude {
         CharacterMove, Color, Component, Consent, Context, DisplayMode, Ease, Entity, Font,
         FootFeatures, FootState, InputDevice, IntoAnimationParameter, JointAxis, Key, LayerMask,
         LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
-        NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat,
-        RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
+        NetMode, NetOwner, Observe, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation,
+        Quat, RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
         SynthHandle, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, VehicleInput, VehicleState,
         VehicleWheel, Weather, WeatherEvent, WeatherSample, WindowMode, WindowState,
     };

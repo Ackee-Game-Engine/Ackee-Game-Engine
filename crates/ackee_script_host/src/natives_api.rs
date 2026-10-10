@@ -20,6 +20,9 @@ use ackee_script_api::{
 };
 use ackee_script_api::{ACKEE_MOVE2D_GROUNDED, ACKEE_MOVE2D_MOVED, ACKEE_NO_TILE};
 use ackee_script_api::{
+    ACKEE_OBSERVE_ADDED, ACKEE_OBSERVE_CHANGED, ACKEE_OBSERVE_EVENT, ACKEE_OBSERVE_REMOVED,
+};
+use ackee_script_api::{
     ACKEE_PAD_CAP_ADAPTIVE_TRIGGERS, ACKEE_PAD_CAP_HD_HAPTICS, ACKEE_PAD_CAP_MOTION,
     AckeePadMotion, AckeePlayerInfo, AckeeTriggerEffect,
 };
@@ -27,7 +30,7 @@ use ackee_script_api::{AckeeSmartSlot, AckeeTableCell, AckeeTableRef, AckeeWorld
 
 use crate::api::HOST_API;
 use crate::natives::{Native, latent, latent_cancel, results};
-use crate::natives_context::{context, float, target, text, vec};
+use crate::natives_context::{ContextFn, context, float, target, text, vec};
 use crate::{from_abi_entity, to_abi_entity};
 
 const PURE: FunctionFlags = FunctionFlags::PURE;
@@ -242,6 +245,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(render_extras());
     natives.extend(synths());
     natives.extend(full_body());
+    natives.extend(reactivity());
     natives
 }
 
@@ -7088,6 +7092,140 @@ fn full_body() -> Vec<Native> {
         )
         .at("Animation|Full Body IK", &["fbik_effector_error"]),
     ]
+}
+
+/// ABI 1.47 (Phase 66): required components and observers.
+fn reactivity() -> Vec<Native> {
+    let mut natives = vec![
+        context(
+            "require_component",
+            IMPURE,
+            &[
+                ("component", TypeDesc::String),
+                ("required", TypeDesc::String),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let component = text(&args[0]);
+                let required = text(&args[1]);
+                // SAFETY: both names are readable for the call.
+                let set = unsafe {
+                    (HOST_API.component_require)(
+                        host,
+                        component.as_ptr().cast(),
+                        component.len(),
+                        required.as_ptr().cast(),
+                        required.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Gameplay|Reactivity", &["component_require"]),
+    ];
+    natives.extend([
+        observe_node(
+            "observe_added",
+            "subject",
+            observe_with::<ACKEE_OBSERVE_ADDED>,
+        ),
+        observe_node(
+            "observe_changed",
+            "subject",
+            observe_with::<ACKEE_OBSERVE_CHANGED>,
+        ),
+        observe_node(
+            "observe_removed",
+            "subject",
+            observe_with::<ACKEE_OBSERVE_REMOVED>,
+        ),
+        observe_node(
+            "observe_event",
+            "event",
+            observe_with::<ACKEE_OBSERVE_EVENT>,
+        ),
+        context(
+            "stop_observing",
+            IMPURE,
+            &[("observer", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let stopped = unsafe { (HOST_API.observer_remove)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(stopped)))
+            },
+        )
+        .at("Gameplay|Reactivity", &["observer_remove"]),
+        context(
+            "trigger_event",
+            IMPURE,
+            &[entity(), ("event", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let event = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let triggered = unsafe {
+                    (HOST_API.event_trigger)(
+                        host,
+                        target(me, &args[0]),
+                        event.as_ptr().cast(),
+                        event.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(triggered)))
+            },
+        )
+        .at("Gameplay|Reactivity", &["event_trigger"]),
+    ]);
+    natives
+}
+
+/// An observer node of one kind: the observing entity (0 is the caller's), its component and
+/// function, and the component or event watched (`subject`). Answers the observer's id, 0 when
+/// refused.
+fn observe_node(name: &str, subject: &str, call: ContextFn) -> Native {
+    context(
+        name,
+        IMPURE,
+        &[
+            entity(),
+            ("component", TypeDesc::String),
+            ("function", TypeDesc::String),
+            (subject, TypeDesc::String),
+        ],
+        Some(TypeDesc::U32),
+        call,
+    )
+    .at("Gameplay|Reactivity", &["observer_add"])
+}
+
+/// The body of an [`observe_node`] of the kind `KIND` (an `ACKEE_OBSERVE_*` constant).
+///
+/// # Safety
+/// As for [`ContextFn`].
+unsafe fn observe_with<const KIND: u32>(
+    host: *mut c_void,
+    me: Entity,
+    args: &[PropertyValue],
+) -> Answer {
+    let component = text(&args[1]);
+    let function = text(&args[2]);
+    let subject = text(&args[3]);
+    // SAFETY: the names are readable for the call.
+    let id = unsafe {
+        (HOST_API.observer_add)(
+            host,
+            target(me, &args[0]),
+            component.as_ptr().cast(),
+            component.len(),
+            function.as_ptr().cast(),
+            function.len(),
+            KIND,
+            subject.as_ptr().cast(),
+            subject.len(),
+        )
+    };
+    Ok(Some(PropertyValue::U32(id)))
 }
 
 /// A crowd member from a node's six member inputs.

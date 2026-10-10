@@ -745,3 +745,53 @@ fn the_host_quits_mid_round_and_the_round_goes_on() {
     assert!((position(a.world(), a_player) - from_a).length() > 1.0);
     assert!((position(a.world(), b_on_a) - from_b).length() > 1.0);
 }
+
+/// Phase 40 in the replay the parity row runs: the camera starts the ambience bed, the shots
+/// are positional container voices, and they duck the bed, a report line for each turn of the
+/// ducking with its frame.
+#[test]
+fn the_gunfire_ducks_the_ambience_bed() {
+    let project = Project::load(&samples().join("net_arena_rust")).unwrap();
+    let layers = &project.manifest.physics.layers;
+    let assets = samples().join("net_arena_assets");
+    let recording = ackee_engine::platform::InputRecording::load(&assets.join("replays/play.ron"))
+        .expect("the parity row's replay");
+    let report = support::simulate_scene_with_graphics(
+        Some(&support::rust_module("net_arena_rust")),
+        &[],
+        &assets.join("level.ron"),
+        Some(&assets.join("input.ron")),
+        CollisionLayers::new(&layers.names, &layers.ignore).unwrap(),
+        &Default::default(),
+        &project.manifest.audio,
+        recording,
+        600,
+        &support::scratch("net_arena", "ducking"),
+    );
+    let lines = &report.sounds;
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("container ") && l.contains("/arena_hum.sound.ron ambience ")),
+        "the bed: {lines:?}"
+    );
+    let shots = lines
+        .iter()
+        .filter(|l| l.starts_with("container ") && l.contains("/shot.sound.ron sfx "))
+        .count();
+    let ducks: Vec<&String> = lines.iter().filter(|l| l.starts_with("duck ")).collect();
+    eprintln!("{shots} shots, ducking: {ducks:?}");
+    assert!(shots > 0, "the replay fires: {lines:?}");
+    assert!(
+        ducks
+            .iter()
+            .any(|l| l.starts_with("duck ambience -6 frame ")),
+        "a shot ducks the bed all the way: {ducks:?}"
+    );
+    assert!(
+        ducks
+            .iter()
+            .any(|l| l.starts_with("duck ambience 0 frame ")),
+        "and lets it go: {ducks:?}"
+    );
+}

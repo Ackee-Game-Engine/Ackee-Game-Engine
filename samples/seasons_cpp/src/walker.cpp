@@ -1,7 +1,8 @@
 // Isla, walking the loop, with a footstep in the voice of whatever is underfoot.
 // Same behaviour as Walker in samples/seasons_rust/src/lib.rs.
 //
-// ABI 1.15 and older: terrain_layer_at, animation_event_fired, play_sound, weather.
+// ABI 1.15 and older: terrain_layer_at, animation_event_fired, play_sound, weather; ABI 1.22's
+// sound_play_at puts the footstep at her feet (Phase 40b's occlusion acts on it).
 #include "seasons.hpp"
 
 #include <cmath>
@@ -55,7 +56,13 @@ public:
         if (animation_event_fired(entity(), "Footstep")) {
             steps = steps + 1u;
             const auto [sound, index_of] = underfoot(x, z);
-            play_sound(sound, 0.7f);
+            // At her feet, heard from the camera: behind the hut, its walls muffle the step.
+            if (has_spatial_sound()) {
+                const auto spatial = ackee::Spatial::range(seasons::footstep_near, seasons::footstep_far);
+                play_sound_at(sound, placed.translation, 0.7f, spatial);
+            } else {
+                play_sound(sound, 0.7f);
+            }
             set_global("surface", static_cast<double>(index_of));
             set_global("steps", static_cast<double>(steps.get()));
         }

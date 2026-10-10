@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Synthesizes the ragdoll playground's impact sounds (Phase 40f) and the net arena's gunfire
-(Phase 40), so the samples ship no recorded audio.
+"""Synthesizes the ragdoll playground's impact sounds (Phase 40f) and the net arena's gunfire and
+ambience (Phase 40), so the samples ship no recorded audio.
 
     python scripts/make_impact_sounds.py
 
@@ -94,6 +94,25 @@ def render(seconds, seed, cutoff, body, decay):
     return [int(max(-1.0, min(1.0, s / peak * 0.9)) * 32767) for s in out]
 
 
+def hum(seconds):
+    """The arena's ambience bed: a low electrical hum with a slow swell, every part of it a whole
+    number of cycles long so that it loops without a seam."""
+    count = int(RATE * seconds)
+    out = []
+    for i in range(count):
+        t = i / RATE
+        swell = 0.75 + 0.25 * math.sin(2.0 * math.pi * t / seconds)
+        tone = (
+            math.sin(2.0 * math.pi * 55.0 * t) * 0.5
+            + math.sin(2.0 * math.pi * 110.0 * t) * 0.3
+            + math.sin(2.0 * math.pi * 165.0 * t) * 0.12
+            + math.sin(2.0 * math.pi * 330.0 * t) * 0.05
+        )
+        out.append(tone * swell)
+    peak = max(abs(s) for s in out)
+    return [int(s / peak * 0.5 * 32767) for s in out]
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for index, (cutoff, body) in enumerate([(1800, 95), (2400, 120), (1500, 80)], start=1):
@@ -102,6 +121,7 @@ def main():
     ARENA.mkdir(parents=True, exist_ok=True)
     for index, (cutoff, body) in enumerate([(7000, 160), (6200, 140), (7600, 180)], start=1):
         write_flac(ARENA / f"shot{index}.flac", render(0.3, 20 + index, cutoff, body, 18.0))
+    write_flac(ARENA / "arena_hum.flac", hum(4.0))
 
 
 if __name__ == "__main__":

@@ -117,7 +117,7 @@ version = "0.1.0"
 # Ackee supports Rust edition 2024 or newer only. Do not lower this.
 edition = "2024"
 rust-version = "1.96"
-license = "LicenseRef-Proprietary"
+license = "LicenseRef-Ackee-Engine-License-1.0"
 authors = ["Ackee Engine contributors"]
 
 [workspace.dependencies]

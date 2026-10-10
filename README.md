@@ -256,4 +256,4 @@ scripts/ci-local.sh fmt clippy test
 ```
 
 ## License
-Proprietary. Copyright (c) 2026 Ackee Engine. All rights reserved. See [LICENSE](LICENSE).
+The Ackee Engine License 1.0 ([LICENSE](LICENSE)): free to use until your lifetime gross revenue from products made with Ackee passes US$1,000,000, then a royalty of 0.5% of that revenue above US$1,000,000. It is source-available, not open source. Copyright (c) 2026 Ackee Engine.

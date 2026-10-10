@@ -7,7 +7,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.96"
 publish = false
-license = "LicenseRef-Proprietary"
+license = "LicenseRef-Ackee-Engine-License-1.0"
 
 [package.metadata]
 cargo-fuzz = true

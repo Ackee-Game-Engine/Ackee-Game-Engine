@@ -1,6 +1,6 @@
 # Third-party notices
 
-The Ackee Engine is proprietary (see [LICENSE](LICENSE)). This file lists everything in this
+The Ackee Engine is under the Ackee Engine License (see [LICENSE](LICENSE)). This file lists everything in this
 repository, or fetched into a build of it, that is **not** Ackee's own: what it is, where it is,
 the licence it comes under, and where that licence's text is kept. The licence texts themselves
 are in the files it points to.
@@ -56,7 +56,7 @@ data files are used, as `content/humans/LICENSES.md` explains.
 
 `tools/face_capture` can use MediaPipe and OpenCV if they are installed. They are not shipped.
 
-## Not proprietary: the Blender add-on
+## Under its own licence: the Blender add-on
 
 `tools/blender/` is licensed under the **GNU GPL, version 3 or later** ([LICENSE](tools/blender/LICENSE),
 full text in [COPYING](tools/blender/COPYING)). It shares no code with the engine. The two

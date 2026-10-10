@@ -433,3 +433,74 @@ fn a_misbehaving_client_is_disconnected_and_the_rest_play_on() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const TREE_PREFAB: &str = r#"(name: Some("Tree"), replicated: Some((interpolate: false)),
+    children: [(name: Some("Branch"), transform: (translation: (0.0, 1.0, 0.0)))])"#;
+
+/// A prefab's children get ids on the server that its clients cannot know. A client that spawned
+/// two such prefabs in one frame once gave their children the ids the server allocated next,
+/// and so took the next spawn for one it already had; the children now have ids of the
+/// client's own, and every later spawn arrives.
+#[test]
+fn a_prefabs_children_never_take_a_later_spawns_id() {
+    let dir = std::env::temp_dir().join(format!("ackee_netplay_{}_trees", std::process::id()));
+    std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+    std::fs::write(dir.join("level.ron"), LEVEL).unwrap();
+    std::fs::write(dir.join("prefabs/tree.ron"), TREE_PREFAB).unwrap();
+    let hub = LoopbackHub::new();
+    let mut server = game(&dir);
+    let mut client = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(client.world_mut(), hub.client()).unwrap();
+    for _ in 0..5 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let plant = |server: &mut Simulation, x: f32| {
+        let world = server.world_mut();
+        let entity = world.spawn();
+        world
+            .resource_mut::<EngineRequests>()
+            .unwrap()
+            .prefabs
+            .push(PrefabRequest {
+                entity,
+                path: "prefabs/tree.ron".into(),
+                transform: Transform::from_xyz(x, 0.0, 3.0),
+            });
+    };
+    // Two in one frame, then a third.
+    plant(&mut server, -4.0);
+    plant(&mut server, 0.0);
+    for _ in 0..5 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    plant(&mut server, 4.0);
+    for _ in 0..5 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let count = |world: &World, name: &str| {
+        world
+            .query_ref::<(Entity, &Name)>()
+            .filter(|(_, n)| n.0 == name)
+            .count()
+    };
+    assert_eq!(count(server.world(), "Tree"), 3);
+    assert_eq!(count(client.world(), "Tree"), 3, "every spawn arrived");
+    assert_eq!(count(client.world(), "Branch"), 3);
+    let session = client.world().resource::<ClientSession>().unwrap();
+    assert_eq!(session.stats.spawns, 3);
+    // The branches' ids are the client's own.
+    let world = client.world();
+    for (entity, name) in world.query_ref::<(Entity, &Name)>() {
+        if name.0 == "Branch" {
+            let id = world.get::<NetId>(entity).unwrap();
+            assert!(id.0 >= ackee_engine::net::LOCAL_IDS_START, "{id:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

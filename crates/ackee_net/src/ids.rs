@@ -3,8 +3,10 @@
 //! Level entities get their [`NetId`] from their authored [`SceneId`], so a server and its
 //! clients agree on them without a spawn message. Everything else (prefab children and
 //! entities spawned while playing) gets an id the server allocates, from
-//! [`ALLOCATED_IDS_START`] up; clients learn those from spawn messages. Entity references
-//! travel as `NetId`s, and [`NetEntityMap`] turns them back into entities.
+//! [`ALLOCATED_IDS_START`] up; clients learn those from spawn messages. The parts of a prefab a
+//! client spawns for the server (its children) get ids of the client's own, from
+//! [`LOCAL_IDS_START`] up, so they never take an id the server will send later. Entity
+//! references travel as `NetId`s, and [`NetEntityMap`] turns them back into entities.
 
 use std::collections::HashMap;
 
@@ -13,6 +15,12 @@ use ackee_scene::SceneId;
 
 /// The first id a server allocates. Derived ids (from authored scene ids) are below it.
 pub const ALLOCATED_IDS_START: u32 = 1 << 31;
+
+/// The first id a client gives an entity of its own that the server never names: the parts of
+/// a prefab the server spawned (its children), whose ids on the server the client cannot know.
+/// A server would have to allocate a billion ids to reach it, so a spawn that arrives later
+/// never finds its id already taken by one of these.
+pub const LOCAL_IDS_START: u32 = ALLOCATED_IDS_START + (1 << 30);
 
 /// Bits of a derived id that hold the authored id within its scene; the scene's namespace is
 /// above them (Phase 43).
@@ -58,6 +66,7 @@ impl NetId {
 pub struct NetEntityMap {
     entities: HashMap<NetId, Entity>,
     next_allocated: u32,
+    next_local: u32,
 }
 
 impl NetEntityMap {
@@ -74,9 +83,16 @@ impl NetEntityMap {
         id
     }
 
+    /// A fresh id from [`LOCAL_IDS_START`] up, for an entity only this client knows.
+    pub fn allocate_local(&mut self) -> NetId {
+        let id = NetId(LOCAL_IDS_START + self.next_local);
+        self.next_local += 1;
+        id
+    }
+
     /// Makes sure [`allocate`](Self::allocate) never returns `id` (for ids a server sent).
     pub fn reserve(&mut self, id: NetId) {
-        if id.is_allocated() {
+        if id.is_allocated() && id.0 < LOCAL_IDS_START {
             self.next_allocated = self.next_allocated.max(id.0 - ALLOCATED_IDS_START + 1);
         }
     }
@@ -199,6 +215,12 @@ mod tests {
             NetId(ALLOCATED_IDS_START + 7),
             "derived ids are separate"
         );
+        // A client's own ids are another range again, and do not move the shared one.
+        assert_eq!(map.allocate_local(), NetId(LOCAL_IDS_START));
+        map.insert(NetId(LOCAL_IDS_START + 9), Entity::from_bits(1));
+        assert_eq!(map.allocate(), NetId(ALLOCATED_IDS_START + 8));
+        assert_eq!(map.allocate_local(), NetId(LOCAL_IDS_START + 1));
+        assert!(NetId(LOCAL_IDS_START).is_allocated());
     }
 
     #[test]

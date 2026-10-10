@@ -2374,6 +2374,19 @@ fn spawn_dynamic(
         .expect("inserted above")
         .insert(spawn.id, entity);
     let _ = world.insert(entity, spawn.id);
+    // The prefab's other parts have ids on the server this client cannot know: they get ids of
+    // the client's own, so the ids the server allocates next stay free here for its spawns.
+    for part in descendants(world, entity) {
+        if world.has::<NetId>(part) {
+            continue;
+        }
+        let map = world
+            .resource_mut::<NetEntityMap>()
+            .expect("inserted above");
+        let id = map.allocate_local();
+        map.insert(id, part);
+        let _ = world.insert(part, id);
+    }
     let mut replicated = world.get::<Replicated>(entity).cloned().unwrap_or_default();
     replicated.owner = spawn.owner;
     let _ = world.insert(entity, replicated);
@@ -2382,6 +2395,25 @@ fn spawn_dynamic(
     update_prediction_role(world, entity, my_id);
     apply_changes(world, registry, changes);
     true
+}
+
+/// Every entity under `root`, children before grandchildren.
+fn descendants(world: &World, root: Entity) -> Vec<Entity> {
+    let mut found = vec![root];
+    let mut next = 0;
+    while next < found.len() {
+        let parent = found[next];
+        let mut children: Vec<Entity> = world
+            .query_ref::<(Entity, &Parent)>()
+            .filter(|(_, p)| p.0 == parent)
+            .map(|(e, _)| e)
+            .collect();
+        children.sort_by_key(|e| e.to_bits());
+        found.extend(children);
+        next += 1;
+    }
+    found.remove(0);
+    found
 }
 
 /// Removes an entity the server despawned.

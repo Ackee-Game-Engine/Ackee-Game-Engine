@@ -5,24 +5,30 @@
 //! for a collider that names none, `*` for any) with a container and a force threshold. The
 //! physics reports a contact force event for every pair over the lowest threshold
 //! ([`ackee_physics::Physics::set_impact_threshold`]), without changing the events gameplay
-//! hears; each tick, every event that crossed its threshold that step plays the pair's
-//! container at the moving body, louder the harder the hit:
+//! hears; each tick, every pair whose force crossed its own rule's threshold that step plays the
+//! rule's container at the moving body, louder the harder the hit:
 //!
 //! - **The first rule that matches** a pair, in the order the section lists them, either way
 //!   round.
-//! - **Rate-limited per body**: a body that made an impact sound less than `min_interval`
-//!   seconds ago makes no other, so a crate rattling to rest does not machine-gun.
+//! - **Crossing the rule's threshold**, not the lowest: a pair is remembered as over its rule's
+//!   threshold from one step to the next, and a hit is a step it is over when it was not the
+//!   step before. A contact that started gently (over the lowest threshold, under its own) and
+//!   then took a hard knock still knocks.
+//! - **Rate-limited per moving body**: a body that made an impact sound less than `min_interval`
+//!   seconds ago makes no other, so a crate rattling to rest does not machine-gun. Bodies that
+//!   do not move (the ground, a wall) are never limited, so one crate landing does not silence
+//!   the next one landing on the same floor.
 //! - **Volume** from 0.3 at the threshold to 1 at eight times it.
 //!
 //! The events come in the physics' own order and the containers draw from the sound random
 //! numbers, so the same run plays the same impacts on the same ticks in C++, Rust and graphs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ackee_core::FixedTime;
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
-use ackee_physics::{BodyKind, Collider, Physics, RigidBody};
+use ackee_physics::{BodyKind, CharacterController, Collider, Physics, RigidBody};
 use ackee_scene::{GlobalTransform, Transform};
 
 /// One `[[audio.impact]]`.
@@ -48,6 +54,9 @@ pub struct ImpactSounds {
     pub rules: Vec<ImpactRule>,
     /// By entity (its bits), the fixed tick of its last impact sound.
     last: BTreeMap<u64, u64>,
+    /// The pairs (entity bits, lower first) whose force was over their rule's threshold on the
+    /// last step that had force events.
+    above: BTreeSet<(u64, u64)>,
 }
 
 /// A hit the physics reported this step.
@@ -76,17 +85,18 @@ pub fn configure(world: &mut World, sections: &[ackee_project::AudioImpactSectio
     world.insert_resource(ImpactSounds {
         rules,
         last: BTreeMap::new(),
+        above: BTreeSet::new(),
     });
 }
 
-/// The hits among the force events from `from` on that crossed a threshold this step.
+/// This step's force events from `from` on: every pair the physics heard over the lowest
+/// threshold, which [`play`] holds to its own rule's.
 pub fn impacts(physics: &Physics, from: usize) -> Vec<Impact> {
     physics
         .force_events()
         .get(from..)
         .unwrap_or_default()
         .iter()
-        .filter(|event| event.impact_started)
         .map(|event| Impact {
             a: event.a,
             b: event.b,
@@ -110,12 +120,19 @@ fn position(world: &World, entity: Entity) -> Option<Vec3> {
         .or_else(|| world.get::<Transform>(entity).map(|t| t.translation))
 }
 
-/// Whether an entity is (on) a body that moves: one with no body of its own is moved with the
-/// body it is part of, so it counts unless it is the world's.
-fn moves(world: &World, entity: Entity) -> bool {
-    world
-        .get::<RigidBody>(entity)
-        .is_none_or(|body| body.0.kind != BodyKind::Fixed)
+/// The body an entity's collider is part of, if that body moves. A collider with no body of its
+/// own is part of the body of the ancestor the physics attached it to; one with no such
+/// ancestor (a wall placed with only a collider) the physics gives a fixed body.
+fn moving_body(world: &World, entity: Entity) -> Option<Entity> {
+    let owner = world
+        .resource::<Physics>()
+        .and_then(|physics| physics.body_entity(entity))
+        .unwrap_or(entity);
+    let moves = match world.get::<RigidBody>(owner) {
+        Some(body) => body.0.kind != BodyKind::Fixed,
+        None => world.has::<CharacterController>(owner),
+    };
+    moves.then_some(owner)
 }
 
 /// The volume a hit of `force` plays at for a rule of `threshold`.
@@ -130,20 +147,23 @@ pub fn volume(force: f32, threshold: f32) -> f32 {
 
 /// Plays this step's impacts, as the module says.
 pub fn play(world: &mut World, impacts: &[Impact]) {
-    if impacts.is_empty() {
-        return;
-    }
-    let Some(sounds) = world.resource::<ImpactSounds>() else {
+    let Some(sounds) = world.resource_mut::<ImpactSounds>() else {
         return;
     };
+    if impacts.is_empty() {
+        // Nothing over the lowest threshold this step: every pair has let go.
+        sounds.above.clear();
+        return;
+    }
     if sounds.rules.is_empty() {
         return;
     }
+    let mut sounds = sounds.clone();
     let (tick, step) = world
         .resource::<FixedTime>()
         .map_or((0, 1.0 / 60.0), |t| (t.tick(), t.step_secs()));
-    let mut sounds = sounds.clone();
     let mut plays = Vec::new();
+    let mut above = BTreeSet::new();
     for impact in impacts {
         let (ma, mb) = (material(world, impact.a), material(world, impact.b));
         let Some(rule) = sounds.rules.iter().find(|r| r.matches(&ma, &mb)) else {
@@ -152,32 +172,43 @@ pub fn play(world: &mut World, impacts: &[Impact]) {
         if impact.force <= rule.threshold {
             continue;
         }
-        let wait = (f64::from(rule.min_interval) / f64::from(step.max(1.0e-6))).ceil() as u64;
-        let resting = |e: &Entity| {
-            sounds
-                .last
-                .get(&e.to_bits())
-                .is_some_and(|t| tick < t + wait)
+        // A hit is the step a pair goes over its rule's threshold, once a step.
+        let pair = {
+            let (a, b) = (impact.a.to_bits(), impact.b.to_bits());
+            (a.min(b), a.max(b))
         };
-        if resting(&impact.a) || resting(&impact.b) {
+        if !above.insert(pair) || sounds.above.contains(&pair) {
             continue;
         }
-        let at = if moves(world, impact.a) {
-            impact.a
-        } else {
-            impact.b
+        let wait = (f64::from(rule.min_interval) / f64::from(step.max(1.0e-6))).ceil() as u64;
+        // The colliders that are on moving bodies, and those bodies: only they are limited.
+        let moving: Vec<(Entity, Entity)> = [impact.a, impact.b]
+            .into_iter()
+            .filter_map(|e| moving_body(world, e).map(|body| (e, body)))
+            .collect();
+        let resting = |(_, body): &(Entity, Entity)| {
+            sounds
+                .last
+                .get(&body.to_bits())
+                .is_some_and(|t| tick < t + wait)
         };
+        if moving.iter().any(resting) {
+            continue;
+        }
+        let at = moving.first().map_or(impact.a, |(collider, _)| *collider);
         let Some(at) = position(world, at) else {
             continue;
         };
-        sounds.last.insert(impact.a.to_bits(), tick);
-        sounds.last.insert(impact.b.to_bits(), tick);
+        for (_, body) in &moving {
+            sounds.last.insert(body.to_bits(), tick);
+        }
         plays.push((
             rule.container.clone(),
             at,
             volume(impact.force, rule.threshold),
         ));
     }
+    sounds.above = above;
     world.insert_resource(sounds);
     for (container, at, volume) in plays {
         crate::audio::play_container_at(world, &container, at, volume);

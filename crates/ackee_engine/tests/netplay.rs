@@ -434,6 +434,192 @@ fn a_misbehaving_client_is_disconnected_and_the_rest_play_on() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An agent in the level and one a prefab spawns at run time, each with a blackboard whose
+/// flagged keys replicate and whose others do not.
+const AGENT_LEVEL: &str = r#"(entities: [
+    (id: Some(1), name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0))))),
+    (id: Some(2), name: Some("Hound"), transform: (translation: (2.0, 0.0, 0.0)), replicated: Some((interpolate: false)),
+     blackboard: Some((keys: [
+        (name: "alert", type: Bool, replicated: true),
+        (name: "target", type: Vector, replicated: true),
+        (name: "mood", type: Name, replicated: true),
+        (name: "pup", type: Entity, replicated: true),
+        (name: "secret", type: Int),
+     ]))),
+])"#;
+
+const PUP_PREFAB: &str = r#"(name: Some("Pup"), replicated: Some((interpolate: false)),
+    blackboard: Some((keys: [
+        (name: "alert", type: Bool, replicated: true),
+        (name: "count", type: Int, replicated: true),
+        (name: "secret", type: Int),
+    ])))"#;
+
+/// Phase 45b: blackboard keys flagged `replicated` reach a client over the loopback, for an
+/// agent of the level and for one spawned at run time, and a client that joins later gets the
+/// run-time agent with its values in the spawn; an entity key names the same agent on the
+/// client; keys without the flag stay the server's.
+#[test]
+fn flagged_blackboard_keys_reach_the_client() {
+    use ackee_engine::blackboard::{BlackboardValue, blackboard_get, blackboard_set};
+    let dir = std::env::temp_dir().join(format!("ackee_netplay_{}_agents", std::process::id()));
+    std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+    std::fs::write(dir.join("level.ron"), AGENT_LEVEL).unwrap();
+    std::fs::write(dir.join("prefabs/pup.ron"), PUP_PREFAB).unwrap();
+    let hub = LoopbackHub::new();
+    let mut server = game(&dir);
+    let mut client = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(client.world_mut(), hub.client()).unwrap();
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+
+    // The level's agent.
+    let world = server.world_mut();
+    let hound = find(world, "Hound");
+    assert!(blackboard_set(
+        world,
+        hound,
+        "alert",
+        BlackboardValue::Bool(true)
+    ));
+    assert!(blackboard_set(
+        world,
+        hound,
+        "target",
+        BlackboardValue::Vector([1.0, 2.0, 3.0])
+    ));
+    assert!(blackboard_set(
+        world,
+        hound,
+        "mood",
+        BlackboardValue::Name("hungry".into())
+    ));
+    assert!(blackboard_set(
+        world,
+        hound,
+        "secret",
+        BlackboardValue::Int(7)
+    ));
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let world = client.world();
+    let hound = find(world, "Hound");
+    assert_eq!(
+        blackboard_get(world, hound, "alert"),
+        Some(BlackboardValue::Bool(true))
+    );
+    assert_eq!(
+        blackboard_get(world, hound, "target"),
+        Some(BlackboardValue::Vector([1.0, 2.0, 3.0]))
+    );
+    assert_eq!(
+        blackboard_get(world, hound, "mood"),
+        Some(BlackboardValue::Name("hungry".into()))
+    );
+    assert_eq!(
+        blackboard_get(world, hound, "secret"),
+        Some(BlackboardValue::Int(0)),
+        "not flagged, not sent"
+    );
+
+    // An agent spawned at run time, its keys written the frame it spawns and later.
+    let world = server.world_mut();
+    let pup = world.spawn();
+    world
+        .resource_mut::<EngineRequests>()
+        .unwrap()
+        .prefabs
+        .push(PrefabRequest {
+            entity: pup,
+            path: "prefabs/pup.ron".into(),
+            transform: Transform::IDENTITY,
+        });
+    step_all(&mut [&mut server]);
+    let world = server.world_mut();
+    assert!(blackboard_set(world, pup, "count", BlackboardValue::Int(3)));
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let on_client = |client: &Simulation, key: &str| {
+        let world = client.world();
+        let pup = entity_by_id(world, BOX_ID).expect("the pup arrived");
+        blackboard_get(world, pup, key)
+    };
+    assert_eq!(
+        on_client(&client, "count"),
+        Some(BlackboardValue::Int(3)),
+        "written the frame after it spawned"
+    );
+    let world = server.world_mut();
+    assert!(blackboard_set(world, pup, "count", BlackboardValue::Int(5)));
+    assert!(blackboard_set(
+        world,
+        pup,
+        "alert",
+        BlackboardValue::Bool(true)
+    ));
+    assert!(blackboard_set(
+        world,
+        pup,
+        "secret",
+        BlackboardValue::Int(9)
+    ));
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    assert_eq!(on_client(&client, "count"), Some(BlackboardValue::Int(5)));
+    assert_eq!(
+        on_client(&client, "alert"),
+        Some(BlackboardValue::Bool(true))
+    );
+    assert_eq!(on_client(&client, "secret"), Some(BlackboardValue::Int(0)));
+
+    // The level's agent names the run-time one: the client's key names its own copy.
+    let world = server.world_mut();
+    let hound = find(world, "Hound");
+    assert!(blackboard_set(
+        world,
+        hound,
+        "pup",
+        BlackboardValue::Entity(pup.to_bits())
+    ));
+    // A client that joins now gets the pup with its values, and the hound's key.
+    let mut late = game(&dir);
+    start_client(late.world_mut(), hub.client()).unwrap();
+    for _ in 0..15 {
+        step_all(&mut [&mut server, &mut client, &mut late]);
+    }
+    for (name, joined) in [("first", &client), ("late", &late)] {
+        let world = joined.world();
+        let pup = entity_by_id(world, BOX_ID).expect("the pup");
+        let hound = find(world, "Hound");
+        assert_eq!(
+            blackboard_get(world, hound, "pup"),
+            Some(BlackboardValue::Entity(pup.to_bits())),
+            "{name}"
+        );
+        assert_eq!(
+            blackboard_get(world, pup, "count"),
+            Some(BlackboardValue::Int(5)),
+            "{name}"
+        );
+        assert_eq!(
+            blackboard_get(world, hound, "secret"),
+            Some(BlackboardValue::Int(0)),
+            "{name}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const TREE_PREFAB: &str = r#"(name: Some("Tree"), replicated: Some((interpolate: false)),
     children: [(name: Some("Branch"), transform: (translation: (0.0, 1.0, 0.0)))])"#;
 

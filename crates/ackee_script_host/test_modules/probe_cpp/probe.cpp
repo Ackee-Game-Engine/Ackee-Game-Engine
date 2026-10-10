@@ -1033,6 +1033,68 @@ public:
 };
 ACKEE_REGISTER(CppReacher);
 
+// Every ABI 1.47 call from gameplay code, like `Observer` in the Rust probe.
+class CppObserver : public ackee::Component {
+    ACKEE_COMPONENT(CppObserver)
+public:
+    ACKEE_PROPERTY(bool, required) = false;
+    ACKEE_PROPERTY(bool, chained) = false;
+    ACKEE_PROPERTY(bool, itself) = false;
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(bool, added) = false;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, event) = false;
+    ACKEE_PROPERTY(bool, no_function) = false;
+    ACKEE_PROPERTY(bool, no_subject) = false;
+    ACKEE_PROPERTY(bool, elsewhere) = false;
+    ACKEE_PROPERTY(bool, stopped) = false;
+    ACKEE_PROPERTY(bool, stale) = false;
+    ACKEE_PROPERTY(bool, triggered) = false;
+    ACKEE_PROPERTY(bool, unnamed) = false;
+    ACKEE_PROPERTY(std::int32_t, seen) = 0;
+    ACKEE_PROPERTY(std::int32_t, heard) = 0;
+    ACKEE_PROPERTY(std::int32_t, lost) = 0;
+    ACKEE_PROPERTY(ackee::Entity, subject);
+
+    void play(ackee::Entity hero) {
+        required = require_component("Ward", "Shield");
+        chained = require_component("Shield", "CppObserver");
+        itself = require_component("Ward", "Ward");
+        unknown = require_component("Ward", "Nothing");
+        const ackee::Entity me = entity();
+        added = observe(me, "CppObserver", "on_seen", ackee::Observe::added, "Shield").has_value();
+        removed = observe(me, "CppObserver", "on_lost", ackee::Observe::removed, "Shield").has_value();
+        event = observe(me, "CppObserver", "on_heard", ackee::Observe::event, "ping").has_value();
+        no_function = !observe(me, "CppObserver", "nothing", ackee::Observe::added, "Shield");
+        no_subject = !observe(me, "CppObserver", "on_seen", ackee::Observe::added, "Nothing");
+        elsewhere = !observe(hero, "CppObserver", "on_seen", ackee::Observe::added, "Shield");
+        const std::optional<std::uint32_t> changed =
+            observe(me, "CppObserver", "on_seen", ackee::Observe::changed, "Ward");
+        stopped = changed && stop_observing(*changed);
+        stale = changed && !stop_observing(*changed);
+        triggered = trigger_event(hero, "ping");
+        unnamed = trigger_event(hero, "");
+    }
+    void on_seen(ackee::Entity who) {
+        seen += 1;
+        subject = who;
+    }
+    void on_heard(ackee::Entity who) {
+        heard += 1;
+        subject = who;
+    }
+    void on_lost(ackee::Entity who) {
+        lost += 1;
+        subject = who;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("hero")),
+                    ACKEE_FUNCTION(on_seen, ackee::params("subject")),
+                    ACKEE_FUNCTION(on_heard, ackee::params("subject")),
+                    ACKEE_FUNCTION(on_lost, ackee::params("subject")))
+};
+ACKEE_REGISTER(CppObserver);
+
 // Every ABI 1.44 call from gameplay code, like `Crowded` in the Rust probe.
 class CppCrowded : public ackee::Component {
     ACKEE_COMPONENT(CppCrowded)

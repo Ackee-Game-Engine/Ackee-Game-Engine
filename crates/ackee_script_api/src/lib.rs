@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 46;
+pub const ACKEE_API_VERSION_MINOR: u32 = 47;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -187,6 +187,18 @@ pub const ACKEE_SYNTH_MINOR: u32 = 45;
 /// The first minor version with full-body IK, [`AckeeApi::fbik_set_effector`] to
 /// [`AckeeApi::fbik_effector_error`] (Phase 65).
 pub const ACKEE_FULL_BODY_MINOR: u32 = 46;
+/// The first minor version with required components and observers,
+/// [`AckeeApi::component_require`] to [`AckeeApi::event_trigger`] (Phase 66).
+pub const ACKEE_REACTIVITY_MINOR: u32 = 47;
+/// [`AckeeApi::observer_add`]: the observer is called when the component `subject` is added to
+/// an entity that did not have it.
+pub const ACKEE_OBSERVE_ADDED: u32 = 0;
+/// When the component `subject` changes (or is replaced) on an entity that already had it.
+pub const ACKEE_OBSERVE_CHANGED: u32 = 1;
+/// When the component `subject` is about to be removed, or its entity despawned.
+pub const ACKEE_OBSERVE_REMOVED: u32 = 2;
+/// When the event `subject` is triggered on an entity ([`AckeeApi::event_trigger`]).
+pub const ACKEE_OBSERVE_EVENT: u32 = 3;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
 pub const ACKEE_NO_MEMBER: u32 = u32::MAX;
 /// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
@@ -4026,6 +4038,58 @@ pub struct AckeeApi {
         effector_length: usize,
         out: *mut f32,
     ) -> bool,
+
+    // ----- ABI 1.47 -------------------------------------------------------------------------
+    // Reactivity (Phase 66): components that bring the components they need, and observers
+    // called when a component is added, changed or removed, or an event is triggered on an
+    // entity. Components are named as gameplay names them elsewhere: a module's component
+    // `module.Type` (or a short name only one module uses), or an engine component by its name
+    // (`Transform`, `PointLight`). An observer is a function of a script component taking one
+    // entity, the one the trigger happened to; the host calls it at the start of its next
+    // update or fixed update after the trigger, in the order the triggers happened and, for
+    // one trigger, in the order the observers were added. Added, changed and event triggers are
+    // seen at the end of the stage they happen in; removals at once, while the component is
+    // still there.
+    /// From now on, whenever `component` is added to an entity that lacks `required`, a
+    /// `required` with its defaults is added too, at once, before anything else sees the
+    /// entity. False for a name the host does not know, an engine component it cannot add with
+    /// its defaults as `required`, and a component requiring itself.
+    pub component_require: unsafe extern "C" fn(
+        host: *mut c_void,
+        component: *const c_char,
+        component_length: usize,
+        required: *const c_char,
+        required_length: usize,
+    ) -> bool,
+    /// Calls the function `function` of the script component `component` on `observer` with
+    /// the entity a trigger happened to, each time it happens: `kind` is one of the
+    /// `ACKEE_OBSERVE_*` constants and `subject` the component (added, changed, removed) or the
+    /// event (event) it watches. Returns the observer's id, or 0 when refused: a dead
+    /// `observer` or one without the component, a function that does not take one entity, an
+    /// unknown kind, or an unknown or empty subject. The observer ends with
+    /// [`AckeeApi::observer_remove`], or when its entity is despawned.
+    pub observer_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        observer: AckeeEntity,
+        component: *const c_char,
+        component_length: usize,
+        function: *const c_char,
+        function_length: usize,
+        kind: u32,
+        subject: *const c_char,
+        subject_length: usize,
+    ) -> u32,
+    /// Ends an observer; calls it has already queued are dropped. False for an id that is not
+    /// an observer.
+    pub observer_remove: unsafe extern "C" fn(host: *mut c_void, id: u32) -> bool,
+    /// Triggers the event `event` on `entity`, for the event observers of that name at the end
+    /// of the stage. False for a dead entity or an empty name.
+    pub event_trigger: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        event: *const c_char,
+        event_length: usize,
+    ) -> bool,
 }
 
 /// A member of a crowd (ABI 1.44).
@@ -4638,7 +4702,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, synth_play) == ACKEE_API_1_44_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, fbik_set_effector) == ACKEE_API_1_44_SIZE + 8 * 8);
     assert!(std::mem::offset_of!(AckeeApi, fbik_set_effector) == ACKEE_API_1_45_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_45_SIZE + 6 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, component_require) == ACKEE_API_1_45_SIZE + 6 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, component_require) == ACKEE_API_1_46_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_46_SIZE + 4 * 8);
     assert!(size_of::<AckeeVatMember>() == 32);
     assert!(size_of::<AckeeDestructibleState>() == 16);
     assert!(size_of::<AckeeConnectionEvent>() == 12);
@@ -4775,6 +4841,10 @@ pub const ACKEE_API_1_44_SIZE: usize = 3080;
 /// The size of [`AckeeApi`] as ABI 1.45 laid it out, which is where the 1.46 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_45_SIZE: usize = 3144;
+
+/// The size of [`AckeeApi`] as ABI 1.46 laid it out, which is where the 1.47 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_46_SIZE: usize = 3192;
 
 #[cfg(test)]
 mod tests {

@@ -42,6 +42,8 @@ mod api_physics;
 mod api_players;
 mod api_privacy;
 mod api_ragdoll;
+mod api_reactivity;
+pub use api_reactivity::{ObserverCall, PendingObserverCalls, ScriptObserver, ScriptObservers};
 mod api_reflect;
 mod api_render_extras;
 mod api_scenes;
@@ -183,6 +185,7 @@ pub struct ScriptHost {
     render_extras_api: Option<Box<dyn RenderExtrasApi>>,
     synth_api: Option<Box<dyn SynthApi>>,
     full_body_api: Option<Box<dyn FullBodyApi>>,
+    reactivity_api: Option<Box<dyn ReactivityApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -616,6 +619,19 @@ pub trait FullBodyApi: Send + Sync + std::fmt::Debug {
     fn effector_error(&self, world: &World, entity: Entity, effector: &str) -> Option<f32>;
 }
 
+/// What the engine answers the ABI 1.47 calls with for its own components (Phase 66): which
+/// engine components gameplay can name in a requirement or an observer, and how a requirement
+/// adds one with its defaults. Installed as [`ActionApi`] is; without one, only modules'
+/// components can be named.
+pub trait ReactivityApi: Send + Sync + std::fmt::Debug {
+    /// The engine component gameplay calls `name` (`Transform`, `PointLight`), registered in
+    /// `world` if it was not yet; `None` for a name the engine does not know.
+    fn component(&self, world: &mut World, name: &str) -> Option<ComponentId>;
+    /// What adds the engine component `name` to an entity with its defaults, as a requirement
+    /// does; `None` for a component the engine cannot add that way.
+    fn inserter(&self, name: &str) -> Option<ackee_ecs::RequireFn>;
+}
+
 /// A crowd's member as the ABI 1.44 calls carry it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CrowdMember {
@@ -915,6 +931,7 @@ impl ScriptHost {
             render_extras_api: None,
             synth_api: None,
             full_body_api: None,
+            reactivity_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -1060,6 +1077,16 @@ impl ScriptHost {
 
     pub fn full_body_api(&self) -> Option<&dyn FullBodyApi> {
         self.full_body_api.as_deref()
+    }
+
+    /// Lets the ABI 1.47 requirements and observers name engine components through `api` (see
+    /// [`ReactivityApi`]). `None` leaves them modules' components only.
+    pub fn set_reactivity_api(&mut self, api: Option<Box<dyn ReactivityApi>>) {
+        self.reactivity_api = api;
+    }
+
+    pub fn reactivity_api(&self) -> Option<&dyn ReactivityApi> {
+        self.reactivity_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {
@@ -1467,50 +1494,7 @@ impl ScriptHost {
         if !world.is_alive(entity) {
             return Err(ScriptError::Ecs(ackee_ecs::EcsError::NoSuchEntity(entity)));
         }
-        let ty_ptr = self.types[index];
-        let object = self.create_object(ty_ptr)?;
-        let mut slot = ScriptSlot {
-            object: object.as_ptr(),
-            ty: ty_ptr.as_ptr(),
-            begun: false,
-        };
-        // SAFETY: the slot is a valid `ScriptSlot` value for this component id; on
-        // success the world owns it (and through it, the object).
-        let result = unsafe {
-            world.insert_by_id(
-                entity,
-                self.ty(index).component_id,
-                NonNull::from(&mut slot).cast(),
-            )
-        };
-        if let Err(e) = result {
-            // SAFETY: the world did not take ownership; destroy the object ourselves.
-            unsafe { slot::destroy_object(slot.object, slot.ty) };
-            return Err(ScriptError::Ecs(e));
-        }
-        Ok(())
-    }
-
-    fn create_object(&self, ty_ptr: NonNull<ScriptType>) -> Result<NonNull<u8>, ScriptError> {
-        // SAFETY: type records are never freed.
-        let ty = unsafe { ty_ptr.as_ref() };
-        let vtable = ty
-            .vtable
-            .ok_or_else(|| ScriptError::UnknownType(ty.qualified_name.clone()))?;
-        let object = slot::allocate(ty.layout);
-        if let Some(graph) = &ty.graph {
-            // SAFETY: a fresh allocation of the type's layout.
-            unsafe { graph::construct(graph, object.as_ptr(), ty.layout.size()) };
-            return Ok(object);
-        }
-        // SAFETY: `object` is a fresh allocation of the type's size and alignment.
-        let status = unsafe { (vtable.construct)(object.as_ptr().cast()) };
-        if status != ACKEE_OK {
-            // SAFETY: construction failed, so there is no object to destruct; free the memory.
-            unsafe { slot::deallocate(object, ty.layout) };
-            return Err(ScriptError::ConstructFailed(ty.qualified_name.clone()));
-        }
-        Ok(object)
+        insert_script(world, entity, self.types[index])
     }
 
     /// Resolves `Type` (unique across loaded modules) or `module.Type` to a qualified name.
@@ -2041,7 +2025,8 @@ impl ScriptHost {
     // ----- Update ------------------------------------------------------------------------
 
     /// Runs `on_begin_play` (first update only) and `on_tick` for every script instance,
-    /// then applies deferred commands such as despawns.
+    /// then applies deferred commands such as despawns. Before any of that it makes the calls
+    /// bindings and observers (ABI 1.47) queued since the last update or fixed update.
     ///
     /// The host must not be stored inside `world` while this runs (use
     /// `World::resource_scope`).
@@ -2049,6 +2034,7 @@ impl ScriptHost {
         self.elapsed += f64::from(delta_seconds);
         self.run_graph_events(world);
         self.run_bound_calls(world);
+        self.run_observer_calls(world);
         self.events.clear();
         self.dispatch(world, delta_seconds, true, None, "on_tick", |vtable| {
             vtable.on_tick
@@ -2059,8 +2045,10 @@ impl ScriptHost {
     /// deferred commands. Call it once per fixed simulation step, before physics.
     ///
     /// `on_begin_play` always comes with an instance's first [`ScriptHost::update`], so an
-    /// instance added this frame gets its first fixed tick in the next frame's steps.
+    /// instance added this frame gets its first fixed tick in the next frame's steps. The calls
+    /// observers (ABI 1.47) queued since the last update or fixed update are made first.
     pub fn fixed_update(&mut self, world: &mut World, step_seconds: f32) {
+        self.run_observer_calls(world);
         self.dispatch(
             world,
             step_seconds,
@@ -2550,6 +2538,8 @@ impl ScriptHost {
         events.push(destroyed);
         self.deliver(events);
         self.drop_bindings(entity, false);
+        // Its observers (ABI 1.47) end with it.
+        api_reactivity::drop_observers(world, |o| o.observer == entity);
         despawned
     }
 
@@ -2751,7 +2741,7 @@ impl ScriptHost {
             let ty = unsafe { ty_ptr.as_ref() };
             let entities = world.entities_with(ty.component_id);
             if !entities.is_empty()
-                && let Ok(prototype) = self.create_object(ty_ptr)
+                && let Ok(prototype) = create_object(ty_ptr)
             {
                 // SAFETY: a freshly constructed object of this type, destroyed right after.
                 unsafe {
@@ -2850,7 +2840,7 @@ impl ScriptHost {
                 continue; // type was removed
             }
             let component_id = ty.component_id;
-            match self.create_object(ty_ptr) {
+            match create_object(ty_ptr) {
                 Ok(object) => {
                     // SAFETY: fresh object of this type; the slot is live.
                     unsafe {
@@ -2890,10 +2880,65 @@ impl ScriptHost {
         self.graph_libraries.clear();
         self.graph_assets.clear();
         self.graph_events.clear();
+        // No component is left to observe with (ABI 1.47).
+        api_reactivity::drop_observers(world, |_| true);
+        if let Some(pending) = world.resource_mut::<PendingObserverCalls>() {
+            pending.0.clear();
+        }
         for module in self.modules.drain(..) {
             module.library.unload();
         }
     }
+}
+
+/// Constructs a new object of a script type: the module's constructor, or a graph's defaults.
+fn create_object(ty_ptr: NonNull<ScriptType>) -> Result<NonNull<u8>, ScriptError> {
+    // SAFETY: type records are never freed.
+    let ty = unsafe { ty_ptr.as_ref() };
+    let vtable = ty
+        .vtable
+        .ok_or_else(|| ScriptError::UnknownType(ty.qualified_name.clone()))?;
+    let object = slot::allocate(ty.layout);
+    if let Some(graph) = &ty.graph {
+        // SAFETY: a fresh allocation of the type's layout.
+        unsafe { graph::construct(graph, object.as_ptr(), ty.layout.size()) };
+        return Ok(object);
+    }
+    // SAFETY: `object` is a fresh allocation of the type's size and alignment.
+    let status = unsafe { (vtable.construct)(object.as_ptr().cast()) };
+    if status != ACKEE_OK {
+        // SAFETY: construction failed, so there is no object to destruct; free the memory.
+        unsafe { slot::deallocate(object, ty.layout) };
+        return Err(ScriptError::ConstructFailed(ty.qualified_name.clone()));
+    }
+    Ok(object)
+}
+
+/// Creates a script component of the type `ty_ptr` on a live `entity`, replacing an existing
+/// one: [`ScriptHost::add_script`], and what a required module component (ABI 1.47) adds.
+fn insert_script(
+    world: &mut World,
+    entity: Entity,
+    ty_ptr: NonNull<ScriptType>,
+) -> Result<(), ScriptError> {
+    let object = create_object(ty_ptr)?;
+    let mut slot = ScriptSlot {
+        object: object.as_ptr(),
+        ty: ty_ptr.as_ptr(),
+        begun: false,
+    };
+    // SAFETY: type records are never freed.
+    let component_id = unsafe { ty_ptr.as_ref() }.component_id;
+    // SAFETY: the slot is a valid `ScriptSlot` value for this component id; on success the
+    // world owns it (and through it, the object).
+    let result =
+        unsafe { world.insert_by_id(entity, component_id, NonNull::from(&mut slot).cast()) };
+    if let Err(e) = result {
+        // SAFETY: the world did not take ownership; destroy the object ourselves.
+        unsafe { slot::destroy_object(slot.object, slot.ty) };
+        return Err(ScriptError::Ecs(e));
+    }
+    Ok(())
 }
 
 fn report_failure(status: i32, callback: &str, ty: &ScriptType, entity: Entity) {

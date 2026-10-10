@@ -440,6 +440,14 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.set_ragdoll_mode` | `entity`: entity, `mode`: i32, `root_bone`: string, `blend_seconds`: f32 |  | `ragdoll_set_mode` |
 | `native.set_ragdoll_strength` | `entity`: entity, `strength`: f32, `balance`: f32 |  | `ragdoll_set_strength` |
 
+## Physics / Vehicles
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.set_vehicle_input` | `entity`: entity, `throttle`: f32, `brake`: f32, `steer`: f32, `handbrake`: bool | `Result`: bool | `vehicle_set_input` |
+| `native.vehicle_state` (pure) | `entity`: entity | `found`: bool, `gear`: i32, `rpm`: f32, `speed`: f32, `steer`: f32, `wheels_on_ground`: i32 | `vehicle_state` |
+| `native.vehicle_wheel` (pure) | `entity`: entity, `wheel`: i32 | `found`: bool, `location`: vec3, `rotation`: quat, `contact`: bool, `sliding`: bool, `slip`: f32, `load`: f32 | `vehicle_wheel` |
+
 ## Rendering / Camera
 
 | Node | Inputs | Outputs | ABI calls |

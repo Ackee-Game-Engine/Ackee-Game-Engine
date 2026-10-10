@@ -57,7 +57,7 @@ pub use bones::{BoneBodyDesc, BoneId, BoneJointDesc, BoneJointId};
 pub use debug_draw::{PhysicsDebugLine, PhysicsDebugMode};
 pub use floating::{Floating, Swimmer, WaterQuery};
 pub use joints::{Joint, JointBroken};
-pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
+pub use queries::{Contact, ContactForceEvent, ContactPoint, PendingColliders, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
 pub use terrain::{TerrainSurface, TerrainTileShape, TreeCapsule};
@@ -394,6 +394,9 @@ pub struct Physics {
     /// Whether a step has run since the physics was made or last cleared: see
     /// [`Physics::has_stepped`].
     stepped: bool,
+    /// Colliders made since the last step, which are in rapier's sets but not yet in the
+    /// broad phase queries search (Phase 45): see [`Physics::pending_colliders`].
+    fresh: Vec<ColliderHandle>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -490,6 +493,7 @@ impl Physics {
             vehicles: HashMap::new(),
             water: floating::WaterState::default(),
             stepped: false,
+            fresh: Vec::new(),
         }
     }
 
@@ -666,6 +670,8 @@ impl Physics {
 
     fn simulate(&mut self) {
         self.stepped = true;
+        // The step puts every collider made since the last one into the broad phase.
+        self.fresh.clear();
         // Wheels push the chassis before the solver runs (Phase 46a), and the water pushes
         // what floats (Phase 52f).
         self.update_vehicles(self.world.integration_parameters.dt);
@@ -983,6 +989,7 @@ impl Physics {
                 .world
                 .insert_collider(collider_builder, Some(body_handle));
             self.entity_by_collider.insert(handle, entity);
+            self.fresh.push(handle);
             handle
         });
         self.records.insert(
@@ -1014,6 +1021,7 @@ impl Physics {
             .world
             .insert_collider(builder.position(offset), Some(body));
         self.entity_by_collider.insert(handle, entity);
+        self.fresh.push(handle);
         self.attached.insert(
             entity,
             AttachedRecord {
@@ -1219,6 +1227,8 @@ impl Physics {
         self.platforms = s.platforms;
         self.water.time = s.water_time;
         self.broken_joints.clear();
+        // The restored broad phase is the snapshot's, with every collider it had in it.
+        self.fresh.clear();
         self.fixed = s.fixed;
         self.events.clear();
         for (entity, transform) in s.transforms {
@@ -1285,6 +1295,7 @@ impl Physics {
         }
         self.vehicles.clear();
         self.platforms.clear();
+        self.fresh.clear();
         self.events.clear();
         self.force_events.clear();
         self.broken_joints.clear();

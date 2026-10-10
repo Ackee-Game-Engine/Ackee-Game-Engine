@@ -330,3 +330,51 @@ fn perception_is_the_same_at_one_thread_and_many() {
         );
     }
 }
+
+/// Phase 45: a wall spawned mid-run is not seen through on its first tick. Perception runs
+/// before the tick's physics step, so a wall made since the last one isn't in the world its
+/// rays search yet; it blocks the sight line anyway.
+#[test]
+fn a_wall_spawned_mid_run_is_not_seen_through() {
+    let mut sim = yard("spawned_wall");
+    for _ in 0..3 {
+        sim.step().unwrap();
+    }
+    let watcher = named(sim.world(), "Watcher");
+    let behind = named(sim.world(), "Behind");
+    assert_eq!(perceives_entity(sim.world(), watcher, behind), None);
+    // In one tick: the target comes round in front of the watcher, and a wall goes up
+    // between them.
+    let world = sim.world_mut();
+    world
+        .insert(behind, Transform::from_xyz(-3.0, 1.0, -8.0))
+        .unwrap();
+    world.spawn_bundle((
+        Transform::from_xyz(-1.5, 1.5, -4.0),
+        ackee_engine::physics::Collider(ackee_engine::physics::ColliderDesc {
+            shape: ackee_engine::physics::ShapeDesc::Cuboid {
+                half_extents: [1.0, 1.5, 0.25],
+            },
+            ..Default::default()
+        }),
+    ));
+    for step in 0..5 {
+        sim.step().unwrap();
+        assert_eq!(
+            perceives_entity(sim.world(), watcher, behind),
+            None,
+            "the new wall is in the way from its first tick: step {step}"
+        );
+    }
+    // Out from behind it, the target is seen.
+    sim.world_mut()
+        .insert(behind, Transform::from_xyz(-6.0, 1.0, -8.0))
+        .unwrap();
+    for _ in 0..2 {
+        sim.step().unwrap();
+    }
+    assert_eq!(
+        perceives_entity(sim.world(), watcher, behind),
+        Some(Sense::Sight)
+    );
+}

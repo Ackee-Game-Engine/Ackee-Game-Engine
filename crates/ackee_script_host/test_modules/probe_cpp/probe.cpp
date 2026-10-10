@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <cstdint>
 #include <limits>
@@ -789,6 +790,22 @@ public:
     ACKEE_PROPERTY(float, best_x) = 0.0f;
     ACKEE_PROPERTY(float, best_score) = 0.0f;
     ACKEE_PROPERTY(bool, no_query) = false;
+    // What `survey` found (Phase 45d), like `Agent` in the Rust probe.
+    ACKEE_PROPERTY(std::int32_t, grid_count) = -1;
+    ACKEE_PROPERTY(std::int64_t, grid_hash) = 0;
+    ACKEE_PROPERTY(std::int32_t, cover_count) = -1;
+    ACKEE_PROPERTY(std::int64_t, cover_hash) = 0;
+
+    // Runs `ai/grid.query.ron` and `ai/cover.query.ron` against the engine's own agents.
+    void survey() {
+        const ackee::Entity me = entity();
+        const auto grid = env_query(me, "ai/grid.query.ron").value_or(std::vector<ackee::QueryItem>{});
+        grid_count = static_cast<std::int32_t>(grid.size());
+        grid_hash = query_hash(grid);
+        const auto cover = env_query(me, "ai/cover.query.ron").value_or(std::vector<ackee::QueryItem>{});
+        cover_count = static_cast<std::int32_t>(cover.size());
+        cover_hash = query_hash(cover);
+    }
 
     void think() {
         const ackee::Entity me = entity();
@@ -822,7 +839,24 @@ public:
         no_query = !env_query(me, "ai/missing.query.ron").has_value();
     }
 
-    ACKEE_FUNCTIONS(ACKEE_FUNCTION(think))
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(think), ACKEE_FUNCTION(survey))
+
+private:
+    // FNV-1a over each item's position and score, by their bits, in order, as the Rust
+    // probe's `query_hash`.
+    static std::int64_t query_hash(const std::vector<ackee::QueryItem>& items) {
+        std::uint64_t hash = 0xcbf29ce484222325ull;
+        for (const ackee::QueryItem& item : items) {
+            for (const float value : {item.position.x, item.position.y, item.position.z, item.score}) {
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &value, sizeof bits);
+                for (int byte = 0; byte < 4; ++byte) {
+                    hash = (hash ^ ((bits >> (8 * byte)) & 0xffu)) * 0x100000001b3ull;
+                }
+            }
+        }
+        return static_cast<std::int64_t>(hash);
+    }
 };
 ACKEE_REGISTER(CppAgent);
 
@@ -833,9 +867,15 @@ class CppAlarmWriter : public ackee::Component {
 public:
     ACKEE_PROPERTY(std::int32_t, ticks) = 0;
 
+    // Raises `alarm` on even ticks and clears it on odd ones, so a decorator that checks it
+    // lets its task in every other step and blocks it in between.
     void on_fixed_tick(float) override {
         ++ticks;
-        set_blackboard_int(entity(), "alarm", ticks);
+        if (ticks % 2 == 0) {
+            set_blackboard_int(entity(), "alarm", ticks);
+        } else {
+            clear_blackboard_key(entity(), "alarm");
+        }
     }
 };
 ACKEE_REGISTER(CppAlarmWriter);

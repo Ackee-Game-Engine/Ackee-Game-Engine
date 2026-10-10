@@ -1821,7 +1821,10 @@ files = [\"prefabs/**\"]
     write("level.ron", &level(&["a", "c"]));
     write("prefabs/a.ron", "(name: Some(\"A2\"), mesh: Some(Cube))");
     std::fs::remove_file(project.join("prefabs/b.ron")).unwrap();
-    write("prefabs/c.ron", "(name: Some(\"C\"), mesh: Some(Capsule))");
+    write(
+        "prefabs/c.ron",
+        "(name: Some(\"C\"), mesh: Some(Capsule(radius: 0.3, half_height: 0.5)))",
+    );
     let said = package("v2", &["--patch", "v1"]);
     assert!(said.contains("removed"), "{said}");
     let v2 = dir.join("v2");

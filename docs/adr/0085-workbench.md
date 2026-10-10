@@ -31,6 +31,9 @@ it is a load. Measured: tags cost nothing measurable; the allocator itself costs
 per allocation and free over the system's (`docs/perf.md`). The player and editor install it;
 a game that does not want the header can build its own player without it.
 
+*Superseded on 2026-10-10: the header gave way to a ledger keyed by address. See the
+amendment at the end.*
+
 ### Video memory by what the renderer made
 
 `Renderer::memory_report` counts what the renderer allocated for each kind -- asset textures,
@@ -80,9 +83,89 @@ Windows; CodeLLDB for Rust and GDB for C++ elsewhere).
 
 ## Consequences
 
-- A packaged game's allocations carry a 16-byte header. Memory-tight targets can drop the
-  tracking allocator in their own player; nothing else depends on it.
+- A packaged game's allocations carried a 16-byte header until the amendment below; now they
+  carry nothing, and with counting off the ledger is empty and costs a load. Memory-tight
+  targets can still drop the tracking allocator in their own player; nothing else depends on
+  it.
 - A second ABI to keep stable. It is small (fourteen calls) and versioned by its size, as the
   gameplay table is.
 - Inspecting a pass costs a copy and a CPU readback stall while the frame debugger is open on
   a texture; nothing otherwise.
+
+## Amendment: a ledger instead of a header (2026-10-10)
+
+**Why.** Miri rejected the header under both of its models. The allocator asked the system for
+`header + size` bytes, wrote the tag in the four bytes before the pointer it returned, and on a
+free read the tag back through the caller's pointer and freed the outer block through
+`ptr.sub(offset)`.
+
+- Stacked Borrows (CI's `-Zmiri-strict-provenance`) refused the read of the tag. The pointer a
+  dropped `Box` hands to `dealloc` is retagged over the caller's bytes only, so the bytes in
+  front of them are not its to read.
+- Tree Borrows (`-Zmiri-tree-borrows`) refused the free. Freeing the outer block through the
+  root of the allocation would disable the `Box`'s protected tag, which still covers the inner
+  bytes.
+
+The owner chose to redesign the allocator rather than skip the test under Miri: the model
+says a caller's pointer is good for the caller's bytes and nothing else, and a global allocator
+that every game runs on should not rely on more.
+
+**What.** The allocator never touches memory outside a caller's block. `alloc` asks the system
+for exactly the caller's layout, and `dealloc` and `realloc` pass the system exactly the
+pointer and layout they were given. The tag is recovered from a **ledger**:
+
+- An open-addressing hash table (linear probing, backward-shift deletion, so no tombstones)
+  from a block's address to the tag it was counted under. It has 64 shards, each on a cache
+  line of its own with a short spin lock, and grows and shrinks by halves.
+- Its storage comes from the system allocator directly, never through the tracking allocator.
+  Nothing done under a shard's lock allocates through the tracking allocator or panics, so an
+  allocation from a thread-local destructor, a panic hook or another thread cannot find the
+  lock held by a thread waiting on itself.
+- Only blocks made with counting on are remembered. A block made with counting off is not in
+  the ledger, so freeing it takes nothing from any tag, which keeps the old promise that turning
+  counting on part-way through a run never subtracts what was never added. A block counted with
+  counting on is found and taken off its tag wherever it is freed: on another thread, or after
+  counting is turned off.
+- A block is forgotten before the system has it back, so its address is never in the ledger
+  twice. A resize forgets the block first and remembers it at its new address after (or at its
+  old one, if the resize failed).
+- With counting off, an allocation costs one relaxed load over the system's, as before. A free
+  costs a multiply and one load of its shard's length, and takes the shard's lock only if that
+  shard still holds counted blocks from a time when counting was on.
+
+**Bounds, and how it degrades.** The ledger remembers at most `memory::block_limit()` blocks,
+which is 2^23 (about 8.4 million) unless `memory::set_block_limit` says otherwise. The limit is
+split evenly over the shards, so a shard that fills first refuses a little early. Full, the
+ledger holds 9 to 18 bytes a block (an address and a tag, at a load between a quarter and a
+half), so 75 to 150 MiB at the limit. Past the limit, or if the system has no memory for a
+larger table, a block counted under a tag is counted instead in the `overflow` tag's
+`allocations` (`memory::OVERFLOW_TAG`), and in no tag's live figures nor the total. The tags
+still add up to the total; the report says that its live figures are short and by how many
+blocks. A block that cannot be remembered again after a resize is taken off its tag and
+counted in `overflow` the same way. The unit tests fill a small ledger and check that it
+degrades so, and the memory test does the same through the installed allocator with a limit
+of zero.
+
+**Rejected.**
+
+- *Skipping the memory test under Miri*: it would hide the allocator every game runs on from
+  the one tool that checks it.
+- *A header the caller's pointer can reach*, such as a larger block with the tag after the
+  caller's bytes: any byte outside the caller's layout has the same problem under both models.
+- *A lock-free table*: freeing an address while another thread reads the slot it was in needs
+  tombstones, or an epoch scheme to resize, and both are more code to get right in an allocator
+  than a short per-shard lock that is uncontended when counting is off.
+- *A fixed table in static storage*: tens of MiB in every game's image for something only a
+  profiling run uses. The ledger takes nothing until counting is first turned on.
+- *A thread-local ledger*: a block freed on another thread would not be found.
+
+**Miri on Windows.** std's Windows allocator itself keeps a header for blocks aligned past 16
+bytes: it asks the heap for more and stores the heap's pointer in front of the block. Miri
+rejects that for the same reasons as ours, so under Miri on Windows those blocks come from
+Miri's own allocator (`miri_alloc`) instead. Everywhere else, and under Miri for Linux as CI
+runs it, every block is the system's. Both models pass for the Windows and the Linux targets.
+
+**Cost.** Measured on Windows 11 (`docs/perf.md`). Off, the allocator costs what the system's
+does to within the noise of a shared machine, as before. On, it costs about 17 ns more per
+allocation and free than the system's on one thread, and about 10% more than the header did on
+six threads, where the shared counters already dominated.

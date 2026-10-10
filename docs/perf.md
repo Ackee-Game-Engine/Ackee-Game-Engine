@@ -3434,6 +3434,48 @@ the fastest of seven runs, on the CI container (x86-64, glibc's allocator), coun
 - With counting on, each allocation also updates three atomic counters on its tag. That is
   the profiling cost, paid only while the Profiler records or `--profile` runs.
 
+### The ledger instead of the header (2026-10-10)
+
+ADR 0085's amendment replaced the header with a ledger keyed by address, after Miri rejected
+the header. Measured on Windows 11 (Ryzen 5 7600, the system allocator is the process heap),
+release, with a long CI run sharing the machine, so each figure is the median of three
+interleaved runs of each design, each run the fastest of seven.
+
+`crates/ackee_core/tests/memory_bench.rs`, batches of 1,024 blocks of 8 to 4,096 bytes freed in
+a scrambled order, 204,800 allocations and frees, per allocation and free:
+
+| | Header | Ledger |
+| --- | --- | --- |
+| System allocator directly | 12.43 ms, 60.7 ns | 12.24 ms, 59.7 ns |
+| Tracking, counting off | 13.02 ms, 63.6 ns | 12.27 ms, 59.9 ns |
+| Tracking, counting off, inside a tag | 12.78 ms, 62.4 ns | 11.95 ms, 58.4 ns |
+| Tracking, counting on, inside a tag | 13.40 ms, 65.5 ns | 15.87 ms, 77.5 ns |
+| Tracking, counting off, 100,000 counted blocks live | 8.70 ms, 42.5 ns | 11.43 ms, 55.8 ns |
+| System allocator, six threads at once | 19.28 ms, 94.1 ns | 17.11 ms, 83.5 ns |
+| Tracking, counting off, six threads | 18.41 ms, 89.9 ns | 18.59 ms, 90.8 ns |
+| Tracking, counting on, six threads | 62.36 ms, 304.5 ns | 68.95 ms, 336.7 ns |
+
+`crates/ackee_core/tests/memory.rs`'s own timing, 200,000 allocations and frees of 24 bytes,
+counting off:
+
+| | Header | Ledger |
+| --- | --- | --- |
+| Allocated outside any tag | 4.72 ms, 23.6 ns | 4.93 ms, 24.7 ns |
+| Allocated inside tags | 4.73 ms, 23.7 ns | 4.98 ms, 24.9 ns |
+| Through the system allocator directly | 4.46 ms, 22.3 ns | 4.32 ms, 21.6 ns |
+| Through the tracking allocator | 4.56 ms, 22.8 ns | 4.77 ms, 23.9 ns |
+
+- **Off, the ledger costs what the header did**, and both cost what the system allocator does
+  to within the noise here (a few ns either way). A free reads its shard's length, which is
+  zero in a game that never turns counting on.
+- **On, it costs about 17 ns more per allocation and free than the system allocator** on one
+  thread (12 ns more than the header): a shard's lock and a probe on each allocation and each
+  free. On six threads the tag's shared counters dominate either way; the ledger adds about
+  10%.
+- **Off with counted blocks still live** (after a profiling run, before they are freed), a
+  free whose shard holds any takes the lock to look, about 13 ns more than the header in this
+  run. It lasts until those blocks are freed.
+
 ## Cheaper shadows: what to measure (Phase 48a)
 
 Not yet measured: the numbers need the reference machine (RTX 4070, Ryzen 5 7600, Windows 11,

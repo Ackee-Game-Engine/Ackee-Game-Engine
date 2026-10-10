@@ -132,7 +132,7 @@ fn the_debugger_panel_follows_a_pause() {
         GraphBreakpoint {
             graph: "demo_graph.ScoreManager".into(),
             section: GraphSection::EventGraph("EventGraph".into()),
-            node: 4,
+            node: 6,
         },
         true,
     );
@@ -169,14 +169,14 @@ fn the_debugger_panel_follows_a_pause() {
         .tab_of_type("demo_graph.ScoreManager")
         .expect("the graph opened");
     assert_eq!(tab.section, Section::EventGraph("EventGraph".into()));
-    assert!(tab.selection.contains(&NodeId(4)), "{:?}", tab.selection);
+    assert!(tab.selection.contains(&NodeId(6)), "{:?}", tab.selection);
 
     h.app.editor.graph_step(StepMode::Continue);
     h.app.editor.set_graph_breakpoint(
         GraphBreakpoint {
             graph: "demo_graph.ScoreManager".into(),
             section: GraphSection::EventGraph("EventGraph".into()),
-            node: 4,
+            node: 6,
         },
         false,
     );

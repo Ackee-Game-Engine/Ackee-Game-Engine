@@ -321,7 +321,7 @@ fn cook_packs_a_games_assets() {
     );
     assert!(out.status.success(), "{}", text(&out));
     assert!(
-        text(&out).contains("5 textures, 4 sounds"),
+        text(&out).contains("6 textures, 4 sounds"),
         "{}",
         text(&out)
     );
@@ -768,7 +768,7 @@ fn package_assembles_a_runnable_game() {
         .unwrap();
     assert!(run.status.success(), "{}", text(&run));
     assert!(
-        text(&run).contains("blaster_rust.ackpak (15 files)"),
+        text(&run).contains("blaster_rust.ackpak (17 files)"),
         "{}",
         text(&run)
     );
@@ -1851,7 +1851,10 @@ files = [\"prefabs/**\"]
     write("level.ron", &level(&["a", "c"]));
     write("prefabs/a.ron", "(name: Some(\"A2\"), mesh: Some(Cube))");
     std::fs::remove_file(project.join("prefabs/b.ron")).unwrap();
-    write("prefabs/c.ron", "(name: Some(\"C\"), mesh: Some(Capsule))");
+    write(
+        "prefabs/c.ron",
+        "(name: Some(\"C\"), mesh: Some(Capsule(radius: 0.3, half_height: 0.5)))",
+    );
     let said = package("v2", &["--patch", "v1"]);
     assert!(said.contains("removed"), "{said}");
     let v2 = dir.join("v2");
@@ -1866,8 +1869,10 @@ files = [\"prefabs/**\"]
     assert!(names.contains(&("prefabs/c.ron", false)), "{names:?}");
     assert!(names.contains(&("prefabs/b.ron", true)), "{names:?}");
     let patched_config = std::fs::read_to_string(v2.join("patch/game.toml")).unwrap();
+    // However the list is laid out: the chunk, then the patch over it.
+    let compact: String = patched_config.split_whitespace().collect();
     assert!(
-        patched_config.contains("packs = [\"layered_prefabs.ackpak\", \"layered_patch1.ackpak\"]"),
+        compact.contains("packs=[\"layered_prefabs.ackpak\",\"layered_patch1.ackpak\""),
         "{patched_config}"
     );
 

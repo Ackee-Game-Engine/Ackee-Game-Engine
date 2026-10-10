@@ -18,7 +18,9 @@ use ackee_engine::scene::ui::{TextAlign, UiCanvas, UiCommand};
 use ackee_engine::schedule::{Stage, system};
 use ackee_engine::{App, Simulation, scene_change};
 
-const MODELS: usize = 4;
+/// Three times as many models as the I/O pool has workers (at most four), so a slow disk
+/// delivers them in waves and the bar has places to stop between empty and full.
+const MODELS: usize = 12;
 
 fn assets(name: &str) -> PathBuf {
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");

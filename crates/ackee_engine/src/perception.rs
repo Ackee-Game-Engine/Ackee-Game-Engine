@@ -271,9 +271,19 @@ pub fn update_perception(world: &mut World) {
     // Sight: every (agent, target) pair in range and in the cone, in entity order, then one
     // ray each.
     let physics = world.resource::<Physics>();
+    // Perception runs before the physics step, which is where a scene's colliders become
+    // bodies: on the first tick nothing would block a look, and what was "seen" through the
+    // walls would stay in memory. Sight waits until the bodies are there.
+    let unbuilt = physics.is_some_and(|physics| {
+        physics.body_count() == 0
+            && world
+                .query_ref::<&ackee_physics::Collider>()
+                .next()
+                .is_some()
+    });
     let mut pairs: Vec<(usize, usize, LayerMask)> = Vec::new();
     for (a, (agent, desc)) in agents.iter().enumerate() {
-        let Some(sight) = &desc.sight else {
+        let Some(sight) = desc.sight.as_ref().filter(|_| !unbuilt) else {
             continue;
         };
         let mask = match (&physics, sight.layers.is_empty()) {

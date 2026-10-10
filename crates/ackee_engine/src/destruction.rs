@@ -293,7 +293,7 @@ pub fn damage_at(
     {
         return 0;
     }
-    if !(radius > 0.0 && amount > 0.0) || !point.is_finite() {
+    if !(radius > 0.0 && amount > 0.0 && point.is_finite()) {
         return 0;
     }
     let roots: Vec<Entity> = match entity {

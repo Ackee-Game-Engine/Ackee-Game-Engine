@@ -49,6 +49,10 @@ impl GroundSample for AssetGround<'_> {
         self.sample(x / self.frame.spacing, z / self.frame.spacing)
     }
 
+    fn height_range(&self) -> f32 {
+        self.frame.height_range
+    }
+
     fn slope(&self, x: f32, z: f32) -> f32 {
         let s = self.frame.spacing;
         let r = self.frame.height_range;

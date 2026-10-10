@@ -1,11 +1,11 @@
 //! Generator graphs written into terrains (51b) and scattering over them (51e).
 
 use ackee_terragen::apply::{AssetGround, apply_scatter};
+use ackee_terragen::generate;
 use ackee_terragen::graph::{Graph, Images};
 use ackee_terragen::scatter::Scatter;
 use ackee_terragen::spline::Frame;
-use ackee_terragen::{generate, write_tile};
-use ackee_terrain::{CELL_RESOLUTION, TerrainLayer, TileData, VERTEX_RESOLUTION};
+use ackee_terrain::{CELL_RESOLUTION, TerrainLayer, VERTEX_RESOLUTION};
 
 const GRAPH: &str = r#"(
     seed: 5,
@@ -59,38 +59,170 @@ fn a_seed_gives_byte_identical_tiles_every_run() {
     a.asset.check_seams().unwrap();
 }
 
+/// Every field of every tile, evaluated a tile at a time with only the margins its nodes
+/// reach, is bit for bit the same field cut from the whole terrain evaluated at once. A seam
+/// anywhere (a node that saw a different neighbourhood, water routed over a tile alone, a
+/// float that rounds by where a region starts) breaks it.
 #[test]
 fn a_tile_evaluated_alone_matches_the_same_tile_evaluated_with_its_neighbours() {
-    let graph = Graph::parse(GRAPH).unwrap();
-    let whole = generate(&graph, &Images::new(), layers()).unwrap().asset;
-    let fields = graph.evaluate_tile(1, 1, &Images::new()).unwrap();
-    let mut alone = TileData::flat(0);
-    write_tile(&fields, &mut alone);
-    let together = whole.tile(1, 1);
-    // Its own samples are the same; only the shared edges were taken from its −X and −Z
-    // neighbours when the terrain was stitched.
-    for row in 1..VERTEX_RESOLUTION {
-        for column in 1..VERTEX_RESOLUTION {
-            assert_eq!(
-                alone.height(column, row),
-                together.height(column, row),
-                "({column}, {row})"
-            );
-            assert_eq!(alone.splat(column, row), together.splat(column, row));
+    use ackee_terragen::{Mode, Rect};
+    use std::sync::Arc;
+    let mut graph = Graph::parse(GRAPH).unwrap();
+    graph.outputs.flow = Some("flow".into());
+    let images = Arc::new(Images::new());
+    let whole = graph.prepare_with(images.clone(), Mode::Whole).unwrap();
+    let tiled = graph.prepare_with(images, Mode::Tiled).unwrap();
+    assert!(whole.is_whole() && !tiled.is_whole());
+    for z in 0..graph.tiles.1 {
+        for x in 0..graph.tiles.0 {
+            let (a, b) = (whole.tile(x, z).unwrap(), tiled.tile(x, z).unwrap());
+            assert_eq!(a.height, b.height, "tile ({x}, {z}): heights");
+            assert_eq!(a.splat, b.splat, "tile ({x}, {z}): splat masks");
+            assert_eq!(a.density, b.density, "tile ({x}, {z}): density");
+            assert_eq!(a.biome, b.biome, "tile ({x}, {z}): biomes");
+            assert_eq!(a.flow, b.flow, "tile ({x}, {z}): flow");
         }
     }
-    // And where they meet, the neighbours were close already: erosion sees past the edge.
-    let left = whole.tile(0, 1);
-    let worst = (0..VERTEX_RESOLUTION)
-        .map(|row| {
-            (i32::from(alone.height(0, row)) - i32::from(left.height(CELL_RESOLUTION, row))).abs()
-        })
-        .max()
-        .unwrap();
-    assert!(
-        worst < 600,
-        "the tiles disagreed by {worst} steps at their edge"
+    // Any region, not only a tile: one straddling four tiles' corner.
+    let corner = Rect::new(200, 200, 120, 90);
+    assert_eq!(
+        whole.region(corner).unwrap().height,
+        tiled.region(corner).unwrap().height
     );
+
+    // The generated terrain is the whole evaluation, quantized: its tiles meet exactly, and the
+    // samples either side of every edge are the whole terrain's.
+    let generated = generate(&graph, &Images::new(), layers()).unwrap().asset;
+    generated.check_seams().unwrap();
+    let all = whole.region(graph.terrain_rect()).unwrap().height;
+    for (x, z) in generated.manifest.tile_coords() {
+        let tile = generated.tile(x, z);
+        for row in 0..VERTEX_RESOLUTION {
+            for column in 0..VERTEX_RESOLUTION {
+                let (gx, gz) = (x * CELL_RESOLUTION + column, z * CELL_RESOLUTION + row);
+                assert_eq!(
+                    tile.height(column, row),
+                    ackee_terragen::quantize(all.get(gx as usize, gz as usize)),
+                    "tile ({x}, {z}) at ({column}, {row})"
+                );
+            }
+        }
+    }
+}
+
+/// Rivers do not stop at tile edges: water routed down a slope keeps all it gathered as it
+/// crosses into the next tile. Along every drainage path that crosses a tile edge the flow
+/// never falls, which routing each tile on its own (as the generator once did) breaks: there a
+/// stream starts again from nothing on the far side.
+#[test]
+fn rivers_carry_on_across_tile_edges() {
+    use ackee_terragen::hydrology::{Drainage, flow_accumulation};
+    let mut graph = Graph::parse(GRAPH).unwrap();
+    graph.outputs.flow = Some("flow".into());
+    let prepared = graph.prepare(&Images::new()).unwrap();
+    let terrain = graph.terrain_rect();
+    let fields = prepared.fields(terrain, &["settled", "flow"]).unwrap();
+    let (settled, flow) = (&fields["settled"], &fields["flow"]);
+    let drainage = Drainage::of(settled);
+    let tile_of = |i: usize| {
+        let (x, z) = (i % settled.width, i / settled.width);
+        let cell = CELL_RESOLUTION as usize;
+        (x.saturating_sub(1) / cell, z.saturating_sub(1) / cell)
+    };
+    // Each drainage step that crosses from one tile into another, on a stream big enough to
+    // matter.
+    let crossings: Vec<(usize, usize)> = (0..settled.data.len())
+        .filter_map(|i| {
+            let j = drainage.receiver[i];
+            (j != u32::MAX && tile_of(i) != tile_of(j as usize) && flow.data[i] > 0.6)
+                .then_some((i, j as usize))
+        })
+        .collect();
+    assert!(
+        crossings.len() > 5,
+        "{} streams cross a tile edge",
+        crossings.len()
+    );
+    for &(i, j) in &crossings {
+        assert!(
+            flow.data[j] >= flow.data[i],
+            "a stream loses water crossing a tile edge: {} to {}",
+            flow.data[i],
+            flow.data[j]
+        );
+    }
+    // Routing each tile alone fails the same check, so it can catch the seam.
+    let alone: Vec<f32> = {
+        let mut out = vec![0.0f32; settled.data.len()];
+        for (x, z) in (0..graph.tiles.1).flat_map(|z| (0..graph.tiles.0).map(move |x| (x, z))) {
+            let tile = ackee_terragen::Rect::tile(x, z);
+            let local = flow_accumulation(&settled.window(tile));
+            for row in 0..tile.height {
+                for column in 0..tile.width {
+                    let i = (tile.z as usize + row) * settled.width + tile.x as usize + column;
+                    out[i] = local.get(column, row);
+                }
+            }
+        }
+        out
+    };
+    assert!(
+        crossings.iter().any(|&(i, j)| alone[j] < alone[i]),
+        "routing each tile alone should lose water at the edges"
+    );
+}
+
+/// The bytes a seed gives are pinned here, so a change in how terrain is generated (or a
+/// platform whose floats differ: these tests run on Windows and Linux) shows as a failure. If
+/// generation changed on purpose, put the new hash here and say why in the commit.
+const PINNED: &str = "290c61a46f4179b5";
+
+fn terrain_hash(asset: &ackee_terrain::TerrainAsset) -> String {
+    let mut bytes = Vec::new();
+    for (x, z) in asset.manifest.tile_coords() {
+        bytes.extend(asset.tile(x, z).encode());
+    }
+    format!("{:016x}", ackee_vfs::content_hash(&bytes))
+}
+
+#[test]
+fn the_same_tiles_on_every_platform_and_at_any_thread_count() {
+    let graph = Graph::parse(GRAPH).unwrap();
+    let generated = generate(&graph, &Images::new(), layers()).unwrap();
+    let hash = terrain_hash(&generated.asset);
+    if std::env::var_os("ACKEE_TERRAGEN_CHILD").is_some() {
+        println!("TERRAIN {hash}");
+        return;
+    }
+    assert_eq!(
+        hash, PINNED,
+        "the generated tiles' hash changed: on purpose, or this platform's floats differ"
+    );
+    // The same again in processes with one worker and with four: `ackee_core::tasks` reads
+    // `ACKEE_THREADS` once per process.
+    let binary = std::env::current_exe().expect("this test binary");
+    for threads in ["1", "4"] {
+        let output = std::process::Command::new(&binary)
+            .args([
+                "the_same_tiles_on_every_platform_and_at_any_thread_count",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("ACKEE_TERRAGEN_CHILD", "1")
+            .env("ACKEE_THREADS", threads)
+            .output()
+            .expect("the test binary runs");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("TERRAIN "))
+            .unwrap_or_default();
+        assert_eq!(
+            line.trim_start_matches("TERRAIN ").trim(),
+            hash,
+            "with ACKEE_THREADS={threads}"
+        );
+    }
 }
 
 #[test]

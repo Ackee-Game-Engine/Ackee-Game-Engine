@@ -1226,17 +1226,14 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             );
             None
         }
-        Some(port) => match ackee_engine::profile_stream::ProfileServer::start(port) {
-            Ok(server) => {
-                println!("serving the profiler on {}", server.address());
-                if args.profile_wait && !server.wait_for_client(std::time::Duration::from_secs(60))
-                {
-                    eprintln!("warning: no profiler attached within a minute; running anyway");
-                }
-                Some(server)
+        Some(port) => {
+            let server = ackee_engine::profile_stream::ProfileServer::start(port)?;
+            println!("serving the profiler on {}", server.address());
+            if args.profile_wait && !server.wait_for_client(std::time::Duration::from_secs(60)) {
+                eprintln!("warning: no profiler attached within a minute; running anyway");
             }
-            Err(e) => return Err(e),
-        },
+            Some(server)
+        }
         None => None,
     };
     if let Some(path) = args.profile.clone() {

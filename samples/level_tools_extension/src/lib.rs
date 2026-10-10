@@ -69,10 +69,10 @@ fn spawner_gizmo(host: &mut Host, entity: u64) {
 }
 
 fn reset_spawner(host: &mut Host) {
-    if let Some(entity) = host.selected() {
-        if host.set_property(entity, SPAWNER, "count", "1") {
-            host.log("spawner reset");
-        }
+    if let Some(entity) = host.selected()
+        && host.set_property(entity, SPAWNER, "count", "1")
+    {
+        host.log("spawner reset");
     }
 }
 

@@ -687,7 +687,14 @@ fn cook_one(
             ackee_terrain::TileData::decode(&bytes).map_err(|e| format!("`{name}`: {e}"))?;
             (CookKind::TerrainTile, bytes, true)
         }
-        "wav" => (CookKind::Sound, bytes, true),
+        // A sound marked to stream (`<sound>.stream`, Phase 39b) is stored as it is, so the
+        // player reads it from the pack a piece at a time; a compressed entry could only be
+        // read whole. The formats that compress themselves gain nothing from LZ4 anyway.
+        "wav" => (
+            CookKind::Sound,
+            bytes,
+            !ackee_audio::stream_marker(path).is_file(),
+        ),
         "ogg" | "flac" | "mp3" => (CookKind::Sound, bytes, false),
         "ttf" | "otf" => (CookKind::Font, bytes, true),
         "ron" if Some(name) == context.scene_name.as_deref() => {
@@ -1862,11 +1869,13 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
     Ok(report)
 }
 
-/// File types that go into a pack; anything else is skipped.
+/// File types that go into a pack; anything else is skipped. `stream` is the empty side-car
+/// that marks a sound to stream (Phase 39b): without it a packaged game would decode the sound
+/// whole.
 const PACKED_EXTENSIONS: &[&str] = &[
     "gltf", "glb", "png", "jpg", "jpeg", "exr", "tga", "tif", "tiff", "webp", "dds", "hdr", "cube",
-    "probes", "tile", "wav", "ogg", "flac", "mp3", "ttf", "otf", "ron", "txt", "json", "toml",
-    "csv", "ies", "ackhair", "biome",
+    "probes", "tile", "wav", "ogg", "flac", "mp3", "stream", "ttf", "otf", "ron", "txt", "json",
+    "toml", "csv", "ies", "ackhair", "biome",
 ];
 
 fn collect(

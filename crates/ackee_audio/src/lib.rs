@@ -2782,8 +2782,12 @@ pub fn wants_stream(path: &Path, size: u64, stream_over: Option<u64>) -> bool {
     stream_over.is_some_and(|limit| size > limit) || ackee_vfs::is_file(stream_marker(path))
 }
 
-/// A sound to play: streamed when [`wants_stream`] says so (never cached, so it holds only
-/// its file's bytes), otherwise decoded whole through the cache. `None` after logging why not.
+/// A sound to play: streamed when [`wants_stream`] says so (never cached, and read from the
+/// disk or the pack a piece at a time as it plays, see [`open_streaming`]), otherwise decoded
+/// whole through the cache. `None` after logging why not.
+///
+/// Whether a sound streams is decided from its size as the file system knows it, without
+/// reading it, so a sound under the limit is read once, to be decoded.
 fn source(
     cache: &mut SoundCache,
     pinned: &HashSet<PathBuf>,
@@ -2794,9 +2798,9 @@ fn source(
     if !cache.contains(path) {
         let marked = ackee_vfs::is_file(stream_marker(path));
         if marked || stream_over.is_some() {
-            match ackee_vfs::read(path) {
-                Ok(bytes) if wants_stream(path, bytes.len() as u64, stream_over) => {
-                    return match StreamingSoundData::from_cursor(std::io::Cursor::new(bytes)) {
+            match ackee_vfs::size(path) {
+                Ok(size) if wants_stream(path, size, stream_over) => {
+                    return match open_streaming(path) {
                         Ok(data) => Some(Source::Streaming(data)),
                         Err(error) => {
                             ackee_core::log::error!(%error, path = %path.display(), "cannot stream sound");
@@ -2815,6 +2819,46 @@ fn source(
     #[cfg(target_arch = "wasm32")]
     let _ = stream_over;
     decode(cache, pinned, path).map(Source::Static)
+}
+
+/// A file from the virtual file system as symphonia reads one: in pieces, seeking as it needs.
+#[cfg(not(target_arch = "wasm32"))]
+struct VfsMedia(ackee_vfs::Reader);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::io::Read for VfsMedia {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.0, buf)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::io::Seek for VfsMedia {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.0, pos)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl symphonia_core::io::MediaSource for VfsMedia {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.0.len())
+    }
+}
+
+/// A sound that streams (Phase 39b), opened from a mounted pack or the disk: kira decodes it a
+/// buffer ahead of where it plays, and the file is read a piece at a time as it does, so a
+/// track of any length holds a fixed amount of memory. (A pack entry stored compressed can
+/// only be read whole; the cook stores sounds marked to stream as they are, see
+/// [`stream_marker`].)
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_streaming(path: &Path) -> Result<StreamingSoundData<FromFileError>, String> {
+    let reader = ackee_vfs::open(path).map_err(|e| e.to_string())?;
+    StreamingSoundData::from_media_source(VfsMedia(reader)).map_err(|e| e.to_string())
 }
 
 /// The decoded clip for `path`, or `None` after logging why not.
@@ -2840,10 +2884,9 @@ pub fn clip_seconds(path: &Path) -> Result<f64, String> {
 
 /// Decodes a sound from a mounted pack or the disk.
 ///
-/// Sounds are decoded whole unless they stream (see [`wants_stream`]): a streamed sound holds
-/// its file's compressed bytes, which [`ackee_vfs`] hands back whole, and decodes as it plays,
-/// where a decoded one holds every sample; for a few minutes of music that is ten times the
-/// memory or more.
+/// Sounds are decoded whole unless they stream (see [`wants_stream`]): a streamed sound reads
+/// its file a piece at a time and decodes as it plays ([`open_streaming`]), where a decoded one
+/// holds every sample; for a few minutes of music that is ten times the memory or more.
 fn load_sound(path: &Path) -> Result<StaticSoundData, String> {
     let bytes = ackee_vfs::read(path).map_err(|e| e.to_string())?;
     StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())

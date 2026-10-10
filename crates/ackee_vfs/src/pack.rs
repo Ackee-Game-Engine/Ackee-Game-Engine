@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+use crate::reader::{Backing, Range, Reader};
 
 pub const MAGIC: &[u8; 8] = b"ACKPAK\r\n";
 pub const VERSION: u32 = 2;
@@ -234,15 +236,10 @@ impl PackWriter {
     }
 }
 
-enum Source {
-    File(Mutex<File>),
-    Memory(Vec<u8>),
-}
-
 /// A pack opened for reading. Entry data is read on demand.
 pub struct Pack {
     entries: BTreeMap<String, PackEntry>,
-    source: Source,
+    source: Backing,
 }
 
 impl std::fmt::Debug for Pack {
@@ -269,7 +266,7 @@ impl Pack {
         let entries = parse_index(&index, count, file_size)?;
         Ok(Self {
             entries,
-            source: Source::File(Mutex::new(file)),
+            source: Backing::File(Arc::new(Mutex::new(file))),
         })
     }
 
@@ -285,7 +282,7 @@ impl Pack {
         let entries = parse_index(index, count, bytes.len() as u64)?;
         Ok(Self {
             entries,
-            source: Source::Memory(bytes),
+            source: Backing::Memory(Arc::new(bytes)),
         })
     }
 
@@ -313,14 +310,14 @@ impl Pack {
             return Ok(None);
         };
         let stored = match &self.source {
-            Source::File(file) => {
+            Backing::File(file) => {
                 let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
                 file.seek(SeekFrom::Start(entry.offset))?;
                 let mut stored = vec![0u8; entry.stored_size as usize];
                 file.read_exact(&mut stored)?;
                 stored
             }
-            Source::Memory(bytes) => {
+            Backing::Memory(bytes) => {
                 let start = entry.offset as usize;
                 bytes[start..start + entry.stored_size as usize].to_vec()
             }
@@ -335,6 +332,29 @@ impl Pack {
             return Err(invalid(format!("`{}` is corrupt", entry.name)));
         }
         Ok(Some(data))
+    }
+
+    /// Opens a file to be read a piece at a time (Phase 39b); `Ok(None)` when the pack has no
+    /// such file.
+    ///
+    /// An entry stored as it is reads straight from the pack, never more than a buffer's worth
+    /// at a time: its hash is checked as it opens by reading it through in chunks, so a
+    /// corrupt file is refused as [`Pack::read`] refuses it. A compressed entry can only be
+    /// decompressed whole, so it is read whole and handed over from memory.
+    pub fn open_entry(&self, name: &str) -> io::Result<Option<Reader>> {
+        let Some(entry) = self.entry(name).filter(|entry| !entry.is_removed()) else {
+            return Ok(None);
+        };
+        if entry.is_compressed() {
+            return Ok(self.read(name)?.map(Reader::from_bytes));
+        }
+        let mut range = Range::new(self.source.clone(), entry.offset, entry.size);
+        let mut hash = HASH_START;
+        range.hash(|chunk| hash = hash_more(hash, chunk))?;
+        if hash != entry.hash {
+            return Err(invalid(format!("`{}` is corrupt", entry.name)));
+        }
+        Ok(Some(Reader::new(range, entry.size)))
     }
 }
 
@@ -422,7 +442,16 @@ pub fn normalize_name(name: &str) -> Option<String> {
 /// files they refer to (terrain manifests name their tiles' hashes) use it too, so the
 /// recorded hash equals the pack entry's.
 pub fn content_hash(data: &[u8]) -> u64 {
-    data.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+    hash_more(HASH_START, data)
+}
+
+/// [`content_hash`]'s starting value.
+const HASH_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// [`content_hash`] carried on over more bytes: hashing a file in pieces gives what hashing it
+/// whole does.
+fn hash_more(hash: u64, data: &[u8]) -> u64 {
+    data.iter().fold(hash, |hash, &byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
 }
@@ -545,6 +574,71 @@ mod tests {
         // A pack with nothing to share is the bytes it always was: one entry, one copy.
         let single = Pack::from_bytes(once.to_bytes()).unwrap();
         assert_eq!(single.entries().count(), 1);
+    }
+
+    /// Phase 39b: an entry stored as it is opens as a reader over its range of the pack, on
+    /// the disk or in memory, and reads, seeks and checks its hash a chunk at a time; a
+    /// compressed one is handed over whole.
+    #[test]
+    fn entries_open_to_be_read_in_pieces() {
+        use std::io::{Read, Seek, SeekFrom};
+        let raw: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 253) as u8).collect();
+        let mut writer = sample();
+        writer.add("music/long.ogg", raw.clone(), false).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("ackee_vfs_ranges_{}.ackpak", std::process::id()));
+        writer.write(&path).unwrap();
+        for pack in [
+            Pack::open(&path).unwrap(),
+            Pack::from_bytes(writer.to_bytes()).unwrap(),
+        ] {
+            let mut reader = pack.open_entry("music/long.ogg").unwrap().unwrap();
+            assert_eq!(reader.len(), raw.len() as u64);
+            assert!(!reader.is_in_memory(), "read where it is");
+            let mut all = Vec::new();
+            reader.read_to_end(&mut all).unwrap();
+            assert_eq!(all, raw);
+            reader.seek(SeekFrom::Start(150_000)).unwrap();
+            let mut four = [0u8; 4];
+            reader.read_exact(&mut four).unwrap();
+            assert_eq!(four, raw[150_000..150_004]);
+            assert_eq!(
+                reader.seek(SeekFrom::End(-1)).unwrap(),
+                raw.len() as u64 - 1
+            );
+            assert_eq!(
+                reader.seek(SeekFrom::Current(-9)).unwrap(),
+                raw.len() as u64 - 10
+            );
+            assert!(reader.seek(SeekFrom::Current(-1_000_000)).is_err());
+            // Two readers on one pack do not move each other.
+            let mut a = pack.open_entry("music/long.ogg").unwrap().unwrap();
+            let mut b = pack.open_entry("sounds/raw.wav").unwrap().unwrap();
+            let (mut x, mut y) = ([0u8; 3], [0u8; 3]);
+            a.read_exact(&mut x).unwrap();
+            b.read_exact(&mut y).unwrap();
+            a.read_exact(&mut x).unwrap();
+            assert_eq!((x, y), ([raw[3], raw[4], raw[5]], [0, 1, 2]));
+            // Compressed entries can only be decompressed whole.
+            let packed = pack.open_entry("textures/grid.png").unwrap().unwrap();
+            assert!(packed.is_in_memory());
+            assert!(pack.open_entry("missing.ogg").unwrap().is_none());
+        }
+        // A corrupt byte is caught as the entry opens.
+        let mut bytes = writer.to_bytes();
+        let at = Pack::from_bytes(bytes.clone())
+            .unwrap()
+            .entry("music/long.ogg")
+            .unwrap()
+            .offset as usize
+            + 99_000;
+        bytes[at] ^= 1;
+        let error = Pack::from_bytes(bytes)
+            .unwrap()
+            .open_entry("music/long.ogg")
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

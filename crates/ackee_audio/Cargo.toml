@@ -12,6 +12,10 @@ publish = false
 ackee_vfs.workspace = true
 ackee_core.workspace = true
 kira.workspace = true
+libm.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+symphonia-core.workspace = true
 
 [lints]
 workspace = true

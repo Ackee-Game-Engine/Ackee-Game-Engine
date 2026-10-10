@@ -63,6 +63,14 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ),
     ("common/vat.wgsl", include_str!("shaders/common/vat.wgsl")),
     (
+        "common/impostor.wgsl",
+        include_str!("shaders/common/impostor.wgsl"),
+    ),
+    (
+        "common/impostor_draw.wgsl",
+        include_str!("shaders/common/impostor_draw.wgsl"),
+    ),
+    (
         "common/meshlet.wgsl",
         include_str!("shaders/common/meshlet.wgsl"),
     ),
@@ -193,6 +201,19 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("vat.wgsl", include_str!("shaders/vat.wgsl")),
     ("vat_shadow.wgsl", include_str!("shaders/vat_shadow.wgsl")),
     ("vat_motion.wgsl", include_str!("shaders/vat_motion.wgsl")),
+    ("impostor.wgsl", include_str!("shaders/impostor.wgsl")),
+    (
+        "impostor_motion.wgsl",
+        include_str!("shaders/impostor_motion.wgsl"),
+    ),
+    (
+        "impostor_bake.wgsl",
+        include_str!("shaders/impostor_bake.wgsl"),
+    ),
+    (
+        "impostor_mip.wgsl",
+        include_str!("shaders/impostor_mip.wgsl"),
+    ),
     ("hzb.wgsl", include_str!("shaders/hzb.wgsl")),
     (
         "meshlet_cull.wgsl",

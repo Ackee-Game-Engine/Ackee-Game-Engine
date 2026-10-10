@@ -2,8 +2,8 @@
 //
 // The terrain is 8 × 8 km of 8 × 8 tiles, 900 m from its base to its highest sample, centred on
 // the Highlands entity at the origin. Its tiles are not committed: they are built from the
-// layer stack its manifest names (a generator graph, a road, painting rules and a forest
-// scatter), by the cook or, for a loose run, when the level loads. The heights below come from
+// layer stack its manifest names (a generator graph, three rivers, a road, painting rules and a
+// forest scatter), by the cook or, for a loose run, when the level loads. The heights below come from
 // `cargo run --release -p ackee_terragen --example make_highlands_assets`.
 (
     globals: { "camera_yaw": 0.0, "biome": -1.0, "ferns": 0.0, "steps": 0.0 },
@@ -21,7 +21,7 @@
         ),
         (
             name: Some("Camera"),
-            transform: (translation: (60.0, 50.0, 2892.0), look_at: Some((60.0, 45.0, 2880.0))),
+            transform: (translation: (37.0, 52.6, 2892.0), look_at: Some((37.0, 47.6, 2880.0))),
             camera: Some((fov_degrees: 65.0, far: 9000.0, clear_color: (0.58, 0.7, 0.84, 1.0))),
             components: [(type: "HighlandsCamera")],
         ),
@@ -38,15 +38,23 @@
                 tile_budget: 24,
             )),
         ),
+        // The road and the main river, laid along their splines when the level loads; both
+        // are in the terrain's corner frame, so they sit at its -X -Z corner.
         (
             name: Some("Road"),
-            mesh: Some(Gltf("models/road.glb")),
+            transform: (translation: (-4096.0, 0.0, -4096.0)),
+            mesh: Some(Gltf("terrain/road.spline.ron")),
+        ),
+        (
+            name: Some("River"),
+            transform: (translation: (-4096.0, 0.0, -4096.0)),
+            water_body: Some((asset: "terrain/river.water.ron")),
         ),
 
         // ----- The walker, on the road near the valley's south end ------------------------------
         (
             name: Some("Walker"),
-            transform: (translation: (60.0, 44.5, 2880.0)),
+            transform: (translation: (37.0, 47.1, 2880.0)),
             mesh: Some(Gltf("models/robot.gltf")),
             animator: Some((clip: Some("Idle"))),
             collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),

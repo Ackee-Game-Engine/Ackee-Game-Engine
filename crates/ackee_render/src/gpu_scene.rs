@@ -290,6 +290,8 @@ pub struct RenderStats {
     pub foliage_instances: u32,
     /// Foliage instances drawn into the shadow cascades, summed over the cascades.
     pub foliage_shadow_instances: u32,
+    /// Foliage instances drawn as their layer's impostor (Phase 51g).
+    pub foliage_impostors: u32,
     /// VAT crowds' instances in the view (Phase 63b).
     pub vat_instances: u32,
     /// VAT crowds' instances drawn into the shadow maps.

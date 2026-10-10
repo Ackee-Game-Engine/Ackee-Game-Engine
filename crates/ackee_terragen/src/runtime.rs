@@ -35,18 +35,11 @@ pub fn load(manifest_path: &Path, manifest: &TerrainManifest) -> Option<TerrainG
         .stack
         .iter()
         .filter_map(|layer| match &layer.source {
-            StackSource::Scatter { scatter } => {
-                let text = ackee_vfs::read_to_string(dir.join(scatter))
-                    .map_err(|error| {
-                        ackee_core::log::warn!(%error, scatter, "cannot read a terrain scatter");
-                    })
-                    .ok()?;
-                Scatter::parse(&text)
-                    .map_err(|error| {
-                        ackee_core::log::warn!(%error, scatter, "cannot parse a terrain scatter");
-                    })
-                    .ok()
-            }
+            StackSource::Scatter { scatter } => Scatter::load(&dir.join(scatter))
+                .map_err(|error| {
+                    ackee_core::log::warn!(%error, scatter, "cannot read a terrain scatter");
+                })
+                .ok(),
             _ => None,
         })
         .collect();
@@ -124,6 +117,10 @@ impl StreamedGround<'_> {
 }
 
 impl GroundSample for StreamedGround<'_> {
+    fn height_range(&self) -> f32 {
+        self.height_scale
+    }
+
     fn height(&self, x: f32, z: f32) -> f32 {
         let (lx, lz) = self.local(x, z);
         self.query

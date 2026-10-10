@@ -21,9 +21,11 @@ A `*.terraingen.ron` is a list of named nodes and the outputs they feed:
         (name: "island", op: IslandFalloff(radius: 0.3)),
         (name: "land", op: Multiply(a: "base", b: "island")),
         (name: "worn", op: HydraulicErosion(input: "land")),
-        (name: "steep", op: Slope(input: "worn", min: 40.0, max: 90.0)),
+        (name: "flow", op: FlowAccumulation(input: "worn")),
+        (name: "rivers", op: RiverCarve(input: "worn", threshold: 0.85, depth: 0.005)),
+        (name: "steep", op: Slope(input: "rivers", min: 40.0, max: 90.0)),
     ],
-    outputs: (height: "worn", splat: [(layer: 2, mask: "steep")]),
+    outputs: (height: "rivers", splat: [(layer: 2, mask: "steep")], flow: Some("flow")),
 )
 ```
 
@@ -36,20 +38,30 @@ Positions in shape nodes are fractions of the terrain's width, `(0, 0)` its −X
 | Shapes | `IslandFalloff`, `Mountain`, `Crater`, `Plateau`, `Stamp` (a greyscale image beside the graph) |
 | Combine | `Add`, `Subtract`, `Multiply`, `Max`, `Min`, `Lerp`, `Mask`, `Scale` |
 | Filters | `Terrace`, `Curve`, `Blur`, `Clamp`, `Level` |
-| Erosion | `HydraulicErosion` (virtual pipes, Mei, Decaudin and Hu 2007, with sediment), `ThermalErosion` (to an angle of repose), `DropletErosion` (fine gullies), `Wear`, `Deposition` |
+| Erosion | `HydraulicErosion` (virtual pipes, Mei, Decaudin and Hu 2007, with sediment), `ThermalErosion` (to an angle of repose), `DropletErosion` (fine gullies, in `rounds`), `Wear`, `Deposition` |
 | Hydrology | `FlowAccumulation`, `RiverCarve` |
 | Selectors | `Slope`, `Height`, `Curvature` |
 | Biomes | `Biomes` (a table of altitude, moisture and temperature ranges) |
 
-Outputs are the height, splat weights by layer, foliage density and a biome map.
+Outputs are the height, splat weights by layer, foliage density, a biome map and the flow (for
+the stack's rules).
 
-The graph is evaluated a tile at a time, each over itself plus 32 samples on every side, so
-erosion and flow run smoothly across tile edges and a 16 km terrain fits in memory. A seed gives
-the same bytes on every run, every thread count and every platform.
+**No seams.** Every node gives the same value at a sample however the terrain is cut into
+tiles: noise and shapes by where the sample is, blurs, slopes, warps and erosion by the field
+within a fixed reach of it, which a tile is evaluated with as a margin. Water is routed over the
+whole terrain at once, so a river gathers what fell at the far end of its valley and runs on
+from one tile into the next. A terrain of up to 8 × 8 tiles is evaluated whole; a larger one a
+tile at a time (a 16 km terrain fits in memory), its water routed over a coarser grid. A seed
+gives the same bytes on every run, every thread count and every platform.
 
 ```bash
 ackee terrain generate valley.terraingen.ron --out terrain/valley.terrain.ron --seed 12
+ackee terrain preview valley.terraingen.ron --out steep.png --node steep --gpu
 ```
+
+**The preview** evaluates any node over the whole terrain on the GPU, held to the CPU's
+reference within 1/256 of a height at every sample; the CPU stays the reference for the tiles
+themselves.
 
 ## Layer stacks
 
@@ -63,9 +75,10 @@ A terrain's manifest can hold a stack of layers, applied bottom first, each with
 - **Scatter**: trees written into the tiles.
 
 The tiles are the stack's evaluation. Hide a layer and the tiles it made go; show it again and
-they come back byte for byte. In the editor, sculpting writes into the selected paint layer, and
-changing the stack is one undo step that carries the tiles it rebuilt. *Collapse* flattens the
-stack into one base layer. A terrain without a stack is unchanged: its tiles are what it is.
+they come back byte for byte. In the editor, sculpting writes into the selected paint layer and
+a rebuild gives back exactly what the stroke left; changing the stack is one undo step that
+rebuilds only the tiles the change reaches and carries them. *Collapse* flattens the stack into
+one base layer. A terrain without a stack is unchanged: its tiles are what it is.
 
 ```bash
 ackee terrain build terrain/valley.terrain.ron     # rebuild the tiles from the stack
@@ -87,10 +100,22 @@ heights above its base):
 )
 ```
 
-`Flatten` keeps a road's cross-section level over a hill. A road with a `mesh` lays its own
-surface along itself (`Spline::mesh`). Moving a control point rebuilds only the tiles its part
-of the curve touches. `ackee_terragen::spline::rivers` turns the flow network into river
-splines.
+`Flatten` keeps a road's cross-section level over a hill. A road with a `mesh` lays a crowned
+carriageway with shoulders sinking into the ground either side (`profile` gives any other
+cross-section), or bends a model along itself (`model: Some("kerb.glb")`: its −Z along the
+curve, repeated to fill it): the first spline mesh, for rails and pipes too. A scene draws it by
+naming the spline as its mesh, `mesh: Some(Gltf("terrain/road.spline.ron"))`, placed at the
+terrain's corner; the engine lays it when the scene loads. Moving a control point rebuilds only
+the tiles its part of the curve touches.
+
+**Rivers** come from the graph's hydrology: `ackee terrain rivers` traces every stream whose
+flow passes a threshold into `river_N.spline.ron` files that carve their channels (their level
+never rises downstream), and with `--water` a `river_N.water.ron` body along each, for the
+[water](water.md) to draw.
+
+```bash
+ackee terrain rivers valley.terraingen.ron --out terrain --threshold 0.9 --min-length 1500 --water
+```
 
 ## Painting by rule
 
@@ -100,10 +125,12 @@ A `*.rules.ron` paints splat layers by slope, height, curvature, flow and biome:
 (rules: [
     (layer: 1, height: Some((0.0, 0.08)), blend: 0.02),   // sand by the water
     (layer: 3, slope: Some((45.0, 90.0))),                // rock on the cliffs, nothing else
+    (layer: 1, flow: Some((0.8, 1.0)), blend: 0.05),      // gravel on the streams' banks
 ])
 ```
 
 As a layer of the stack it paints over the layers below it; hand painting goes on a layer above.
+A `flow` condition reads the `flow` output of a generator below it.
 
 ## Biomes and scattering
 
@@ -117,30 +144,59 @@ manifest names its biomes. A `*.scatter.ron` places trees and props:
     layers: [
         (name: "pines", place: Tree(0), radius: 7.0, biomes: [0], slope: Some((0.0, 30.0))),
         (name: "boulders", place: Prefab("prefabs/boulder.prefab.ron"), radius: 3.0, density: 0.3, tilt: 15.0),
+        (name: "avenue", place: Tree(0), radius: 4.0,
+            sampler: Spline(spline: "road.spline.ron", spacing: 12.0, offset: 9.0, jitter: 0.5)),
+        (name: "copse", place: Tree(0), radius: 5.0,
+            sampler: Volume(min: (600.0, 0.0, 400.0), max: (900.0, 120.0, 700.0))),
         (name: "ferns", place: Tree(1), radius: 1.6, runtime: true),
     ],
+    obstacles: [(at: (812.0, 230.0), radius: 6.0)],
 )
 ```
 
 Each cell is scattered with Poisson-disk sampling (Bridson 2007) from a seed of its own, so
-editing one area never moves anything in another. Later layers are pruned against earlier ones.
-Trees go into the tiles' stored trees, and those with a collider are navmesh obstacles. Props
-come out as prefab placements. A `runtime` layer is never stored: gameplay asks where it grows.
+editing one area never moves anything in another; a spline sampler places points along each
+piece of its curve on its own, and a volume sampler only inside its box. Later layers are pruned
+against earlier ones, and every layer against the `obstacles`: the scene's placed objects, which
+`ackee terrain obstacles` (or the editor's *Keep clear of the scene*, or MCP's `keep_clear`)
+writes from the colliders standing on the terrain. Trees go into the tiles' stored trees, and
+those with a collider are navmesh obstacles. Props come out as prefab placements. A `runtime`
+layer is never stored: gameplay asks where it grows.
 
 ```bash
+ackee terrain obstacles level.ron forest.scatter.ron --terrain terrain/valley.terrain.ron
 ackee terrain scatter terrain/valley.terrain.ron forest.scatter.ron --props props.json
 ```
+
+## Impostors in the distance
+
+A foliage layer can draw far instances as octahedral impostors:
+
+```ron
+impostor: Some((distance: 400.0, fade: 60.0, frames: 8, resolution: 128)),
+```
+
+When the layer loads, the renderer bakes its last level of detail from `frames × frames`
+directions over the upper hemisphere into an atlas of colour, normal and depth. From `distance`
+out to the cull distance each instance is one quad facing the camera, showing the three nearest
+views blended, lit with the baked normals and set at the baked depth so it meets the ground
+where the tree would. Over the `fade` metres after `distance` the mesh fades out as the
+impostor fades in, with complementary dithers, so every pixel is covered exactly once. Both
+render tiers draw them; shadows still come from the mesh. `Renderer::bake_impostor` bakes one of
+any meshes, for crowds and props as well as trees.
 
 ## Heightmaps in and out
 
 ```bash
-ackee terrain import terrain/valley.terrain.ron world_creator.exr --region 0,0,1025,1025
-ackee terrain export terrain/valley.terrain.ron --height valley.r16 --splat valley_splat.png
+ackee terrain import terrain/valley.terrain.ron world_creator.tif --region 0,0,1025,1025
+ackee terrain export terrain/valley.terrain.ron --height valley.tif --splat valley_splat.png
 ```
 
-Imports read 8- and 16-bit PNG, 16- and 32-bit TIFF, EXR and RAW (`.r16`, `.r32`), resampled
-onto the whole grid or a region of it. Exports write the heights as PNG, RAW or EXR and the
-splat weights as two RGBA PNGs, for round trips with Gaea, World Machine and World Creator.
+Imports read 8- and 16-bit PNG; TIFF of 8, 16 or 32-bit integers or 32 or 64-bit floats,
+greyscale or colour (the 32-bit float greyscale Gaea and World Machine write among them); EXR;
+and RAW (`.r16`, `.r32`), resampled onto the whole grid or a region of it. Exports write the
+heights as PNG, RAW, EXR or 32-bit float TIFF and the splat weights as two RGBA PNGs, for round
+trips with Gaea, World Machine and World Creator.
 
 ## From gameplay
 
@@ -162,15 +218,23 @@ Graphs have them as nodes under **Terrain**.
 
 ## Tools
 
+The terrain panel shows the stack (each layer shown or hidden, its opacity and blend, moved,
+removed or selected for sculpting; new layers of every kind; collapse and rebuild), the
+generator's nodes on a small canvas with the selected node's settings, its seed and a live GPU
+preview of any node, and the scatter's layers with their samplers and the scene's objects to
+keep clear of. Edits are undone in the file and applied as one step of the scene. The brush is
+drawn on the ground as a ring (a decal, on the Full tier) as well as its outline.
+
 The MCP server has `terrain.layers`, `terrain.generate`, `terrain.rules` and `terrain.scatter`.
 
 ## Committing a graph instead of tiles
 
 A terrain whose manifest has a stack and the tiles' hashes, but no tiles, is built when it is
-cooked, and by a loose player when it loads, each checked against the hashes. The highlands
-sample commits its graph, road, rules and scatter this way; see [the samples](samples.md#highlands).
+cooked, and by a loose player when it loads, each checked against the hashes (a mismatch says to
+run `ackee terrain build`). The highlands sample commits its graph, rivers, road, rules and
+scatter this way; see [the samples](samples.md#highlands).
 
 ## Not yet
 
-The generator and scatter graph editors with a live preview, a GPU preview path, impostors for
-distant foliage and props, and drawing runtime scatter layers are not built (ADR 0088).
+Drawing runtime scatter layers, impostor shadows, and prop placement by the cook are not built
+(ADR 0088).

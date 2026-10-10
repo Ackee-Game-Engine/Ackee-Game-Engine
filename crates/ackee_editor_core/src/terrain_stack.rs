@@ -1,16 +1,26 @@
 //! A terrain's layer stack in the editor (Phase 51a and 51h): listing it, changing it as one
 //! undo step that also carries the tiles it rebuilt, sculpting into its selected paint layer,
 //! and collapsing it.
+//!
+//! Each stacked terrain keeps its [`StackContext`] between edits: the files the stack names
+//! and its generator graphs with their water already routed. A change then rebuilds only the
+//! tiles it can reach ([`StackContext::changed_tiles`], and [`StackContext::refresh`] for a
+//! file that changed on disk), and a stroke recorded into a paint layer is checked against the
+//! stack's own evaluation of the tiles it touched, so what the editor shows is always what a
+//! rebuild gives.
 
 use std::path::{Path, PathBuf};
 
 use ackee_engine::ecs::Entity;
-use ackee_engine::terragen::stack::{StackContext, collapse, record_stroke};
-use ackee_engine::terrain::{StackLayer, StackSource, TerrainAsset, TileRect};
+use ackee_engine::terragen::stack::{StackContext, Tiles, collapse};
+use ackee_engine::terrain::{StackLayer, StackSource, TerrainAsset, TileData, TileRect};
 
 use crate::editor::Editor;
 use crate::history::Edit;
 use crate::terrain::TerrainPatchData;
+
+/// A tile and what it held before a change, by its coordinates.
+pub(crate) type TileBefore = ((u32, u32), TileData);
 
 impl Editor {
     /// An entity's terrain's layer stack, bottom first (empty for a terrain that is just its
@@ -28,39 +38,85 @@ impl Editor {
         self.terrain_layer = layer;
     }
 
-    /// Replaces an entity's terrain's stack and rebuilds its tiles from it: one undo step
-    /// holding the stack and every tile that changed. Returns the tiles that changed.
+    /// The stack's context for a terrain, read on first use and kept; its files are read again
+    /// (keeping what has not changed). Returns the tiles the changed files reach.
+    fn stack_context(
+        &mut self,
+        entity: Entity,
+        asset: &Path,
+        stack: &[StackLayer],
+    ) -> Result<Tiles, String> {
+        let desc = self
+            .terrain_desc(entity)
+            .ok_or("the entity has no terrain")?;
+        let manifest_path = self.terrain_document(asset)?.path().to_path_buf();
+        let tiles = self.terrain_document(asset)?.manifest().tiles;
+        let fresh = self.terrain_contexts.get(asset).is_none_or(|context| {
+            context.world_size != desc.world_size || context.frame.height_range != desc.height_scale
+        });
+        if fresh {
+            let context = StackContext::load(
+                &manifest_path,
+                stack,
+                tiles,
+                desc.world_size,
+                desc.height_scale,
+            )?;
+            self.terrain_contexts.insert(asset.to_path_buf(), context);
+            return Ok(None);
+        }
+        self.terrain_contexts
+            .get_mut(asset)
+            .expect("kept above")
+            .refresh(stack)
+    }
+
+    /// Replaces an entity's terrain's stack and rebuilds the tiles the change reaches from it:
+    /// one undo step holding the stack and every tile that changed. Returns the tiles that
+    /// changed.
     pub fn set_terrain_stack(
         &mut self,
         entity: Entity,
         stack: Vec<StackLayer>,
         label: &str,
     ) -> Result<Vec<(u32, u32)>, String> {
+        self.change_terrain_stack(entity, stack, label, false)
+    }
+
+    fn change_terrain_stack(
+        &mut self,
+        entity: Entity,
+        stack: Vec<StackLayer>,
+        label: &str,
+        everything: bool,
+    ) -> Result<Vec<(u32, u32)>, String> {
         self.require_editing()?;
         self.finish_terrain_stroke();
         let (asset, _) = self.terrain_placement(entity)?;
-        let desc = self
-            .terrain_desc(entity)
-            .ok_or("the entity has no terrain")?;
         let before = self.terrain_document(&asset)?.manifest().stack.clone();
         let (mut terrain, manifest_path) = self.terrain_snapshot(&asset)?;
         terrain.manifest.stack = stack.clone();
         let mut edits = vec![Edit::TerrainStack {
             terrain: asset.clone(),
-            before,
+            before: before.clone(),
             after: stack.clone(),
         }];
         let changed = if stack.is_empty() {
             Vec::new()
         } else {
-            let mut context = StackContext::load(
-                &manifest_path,
-                &stack,
-                terrain.manifest.tiles,
-                desc.world_size,
-                desc.height_scale,
-            )?;
-            let changed = context.rebuild(&mut terrain, None)?;
+            let mut reach = self.stack_context(entity, &asset, &stack)?;
+            let context = self.terrain_contexts.get_mut(&asset).expect("made above");
+            if everything || before.is_empty() {
+                reach = None;
+            }
+            if reach.is_some() {
+                ackee_engine::terragen::stack::union_tiles(
+                    &mut reach,
+                    context.changed_tiles(&before, &stack),
+                );
+            }
+            let only: Option<Vec<(u32, u32)>> = reach.map(|set| set.into_iter().collect());
+            let changed = context.rebuild(&mut terrain, only.as_deref())?;
             if let Some(biome) = &context.biome {
                 let path = ackee_engine::terrain::biome_path(&manifest_path);
                 biome
@@ -91,11 +147,11 @@ impl Editor {
         Ok(changed)
     }
 
-    /// Rebuilds the tiles from the stack as it is (after one of the files it names changed: a
+    /// Rebuilds every tile from the stack as it is (after one of the files it names changed: a
     /// graph, a spline, rules or a scatter).
     pub fn rebuild_terrain_stack(&mut self, entity: Entity) -> Result<Vec<(u32, u32)>, String> {
         let stack = self.terrain_stack(entity)?;
-        self.set_terrain_stack(entity, stack, "Rebuild terrain")
+        self.change_terrain_stack(entity, stack, "Rebuild terrain", true)
     }
 
     /// Gives a terrain without a stack one: a base paint layer holding its tiles as they are,
@@ -145,21 +201,12 @@ impl Editor {
         entity: Entity,
     ) -> Result<Vec<ackee_engine::terragen::apply::Prop>, String> {
         let (asset, _) = self.terrain_placement(entity)?;
-        let desc = self
-            .terrain_desc(entity)
-            .ok_or("the entity has no terrain")?;
-        let (terrain, manifest_path) = self.terrain_snapshot(&asset)?;
+        let (terrain, _) = self.terrain_snapshot(&asset)?;
         if terrain.manifest.stack.is_empty() {
             return Ok(Vec::new());
         }
-        let context = StackContext::load(
-            &manifest_path,
-            &terrain.manifest.stack,
-            terrain.manifest.tiles,
-            desc.world_size,
-            desc.height_scale,
-        )?;
-        context.props(&terrain)
+        self.stack_context(entity, &asset, &terrain.manifest.stack)?;
+        self.terrain_contexts[&asset].props(&terrain)
     }
 
     /// Adds scattered props to the scene as children of one group entity (one undo step).
@@ -225,37 +272,111 @@ impl Editor {
     }
 
     /// After a stroke on a stacked terrain: what it changed goes into the selected paint
-    /// layer, so the stack still says what the terrain is. Returns the stack edit.
+    /// layer, so the stack still says what the terrain is. The tiles it touched (and their
+    /// neighbours, whose edges rules read) are then made the stack's own evaluation, which they
+    /// already are unless a layer above the selected one changes the same ground. Returns the
+    /// stack edit and the tiles that evaluation changed, with what they were before it.
     pub(crate) fn record_stroke_in_layer(
         &mut self,
         asset: &Path,
-        touched: &[((u32, u32), ackee_engine::terrain::TileData)],
-    ) -> Option<Edit> {
-        let index = self.terrain_layer?;
-        let doc = self.terrains.get(asset)?;
+        touched: &[TileBefore],
+    ) -> (Option<Edit>, Vec<TileBefore>) {
+        let Some(index) = self.terrain_layer else {
+            return (None, Vec::new());
+        };
+        let Some(doc) = self.terrains.get(asset) else {
+            return (None, Vec::new());
+        };
         let before = doc.manifest().stack.clone();
-        let layer = before.get(index)?;
-        if !matches!(layer.source, StackSource::Paint { .. }) {
-            return None;
+        if !before
+            .get(index)
+            .is_some_and(|layer| matches!(layer.source, StackSource::Paint { .. }))
+        {
+            return (None, Vec::new());
         }
-        let mut layer = layer.clone();
-        let manifest_path = doc.path().to_path_buf();
-        for (tile, original) in touched {
-            let current = doc.tile(*tile);
-            if let Err(error) = record_stroke(&manifest_path, &mut layer, *tile, original, current)
-            {
-                ackee_engine::core::log::error!(%error, "cannot record the stroke in its layer");
-                return None;
-            }
+        let Some(entity) = self.terrain_entity_of(asset) else {
+            return (None, Vec::new());
+        };
+        if let Err(error) = self.stack_context(entity, asset, &before) {
+            ackee_engine::core::log::error!(%error, "cannot read the terrain's stack");
+            return (None, Vec::new());
         }
         let mut after = before.clone();
-        after[index] = layer;
-        let doc = self.terrains.get_mut(asset)?;
+        {
+            let doc = &self.terrains[asset];
+            let context = self.terrain_contexts.get_mut(asset).expect("made above");
+            for (tile, original) in touched {
+                let current = doc.tile(*tile);
+                if let Err(error) =
+                    context.record_stroke(&mut after, index, *tile, original, current)
+                {
+                    ackee_engine::core::log::error!(
+                        %error,
+                        "cannot record the stroke in its layer"
+                    );
+                    return (None, Vec::new());
+                }
+            }
+        }
+        // The tiles the stroke reached and their neighbours, as the stack now gives them.
+        let (width, depth) = self.terrains[asset].manifest().tiles;
+        let mut check: Vec<(u32, u32)> = touched
+            .iter()
+            .flat_map(|((x, z), _)| {
+                let (x, z) = (*x, *z);
+                (z.saturating_sub(1)..=(z + 1).min(depth - 1)).flat_map(move |z| {
+                    (x.saturating_sub(1)..=(x + 1).min(width - 1)).map(move |x| (x, z))
+                })
+            })
+            .collect();
+        check.sort_unstable();
+        check.dedup();
+        let mut evaluated = Vec::new();
+        for &(x, z) in &check {
+            let Some(doc) = self.terrains.get_mut(asset) else {
+                continue;
+            };
+            if doc.load(x, z).is_err() {
+                continue;
+            }
+            let keep = doc.tile((x, z)).clone();
+            match self.terrain_contexts[asset].evaluate_tile(&after, x, z) {
+                Ok(working) => {
+                    let tile = working.into_tile(&keep);
+                    if tile != keep {
+                        evaluated.push(((x, z), keep, tile));
+                    }
+                }
+                Err(error) => {
+                    ackee_engine::core::log::error!(
+                        %error,
+                        "cannot evaluate the terrain's stack"
+                    );
+                }
+            }
+        }
+        let doc = self.terrains.get_mut(asset).expect("open");
         doc.set_stack(after.clone());
-        Some(Edit::TerrainStack {
-            terrain: asset.to_path_buf(),
-            before,
-            after,
+        let mut changed = Vec::new();
+        for (tile, old, new) in evaluated {
+            doc.replace_tile(tile, new);
+            changed.push((tile, old));
+        }
+        (
+            Some(Edit::TerrainStack {
+                terrain: asset.to_path_buf(),
+                before,
+                after,
+            }),
+            changed,
+        )
+    }
+
+    /// The entity whose terrain a manifest is.
+    fn terrain_entity_of(&self, asset: &Path) -> Option<Entity> {
+        self.terrain_entities().into_iter().find(|&entity| {
+            self.terrain_desc(entity)
+                .is_some_and(|desc| Path::new(&desc.asset) == asset)
         })
     }
 }

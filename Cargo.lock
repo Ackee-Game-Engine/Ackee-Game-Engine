@@ -612,15 +612,20 @@ dependencies = [
  "ackee_asset",
  "ackee_core",
  "ackee_ecs",
+ "ackee_gpu_jobs",
  "ackee_scene",
  "ackee_terrain",
  "ackee_vfs",
  "ackee_water",
+ "bytemuck",
  "image",
  "libm",
+ "pollster",
  "rayon",
  "ron",
  "serde",
+ "tiff",
+ "wgpu",
 ]
 
 [[package]]

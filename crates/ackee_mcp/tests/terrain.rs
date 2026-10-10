@@ -212,6 +212,176 @@ fn heights_go_out_to_a_heightmap_and_come_back() {
     assert!(message.contains("stay inside it"), "{message}");
 }
 
+const GRAPH: &str = r#"(
+    seed: 3,
+    world_size: 128.0,
+    height_range: 32.0,
+    tiles: (2, 2),
+    nodes: [
+        (name: "hill", op: Mountain(center: (0.5, 0.5), radius: 0.35, height: 0.8)),
+        (name: "ground", op: Fbm(frequency: 4.0, octaves: 3)),
+        (name: "low", op: Scale(input: "ground", scale: 0.05)),
+        (name: "land", op: Add(a: "hill", b: "low")),
+        (name: "flow", op: FlowAccumulation(input: "land")),
+    ],
+    outputs: (height: "land", flow: Some("flow")),
+)"#;
+
+/// A terrain built from a stack through the tools: generated from a graph with a seed, painted
+/// by rule, its layers hidden, shown, blended, moved and selected, scattered over clear of the
+/// scene's colliders with its props placed, collapsed, and the collapse undone as one step.
+#[test]
+fn a_terrain_is_generated_layered_painted_and_scattered_through_the_tools() {
+    let (dir, _session, mut harness) = harness("terrain_stack_tools");
+    let result = harness.call(
+        "terrain.create",
+        json!({ "name": "vale", "tiles": [2, 2], "world_size": 128.0, "height_scale": 32.0 }),
+    );
+    let vale = ok(&result)["id"].as_i64().expect("an id");
+    let height = |harness: &mut ackee_mcp::testing::Harness| {
+        let result = harness.call(
+            "terrain.height",
+            json!({ "entity": vale, "at": [0.0, 0.0] }),
+        );
+        ok(&result)["height"].as_f64().expect("a height")
+    };
+    let flat = height(&mut harness);
+
+    // The graph, written and made the stack, with the seed written into it.
+    let result = harness.call(
+        "terrain.generate",
+        json!({ "entity": vale, "graph": "terrain/vale.terraingen.ron", "text": GRAPH, "seed": 11 }),
+    );
+    let generated = ok(&result).clone();
+    assert!(generated["rebuilt"].as_u64().unwrap() > 0, "{generated}");
+    assert_eq!(generated["stack"][0]["kind"], "generator");
+    let written = std::fs::read_to_string(dir.join("assets/terrain/vale.terraingen.ron")).unwrap();
+    assert!(written.contains("seed: 11"), "{written}");
+    let hill = height(&mut harness);
+    assert!(hill > flat + 5.0, "the hill rose: {flat} -> {hill}");
+
+    // Rules over it: a second layer, reading the generator's flow.
+    let result = harness.call(
+        "terrain.rules",
+        json!({
+            "entity": vale,
+            "rules": "terrain/vale.rules.ron",
+            "text": "(rules: [(layer: 0, slope: Some((30.0, 90.0)), blend: 4.0), (layer: 0, flow: Some((0.8, 1.0)))])",
+        }),
+    );
+    let stack = ok(&result)["stack"].as_array().unwrap().clone();
+    assert_eq!(stack.len(), 2);
+    assert_eq!(stack[1]["kind"], "rules");
+
+    // The layers: listed, hidden and shown, blended, moved, selected.
+    let layers = |harness: &mut ackee_mcp::testing::Harness, args: serde_json::Value| {
+        let mut args = args;
+        args["entity"] = json!(vale);
+        let result = harness.call("terrain.layers", args);
+        ok(&result).clone()
+    };
+    let listed = layers(&mut harness, json!({ "action": "list" }));
+    assert_eq!(listed["stack"].as_array().unwrap().len(), 2);
+    let hidden = layers(&mut harness, json!({ "action": "hide", "layer": 0 }));
+    assert_eq!(hidden["stack"][0]["visible"], false);
+    assert!(hidden["rebuilt"].as_u64().unwrap() > 0);
+    assert!(
+        (height(&mut harness) - flat).abs() < 0.01,
+        "hiding the generator flattens the ground"
+    );
+    let shown = layers(&mut harness, json!({ "action": "show", "layer": 0 }));
+    assert_eq!(shown["stack"][0]["visible"], true);
+    assert!(
+        (height(&mut harness) - hill).abs() < 0.01,
+        "showing it brings the hill back"
+    );
+    let set = layers(
+        &mut harness,
+        json!({ "action": "set", "layer": 0, "opacity": 0.5, "blend": "max" }),
+    );
+    assert_eq!(set["stack"][0]["opacity"], 0.5);
+    assert_eq!(set["stack"][0]["blend"], "max");
+    // The rules read the generator's flow, so they cannot go under it; the stack stays.
+    let message = failed(&harness.call(
+        "terrain.layers",
+        json!({ "entity": vale, "action": "move", "layer": 1, "to": 0 }),
+    ));
+    assert!(message.contains("no generator below it"), "{message}");
+    let listed = layers(&mut harness, json!({ "action": "list" }));
+    assert_eq!(listed["stack"][0]["kind"], "generator");
+    let selected = layers(&mut harness, json!({ "action": "select", "layer": 1 }));
+    assert_eq!(selected["selected"], 1);
+    let message = failed(&harness.call(
+        "terrain.layers",
+        json!({ "entity": vale, "action": "hide", "layer": 7 }),
+    ));
+    assert!(message.contains("no layer 7"), "{message}");
+
+    // A scatter kept clear of a hut standing on the terrain, its props placed in the scene.
+    let result = harness.call(
+        "scene.create",
+        json!({ "preset": "Physics Cube", "name": "Hut", "position": [10.0, 0.0, 10.0] }),
+    );
+    ok(&result);
+    let result = harness.call(
+        "terrain.scatter",
+        json!({
+            "entity": vale,
+            "scatter": "terrain/vale.scatter.ron",
+            "text": "(seed: 2, cell: 16.0, layers: [(name: \"crates\", place: Prefab(\"prefabs/crate.ron\"), radius: 3.0, density: 0.3), (name: \"pines\", place: Tree(0), radius: 2.0)])",
+            "place_props": true,
+            "keep_clear": true,
+        }),
+    );
+    let scattered = ok(&result).clone();
+    assert!(scattered["trees"].as_u64().unwrap() > 20, "{scattered}");
+    assert!(scattered["props"].as_u64().unwrap() > 0, "{scattered}");
+    assert!(scattered["group"].is_i64(), "{scattered}");
+    let file = std::fs::read_to_string(dir.join("assets/terrain/vale.scatter.ron")).unwrap();
+    assert!(
+        file.contains("obstacles"),
+        "the hut became an obstacle: {file}"
+    );
+
+    // Collapsing flattens the stack into one layer; undo gives every layer back.
+    let collapsed = layers(&mut harness, json!({ "action": "collapse" }));
+    assert_eq!(collapsed["stack"].as_array().unwrap().len(), 1);
+    harness.call("scene.undo", json!({}));
+    let listed = layers(&mut harness, json!({ "action": "list" }));
+    assert_eq!(listed["stack"].as_array().unwrap().len(), 3);
+}
+
+/// A graph that does not check, or a file outside the terrain's folder, is refused with what
+/// is wrong, and the stack is left as it was.
+#[test]
+fn bad_stack_files_are_refused() {
+    let (_dir, _session, mut harness) = harness("terrain_stack_refusals");
+    let result = harness.call(
+        "terrain.create",
+        json!({ "name": "vale", "tiles": [2, 2], "world_size": 128.0, "height_scale": 32.0 }),
+    );
+    let vale = ok(&result)["id"].as_i64().expect("an id");
+    let message = failed(&harness.call(
+        "terrain.generate",
+        json!({
+            "entity": vale,
+            "graph": "terrain/broken.terraingen.ron",
+            "text": "(seed: 1, world_size: 128.0, height_range: 32.0, tiles: (2, 2), nodes: [(name: \"a\", op: Blur(input: \"nowhere\", radius: 1))], outputs: (height: \"a\"))",
+        }),
+    ));
+    assert!(message.contains("nowhere"), "{message}");
+    let message = failed(&harness.call(
+        "terrain.generate",
+        json!({ "entity": vale, "graph": "elsewhere.terraingen.ron", "text": GRAPH }),
+    ));
+    assert!(message.contains("beside or below"), "{message}");
+    let result = harness.call(
+        "terrain.layers",
+        json!({ "entity": vale, "action": "list" }),
+    );
+    assert!(ok(&result)["stack"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn every_terrain_argument_is_read_by_its_handler() {
     let (_dir, _session, mut harness) = harness("terrain_arguments");
@@ -255,6 +425,38 @@ fn every_terrain_argument_is_read_by_its_handler() {
     harness.call(
         "terrain.import_heightmap",
         json!({ "entity": island, "path": "terrain/out.png" }),
+    );
+    // The stack's tools, on a terrain of their own (the graph is 2 × 2 tiles).
+    let result = harness.call(
+        "terrain.create",
+        json!({ "name": "vale", "tiles": [2, 2], "world_size": 128.0, "height_scale": 32.0 }),
+    );
+    let vale = ok(&result)["id"].as_i64().expect("an id");
+    harness.call(
+        "terrain.generate",
+        json!({ "entity": vale, "graph": "terrain/vale.terraingen.ron", "text": GRAPH, "seed": 4 }),
+    );
+    harness.call(
+        "terrain.rules",
+        json!({ "entity": vale, "rules": "terrain/vale.rules.ron", "text": "(rules: [])" }),
+    );
+    harness.call(
+        "terrain.scatter",
+        json!({
+            "entity": vale,
+            "scatter": "terrain/vale.scatter.ron",
+            "text": "(seed: 1, layers: [(name: \"p\", place: Tree(0), radius: 4.0)])",
+            "place_props": false,
+            "keep_clear": false,
+        }),
+    );
+    harness.call(
+        "terrain.layers",
+        json!({ "entity": vale, "action": "set", "layer": 0, "opacity": 1.0, "blend": "alpha" }),
+    );
+    harness.call(
+        "terrain.layers",
+        json!({ "entity": vale, "action": "move", "layer": 2, "to": 1 }),
     );
     assert_eq!(harness.server.unread_arguments(), Vec::<String>::new());
 }

@@ -226,6 +226,10 @@ image = { version = "0.25", default-features = false, features = [
     "dds",
 ] }
 libm = "0.2"
+# Heightmaps in and out as TIFF of any sample type (Phase 51f): Gaea, World Machine and World
+# Creator write 32-bit float greyscale, which the image crate cannot read. The version image
+# itself uses.
+tiff = "0.10"
 # MakeHuman ships its morph target library gzipped, and the character importer reads it.
 flate2 = "1.1"
 pollster = "1.0"

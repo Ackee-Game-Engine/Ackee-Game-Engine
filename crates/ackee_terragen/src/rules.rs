@@ -14,13 +14,13 @@
 //!
 //! A condition is a range a mask must be in, fading over `blend` (in the mask's own units:
 //! degrees for slope, normalized height for height) outside it. A rule's weight is the product
-//! of its conditions times its `strength`.
+//! of its conditions times its `strength`. The flow a rule reads is a generator's `flow` output
+//! from below it in the stack, routed over the whole terrain, so it has no seams at tile edges.
 
 use serde::{Deserialize, Serialize};
 
 use crate::field::Field;
 use crate::graph::slope_degrees;
-use crate::hydrology::flow_accumulation;
 
 fn one() -> f32 {
     1.0
@@ -67,6 +67,9 @@ pub struct Ground<'a> {
     pub height_range: f32,
     /// The biome at each sample, if the terrain has a biome map.
     pub biome: Option<&'a Field>,
+    /// How much water gathers at each sample (a generator's flow output, routed over the whole
+    /// terrain), if a layer below gives it.
+    pub flow: Option<&'a Field>,
 }
 
 fn band(v: f32, (lo, hi): (f32, f32), blend: f32) -> f32 {
@@ -98,7 +101,6 @@ impl Rules {
         let curvature = needs(|r| r.curvature.is_some()).then(|| {
             crate::graph::curvature_of(ground.height, ground.spacing, ground.height_range)
         });
-        let flow = needs(|r| r.flow.is_some()).then(|| flow_accumulation(ground.height));
         self.rules
             .iter()
             .map(|rule| {
@@ -117,8 +119,11 @@ impl Rules {
                 if let (Some(range), Some(c)) = (rule.curvature, &curvature) {
                     narrow(c, range);
                 }
-                if let (Some(range), Some(f)) = (rule.flow, &flow) {
-                    narrow(f, range);
+                if let Some(range) = rule.flow {
+                    match ground.flow {
+                        Some(f) => narrow(f, range),
+                        None => mask.data.fill(0.0),
+                    }
                 }
                 if !rule.biomes.is_empty() {
                     match ground.biome {
@@ -162,6 +167,7 @@ mod tests {
             spacing: 1.0,
             height_range: 100.0,
             biome: None,
+            flow: None,
         });
         assert_eq!(masks[0].0, 3);
         assert_eq!(masks[0].1.get(24, 4), 1.0);

@@ -699,6 +699,15 @@ pub struct Editor {
     pub(crate) terrain_stroke: Option<crate::terrain::TerrainStroke>,
     /// The layer of a terrain's stack that sculpting writes into (Phase 51a).
     pub(crate) terrain_layer: Option<usize>,
+    /// Each stacked terrain's files and prepared graphs, by manifest path in the asset
+    /// directory, kept between edits so a change rebuilds only the tiles it reaches.
+    pub(crate) terrain_contexts: HashMap<PathBuf, ackee_engine::terragen::stack::StackContext>,
+    /// The stack files open for editing (generator graphs, scatters, rules, splines), by
+    /// full path.
+    pub(crate) terrain_files: HashMap<PathBuf, crate::terrain_files::OpenTerrainFile>,
+    /// The brush's decal, while it is shown, and the ring image it paints.
+    pub(crate) terrain_brush_decal: Option<Entity>,
+    pub(crate) terrain_brush_image: Option<u32>,
     /// The model the inspector is previewing, on an entity of its own or on a scene one.
     pub(crate) preview: Option<crate::model_inspector::ModelPreview>,
     /// What the scene view hides and locks in the open scene (see `crate::level_tools`).
@@ -815,6 +824,10 @@ impl Editor {
             terrains: HashMap::new(),
             terrain_stroke: None,
             terrain_layer: None,
+            terrain_contexts: HashMap::new(),
+            terrain_files: HashMap::new(),
+            terrain_brush_decal: None,
+            terrain_brush_image: None,
             preview: None,
             view_state: Default::default(),
             geometry: Default::default(),

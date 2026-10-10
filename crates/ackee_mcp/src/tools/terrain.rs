@@ -316,9 +316,11 @@ pub const TOOLS: &[ToolDesc] = &[
         title: "Scatter over terrain",
         summary: "Scatters trees, rocks and props over a terrain by rule.",
         details: "The `*.scatter.ron` becomes a layer of the stack: Poisson-disk points per \
-                  cell, kept where each layer's slope, height, biome and splat conditions \
-                  hold. Trees are written into the tiles (and block the navmesh); with \
-                  `place_props`, props are added to the scene under one group entity.",
+                  cell (or along a spline, or in a box), kept where each layer's slope, \
+                  height, biome and splat conditions hold and clear of the scatter's \
+                  `obstacles`. Trees are written into the tiles (and block the navmesh); with \
+                  `place_props`, props are added to the scene under one group entity; with \
+                  `keep_clear`, the scene's colliders on the terrain become its obstacles.",
         permission: Permission::Edit,
         params: &[
             Param::required("entity", ParamType::INT, "The terrain entity's scene id"),
@@ -329,6 +331,11 @@ pub const TOOLS: &[ToolDesc] = &[
             ),
             Param::optional("text", ParamType::Text, "The scatter's RON, to write first"),
             Param::optional("place_props", ParamType::Bool, "Add the props to the scene"),
+            Param::optional(
+                "keep_clear",
+                ParamType::Bool,
+                "Write the scene's colliders on the terrain into the scatter's `obstacles` first",
+            ),
         ],
         result: "the stack, the tiles rebuilt, the number of trees and props, and the group \
                  entity's scene id when props were placed.",
@@ -705,6 +712,16 @@ fn stacked(session: &mut Session, args: &Args, param: &str) -> Result<ToolOutput
                 .map_err(|e| ToolError::new(format!("cannot create `{relative}`: {e}")))?;
         }
         std::fs::write(&path, text)
+            .map_err(|e| ToolError::new(format!("cannot write `{relative}`: {e}")))?;
+    }
+    if param == "scatter" && args.bool("keep_clear", false)? {
+        let found = failed(session.editor_mut().terrain_obstacles(entity))?;
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| ToolError::new(format!("cannot read `{relative}`: {e}")))?;
+        let mut scatter = ackee_engine::terragen::scatter::Scatter::parse(&text)
+            .map_err(|e| ToolError::new(format!("`{relative}`: {e}")))?;
+        scatter.obstacles = found;
+        std::fs::write(&path, scatter.to_ron())
             .map_err(|e| ToolError::new(format!("cannot write `{relative}`: {e}")))?;
     }
     if param == "graph"

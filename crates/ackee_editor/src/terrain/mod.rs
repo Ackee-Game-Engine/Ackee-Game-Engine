@@ -2,6 +2,8 @@
 //! exporting heightmaps. The brush itself paints in the viewport ([`viewport`]).
 
 mod brush;
+pub mod generator;
+pub mod stack;
 
 use ackee_editor_core::Editor;
 use ackee_editor_core::terrain::{Brush, BrushTool};
@@ -29,6 +31,11 @@ pub struct TerrainPanel {
     pub new_height_scale: f32,
     /// The heightmap file to import or export (in the asset directory, or absolute).
     pub heightmap: String,
+    /// The kind and file of the next layer added to the stack.
+    pub new_layer_kind: String,
+    pub new_layer_file: String,
+    /// The generator and scatter editors.
+    pub generator: generator::GeneratorPanel,
 }
 
 impl Default for TerrainPanel {
@@ -42,6 +49,9 @@ impl Default for TerrainPanel {
             new_world_size: 512.0,
             new_height_scale: 100.0,
             heightmap: "terrain/heightmap.png".into(),
+            new_layer_kind: "generator".into(),
+            new_layer_file: String::new(),
+            generator: Default::default(),
         }
     }
 }
@@ -272,6 +282,11 @@ fn edit_panel(
                 });
         },
     );
+
+    stack::card(ui, editor, state, entity);
+    generator::generator_card(ui, editor, state, entity);
+    generator::scatter_card(ui, editor, state, entity);
+    let panel = &mut state.terrain;
 
     let mut import = false;
     let mut export = false;

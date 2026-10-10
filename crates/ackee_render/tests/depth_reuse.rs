@@ -184,6 +184,7 @@ fn stage(renderer: &mut Renderer, crossfade: bool) -> World {
             shadows: true,
             wind_strength: 0.0,
             wind_frequency: 1.0,
+            impostor: None,
         }],
     });
     let tufts: Vec<FoliageInstanceDesc> = (0..200)

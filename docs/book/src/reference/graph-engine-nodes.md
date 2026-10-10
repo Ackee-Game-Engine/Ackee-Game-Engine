@@ -303,6 +303,17 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.get_attribute_base` (pure) | `entity`: entity, `attribute`: string | `found`: bool, `value`: f32 | `attribute_base` |
 | `native.set_attribute_base` | `entity`: entity, `attribute`: string, `value`: f32 | `Result`: bool | `attribute_set_base` |
 
+## Gameplay / Crowds
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.add_crowd_agent` | `entity`: entity, `position`: vec3, `goal`: vec3 | `Result`: i32 | `crowd_agent_add` |
+| `native.crowd_agent` (pure) | `entity`: entity, `agent`: u32 | `found`: bool, `position`: vec3, `velocity`: vec3, `goal`: vec3, `arrived`: bool, `band`: i32 | `crowd_agent` |
+| `native.crowd_agent_count` (pure) | `entity`: entity | `Result`: i32 | `crowd_agent_count` |
+| `native.crowd_arrived_count` (pure) | `entity`: entity | `Result`: i32 | `crowd_arrived_count` |
+| `native.remove_crowd_agent` | `entity`: entity, `agent`: u32 | `Result`: bool | `crowd_agent_remove` |
+| `native.set_crowd_agent_goal` | `entity`: entity, `agent`: u32, `goal`: vec3 | `Result`: bool | `crowd_agent_set_goal` |
+
 ## Gameplay / Effects
 
 | Node | Inputs | Outputs | ABI calls |
@@ -310,6 +321,18 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.apply_effect` | `entity`: entity, `effect`: asset, `predicted`: bool | `Result`: i64 | `effect_apply` |
 | `native.remove_effect` | `entity`: entity, `effect`: i64 | `Result`: bool | `effect_remove` |
 | `native.settle_effect` | `entity`: entity, `effect`: i64, `accepted`: bool | `Result`: bool | `effect_settle` |
+
+## Gameplay / Reactivity
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.observe_added` | `entity`: entity, `component`: string, `function`: string, `subject`: string | `Result`: u32 | `observer_add` |
+| `native.observe_changed` | `entity`: entity, `component`: string, `function`: string, `subject`: string | `Result`: u32 | `observer_add` |
+| `native.observe_event` | `entity`: entity, `component`: string, `function`: string, `event`: string | `Result`: u32 | `observer_add` |
+| `native.observe_removed` | `entity`: entity, `component`: string, `function`: string, `subject`: string | `Result`: u32 | `observer_add` |
+| `native.require_component` | `component`: string, `required`: string | `Result`: bool | `component_require` |
+| `native.stop_observing` | `observer`: u32 | `Result`: bool | `observer_remove` |
+| `native.trigger_event` | `entity`: entity, `event`: string | `Result`: bool | `event_trigger` |
 
 ## Gameplay / Smart Objects
 

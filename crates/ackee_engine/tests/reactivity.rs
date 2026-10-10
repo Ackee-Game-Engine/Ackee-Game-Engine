@@ -23,8 +23,9 @@ impl Component for Sprout {}
 struct Bloom;
 impl Component for Bloom {}
 
+/// Required by `Sprout`; only its presence is checked.
 #[derive(Debug, Default)]
-struct Health(i32);
+struct Health;
 impl Component for Health {}
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -43,7 +44,7 @@ fn chain() -> Vec<String> {
             Arc::new(move |world: &mut World, entity: Entity| {
                 let n = world.get::<Sprout>(entity).map_or(0, |s| s.0);
                 log.lock().unwrap().push(format!("sprout {n}"));
-                if n % 2 == 0 {
+                if n.is_multiple_of(2) {
                     let _ = world.insert(entity, Bloom);
                 }
             }),
@@ -89,8 +90,7 @@ fn chain() -> Vec<String> {
         );
     }
     schedule.run_stage(Stage::Update, &mut world);
-    let lines = log.lock().unwrap().clone();
-    lines
+    log.lock().unwrap().clone()
 }
 
 /// What the chain must say: the evens' system first in the serial order, then the odds', each

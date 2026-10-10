@@ -99,8 +99,15 @@ fn a_walk_30_km_out_is_the_walk_at_the_origin_offset_by_the_move() {
     let far = Vec3::new(30_720.0, 0.0, -2_048.0);
     let (near_path, near_bodies, near_origin) = walk(Vec3::ZERO);
     let (far_path, far_bodies, far_origin) = walk(far);
-    assert!(!near_origin.moved(), "the walk at the origin never strays far enough to move it");
-    assert_eq!(far_origin.offset, [30_720.0, 0.0, -2_048.0], "moved once, under the camera");
+    assert!(
+        !near_origin.moved(),
+        "the walk at the origin never strays far enough to move it"
+    );
+    assert_eq!(
+        far_origin.offset,
+        [30_720.0, 0.0, -2_048.0],
+        "moved once, under the camera"
+    );
     assert_eq!(far_origin.epoch, 1);
     // Every body ends where it does at the origin, to the bit: the same simulation.
     assert_eq!(near_bodies, far_bodies);
@@ -111,5 +118,9 @@ fn a_walk_30_km_out_is_the_walk_at_the_origin_offset_by_the_move() {
         assert_eq!(far_at[1], near[1]);
     }
     // It walked: 38 m east.
-    assert!(near_path.last().unwrap()[0] > 15.0, "{:?}", near_path.last());
+    assert!(
+        near_path.last().unwrap()[0] > 15.0,
+        "{:?}",
+        near_path.last()
+    );
 }

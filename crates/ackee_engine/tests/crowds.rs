@@ -120,22 +120,24 @@ fn a_walking_crowd_spawns_heads_for_its_goals_and_repeats_to_the_bit() {
         NO_AGENT
     );
 
-    step(&mut world, 1200);
+    // The rest of a minute: the farthest start is about 32 m from its goal at 1.4 m/s, and two
+    // of the goals are on opposite sides, so two streams have to pass each other.
+    step(&mut world, 3480);
     // About 67 agents share each goal point and none overlaps another, so only the first one
     // or two are within the half metre that counts as arrived; the rest stand packed round it,
     // which 67 agents of 0.3 m do within about 2.6 m.
     let sim = world.get::<CrowdSim>(market).unwrap();
-    let gathered = sim
+    let farthest = sim
         .crowd
         .agents()
-        .filter(|(_, a)| a.position.distance(a.goal) <= 4.0)
-        .count();
+        .map(|(_, a)| a.position.distance(a.goal))
+        .fold(0.0f32, f32::max);
     assert!(
-        gathered > 150,
-        "after twenty seconds most are at their goals: {gathered}"
+        farthest < 6.0,
+        "after a minute everyone is at their goal: {farthest} m"
     );
     let arrived = crowd_arrived_count(&world, market);
-    assert!(arrived >= 3, "one at least at each goal: {arrived}");
+    assert!(arrived >= 4, "one at least at each goal: {arrived}");
     let hash = world.get::<VatCrowd>(market).unwrap().hash();
 
     // A second world stepped the same way agrees to the bit.
@@ -150,6 +152,6 @@ fn a_walking_crowd_spawns_heads_for_its_goals_and_repeats_to_the_bit() {
         Vec2::new(0.0, -25.0),
     );
     crowd_agent_set_goal(&mut again, market_again, added_again, Vec2::new(5.0, -25.0));
-    step(&mut again, 1200);
+    step(&mut again, 3480);
     assert_eq!(again.get::<VatCrowd>(market_again).unwrap().hash(), hash);
 }

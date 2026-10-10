@@ -83,12 +83,38 @@ pub(crate) fn choose(
         });
     }
     let max_speed = settings.max_speed;
+    let preferred = keep_to_the_side(agent, near, preferred);
     let mut result = Vec2::ZERO;
     let failed = linear_program_2(&lines, max_speed, preferred, false, &mut result);
     if failed < lines.len() {
         linear_program_3(&lines, failed, max_speed, &mut result);
     }
     result
+}
+
+/// The cosine and sine of the turn [`keep_to_the_side`] gives a preferred velocity, 20 degrees,
+/// as constants so no trigonometry runs in the step.
+const SIDE_COS: f32 = 0.939_692_6;
+const SIDE_SIN: f32 = 0.342_020_14;
+
+/// Reciprocal avoidance is symmetric, so an agent meeting a dense stream head on can find no
+/// way through and be carried backwards with it. Whenever a neighbour ahead is walking to a
+/// goal the other way, the preferred velocity turns a little to one side, as people keep to
+/// one side, and the streams pass in lanes. Which way a neighbour is going is read from its
+/// goal, not its velocity: in a crush, agents pushed back by the ones ahead are not oncoming,
+/// and agents sharing a goal never turn.
+fn keep_to_the_side(agent: &Agent, near: &[Agent], preferred: Vec2) -> Vec2 {
+    let oncoming = near.iter().any(|other| {
+        (other.goal - other.position).dot(preferred) < 0.0
+            && (other.position - agent.position).dot(preferred) > 0.0
+    });
+    if !oncoming {
+        return preferred;
+    }
+    Vec2::new(
+        preferred.x * SIDE_COS + preferred.y * SIDE_SIN,
+        -preferred.x * SIDE_SIN + preferred.y * SIDE_COS,
+    )
 }
 
 /// The best velocity on line `line` within the speed limit and every earlier line, or false.

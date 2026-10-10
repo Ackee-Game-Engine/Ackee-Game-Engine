@@ -165,3 +165,47 @@ fn an_agent_arrives_and_stops() {
     assert!(agent.arrived, "{agent:?}");
     assert!(agent.velocity.length() < 0.05);
 }
+
+/// Two hundred agents spread round the middle and sent to three goals, two of them on opposite
+/// sides, so two streams meet head on. Reciprocal avoidance alone let an agent caught in an
+/// oncoming stream be carried with it to the far side and left behind the crowd gathered there,
+/// 40 m from its goal; keeping to one side of oncoming walkers lets the streams pass.
+#[test]
+fn streams_meeting_head_on_pass_and_everyone_gets_there() {
+    let mut crowd = Crowd::new(
+        CrowdSettings::default(),
+        Walkable::open(Vec2::new(-30.0, -30.0), 0.5, 120, 120),
+    );
+    let goals = [
+        Vec2::new(20.0, 0.0),
+        Vec2::new(-20.0, 0.0),
+        Vec2::new(0.0, 20.0),
+    ];
+    // A small linear congruential generator, so the spread is the same everywhere.
+    let mut state = 7u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as f32 / (1u64 << 31) as f32 * 20.0 - 10.0
+    };
+    for i in 0..200 {
+        let at = Vec2::new(next(), next());
+        crowd.add(at, goals[i % 3]);
+    }
+    // A minute: the farthest start is about 32 m from its goal at 1.4 m/s, with a crowd to
+    // pass through.
+    for _ in 0..3600 {
+        crowd.step(1.0 / 60.0, &[]);
+    }
+    let farthest = crowd
+        .agents()
+        .map(|(_, a)| a.position.distance(a.goal))
+        .fold(0.0f32, f32::max);
+    // Sixty-seven agents of 0.3 m packed round one point reach about 2.6 m out.
+    assert!(
+        farthest < 6.0,
+        "everyone is with their goal's crowd: {farthest} m"
+    );
+    assert!(worst_overlap(&crowd) < 0.12);
+}

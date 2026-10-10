@@ -58,8 +58,10 @@ Clients do not stream for themselves. The server sends its added scenes -- names
 whole whenever the list changes and to each joining client, on the reliable channel, and clients
 reconcile in the server's namespaces. Because a namespaced authored id derives a network id
 (namespace above 24 bits of local id, below the allocated range), the server's entities in an
-added scene are the client's without spawn messages, as level entities always were. Gameplay's
-scene calls do nothing on a client.
+added scene are the client's without spawn messages, as level entities always were: the server
+counts every entity whose id is derived as a level entity, whenever its scene was added.
+Gameplay's scene calls do nothing on a client, and a scene engine code adds on a client anyway
+goes again on the next frame, held to the server's last list.
 
 ## Consequences
 

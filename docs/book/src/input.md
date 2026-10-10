@@ -161,7 +161,8 @@ actions answer to the input map's names. `action_down("Jump")` reads a Steam con
 `Jump` action as it reads a key or a pad button, and an axis or a context's vector adds the
 analog action of the same name. The topmost active input context names the action set,
 `Default` without one, so the game's Steam Input configuration names its action sets after its
-contexts. Rich text's `[icon=Jump]` shows Steam's glyph on a Steam pad. `on_steam_deck()` says
+contexts. A controller a local player plays on follows that player's own contexts
+(`player_push_context`); one nobody plays on follows the game's. Rich text's `[icon=Jump]` shows Steam's glyph on a Steam pad. `on_steam_deck()` says
 whether the game runs on a Steam Deck, and the Steam Controller and the Deck report the `Steam`
 pad family.
 

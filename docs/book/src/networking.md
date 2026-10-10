@@ -39,6 +39,7 @@ port = 7777         # the server's UDP port
 max_clients = 16
 rejoin_grace = 30   # seconds a dropped client's seat is kept for it to rejoin
 voice_chat = false  # open players' microphones for voice chat
+host_migration = false  # a listen server's clients carry the game on when its host leaves
 ```
 
 The tick rate sets the fixed step for every role, so a project that changes it changes how
@@ -70,7 +71,10 @@ languages (`ctx.field(entity, "Replicated", "priority")`).
 Every entity with a scene id also gets a **network id** (`NetId`), the name it goes by on the
 wire. Entities with an authored scene id (the editor gives every entity one) derive it, so a
 server and its clients agree without a spawn message; prefab children and entities spawned
-while playing get ids the server allocates. The `NetEntityMap` resource finds entities by id.
+while playing get ids the server allocates. The children of a prefab the server spawned get
+ids of the client's own on a client, far above anything the server allocates, so they never
+take the id of something the server sends later. The `NetEntityMap` resource finds entities by
+id.
 
 ## What is replicated
 
@@ -549,8 +553,10 @@ away and reported as `Refused` with `Refusal::Busy`.
 A client whose connection drops gets its place back. The server keeps a client's *seat* when
 its link times out: its entities, what it owns, its score. It holds the seat for
 `[net] rejoin_grace` seconds (30 by default) and counts it against `max_clients`, so a stranger
-cannot take it. The welcome gave the client a rejoin ticket (its id and a random token). A
-client started with `start_client_rejoining` connects again every second with that ticket until
+cannot take it. The welcome gave the client a rejoin ticket: its id and a token the server
+made from a key drawn from the operating system's random source, so no token says anything
+about another. A client started with `start_client_rejoining` connects again every second with
+that ticket until
 it is back in or the grace has passed. Back in, it has a new id. The server hands everything
 the old id owned to the new one (`SessionEvent::Rejoined { old, new }`) and sends the world
 again as it does for a new client. The client drops what it held and rebuilds from that, and
@@ -567,14 +573,17 @@ start_client_rejoining(
 
 A client that left on purpose, or that the server dropped for misbehaving, loses its seat.
 Only a link that went quiet keeps one. The ticket's token is never stored on the server, only
-its hash, and a ticket with another client's id or a wrong token is a new client.
+its hash (SHA-256), and a ticket with another client's id or a wrong token is a new client.
+The voice mutes a player made, and others made of them, stay with them under the new id.
 
 ### Host migration
 
 A listen server's host can leave without ending the game. The host tells its clients who is
-playing: each client's id and the hash of its token. Each client already holds the world as
-the host last sent it. When the host leaves, the client with the lowest id (a rule every
-client knows) becomes the host from the world it holds:
+playing: each client's id, the hash of its token and where the host's transport reaches it
+(its relay id over a relay). Each client already holds the host's last acknowledged full
+state: the newest snapshot it applied and acknowledged. When the host leaves, the client with
+the lowest id (a rule every client knows) becomes the host from that state, putting every
+replicated entity back to it first (what it predicted ahead, or showed behind, is let go):
 
 - The old host's entities are handed to a stand-in client, `netplay::OLD_HOST`. Gameplay hears
   that client leave through `on_client_disconnected`, as it would any player, and whatever
@@ -584,7 +593,9 @@ client knows) becomes the host from the world it holds:
 - Every other client's seat is kept for it, matched by the token hash.
 
 The other clients reconnect to the new host with the tickets the old host gave them and take
-their characters back. On a relay, they find the new host through the lobby.
+their characters back. `JoinSuccessor` is given the new host's id and its address from the
+plan (`Successor`), so a client can find it without asking the lobby; this example asks the
+lobby instead.
 
 ```rust,ignore
 let migration = HostMigration::new(
@@ -609,6 +620,21 @@ client cannot tell a crashed host from its own cut line, and two clients both de
 would split the game. What only the old host knew is lost: values that are not replicated
 start again from what the new host's machine had. A client the old host dropped also sees the
 host go; if it has the lowest id it hosts a game nobody joins.
+
+#### Over the store's relay
+
+A game that joins a lobby's host with `net_join_relay` (`platform_services::join_over_relay`)
+needs none of the above: the project's settings choose. With `[net] rejoin_grace = 0` the
+client does not reconnect; otherwise it reconnects to the same host; and with
+`host_migration = true` it migrates as well. The successor serves on its own relay id, which
+the old host's plan gave everyone, and writes it into the lobby where the store lets it (Steam
+lets only the lobby's owner, whom Steam picks), so players who join later find it. Migration is
+off unless a game asks, because its gameplay must cope with a new host.
+
+Gameplay hears a migration: the new host gets `BecameHost`, the others `HostLeft { successor }`
+and then `Rejoined` from the id they had under the old host. Voice mutes follow the players:
+a mute of the old host's successor is a mute of the new host, and the others' mutes are kept
+under their new ids.
 
 ### Voice chat
 

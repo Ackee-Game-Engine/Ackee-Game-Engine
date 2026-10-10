@@ -13,4 +13,5 @@ find_package(ackee CONFIG REQUIRED PATHS "${CMAKE_CURRENT_LIST_DIR}/../../sdk/cp
 # list in samples/lights_rust/src/lib.rs so both run identically.
 ackee_add_module(lights_cpp SOURCES
     src/flicker.cpp
-    src/camera_orbit.cpp)
+    src/camera_orbit.cpp
+    src/shoppers.cpp)

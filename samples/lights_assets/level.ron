@@ -10,6 +10,7 @@
         anti_aliasing: Taa,
         seed: 7,
     ),
+    globals: { "shoppers_sent": 0.0, "shoppers_arrived": 0.0, "shopper_trips": 0.0 },
     entities: [
         (name: Some("Moon"), transform: (rotation: (-38.0, 150.0, 0.0)), directional_light: Some((color: (0.55, 0.65, 1.0), intensity: 0.04, ambient: (0.0, 0.0, 0.0), shadows: true))),
         (name: Some("Camera"), transform: (translation: (-2.5, 3.2, 35.9)), camera: Some((far: 200.0, clear_color: (0.0, 0.0, 0.0, 1.0))), components: [(type: "CameraOrbit", properties: { "center": [0.0, 1.4, 0.0], "radius": 36.0, "height": 1.8, "start_degrees": -4.0, "degrees_per_second": 2.0 })]),

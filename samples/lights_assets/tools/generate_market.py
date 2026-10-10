@@ -50,6 +50,7 @@ def level():
         "        anti_aliasing: Taa,",
         "        seed: 7,",
         "    ),",
+        '    globals: { "shoppers_sent": 0.0, "shoppers_arrived": 0.0, "shopper_trips": 0.0 },',
         "    entities: [",
         '        (name: Some("Moon"), transform: (rotation: (-38.0, 150.0, 0.0)), '
         "directional_light: Some((color: (0.55, 0.65, 1.0), intensity: 0.04, ambient: (0.0, 0.0, 0.0), shadows: true))),",

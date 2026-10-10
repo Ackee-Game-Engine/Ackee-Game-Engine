@@ -4,27 +4,41 @@
 //! judged where that client saw it, a kill ragdolls the body on every machine and scores,
 //! the respawn snaps back, pickups announce themselves through RepNotify, crates follow the
 //! server, and a client that leaves takes its player with it. A C++ server takes Rust clients.
+//! Phase 61: a client cut off rejoins its seat, a listen server's host quits and a client takes
+//! over (through the platform services' relay too), with what gameplay hears of it and the
+//! players' voice mutes kept.
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ackee_engine::Simulation;
+use ackee_engine::connection_api::EngineConnection;
 use ackee_engine::game::{GameAssets, GamePlugin};
 use ackee_engine::net::{
-    LoopbackHub, LoopbackRelayHub, NetRole, NetworkConditions, Owner, PeerId, RelayClient,
-    RelayServer, Replicated, Transport,
+    LoopbackHub, LoopbackRelay, LoopbackRelayHub, NetConfig, NetId, NetRole, NetworkConditions,
+    Owner, PeerId, Relay, RelayClient, RelayServer, Replicated, ReplicationRegistry, Transport,
 };
 use ackee_engine::netplay::{
     ClientSession, HostMigration, ServerSession, start_client, start_client_migrating,
     start_client_rejoining, start_server, stop,
 };
 use ackee_engine::physics::CollisionLayers;
+use ackee_engine::platform_services::{
+    self, DatagramRelay, LOBBY_HOST_KEY, Lobby as StoreLobby, PlatformServices,
+};
 use ackee_engine::prelude::*;
 use ackee_engine::ragdoll::{Ragdoll, RagdollMode};
 use ackee_engine::reflect::PropertyValue;
 use ackee_engine::scene::Name;
+use ackee_engine::script_host::ConnectionApi;
+use ackee_engine::script_host::ffi::{
+    ACKEE_CONNECTION_AWAY, ACKEE_CONNECTION_BECAME_HOST, ACKEE_CONNECTION_HOST_LEFT,
+    ACKEE_CONNECTION_LOST, ACKEE_CONNECTION_REJOINED,
+};
 use ackee_engine::voice_chat::VoiceChat;
 use ackee_project::Project;
 
@@ -63,6 +77,32 @@ fn step(games: &mut [&mut Simulation], frames: usize) {
             game.step().unwrap();
         }
     }
+}
+
+/// What gameplay on one machine heard of its connections over some frames, through the calls
+/// a module makes (`net_connection_events`, `net_reconnecting`; Phase 61d).
+#[derive(Debug, Default)]
+struct Heard {
+    events: Vec<(u32, u32, u32)>,
+    /// Frames on which the machine said it was reconnecting.
+    reconnecting: usize,
+}
+
+/// Steps the games as [`step`] does, gathering what each one's gameplay hears every frame.
+fn step_hearing(games: &mut [&mut Simulation], frames: usize) -> Vec<Heard> {
+    let mut heard: Vec<Heard> = games.iter().map(|_| Heard::default()).collect();
+    for _ in 0..frames {
+        for (game, heard) in games.iter_mut().zip(&mut heard) {
+            game.step().unwrap();
+            heard
+                .events
+                .extend(EngineConnection.connection_events(game.world()));
+            if EngineConnection.reconnecting(game.world()) {
+                heard.reconnecting += 1;
+            }
+        }
+    }
+    heard
 }
 
 fn find(world: &World, name: &str) -> Entity {
@@ -469,6 +509,10 @@ fn a_client_cut_for_ten_seconds_rejoins_with_its_score_and_character() {
     step(&mut [&mut server, &mut a, &mut b], 30);
     let b_on_server = player_of(server.world(), 2);
     assert_eq!(int(server.world(), b_on_server, "score"), 1);
+    // Each mutes the other's voice, which is to outlast B's new id.
+    voice_mut(&mut a).mute_player(2, true);
+    voice_mut(&mut b).mute_player(1, true);
+    step(&mut [&mut server, &mut a, &mut b], 10);
 
     // The cut: nothing passes either way for ten seconds, new connections included.
     let cut = NetworkConditions {
@@ -477,7 +521,15 @@ fn a_client_cut_for_ten_seconds_rejoins_with_its_score_and_character() {
     };
     hub.set_conditions(PeerId(2), cut);
     hub.set_default_conditions(cut);
-    step(&mut [&mut server, &mut a, &mut b], 600);
+    let heard = step_hearing(&mut [&mut server, &mut a, &mut b], 600);
+    // Gameplay hears it: the server that B is away, B that it lost the server and is
+    // reconnecting, A nothing.
+    assert_eq!(heard[0].events, [(ACKEE_CONNECTION_AWAY, 2, 0)]);
+    assert_eq!(heard[1].events, []);
+    assert_eq!(heard[2].events, [(ACKEE_CONNECTION_LOST, 0, 0)]);
+    assert_eq!(heard[0].reconnecting + heard[1].reconnecting, 0);
+    assert!(heard[2].reconnecting > 400, "{:?}", heard[2]);
+    assert!(EngineConnection.reconnecting(b.world()));
     let session = server.world().resource::<ServerSession>().unwrap();
     assert_eq!(
         session.session.away_clients(),
@@ -497,11 +549,17 @@ fn a_client_cut_for_ten_seconds_rejoins_with_its_score_and_character() {
 
     // The line comes back: B's next attempt takes its seat back.
     hub.set_default_conditions(NetworkConditions::PERFECT);
-    step(&mut [&mut server, &mut a, &mut b], 180);
+    let heard = step_hearing(&mut [&mut server, &mut a, &mut b], 180);
     let session = b.world().resource::<ClientSession>().unwrap();
     assert_eq!(session.reconnect.as_ref().unwrap().rejoins, 1);
     let new = session.session.client_id().expect("joined again");
     assert_ne!(new, PeerId(2), "a new connection, under a new id");
+    // The server and B hear B come back, from its old id to its new one.
+    let rejoined = (ACKEE_CONNECTION_REJOINED, 2, new.0 as u32);
+    assert_eq!(heard[0].events, [rejoined]);
+    assert_eq!(heard[1].events, []);
+    assert_eq!(heard[2].events, [rejoined]);
+    assert!(!EngineConnection.reconnecting(b.world()));
     assert!(
         server
             .world()
@@ -529,6 +587,43 @@ fn a_client_cut_for_ten_seconds_rejoins_with_its_score_and_character() {
     assert!(moved.length() > 1.0, "{moved}");
     let seen = position(b.world(), b_again) - position(server.world(), b_on_server);
     assert!(seen.length() < 0.5, "{seen}");
+
+    // The mutes outlasted B's new id: the server renamed what it held for B (A's mute of B,
+    // B's of A), and B told it its own again. Neither hears the other.
+    let before = (
+        voice(&a).stats.received,
+        voice(&b).stats.received,
+        voice(&server).stats.routed,
+    );
+    for frame in 0..30 {
+        speak(&mut a, frame);
+        speak(&mut b, frame);
+        step(&mut [&mut server, &mut a, &mut b], 1);
+    }
+    step(&mut [&mut server, &mut a, &mut b], 10);
+    assert!(voice(&a).stats.sent >= 25 && voice(&b).stats.sent >= 25);
+    assert_eq!(voice(&a).stats.received, before.0, "A still mutes B");
+    assert_eq!(voice(&b).stats.received, before.1, "B still mutes A");
+    assert_eq!(
+        voice(&server).stats.routed,
+        before.2,
+        "held back at the server"
+    );
+    // B unmutes A by the id it knew: A is heard again, so voice runs after the rejoin.
+    voice_mut(&mut b).mute_player(1, false);
+    step(&mut [&mut server, &mut a, &mut b], 10);
+    for frame in 30..60 {
+        speak(&mut a, frame);
+        step(&mut [&mut server, &mut a, &mut b], 1);
+    }
+    step(&mut [&mut server, &mut a, &mut b], 10);
+    assert!(
+        voice(&b).stats.received > before.1 + 20,
+        "{} then {}",
+        before.1,
+        voice(&b).stats.received
+    );
+    assert_eq!(voice(&a).stats.received, before.0);
 }
 
 /// A second of a loud tone, as a microphone at 48 kHz would hear it frame by frame.
@@ -545,6 +640,10 @@ fn speak(game: &mut Simulation, frame: usize) {
 
 fn voice(game: &Simulation) -> &VoiceChat {
     game.world().resource::<VoiceChat>().unwrap()
+}
+
+fn voice_mut(game: &mut Simulation) -> &mut VoiceChat {
+    game.world_mut().resource_mut::<VoiceChat>().unwrap()
 }
 
 /// Phase 61c: what one client's microphone hears reaches the other through the server, as
@@ -658,6 +757,25 @@ fn host_player(world: &World) -> Entity {
         .0
 }
 
+/// Where the newest snapshot a client applied (the one it acknowledged) has an entity.
+fn acknowledged_position(world: &World, id: NetId) -> Vec3 {
+    let transform = world
+        .resource::<ReplicationRegistry>()
+        .unwrap()
+        .index_of("Transform")
+        .unwrap();
+    let values = world
+        .resource::<ClientSession>()
+        .unwrap()
+        .replicated_values(id)
+        .expect("a snapshot of it");
+    let (_, fields) = values.iter().find(|(c, _)| *c == transform).unwrap();
+    match fields[3] {
+        PropertyValue::Vec3(t) => Vec3::from_array(t),
+        ref other => panic!("translation: {other:?}"),
+    }
+}
+
 /// Phase 61b: in the net arena over the relay, the listen server's host quits mid-round. The
 /// client with the lowest id takes over from the world it holds, the other reconnects to it
 /// and takes its character back, the host's character goes as a departed player's does, and
@@ -710,11 +828,43 @@ fn the_host_quits_mid_round_and_the_round_goes_on() {
     }
     step(&mut [&mut host, &mut a, &mut b], 30);
     assert_eq!(int(host.world(), player_of(host.world(), b_id), "score"), 1);
+    // Each mutes the other's voice before the host goes.
+    voice_mut(&mut a).mute_player(b_id as u32, true);
+    voice_mut(&mut b).mute_player(a_id as u32, true);
+    // B strafes as the host goes, so A shows B's player behind where the host last had it.
+    key(&mut b, KeyCode::KeyA, true);
+    step(&mut [&mut host, &mut a, &mut b], 30);
 
     // The host quits.
+    let b_on_a = player_of(a.world(), b_id);
+    let b_net_id = *a.world().get::<NetId>(b_on_a).unwrap();
+    let acknowledged = acknowledged_position(a.world(), b_net_id);
+    let shown = position(a.world(), b_on_a);
     stop(host.world_mut());
     drop(host);
-    step(&mut [&mut a, &mut b], 180);
+    let mut heard = step_hearing(&mut [&mut a, &mut b], 1);
+    assert_eq!(
+        a.world().resource::<NetRole>(),
+        Some(&NetRole::ListenServer),
+        "A takes over at once"
+    );
+    // A promoted itself from the host's last acknowledged full state, not from what it was
+    // showing: B's player stands where that state had it.
+    let promoted = position(a.world(), b_on_a);
+    assert!(
+        (shown - acknowledged).length() > 0.1,
+        "B's player shown at {shown}, acknowledged at {acknowledged}"
+    );
+    assert!(
+        (promoted - acknowledged).length() < 0.05,
+        "promoted to {promoted}, acknowledged {acknowledged}, shown {shown}"
+    );
+    key(&mut b, KeyCode::KeyA, false);
+    let more = step_hearing(&mut [&mut a, &mut b], 180);
+    for (heard, more) in heard.iter_mut().zip(more) {
+        heard.events.extend(more.events);
+        heard.reconnecting += more.reconnecting;
+    }
 
     assert_eq!(
         a.world().resource::<NetRole>(),
@@ -724,6 +874,20 @@ fn the_host_quits_mid_round_and_the_round_goes_on() {
     assert_eq!(session.migration.as_ref().unwrap().migrations, 1);
     assert!(session.session.away_clients().is_empty(), "B took its seat");
     let b_new = id(&b);
+    // Gameplay hears it: A that it became the host and then that B came back, B that the host
+    // left for A and then that it is back, each from the id B had under the old host.
+    let rejoined = (ACKEE_CONNECTION_REJOINED, b_id as u32, b_new as u32);
+    assert_eq!(
+        heard[0].events,
+        [(ACKEE_CONNECTION_BECAME_HOST, 0, 0), rejoined]
+    );
+    assert_eq!(
+        heard[1].events,
+        [(ACKEE_CONNECTION_HOST_LEFT, a_id as u32, 0), rejoined]
+    );
+    assert_eq!(heard[0].reconnecting, 0);
+    assert!(heard[1].reconnecting > 0, "B reconnected to A");
+    assert!(!EngineConnection.reconnecting(b.world()));
     let session = b.world().resource::<ClientSession>().unwrap();
     assert_eq!(session.reconnect.as_ref().unwrap().rejoins, 1);
     assert_eq!(session.migration.as_ref().unwrap().successor, Some(a_id));
@@ -744,4 +908,293 @@ fn the_host_quits_mid_round_and_the_round_goes_on() {
     step(&mut [&mut a, &mut b], 60);
     assert!((position(a.world(), a_player) - from_a).length() > 1.0);
     assert!((position(a.world(), b_on_a) - from_b).length() > 1.0);
+    key(&mut a, KeyCode::KeyW, false);
+    key(&mut b, KeyCode::KeyA, false);
+
+    // The mutes followed the players to the new host, which had none of them: B's of A is
+    // now of the host (and B told A it again), A's of B is of B's new id.
+    assert!(voice(&b).player_muted(0), "B mutes A, the host now");
+    assert!(!voice(&b).player_muted(a_id as u32));
+    assert!(voice(&a).player_muted(b_new as u32), "A mutes B's new id");
+    let before = (voice(&a).stats.received, voice(&b).stats.received);
+    for frame in 0..30 {
+        speak(&mut a, frame);
+        speak(&mut b, frame);
+        step(&mut [&mut a, &mut b], 1);
+    }
+    step(&mut [&mut a, &mut b], 10);
+    assert!(voice(&a).stats.sent >= 25 && voice(&b).stats.sent >= 25);
+    assert_eq!(voice(&a).stats.received, before.0, "A still mutes B");
+    assert_eq!(voice(&b).stats.received, before.1, "B still mutes A");
+    // Unmuted, the new host is heard.
+    voice_mut(&mut b).mute_player(0, false);
+    step(&mut [&mut a, &mut b], 10);
+    for frame in 30..60 {
+        speak(&mut a, frame);
+        step(&mut [&mut a, &mut b], 1);
+    }
+    step(&mut [&mut a, &mut b], 10);
+    assert!(voice(&b).stats.received > before.1 + 20);
+}
+
+/// A lobby on a stand-in store: who owns it and its data, which every member reads.
+#[derive(Debug, Default)]
+struct StandInLobby {
+    owner: u64,
+    data: BTreeMap<String, String>,
+}
+
+/// A stand-in relay endpoint as a store's relay (Steam Datagram Relay's place).
+#[derive(Debug)]
+struct StandInRelay(LoopbackRelay);
+
+impl DatagramRelay for StandInRelay {
+    fn self_id(&self) -> u64 {
+        self.0.self_id()
+    }
+    fn send(&mut self, to: u64, packet: &[u8]) {
+        self.0.send(to, packet);
+    }
+    fn receive(&mut self) -> Option<(u64, Vec<u8>)> {
+        self.0.receive()
+    }
+}
+
+/// A store as one player of a lobby sees it, as Steam would be: one id on the relay, and the
+/// lobby, whose data only its owner may write.
+#[derive(Debug)]
+struct LobbyStore {
+    id: u64,
+    relay: Mutex<Option<LoopbackRelay>>,
+    lobby: Arc<Mutex<StandInLobby>>,
+}
+
+impl LobbyStore {
+    fn new(hub: &LoopbackRelayHub, lobby: &Arc<Mutex<StandInLobby>>) -> Self {
+        let relay = hub.endpoint();
+        Self {
+            id: relay.self_id(),
+            relay: Mutex::new(Some(relay)),
+            lobby: lobby.clone(),
+        }
+    }
+}
+
+impl PlatformServices for LobbyStore {
+    fn backend(&self) -> &str {
+        "stand-in"
+    }
+    fn unlock_achievement(&mut self, _: &str) -> bool {
+        false
+    }
+    fn achievement(&self, _: &str) -> Option<bool> {
+        None
+    }
+    fn clear_achievement(&mut self, _: &str) -> bool {
+        false
+    }
+    fn set_stat(&mut self, _: &str, _: f64) -> bool {
+        false
+    }
+    fn stat(&self, _: &str) -> Option<f64> {
+        None
+    }
+    fn store_stats(&mut self) -> bool {
+        false
+    }
+    fn submit_score(&mut self, _: &str, _: i64) -> bool {
+        false
+    }
+    fn set_presence(&mut self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn clear_presence(&mut self) {}
+    fn cloud_write(&mut self, _: &str, _: &[u8]) -> bool {
+        false
+    }
+    fn cloud_read(&self, _: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn cloud_files(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn lobby(&self) -> Option<StoreLobby> {
+        let lobby = self.lobby.lock().unwrap();
+        Some(StoreLobby {
+            id: 1,
+            owner: lobby.owner.to_string(),
+            members: Vec::new(),
+            max_members: 4,
+            data: lobby.data.clone(),
+        })
+    }
+    fn set_lobby_data(&mut self, key: &str, value: &str) -> bool {
+        let mut lobby = self.lobby.lock().unwrap();
+        if lobby.owner != self.id {
+            return false;
+        }
+        lobby.data.insert(key.to_owned(), value.to_owned());
+        true
+    }
+    /// The player's one endpoint; the engine shares it between its connections.
+    fn relay(&self) -> Option<Box<dyn DatagramRelay>> {
+        let relay = self.relay.lock().unwrap().take()?;
+        Some(Box::new(StandInRelay(relay)))
+    }
+}
+
+/// A game of the sample on a stand-in store, with the `[net]` settings `net` makes.
+fn lobby_game(
+    module: &Path,
+    save: &str,
+    hub: &LoopbackRelayHub,
+    lobby: &Arc<Mutex<StandInLobby>>,
+    net: impl FnOnce(&mut NetConfig),
+) -> (Simulation, u64) {
+    let mut game = game(module, save);
+    let store = LobbyStore::new(hub, lobby);
+    let id = store.id;
+    platform_services::install(game.world_mut(), Box::new(store), None);
+    net(game.world_mut().resource_mut::<NetConfig>().unwrap());
+    (game, id)
+}
+
+/// Phase 61: joining a lobby's host over the store's relay reconnects and migrates as the
+/// project's `[net]` settings say: neither without a rejoin grace, reconnecting by default,
+/// and migrating too with `host_migration`.
+#[test]
+fn relay_sessions_follow_the_net_settings() {
+    let module = support::rust_module("net_arena_rust");
+    let hub = LoopbackRelayHub::with_seed(37);
+    let lobby: Arc<Mutex<StandInLobby>> = Default::default();
+    lobby
+        .lock()
+        .unwrap()
+        .data
+        .insert(LOBBY_HOST_KEY.to_owned(), "7".to_owned());
+    let joined = |save: &str, net: fn(&mut NetConfig)| {
+        let (mut game, _) = lobby_game(&module, save, &hub, &lobby, net);
+        platform_services::join_over_relay(game.world_mut()).unwrap();
+        let session = game.world().resource::<ClientSession>().unwrap();
+        (session.reconnect.is_some(), session.migration.is_some())
+    };
+    assert_eq!(
+        joined("settings_none", |net| net.rejoin_grace = Duration::ZERO),
+        (false, false)
+    );
+    assert_eq!(joined("settings_default", |_| {}), (true, false));
+    assert_eq!(
+        joined("settings_migrating", |net| net.host_migration = true),
+        (true, true)
+    );
+    // Switched at run time, as a gameplay call will: on and off for a reconnecting client, and
+    // not for one that does not reconnect.
+    let (mut game, _) = lobby_game(&module, "settings_switched", &hub, &lobby, |_| {});
+    platform_services::join_over_relay(game.world_mut()).unwrap();
+    let migrating = |game: &Simulation| {
+        game.world()
+            .resource::<ClientSession>()
+            .unwrap()
+            .migration
+            .is_some()
+    };
+    assert!(platform_services::set_host_migration(
+        game.world_mut(),
+        true
+    ));
+    assert!(migrating(&game));
+    assert!(platform_services::set_host_migration(
+        game.world_mut(),
+        false
+    ));
+    assert!(!migrating(&game));
+    let (mut plain, _) = lobby_game(&module, "settings_plain", &hub, &lobby, |net| {
+        net.rejoin_grace = Duration::ZERO;
+    });
+    platform_services::join_over_relay(plain.world_mut()).unwrap();
+    assert!(!platform_services::set_host_migration(
+        plain.world_mut(),
+        true
+    ));
+    assert!(!migrating(&plain));
+    assert!(
+        plain
+            .world()
+            .resource::<NetConfig>()
+            .unwrap()
+            .host_migration,
+        "the setting holds for the next session"
+    );
+}
+
+/// Phase 61b through the platform services: a lobby's listen server over the store's relay
+/// (the loopback stand-in), its clients joined with `host_migration` on. The host quits: A,
+/// the lowest id, hosts on its own relay id, B finds it there through the old host's plan
+/// and takes its seat back, and the lobby, now A's, is told where the host is.
+#[test]
+fn a_lobby_game_carries_on_over_the_relay_when_its_host_quits() {
+    let module = support::rust_module("net_arena_rust");
+    let hub = LoopbackRelayHub::with_seed(41);
+    let lobby: Arc<Mutex<StandInLobby>> = Default::default();
+    let migrating = |net: &mut NetConfig| net.host_migration = true;
+    let (mut host, host_id) = lobby_game(&module, "lobby_host", &hub, &lobby, migrating);
+    let (mut a, a_relay) = lobby_game(&module, "lobby_a", &hub, &lobby, migrating);
+    let (mut b, _) = lobby_game(&module, "lobby_b", &hub, &lobby, migrating);
+    lobby.lock().unwrap().owner = host_id;
+    platform_services::host_over_relay(host.world_mut()).unwrap();
+    platform_services::join_over_relay(a.world_mut()).unwrap();
+    step(&mut [&mut host, &mut a], 30);
+    platform_services::join_over_relay(b.world_mut()).unwrap();
+    step(&mut [&mut host, &mut a, &mut b], 120);
+    let id = |game: &Simulation| {
+        game.world()
+            .resource::<ClientSession>()
+            .unwrap()
+            .session
+            .client_id()
+            .unwrap()
+            .0
+    };
+    let (a_id, b_id) = (id(&a), id(&b));
+    assert!(a_id < b_id, "A succeeds");
+    // Every machine has all three players, B's arriving at A after A had its first two.
+    for game in [&host, &a, &b] {
+        assert_eq!(players(game.world()).len(), 3);
+    }
+
+    // The host quits, and the store hands the lobby to A, as Steam hands it to a member.
+    stop(host.world_mut());
+    drop(host);
+    lobby.lock().unwrap().owner = a_relay;
+    step(&mut [&mut a, &mut b], 180);
+
+    assert_eq!(
+        a.world().resource::<NetRole>(),
+        Some(&NetRole::ListenServer)
+    );
+    let session = a.world().resource::<ServerSession>().unwrap();
+    assert!(session.session.away_clients().is_empty(), "B took its seat");
+    let session = b.world().resource::<ClientSession>().unwrap();
+    assert_eq!(session.reconnect.as_ref().unwrap().rejoins, 1);
+    assert_eq!(session.migration.as_ref().unwrap().successor, Some(a_id));
+    let b_new = id(&b);
+    assert_eq!(
+        lobby.lock().unwrap().data.get(LOBBY_HOST_KEY),
+        Some(&a_relay.to_string()),
+        "the lobby knows the new host"
+    );
+    // Two players left, B's with its character on both machines, and B walks on the new host.
+    assert_eq!(
+        players(a.world()).len(),
+        2,
+        "A: {:?}; B: {:?}",
+        players(a.world()),
+        players(b.world())
+    );
+    assert_eq!(players(b.world()).len(), 2);
+    let b_on_a = player_of(a.world(), b_new);
+    let from = position(a.world(), b_on_a);
+    key(&mut b, KeyCode::KeyA, true);
+    step(&mut [&mut a, &mut b], 60);
+    assert!((position(a.world(), b_on_a) - from).length() > 1.0);
 }

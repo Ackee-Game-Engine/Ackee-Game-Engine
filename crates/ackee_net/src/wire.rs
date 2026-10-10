@@ -90,8 +90,8 @@ pub fn max_from_server(kind: u8) -> Option<usize> {
         // At most `MAX_SENT_SCENES` paths of at most 255 bytes each, with their namespaces.
         SCENES => Some(20_000),
         VOICE_FROM => Some(407),
-        // A count, then an id and a hash for each client a server may have.
-        MIGRATION => Some(3 + 16 * crate::NetConfig::MAX_CLIENTS as usize),
+        // A count, then an id, a token hash and an address for each client a server may have.
+        MIGRATION => Some(3 + 24 * crate::NetConfig::MAX_CLIENTS as usize),
         FRACTURE => Some(9 + 4 * MAX_FRACTURE_CONNECTIONS),
         _ => None,
     }

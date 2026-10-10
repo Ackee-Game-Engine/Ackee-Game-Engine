@@ -177,6 +177,11 @@ impl Transport for RelayServer {
     fn stats(&self, peer: PeerId) -> Option<PeerStats> {
         self.core.stats(peer)
     }
+
+    /// The client's relay id.
+    fn peer_address(&self, peer: PeerId) -> Option<u64> {
+        self.relay_ids.get(&peer.0).copied()
+    }
 }
 
 impl Drop for RelayServer {
@@ -433,7 +438,9 @@ mod tests {
         let hub = LoopbackRelayHub::with_seed(3);
         let mut server = RelayServer::new(hub.endpoint());
         let host = server.relay_id();
-        let mut a = RelayClient::new(hub.endpoint(), host);
+        let a_end = hub.endpoint();
+        let a_relay_id = a_end.self_id();
+        let mut a = RelayClient::new(a_end, host);
         let mut b = RelayClient::new(
             hub.endpoint_with_conditions(NetworkConditions {
                 latency: Duration::from_millis(50),
@@ -447,6 +454,10 @@ mod tests {
         assert_eq!(b.id(), Some(PeerId(2)));
         assert_eq!(server.peers(), [PeerId(1), PeerId(2)]);
         assert_eq!(a.state(), ConnectionState::Connected);
+        // The server knows where each client is on the relay; a client knows no addresses.
+        assert_eq!(server.peer_address(PeerId(1)), Some(a_relay_id));
+        assert_eq!(server.peer_address(PeerId(9)), None);
+        assert_eq!(a.peer_address(PeerId::SERVER), None);
 
         b.send(PeerId::SERVER, Channel::ReliableOrdered, b"hello")
             .unwrap();

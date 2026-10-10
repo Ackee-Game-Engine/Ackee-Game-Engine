@@ -356,6 +356,7 @@ impl PhysicsLayersSection {
 /// max_clients = 16
 /// rejoin_grace = 30   # seconds a dropped client's seat is kept for it to rejoin
 /// voice_chat = false  # open players' microphones for voice chat
+/// host_migration = false  # a listen server's clients carry on when its host leaves
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -369,6 +370,9 @@ pub struct NetSection {
     pub rejoin_grace: u32,
     /// Whether players' microphones are opened for voice chat (Phase 61c).
     pub voice_chat: bool,
+    /// Whether a listen server's clients carry the game on when its host leaves, the one with
+    /// the lowest id taking over (Phase 61b).
+    pub host_migration: bool,
 }
 
 impl Default for NetSection {
@@ -380,6 +384,7 @@ impl Default for NetSection {
             max_clients: 16,
             rejoin_grace: 30,
             voice_chat: false,
+            host_migration: false,
         }
     }
 }
@@ -1500,8 +1505,11 @@ compressor = { ratio = 3 }
                 max_clients: 4,
                 rejoin_grace: 30,
                 voice_chat: false,
+                host_migration: false,
             }
         );
+        let migrating = Manifest::parse(&format!("{base}[net]\nhost_migration = true\n")).unwrap();
+        assert!(migrating.net.host_migration);
 
         let error = Manifest::parse(&format!("{base}[net]\nsnapshot_rate = 90\n")).unwrap_err();
         assert!(error.contains("snapshot_rate"), "{error}");

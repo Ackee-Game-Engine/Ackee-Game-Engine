@@ -94,7 +94,7 @@ mod rpc;
 mod scenes;
 mod weather;
 
-pub use migration::{HostAgain, HostMigration, JoinSuccessor, OLD_HOST};
+pub use migration::{HostAgain, HostMigration, JoinSuccessor, OLD_HOST, Successor};
 
 pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
 
@@ -252,7 +252,10 @@ pub struct ServerSession {
     /// The added scenes the clients were last told of (see the `scenes` module).
     scenes: scenes::ScenesSync,
     /// The seats last sent to clients for host migration (Phase 61b).
-    migration_sent: Vec<(u64, u64)>,
+    migration_sent: Vec<migration::PlannedSeat>,
+    /// After a migration: the stand-in peers holding the other clients' seats, with the id
+    /// each client had under the old host, which is what gameplay hears it rejoin from.
+    adopted: HashMap<PeerId, PeerId>,
     /// How this host carries on as a client if it is ever one again; kept from a migration.
     pub migration: Option<HostMigration>,
 }
@@ -373,8 +376,11 @@ pub struct ClientSession {
     pub reconnect: Option<Reconnect>,
     /// How to carry on when a listen server's host leaves (Phase 61b).
     pub migration: Option<HostMigration>,
-    /// The listen server's clients and their token hashes, as it last said.
-    migration_plan: Vec<(u64, u64)>,
+    /// The listen server's clients, their token hashes and addresses, as it last said.
+    migration_plan: Vec<migration::PlannedSeat>,
+    /// Every seat a plan has named, by token hash: the id it had last, to follow players who
+    /// come back under another id.
+    seat_ids: HashMap<u64, u64>,
 }
 
 /// Makes a new connection to the same server, for a client to rejoin with.
@@ -663,6 +669,7 @@ pub fn start_server(
         weather: weather::WeatherSync::default(),
         scenes: scenes::ScenesSync::default(),
         migration_sent: Vec::new(),
+        adopted: HashMap::new(),
         migration: None,
     });
     world.insert_resource(role);
@@ -720,6 +727,7 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         reconnect: None,
         migration: None,
         migration_plan: Vec::new(),
+        seat_ids: HashMap::new(),
     });
     world.insert_resource(NetRole::Client);
     release_time(world);
@@ -1079,7 +1087,10 @@ fn server_receive(world: &mut World) {
                     }
                 }
                 resync.push(new);
-                events.rejoined.push((old.0 as u32, new.0 as u32));
+                // A seat adopted in a host migration came back from the id gameplay knew it
+                // by under the old host, not from the stand-in that held it.
+                let from = session.adopted.remove(&old).unwrap_or(old);
+                events.rejoined.push((from.0 as u32, new.0 as u32));
                 if let Some(voice) = world.resource_mut::<crate::voice_chat::VoiceChat>() {
                     voice.renumber(old.0 as u32, new.0 as u32);
                 }
@@ -1572,6 +1583,11 @@ fn client_receive(world: &mut World) {
                     reconnect.rejoins += 1;
                     events.lost = false;
                     resync_client_world(world, &mut session);
+                    // The server may have lost this machine's mutes with the connection (a new
+                    // host has none of them): it is told them all again.
+                    if let Some(voice) = world.resource_mut::<crate::voice_chat::VoiceChat>() {
+                        voice.resend_mutes();
+                    }
                 }
                 if let Some(id) = session.session.client_id() {
                     world.insert_resource(ackee_net::LocalClient(id));
@@ -1605,11 +1621,14 @@ fn client_receive(world: &mut World) {
                 ackee_core::log::info!(%reason, "left the server");
                 world.remove_resource::<ackee_net::LocalClient>();
                 // A listen server's host that left: one client takes over, the others go to it.
+                // Only a host this client was in a game with: an attempt to reach the successor
+                // that ends is not another host leaving.
                 if reason == ackee_net::transport::DisconnectReason::Remote
                     && session.migration.is_some()
                     && !session.migration_plan.is_empty()
+                    && !session.reconnect.as_ref().is_some_and(Reconnect::trying)
                 {
-                    promote = migration::host_left(&mut session);
+                    promote = migration::host_left(world, &mut session);
                     events.host_left = !promote;
                     events.lost = !promote;
                     continue;
@@ -1631,7 +1650,16 @@ fn client_receive(world: &mut World) {
             }
             SessionEvent::Rejoined { old, new } => {
                 ackee_core::log::info!(%old, %new, "back in our seat");
-                events.rejoined.push((old.0 as u32, new.0 as u32));
+                // After a host migration the new host held the seat under a stand-in's id;
+                // gameplay hears the id this machine had under the old host.
+                let ticket = session.reconnect.as_ref().and_then(|r| r.ticket);
+                let from = match ticket {
+                    Some(ticket) if old == migration::adopted(ticket.client_id) => {
+                        PeerId(ticket.client_id)
+                    }
+                    _ => old,
+                };
+                events.rejoined.push((from.0 as u32, new.0 as u32));
             }
             SessionEvent::Away { .. } => {}
         }
@@ -1696,7 +1724,10 @@ fn client_receive(world: &mut World) {
             Some(wire::SCENES) => reliable.push(Reliable::Scenes(bytes)),
             Some(wire::FRACTURE) => reliable.push(Reliable::Fracture(bytes)),
             Some(wire::MIGRATION) => match migration::decode_plan(&bytes) {
-                Some(plan) => session.migration_plan = plan,
+                Some(plan) => {
+                    migration::follow_renames(world, &mut session, &plan);
+                    session.migration_plan = plan;
+                }
                 None => ackee_core::log::warn!("bad migration message"),
             },
             _ => {}

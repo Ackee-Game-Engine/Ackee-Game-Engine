@@ -432,6 +432,20 @@ impl VoiceRouter {
         self.mutes.retain(|(l, s)| *l != player && *s != player);
     }
 
+    /// A player is known by another id now (a rejoin, a host migration): their mutes and the
+    /// mutes of them stay theirs.
+    pub fn rename(&mut self, old: u32, new: u32) {
+        if old == new {
+            return;
+        }
+        let renamed = |id: u32| if id == old { new } else { id };
+        self.mutes = std::mem::take(&mut self.mutes)
+            .into_iter()
+            .map(|(l, s)| (renamed(l), renamed(s)))
+            .filter(|(l, s)| l != s)
+            .collect();
+    }
+
     /// The listeners a speaker's packet goes to.
     pub fn route(&self, speaker: u32, listeners: &[u32]) -> Vec<u32> {
         listeners
@@ -566,6 +580,15 @@ mod tests {
         assert_eq!(router.route(2, &[1, 2, 3]), [1, 3], "only that speaker");
         router.forget(3);
         assert_eq!(router.route(1, &[1, 2, 3]), [2, 3]);
+        // A player who comes back under a new id keeps their mutes, and the mutes of them.
+        router.set_muted(2, 1, true);
+        router.set_muted(1, 2, true);
+        router.rename(2, 7);
+        assert!(router.muted(7, 1) && router.muted(1, 7));
+        assert!(!router.muted(2, 1) && !router.muted(1, 2));
+        assert_eq!(router.route(1, &[1, 7]), [] as [u32; 0]);
+        router.set_muted(1, 7, false);
+        router.set_muted(7, 1, false);
         // Proximity: out of range is not sent either.
         let listeners = [
             (2, Some([5.0, 0.0, 0.0])),

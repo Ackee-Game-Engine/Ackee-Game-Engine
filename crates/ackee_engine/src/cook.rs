@@ -640,19 +640,28 @@ fn cook_one(
             (CookKind::Data, bytes, true)
         }
         "ron" if name.ends_with(".sky.ron") => {
-            // A sky asset (Phase 50): cooked to its lighting here, under its own name, so a
-            // scene that names it loads the cooked environment from the pack.
+            // A sky asset (Phase 50): cooked here, under its own name, to its lighting and
+            // its backdrop -- BC6H where the cook compresses textures, a face at a time, up
+            // to 4096 a face -- so a scene that names it loads the cooked sky from the pack.
             let text = utf8(name, &bytes)?;
             let asset =
                 ackee_asset::sky::SkyAsset::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
             let source = ackee_asset::sky::load_source(&asset, path)
                 .map_err(|e| format!("`{name}`: {e}"))?;
-            let sky = ackee_asset::sky::cook(&asset, &source);
+            let sky =
+                ackee_asset::sky::cook_with(&asset, &source, context.options.compress_textures);
             (
                 CookKind::Environment,
-                ackee_asset::cooked::encode_environment(&sky.environment),
+                ackee_asset::cooked::encode_sky(&sky),
                 true,
             )
+        }
+        "reflection" => {
+            // A reflection probe's captured cube (Phase 50f), already a cooked environment:
+            // checked, and packed as it is.
+            ackee_asset::cooked::decode_environment(&bytes)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Environment, bytes, true)
         }
         "hdr" => {
             let image = ackee_asset::environment::HdrImage::decode(&bytes)

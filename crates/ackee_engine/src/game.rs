@@ -1106,6 +1106,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .after(RENDER_VOLUMES)
             .resource_mut::<Renderer>(),
     );
+    // The night's stars, Milky Way and moon phase from the weather's clock (Phase 50e).
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::sky::update_night_sky)
+            .after(SUN_AND_MOON)
+            .resource_mut::<Renderer>(),
+    );
 }
 
 /// Physics debug drawing: while `enabled`, the physics debug lines for `mode` are drawn every
@@ -2754,30 +2761,40 @@ pub struct LoadedSky(pub Option<String>);
 /// Loads the scene's sky into the renderer for the skybox and image-based lighting, or
 /// removes it.
 fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root: &Path) {
-    if ackee_render::is_headless(world) {
-        // Nothing draws it, so nothing is loaded; which sky it is still counts (Phase 50).
-        world.insert_resource(crate::sky::CurrentSky {
-            path: skybox.map(str::to_owned),
-            environment: None,
-        });
-        return;
-    }
+    let headless = ackee_render::is_headless(world);
     let loaded = world.resource::<LoadedSky>().and_then(|l| l.0.as_deref());
-    if loaded != skybox {
-        let environment = skybox.and_then(|path| match crate::sky::load(asset_root, path) {
-            Ok(environment) => Some(environment),
-            Err(error) => {
-                ackee_core::log::error!(%error, "cannot load the sky");
-                None
+    if loaded != skybox || world.resource::<crate::sky::CurrentSky>().is_none() {
+        // Nothing draws it in a headless world, so only what it does to the sun light is read
+        // there; which sky it is still counts (Phase 50).
+        let entry = match skybox {
+            Some(path) if headless => ackee_asset::load_sky_light(asset_root.join(path))
+                .map(|light| crate::sky::SkyEntry {
+                    path: Some(path.to_owned()),
+                    sky: None,
+                    light,
+                })
+                .map_err(|e| e.to_string()),
+            Some(path) => crate::sky::load(asset_root, path).map(|sky| crate::sky::SkyEntry {
+                path: Some(path.to_owned()),
+                light: sky.light,
+                sky: Some(sky),
+            }),
+            None => Ok(crate::sky::SkyEntry::default()),
+        };
+        let entry = entry.unwrap_or_else(|error| {
+            ackee_core::log::error!(%error, "cannot load the sky");
+            crate::sky::SkyEntry {
+                path: skybox.map(str::to_owned),
+                ..Default::default()
             }
         });
         world.remove_resource::<crate::sky::SkyBlend>();
-        crate::sky::install(world, skybox.map(str::to_owned), environment);
+        // The scene's own sky, which the environment applying it already says it is.
+        crate::sky::install(world, entry, false);
     }
-    world
-        .resource_mut::<Renderer>()
-        .expect("checked above")
-        .set_environment_intensity(intensity);
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        renderer.set_environment_intensity(intensity);
+    }
 }
 
 /// A baked light probe volume on an entity: the file it was loaded from.
@@ -3413,6 +3430,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 blend: probe.blend,
             },
         );
+        // Its cube captured at bake time, for the Downlevel tier (Phase 50f).
+        if let Some(path) = &probe.captured {
+            crate::reflection_capture::load_captured(world, entity, asset_root, path);
+        }
     }
     if let Some(decal) = &desc.decal {
         // The images go into the renderer's own atlas, which is what a per-fragment decal loop
@@ -3506,10 +3527,12 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     if let Some(portal) = &desc.portal {
         let _ = world.insert(entity, ackee_render::Portal::from_desc(portal));
     }
-    if let Some(sky) = &desc.sky_atmosphere
-        && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()
-    {
-        renderer.set_atmosphere(Some(atmosphere_from(sky)));
+    if let Some(sky) = &desc.sky_atmosphere {
+        // The night is drawn from it too (Phase 50e), in a system of its own.
+        world.insert_resource(crate::sky::SceneAtmosphere(*sky));
+        if let Some(renderer) = world.resource_mut::<ackee_render::Renderer>() {
+            renderer.set_atmosphere(Some(atmosphere_from(sky)));
+        }
     }
     if let Some(volume) = &desc.render_volume {
         let profile = match &volume.profile {

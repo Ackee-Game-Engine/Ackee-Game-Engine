@@ -69,6 +69,7 @@ pub mod probe_keyframes;
 pub mod profile_stream;
 pub mod property_animation;
 pub mod reactivity_api;
+pub mod reflection_capture;
 pub mod render_extras;
 pub mod render_extras_api;
 pub mod render_volumes;

@@ -378,12 +378,27 @@ pub fn all() -> Vec<Limit> {
             "Reflection probes",
             "frame",
             count(ackee_render::MAX_REFLECTION_PROBES),
-            Value::Absent,
+            count(1),
             "The nearest to the camera (by distance to their boxes) are kept, with a warning \
              once; a probe keeps its slot while it stays among them. 0.5 MiB of cube array a \
-             probe.",
+             probe. The Downlevel tier traces none: a probe's cube captured at bake time \
+             (Phase 50f) lights a camera inside its box, one probe at a time, the first in \
+             entity order whose box holds the camera.",
             Some("ADR 0052"),
             "ackee_render::MAX_REFLECTION_PROBES",
+        ),
+        limit(
+            "sky-backdrop",
+            "Scene",
+            "A sky asset's backdrop, texels a face",
+            "sky",
+            count(ackee_asset::sky::MAX_BACKDROP_SIZE as usize),
+            count(ackee_render::DOWNLEVEL_MAX_BACKDROP_SIZE as usize),
+            "A sky asset asking for more is refused when it is read. The cook writes every mip \
+             (BC6H where it compresses textures); a device or tier with a smaller limit uploads \
+             the first that fits, so a 4096 sky draws from its 1024 mip on the Downlevel tier.",
+            Some("ADR 0087"),
+            "ackee_asset::sky::MAX_BACKDROP_SIZE",
         ),
         limit(
             "photometric-profiles",

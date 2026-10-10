@@ -238,6 +238,10 @@ rapier2d = "0.35"
 # Networking channels (reliability, ordering, slicing) and netcode-style UDP connections.
 renet2 = "0.16"
 renet2_netcode = { version = "0.16", default-features = false, features = ["native_transport"] }
+# Rejoin tokens (Phase 61a): drawn from the operating system's random source and kept as a
+# SHA-256 hash. Both were already in the tree through renet2's netcode and rand_core.
+getrandom = "0.2"
+hmac-sha256 = "1.1"
 # Native crash reports (ackee_report, Phase 29b): the handler in the game, the minidump
 # writer in the monitor process, and a reader for the tests. Embark Studios', MIT or Apache-2.0
 # (minidump-writer MIT).

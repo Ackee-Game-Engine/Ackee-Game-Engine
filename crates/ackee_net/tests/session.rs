@@ -534,6 +534,43 @@ fn a_timed_out_client_rejoins_its_seat_within_the_grace() {
         ClientState::Ended(LeaveReason::Refused(Refusal::Full { .. }))
     ));
     server_events(&mut server);
+    // A forged ticket does not take the kept seat: B's id with a token that is not B's, with
+    // A's token, or with the token the old xorshift stream would have handed out after A's
+    // (what a client could work out before tokens came from a keyed hash). Each is a stranger,
+    // turned away because the seat still counts.
+    let a_token = clients[0].rejoin_ticket().expect("A's ticket").token;
+    for token in [
+        ticket.token ^ 1,
+        a_token,
+        xorshift(a_token),
+        a_token.wrapping_add(1),
+    ] {
+        let forged = Rejoin {
+            client_id: 2,
+            token,
+        };
+        let mut forger = vec![NetClient::new(hub.client(), SCHEMA).with_rejoin(forged)];
+        steps(&mut server, &mut forger, 3);
+        assert!(
+            matches!(
+                forger[0].state(),
+                ClientState::Ended(LeaveReason::Refused(Refusal::Full { .. }))
+            ),
+            "{token:x}: {:?}",
+            forger[0].state()
+        );
+        assert!(
+            !server_events(&mut server)
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Rejoined { .. })),
+            "{token:x} took a seat"
+        );
+        assert_eq!(
+            server.away_clients(),
+            vec![PeerId(2)],
+            "the seat is still B's"
+        );
+    }
     // The client comes back with its ticket.
     let mut back = vec![NetClient::new(hub.client(), SCHEMA).with_rejoin(ticket)];
     steps(&mut server, &mut back, 3);
@@ -556,19 +593,58 @@ fn a_timed_out_client_rejoins_its_seat_within_the_grace() {
         ]
     );
     assert!(server.away_clients().is_empty());
-    // A forged ticket is a new seat, not someone else's.
-    let forged = Rejoin {
-        client_id: 1,
-        token: 12345,
+}
+
+/// The step of the xorshift stream rejoin tokens once came from, whose output was its state.
+fn xorshift(mut x: u64) -> u64 {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    x
+}
+
+/// Phase 61a: one rejoin token says nothing about another. A client knows its own token, and
+/// the ids every client has; neither the next token, the next count, nor another server's
+/// tokens follow from it.
+#[test]
+fn a_token_cannot_be_predicted_from_another() {
+    let tickets = |seed_clients: usize| {
+        let hub = LoopbackHub::new();
+        let mut server = server(
+            &hub,
+            NetConfig {
+                voice_chat: false,
+                max_clients: 8,
+                ..Default::default()
+            },
+        );
+        let mut clients: Vec<NetClient> = (0..seed_clients)
+            .map(|_| NetClient::new(hub.client(), SCHEMA))
+            .collect();
+        steps(&mut server, &mut clients, 3);
+        clients
+            .iter()
+            .map(|c| c.rejoin_ticket().expect("joined").token)
+            .collect::<Vec<u64>>()
     };
-    let hub2 = LoopbackHub::new();
-    let mut server2 = server_with(&hub2, Duration::from_secs(3));
-    let mut forger = vec![NetClient::new(hub2.client(), SCHEMA).with_rejoin(forged)];
-    steps(&mut server2, &mut forger, 3);
-    assert_eq!(
-        server_events(&mut server2),
-        vec![SessionEvent::Joined(PeerId(1))]
-    );
+    let first = tickets(6);
+    let second = tickets(6);
+    assert_eq!(first.len(), 6);
+    let mut every: Vec<u64> = first.iter().chain(&second).copied().collect();
+    every.sort_unstable();
+    every.dedup();
+    assert_eq!(every.len(), 12, "no token repeats, on one server or two");
+    for pair in first.windows(2).chain(second.windows(2)) {
+        let (a, b) = (pair[0], pair[1]);
+        assert_ne!(b, xorshift(a), "not the old stream's next");
+        assert_ne!(b, a.wrapping_add(1));
+        assert_ne!(b, token_hash(a), "not the hash the plan carries");
+        // Two independent 64-bit values differ in about half their bits; anything derived
+        // simply from the other would not (a chance of about 1 in 10^9 of failing by luck).
+        let differing = (a ^ b).count_ones();
+        assert!((8..=56).contains(&differing), "{a:x} {b:x}");
+    }
+    assert_ne!(first[0], second[0], "each server has its own key");
 }
 
 fn server_with(hub: &LoopbackHub, grace: Duration) -> NetServer {

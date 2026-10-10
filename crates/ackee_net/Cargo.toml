@@ -16,6 +16,12 @@ ackee_scene.workspace = true
 renet2.workspace = true
 renet2_netcode = { workspace = true, optional = true }
 tracing.workspace = true
+hmac-sha256.workspace = true
+
+# The web player has no operating-system random source without a JavaScript backend; it keys its
+# rejoin tokens from the standard library's hasher seed instead (see `session::TokenSource`).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom.workspace = true
 
 [features]
 default = ["udp"]

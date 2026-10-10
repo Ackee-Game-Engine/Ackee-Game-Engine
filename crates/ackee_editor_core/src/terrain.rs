@@ -284,7 +284,7 @@ impl TerrainDocument {
     }
 
     /// Loads a tile from its file, if it isn't loaded yet.
-    fn load(&mut self, x: u32, z: u32) -> Result<(), String> {
+    pub(crate) fn load(&mut self, x: u32, z: u32) -> Result<(), String> {
         if !self.tiles.contains_key(&(x, z)) {
             let tile = load_tile(&self.path, &self.manifest, x, z).map_err(|e| e.to_string())?;
             self.tiles.insert((x, z), tile);
@@ -1029,36 +1029,68 @@ impl Editor {
         let Some(doc) = self.terrains.get_mut(&stroke.asset) else {
             return;
         };
+        let touched: Vec<((u32, u32), TileData)> = stroke
+            .before
+            .iter()
+            .filter(|(tile, (original, rect))| !rect.is_empty() && doc.tiles[*tile] != *original)
+            .map(|(tile, (original, _))| (*tile, original.clone()))
+            .collect();
+        // On a stacked terrain the stroke also goes into the selected paint layer, and the
+        // tiles round it become the stack's evaluation (which they already are unless a layer
+        // above the selected one changes the same ground).
+        let (stack_edit, evaluated) = if touched.is_empty() {
+            (None, Vec::new())
+        } else {
+            self.record_stroke_in_layer(&stroke.asset, &touched)
+        };
+        let Some(doc) = self.terrains.get_mut(&stroke.asset) else {
+            return;
+        };
         let mut patches = Vec::new();
         let mut tiles = Vec::new();
         for (&tile, (original, rect)) in &stroke.before {
             if rect.is_empty() {
                 continue;
             }
-            let trees = stroke.trees.contains(&tile);
+            // A tile the stack's evaluation changed again changed anywhere.
+            let rect = if evaluated.iter().any(|(t, _)| *t == tile) {
+                TileRect::FULL
+            } else {
+                *rect
+            };
+            let trees = stroke.trees.contains(&tile) || rect == TileRect::FULL;
             let current = &doc.tiles[&tile];
             let edit = Edit::TerrainPatch {
                 terrain: stroke.asset.clone(),
                 tile,
-                rect: *rect,
-                before: TerrainPatchData::capture(original, *rect, trees),
-                after: TerrainPatchData::capture(current, *rect, trees),
+                rect,
+                before: TerrainPatchData::capture(original, rect, trees),
+                after: TerrainPatchData::capture(current, rect, trees),
             };
             if !edit.is_noop() {
                 doc.edited.insert(tile);
-                tiles.push((tile, *rect));
+                tiles.push((tile, rect));
                 patches.push(edit);
             }
         }
+        // Neighbours the stroke did not touch whose edges the evaluation changed.
+        for (tile, old) in &evaluated {
+            if stroke.before.contains_key(tile) {
+                continue;
+            }
+            let current = &doc.tiles[tile];
+            patches.push(Edit::TerrainPatch {
+                terrain: stroke.asset.clone(),
+                tile: *tile,
+                rect: TileRect::FULL,
+                before: TerrainPatchData::capture(old, TileRect::FULL, true),
+                after: TerrainPatchData::capture(current, TileRect::FULL, true),
+            });
+            doc.edited.insert(*tile);
+            tiles.push((*tile, TileRect::FULL));
+        }
         self.refresh_terrain_tiles(&stroke.asset, &tiles, false);
-        // On a stacked terrain the stroke also goes into the selected paint layer.
-        let touched: Vec<((u32, u32), TileData)> = tiles
-            .iter()
-            .map(|(tile, _)| (*tile, stroke.before[tile].0.clone()))
-            .collect();
-        if !touched.is_empty()
-            && let Some(edit) = self.record_stroke_in_layer(&stroke.asset, &touched)
-        {
+        if let Some(edit) = stack_edit {
             patches.push(edit);
         }
         let label = stroke.tool.label();

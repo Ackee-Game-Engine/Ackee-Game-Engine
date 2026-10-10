@@ -18,6 +18,13 @@
 //! time, which is what its tests compare, and the live voice on kira's thread
 //! ([`SynthSoundData`]) is the same code.
 //!
+//! The same bytes on every platform, too. Every transcendental function a node reaches (the
+//! filters' and the EQ's coefficients and sweeps, the reverb's decay, the compressor's decibels,
+//! the semitone ratio) is `libm`'s, built from the operations IEEE 754 rounds the same way
+//! everywhere, never the platform's maths library; the sine is the crate's own polynomial; and
+//! Rust neither fuses a multiply into an add nor reorders float arithmetic unasked. A render's
+//! hash is pinned in the tests, so a platform that disagreed would fail them.
+//!
 //! The cost of a voice is the sum of its nodes' and is measured per voice
 //! ([`Voice::render`] over a second of audio); see the book's Procedural audio chapter.
 
@@ -683,7 +690,10 @@ impl Voice {
             self.block = [[0.0; 2]; BLOCK];
             return;
         }
-        let tempo = self.tempo.as_ref().and_then(|t| t.now());
+        let tempo = self
+            .tempo
+            .as_ref()
+            .and_then(|t| t.now(self.played, self.rate as u32));
         let mut inputs: Vec<[f32; BLOCK]> = Vec::new();
         for (index, node) in self.program.nodes.iter().enumerate() {
             inputs.clear();
@@ -733,7 +743,9 @@ impl Voice {
 }
 
 /// Renders `frames` stereo samples of `program` offline, applying each `(frame, event)` at the
-/// start of the block that frame falls in. The same arguments give the same bytes.
+/// start of the block that frame falls in. The same arguments give the same bytes. A clock that
+/// follows the music runs at its own tempo here, as it does live with no music playing; see
+/// [`render_with_tempo`].
 pub fn render(
     program: &Arc<Program>,
     rate: u32,
@@ -741,7 +753,20 @@ pub fn render(
     frames: usize,
     events: &[(usize, Event)],
 ) -> Vec<[f32; 2]> {
+    render_with_tempo(program, rate, seed, frames, events, None)
+}
+
+/// [`render`], with clocks that follow the music reading their tempo and beat from `tempo`.
+pub fn render_with_tempo(
+    program: &Arc<Program>,
+    rate: u32,
+    seed: u64,
+    frames: usize,
+    events: &[(usize, Event)],
+    tempo: Option<Arc<dyn TempoSource>>,
+) -> Vec<[f32; 2]> {
     let mut voice = Voice::new(program.clone(), rate, seed);
+    voice.set_tempo_source(tempo);
     let mut events: Vec<(usize, Event)> = events.to_vec();
     events.sort_by_key(|(frame, _)| *frame);
     let mut next = 0;

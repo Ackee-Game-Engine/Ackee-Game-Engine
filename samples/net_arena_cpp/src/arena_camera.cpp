@@ -1,5 +1,6 @@
-// Follows the local player from behind and above; looks over the arena otherwise.
-// Same behaviour as ArenaCamera in samples/net_arena_rust/src/lib.rs.
+// Follows the local player from behind and above; looks over the arena otherwise. It starts the
+// arena's ambience bed, which is heard wherever the camera is and which the gunfire ducks
+// (Phase 40). Same behaviour as ArenaCamera in samples/net_arena_rust/src/lib.rs.
 #include "arena.hpp"
 
 class ArenaCamera : public ackee::Component {
@@ -7,8 +8,13 @@ class ArenaCamera : public ackee::Component {
 public:
     ACKEE_PROPERTY(float, distance) = 7.0f;
     ACKEE_PROPERTY(float, height) = 4.0f;
+    /// The ambience bed's handle; zero before it is started.
+    ACKEE_PROPERTY(std::uint32_t, hum) = 0;
 
     void on_tick(float) override {
+        if (hum == 0u && has_heard()) {
+            hum = play_container("sounds/arena_hum.sound.ron", 1.0f).handle;
+        }
         if (global("has_view") < 0.5) {
             return;
         }

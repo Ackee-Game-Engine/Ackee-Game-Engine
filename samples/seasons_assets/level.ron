@@ -274,6 +274,15 @@
             mesh: Some(Gltf("models/hut.gltf")),
         ),
         (
+            name: Some("HutWalls"),
+            // The hut's walls as a box on the default layer, the layer `[audio.occlusion]`
+            // names: a footstep on the far side of the hut from the camera is muffled (Phase
+            // 40b). Nothing in the scene is simulated against it; it is only in the way of the
+            // rays. 4.4 by 3.6 m and 2.4 m to the eaves, standing on the hut's floor.
+            transform: (translation: (0.0, 8.2, 158.0)),
+            collider: Some((shape: Cuboid(half_extents: (2.2, 1.2, 1.8)))),
+        ),
+        (
             name: Some("Banner"),
             // A pennant on a short pole at the gable end. Its material sways, and a swaying
             // mesh bends by how far a vertex stands above its entity's own origin -- which is

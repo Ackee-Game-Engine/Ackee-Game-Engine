@@ -432,4 +432,87 @@ mod tests {
         let status = unsafe { sound_clear_reverb(std::ptr::null_mut(), 7, 0.0) };
         assert_eq!(status, ACKEE_ERROR);
     }
+
+    /// ABI 1.27's calls change what the whole world hears, so a parallel tick refuses them as
+    /// it refuses 31a's loops: each returns its default, posts nothing, and the type is named
+    /// as having reached outside the parallel subset. Finding a bus by name reads a table that
+    /// never changes during a tick, so it answers there too.
+    #[test]
+    fn the_1_27_calls_are_refused_in_a_parallel_tick() {
+        let mut world = ackee_ecs::World::new();
+        let mut audio = ackee_audio::Audio::silent();
+        audio
+            .configure(&ackee_audio::MixConfig {
+                snapshots: [("pause".to_owned(), ackee_audio::Snapshot::default())]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            })
+            .unwrap();
+        world.insert_resource(audio);
+        let script_host = crate::ScriptHost::new();
+        // SAFETY: the world outlives the state, and nothing else runs callbacks on it.
+        let mut state =
+            unsafe { crate::api::HostState::for_chunk(&script_host, &mut world, "probe.Parallel") };
+        let host = (&mut state as *mut crate::api::HostState).cast::<c_void>();
+        let api = &crate::api::HOST_API;
+        let text = |s: &'static str| (s.as_ptr().cast::<c_char>(), s.len());
+        let (container, container_len) = text("sounds/steps.sound.ron");
+        let (track, track_len) = text("music/explore.music.ron");
+        let (sting, sting_len) = text("music/hit.wav");
+        let (pause, pause_len) = text("pause");
+        let (sfx, sfx_len) = text("sfx");
+        let at = AckeeVec3 {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        };
+        // SAFETY: a live host pointer and valid strings and values, as a module passes them.
+        unsafe {
+            assert_eq!(
+                (api.audio_bus_filter_set)(host, ACKEE_BUS_MUSIC, 800.0, 0.0, 0.5),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (api.audio_snapshot_blend)(host, pause, pause_len, 1.0, 0.5),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (api.sound_filter_set)(host, 1, 900.0, 0.0, 0.25),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (api.sound_container_play)(host, container, container_len, 1.0),
+                0
+            );
+            assert_eq!(
+                (api.sound_container_play_at)(host, container, container_len, &at, 1.0),
+                0
+            );
+            assert_eq!(
+                (api.music_play)(host, track, track_len, ACKEE_QUANTIZE_BAR, 1.0),
+                ACKEE_ERROR
+            );
+            assert_eq!(
+                (api.music_stinger)(host, sting, sting_len, ACKEE_QUANTIZE_BEAT, 0.8),
+                ACKEE_ERROR
+            );
+            (api.music_intensity_set)(host, 0.5, 1.0);
+            (api.music_stop)(host, ACKEE_QUANTIZE_NOW, 0.5);
+            assert_eq!(
+                (api.audio_bus_find)(host, sfx, sfx_len),
+                i32::from(ackee_audio::Bus::Sfx.index())
+            );
+        }
+        assert_eq!(state.refused, ["probe.Parallel"]);
+        drop(state);
+        assert!(
+            world
+                .resource::<EngineRequests>()
+                .is_none_or(|requests| requests.audio.is_empty()),
+            "nothing was posted"
+        );
+        let audio = world.resource::<ackee_audio::Audio>().unwrap();
+        assert!(audio.events().is_empty(), "and nothing reached the audio");
+    }
 }

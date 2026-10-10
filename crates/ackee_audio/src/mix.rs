@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::dsp::{CompressorSettings, DuckSettings, FilterSettings};
+use crate::dsp::{CompressorSettings, DuckSettings, EqBand, FilterSettings};
 
 /// A bus a project adds: a name and the bus it plays into.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +35,9 @@ pub struct SnapshotBus {
     pub low_pass: Option<f32>,
     /// A high-pass cutoff in Hz.
     pub high_pass: Option<f32>,
+    /// The bus's EQ bands, by [`FilterSettings::eq`]'s order (a low shelf, a peak and a high
+    /// shelf): each one given replaces the bus's own, blended in by the snapshot's weight.
+    pub eq: [Option<EqBand>; 3],
 }
 
 /// A named set of bus settings (`pause`, `underwater`), blended in and out by weight.
@@ -133,6 +136,11 @@ pub(crate) fn apply_snapshot(mix: &mut BusMix, snapshot: &SnapshotBus, weight: f
     if let Some(hz) = snapshot.high_pass {
         target.high_pass = hz;
     }
+    for (band, wanted) in target.eq.iter_mut().zip(snapshot.eq) {
+        if let Some(wanted) = wanted {
+            *band = wanted;
+        }
+    }
     mix.filter = mix.filter.lerp(target.clamped(), weight);
 }
 
@@ -219,10 +227,37 @@ mod tests {
             volume: Some(0.5),
             low_pass: Some(500.0),
             high_pass: None,
+            eq: [
+                None,
+                Some(EqBand {
+                    freq: 2_000.0,
+                    gain_db: -9.0,
+                    q: 2.0,
+                }),
+                None,
+            ],
         };
+        let mut half = mix;
         apply_snapshot(&mut mix, &underwater, 1.0);
         assert!((mix.volume - 0.4).abs() < 1e-6);
         assert!((mix.filter.low_pass - 500.0).abs() < 0.01);
+        assert_eq!(
+            mix.filter.eq[1].gain_db, -9.0,
+            "the peak band, all the way in"
+        );
+        assert_eq!(
+            mix.filter.eq[0],
+            FilterSettings::OFF.eq[0],
+            "the others left alone"
+        );
+        // Half in: the gain in decibels half way, the frequency half way on a log scale.
+        apply_snapshot(&mut half, &underwater, 0.5);
+        assert!((half.filter.eq[1].gain_db + 4.5).abs() < 1e-4);
+        assert!(
+            (half.filter.eq[1].freq - 1_414.2).abs() < 0.5,
+            "{}",
+            half.filter.eq[1].freq
+        );
     }
 
     #[test]

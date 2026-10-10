@@ -7,7 +7,8 @@ scene = "../seasons_assets/level.ron"
 input = "../seasons_assets/input.ron"
 
 # Sound design (Phase 40): the beds are looping containers on the ambience bus, which a
-# thunderclap (on sfx) ducks, and the hut's walls muffle what is on the other side of them.
+# thunderclap (on sfx) ducks, and the hut's walls (`HutWalls` in the scene) muffle the footsteps
+# Isla takes on the far side of them from the camera.
 [[audio.duck]]
 bus = "ambience"
 by = "sfx"

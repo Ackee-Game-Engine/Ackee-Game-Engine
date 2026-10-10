@@ -3573,3 +3573,29 @@ whoever makes it:
 - **The rule.** Build the pass when, at 1000 shadowed lights, it is faster than the baseline at
   the same resolution and nearer the reference on both a still and a moving camera. Downlevel,
   and GPUs without ray queries, keep clustered shading whatever wins.
+
+## A synth voice (Phase 64)
+
+What one voice of the buggy's engine costs: the shipped `samples/terrain_assets/engine.synth.ron`
+(17 nodes: two oscillators, pink and brown noise, a curve, a mixer, a low-pass that follows the
+revs and the maps between them), rendered offline for a second at 48 kHz through a drive (idle,
+the throttle open, 4,500 and 6,500 rpm, a backfire, off the throttle), in its 64-sample blocks.
+
+```bash
+cargo nextest run -p ackee_synth --cargo-profile release --no-capture -E 'test(budget)'
+```
+
+The test prints the best of five renders. Measured 2026-10-10 on Windows 11 with an AMD Ryzen 5
+7600 (other builds running on the machine), Rust 1.98, six runs:
+
+| Build | A second of audio | A 64-sample block (1.33 ms of audio) | A 60 fps frame's worth (800 samples) |
+|---|---|---|---|
+| Release | 2.33–2.42 ms (0.24% of one core) | 3.1–3.2 µs | 0.04 ms |
+| Release, the platform's maths instead of `libm`'s | 2.24–2.31 ms | 3.0–3.1 µs | 0.04 ms |
+| Test profile (engine crates at opt-level 1) | 3.0–3.1 ms | 4.0–4.1 µs | 0.05 ms |
+
+At 60 fps (16.7 ms a frame) a voice needs 0.04 ms of the audio thread for each frame's worth of
+sound, and it runs off the game thread, so it costs the frame rate nothing measurable. Taking every sine, logarithm and power from `libm` so
+that a render is the same bytes on every platform costs about 4%. The test holds a release build
+to 10 ms a second and the test profile to 50 ms; the 20 ms the book used to give, and the "under
+a millisecond" of the test's old comment (a simpler five-node graph), are replaced by these.

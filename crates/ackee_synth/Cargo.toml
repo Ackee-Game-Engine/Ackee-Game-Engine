@@ -12,6 +12,7 @@ publish = false
 ackee_audio.workspace = true
 ackee_graph.workspace = true
 kira.workspace = true
+libm.workspace = true
 
 [lints]
 workspace = true

@@ -11,9 +11,15 @@
 //!   layer `[audio.occlusion] layer` names. A hit makes the sound's target occlusion 1.
 //!
 //! Each sound's occlusion moves towards its target by a tick's share of `seconds`, so a door
-//! closing on a sound takes it down smoothly and on the same tick on every machine. The work is
-//! exclusive and walks the sounds in order, so the result does not depend on how many threads
-//! the pool has; like the rest of audio, it stays off the parallel tick.
+//! closing on a sound takes it down smoothly and on the same tick on every machine. A sound
+//! starts where its first ray puts it: a footstep behind a wall is muffled from its first
+//! sample rather than easing into it after it has ended. The work is exclusive and walks the
+//! sounds in order, so the result does not depend on how many threads the pool has; like the
+//! rest of audio, it stays off the parallel tick.
+//!
+//! Each change of a sound's target is a report line, `occlusion <handle> <target> frame <n>`
+//! (a sound heard in the clear from its start writes none), so what the walls did is part of
+//! what a replay compares.
 
 use std::collections::BTreeMap;
 
@@ -42,10 +48,11 @@ impl Default for OcclusionConfig {
     }
 }
 
-/// Each positional sound's occlusion now, by handle.
+/// Each positional sound's occlusion now, and where it is heading, by handle.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SoundOcclusion {
     pub amounts: BTreeMap<SoundHandle, f32>,
+    pub targets: BTreeMap<SoundHandle, f32>,
 }
 
 /// Sets up occlusion from a project's `[audio.occlusion]`.
@@ -71,6 +78,10 @@ const SURFACE: f32 = 0.05;
 
 /// The fixed-tick system: see the module.
 pub fn update_sound_occlusion(world: &mut World) {
+    if world.resource::<Audio>().is_none() {
+        return;
+    }
+    crate::audio::stamp_frame(world);
     let Some(audio) = world.resource::<Audio>() else {
         return;
     };
@@ -78,6 +89,7 @@ pub fn update_sound_occlusion(world: &mut World) {
     if handles.is_empty() {
         if let Some(state) = world.resource_mut::<SoundOcclusion>() {
             state.amounts.clear();
+            state.targets.clear();
         }
         return;
     }
@@ -138,25 +150,33 @@ pub fn update_sound_occlusion(world: &mut World) {
     } else {
         1.0
     };
-    let mut amounts = std::mem::take(
-        &mut world
-            .resource_mut::<SoundOcclusion>()
-            .expect("inserted above")
-            .amounts,
-    );
+    let state = world
+        .resource_mut::<SoundOcclusion>()
+        .expect("inserted above");
+    let mut amounts = std::mem::take(&mut state.amounts);
+    let mut heading = std::mem::take(&mut state.targets);
     amounts.retain(|handle, _| targets.iter().any(|(h, ..)| h == handle));
+    heading.retain(|handle, _| targets.iter().any(|(h, ..)| h == handle));
     let audio = world.resource_mut::<Audio>().expect("checked above");
     for (handle, target, route) in targets {
-        let now = amounts.entry(handle).or_insert(0.0);
+        // A sound new this tick starts at its target.
+        let now = amounts.entry(handle).or_insert(target);
         *now = if (target - *now).abs() <= rate {
             target
         } else {
             *now + rate * (target - *now).signum()
         };
         audio.set_occlusion(handle, *now, route);
+        // A sound starts heading for 0, so only a wall in its way from the first tick on, or
+        // a change after that, is a line.
+        if heading.get(&handle).copied().unwrap_or(0.0) != target {
+            audio.note_occlusion(handle, target);
+        }
+        heading.insert(handle, target);
     }
-    world
+    let state = world
         .resource_mut::<SoundOcclusion>()
-        .expect("inserted above")
-        .amounts = amounts;
+        .expect("inserted above");
+    state.amounts = amounts;
+    state.targets = heading;
 }

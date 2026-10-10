@@ -2,7 +2,8 @@
 //! seconds, a forecast that walks from clear through a storm to snow, a walk whose footsteps
 //! follow the ground, a character who flinches at the near bolts, and a report that carries the
 //! weather, the surface grid and the ambience loops so that `ackee parity` has something to
-//! compare.
+//! compare. Its `[audio]` is set up as the player sets it up, so the hut muffles the footsteps
+//! behind it and the thunder ducks the beds, both in the report (Phase 40).
 //!
 //! Builds `samples/seasons_rust` and simulates `samples/seasons_assets` without a GPU. The run
 //! is stepped rather than handed to `run_simulation`, because most of what is checked here is
@@ -89,6 +90,10 @@ fn run() -> Observed {
         physics_layers: CollisionLayers::default(),
         net: Default::default(),
     });
+    let project = ackee_project::Project::load(&support::root().join("samples/seasons_rust"))
+        .expect("the seasons project");
+    ackee_engine::audio::configure_mix(app.world_mut(), &project.manifest.audio)
+        .expect("its [audio] mix");
     app.world_mut()
         .insert_resource(InputReplay(InputRecording::default()));
     let mut game = app.into_simulation().unwrap();
@@ -157,10 +162,11 @@ fn global(world: &World, name: &str) -> f64 {
         .unwrap_or_default()
 }
 
-/// How many times a footstep on one surface was played.
+/// How many times a footstep on one surface was played: a positional one-shot at her feet,
+/// `spatial <handle> once sfx sounds/step_<ground>.wav 0.7 at ...`.
 fn steps_on(report: &GameReport, ground: &str) -> usize {
-    let file = format!("sounds/step_{ground}.wav");
-    report.sounds.iter().filter(|s| **s == file).count()
+    let file = format!(" once sfx sounds/step_{ground}.wav 0.7 at ");
+    report.sounds.iter().filter(|s| s.contains(&file)).count()
 }
 
 #[test]
@@ -429,4 +435,45 @@ fn two_runs_write_the_same_report() {
         })
         .collect();
     assert_eq!(reports[0], reports[1]);
+}
+
+/// Phase 40's occlusion and ducking, acting in the sample: the hut's walls muffle the footsteps
+/// she takes on its far side from the camera and let the others go, and the thunder ducks the
+/// beds; every turn of either is a report line with its frame, so parity compares them.
+#[test]
+fn the_hut_muffles_her_steps_and_the_thunder_ducks_the_beds() {
+    let observed = observed();
+    let lines = &observed.report.sounds;
+    let occluded: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("occlusion ") && line.contains(" 1 frame "))
+        .collect();
+    eprintln!("{} steps muffled: {occluded:?}", occluded.len());
+    assert!(!occluded.is_empty(), "some steps are behind the hut");
+    // Each muffled sound is one of her footsteps.
+    for line in &occluded {
+        let handle = line.split(' ').nth(1).unwrap();
+        let started = format!("spatial {handle} once sfx sounds/step_");
+        assert!(
+            lines.iter().any(|l| l.starts_with(&started)),
+            "{line} is a footstep"
+        );
+    }
+    let total: usize = ["sand", "grass", "wood", "snow"]
+        .iter()
+        .map(|ground| steps_on(&observed.report, ground))
+        .sum();
+    assert!(
+        occluded.len() < total,
+        "and the others are heard in the clear"
+    );
+    let ducks: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("duck ambience "))
+        .collect();
+    eprintln!("{} duck lines: {ducks:?}", ducks.len());
+    assert!(
+        ducks.iter().any(|line| line.starts_with("duck ambience -")),
+        "something on the effects bus ducks the beds"
+    );
 }

@@ -3,7 +3,7 @@
 //! The character studio's figure reaches its right hand out in front of it with both feet
 //! pinned (`Reach` in `samples/character_rust`). Its skeleton names a humanoid but the scene gives
 //! it no rig, so the first effector gameplay sets attaches one. While the reach is all the way
-//! in, the hand is on the point and the feet stay where they stood; and two runs report the same
+//! in, the hand is on the point and the feet stay on their pins; and two runs report the same
 //! poses to the bit.
 
 mod support;
@@ -66,7 +66,6 @@ fn run() -> Observed {
     let mut game = app.into_simulation().unwrap();
 
     let mut out = Observed::default();
-    let mut feet: Option<[Vec3; 2]> = None;
     for _ in 0..FRAMES {
         game.step().unwrap();
         let world = game.world();
@@ -74,21 +73,18 @@ fn run() -> Observed {
         let reach = global(world, "reach");
         out.peak = out.peak.max(reach);
         out.rigged |= world.has::<CharacterRig>(figure);
-        let foot = |joint| socket_transform(world, figure, joint).map_or(Vec3::ZERO, |(p, _)| p);
-        if reach > 0.0 && feet.is_none() {
-            feet = Some([foot("foot.L"), foot("foot.R")]);
-        }
         if reach >= 1.0 {
             let here = world.get::<Transform>(figure).copied().unwrap_or_default();
             let target = here.translation + REACH_OFFSET;
             if let Some((hand, _)) = socket_transform(world, figure, "hand.R") {
                 out.hand_worst = out.hand_worst.max(hand.distance(target));
             }
-            if let Some([left, right]) = feet {
-                out.feet_moved = out
-                    .feet_moved
-                    .max(foot("foot.L").distance(left))
-                    .max(foot("foot.R").distance(right));
+            // A pin holds a foot where the animation puts it on each tick (the idle sways it a
+            // little), so what is checked is that the solve kept each foot on its pin.
+            for foot in ["left_foot", "right_foot"] {
+                let miss = ackee_engine::rigs::fbik_effector_error(world, figure, foot)
+                    .expect("a pinned foot is solved");
+                out.feet_moved = out.feet_moved.max(miss);
             }
         }
     }
@@ -97,7 +93,7 @@ fn run() -> Observed {
 }
 
 #[test]
-fn the_figure_reaches_the_point_with_its_feet_where_they_stood() {
+fn the_figure_reaches_the_point_with_its_feet_on_their_pins() {
     let first = run();
     assert!(first.rigged, "the first effector attached a rig");
     assert_eq!(first.peak, 1.0, "the reach eased all the way in");
@@ -107,8 +103,8 @@ fn the_figure_reaches_the_point_with_its_feet_where_they_stood() {
         first.hand_worst
     );
     assert!(
-        first.feet_moved < 0.005,
-        "the pinned feet stayed put: {} m",
+        first.feet_moved < 1e-3,
+        "the pinned feet stayed on their pins: {} m",
         first.feet_moved
     );
     let second = run();

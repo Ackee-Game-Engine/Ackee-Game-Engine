@@ -143,6 +143,23 @@ pub fn spline_ik(
             let direction = (on_curve - solved[i - 1]).normalize_or_zero();
             solved[i] = solved[i - 1] + direction * lengths[i - 1];
         }
+        // The curve is shorter than the chain where it bends, so the tip falls short of the
+        // target: a few passes of FABRIK from the curve's shape close the gap and keep the bend.
+        for _ in 0..8 {
+            solved[last] = target;
+            for i in (0..last).rev() {
+                let direction = (solved[i] - solved[i + 1]).normalize_or_zero();
+                solved[i] = solved[i + 1] + direction * lengths[i];
+            }
+            solved[0] = base;
+            for i in 1..=last {
+                let direction = (solved[i] - solved[i - 1]).normalize_or_zero();
+                solved[i] = solved[i - 1] + direction * lengths[i - 1];
+            }
+            if solved[last].distance_squared(target) < 1e-10 {
+                break;
+            }
+        }
     }
     positions_to_rotations(skeleton, pose, &model, chain, &points, &solved, weight);
 }
@@ -361,7 +378,8 @@ mod tests {
         let mut orient = bent.clone();
         constrain(&skeleton, &mut orient, ConstraintKind::Orient, 4, 1, 1.0);
         let model = ModelPose::new(&skeleton, &orient);
-        assert!(model.rotations[4].angle_between(model.rotations[1]) < 1e-4);
+        // The same rotation to within rounding (an angle this small is lost in `acos`).
+        assert!(model.rotations[4].dot(model.rotations[1]).abs() > 1.0 - 1e-6);
 
         let mut parent = bent.clone();
         constrain(&skeleton, &mut parent, ConstraintKind::Parent, 5, 1, 1.0);

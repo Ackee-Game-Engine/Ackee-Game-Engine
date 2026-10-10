@@ -286,6 +286,12 @@ fn full_body_rig(world: &mut World, entity: Entity) -> Option<&mut CharacterRig>
         let mut rig = CharacterRig::new(Rig::new(&RigAsset::default(), &skeleton).ok()?);
         rig.full_body = Some(full_body);
         world.insert(entity, rig).ok()?;
+        // As for a character that names a rig: the animator samples on the fixed step, before
+        // the rigs correct it, and never at the frame rate, which would drop the correction.
+        if let Some(animator) = world.get_mut::<Animator>(entity) {
+            animator.always_sample = true;
+            animator.fixed_step = true;
+        }
     }
     world
         .get_mut::<CharacterRig>(entity)

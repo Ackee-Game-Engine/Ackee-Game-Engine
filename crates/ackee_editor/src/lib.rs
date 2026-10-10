@@ -39,6 +39,7 @@ mod problems;
 mod profiler;
 mod sequencer;
 mod settings;
+mod sky;
 mod terrain;
 pub mod theme;
 mod thumbnails;

@@ -13,7 +13,7 @@
 //! ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
 //! ackee lipsync <audio.wav> [--rhubarb path] [--cues file.tsv] [--blend 0.06]
 //!               [--out file.facecap.ron]
-//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
+//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
 //! ackee parity [name...] [--samples dir] [--out dir]
@@ -120,13 +120,16 @@ USAGE:
         then on PATH, and an error says where to get it. --cues converts a TSV somebody
         else produced and needs no executable. --blend is the cross-fade into each shape
         in seconds. The duration comes from the WAV header, or the last cue without one.
-    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
+    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
         --cpu (the default) traces on the CPU, the same bytes on every machine; --gpu
         traces the same paths in a compute shader on the best GPU (Vulkan, Direct3D 12 or
         Metal), the same bytes run to run on that GPU and within a small tolerance of the
         CPU's. Prints the time taken and the probes baked a second.
+        --reflections captures the scene's reflection probes that name a `captured` file
+        instead: the scene drawn from each probe's centre into a cube on the GPU, which
+        the Downlevel tier lights a camera inside the probe's box from.
     ackee nav bake [project-dir] [--scene level.ron]
         Bake the navigation of the startup scene (or --scene, relative to the project) for
         every agent type its environment.navigation names, and write <scene>.nav beside it:
@@ -969,9 +972,16 @@ fn asset_root_for(file: &Path, root: Option<&Path>) -> PathBuf {
 }
 
 fn cmd_bake(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--cpu", "--gpu"], &["--scene"])?;
-    if parsed.has("--cpu") && parsed.has("--gpu") {
-        return Err("`ackee bake` takes --cpu or --gpu, not both".to_owned());
+    let parsed = parse(args, &["--cpu", "--gpu", "--reflections"], &["--scene"])?;
+    let flags = ["--cpu", "--gpu", "--reflections"]
+        .iter()
+        .filter(|flag| parsed.has(flag))
+        .count();
+    if flags > 1 {
+        return Err("`ackee bake` takes one of --cpu, --gpu and --reflections".to_owned());
+    }
+    if parsed.has("--reflections") {
+        return bake_reflections(&parsed);
     }
     let device = match parsed.has("--gpu") {
         true => ackee_bake::BakeDevice::Gpu,
@@ -1032,6 +1042,45 @@ fn cmd_bake(args: &[String]) -> Result<(), String> {
         started.elapsed().as_secs_f64() * 1000.0,
         traced * 1000.0,
         ackee_bake::format_rate(probes as f64 / traced.max(1e-9)),
+    );
+    Ok(())
+}
+
+/// `ackee bake --reflections`: the scene's reflection probes that name a `captured` file,
+/// drawn from their centres into cubes on the GPU (Phase 50f).
+fn bake_reflections(parsed: &Parsed) -> Result<(), String> {
+    let dir = parsed.project_dir()?;
+    let scene = match parsed.value("--scene") {
+        Some(scene) => dir.join(scene),
+        None => {
+            let project = Project::load(&dir)?;
+            project.scene_path().ok_or_else(|| {
+                format!(
+                    "`{}` has no [game] scene; pass --scene",
+                    project.manifest_path().display()
+                )
+            })?
+        }
+    };
+    let started = std::time::Instant::now();
+    let captured = ackee_engine::reflection_capture::capture_scene_file(&scene)?;
+    if captured.is_empty() {
+        return Err(format!(
+            "`{}` has no reflection probes that name a `captured` file",
+            scene.display()
+        ));
+    }
+    for probe in &captured {
+        println!(
+            "captured the probe at {} -> {}",
+            probe.position,
+            probe.path.display()
+        );
+    }
+    println!(
+        "captured {} reflection probes in {:.0} ms",
+        captured.len(),
+        started.elapsed().as_secs_f64() * 1000.0
     );
     Ok(())
 }

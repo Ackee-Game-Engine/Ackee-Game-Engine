@@ -24,6 +24,7 @@ pub mod probes;
 pub mod skin_sections;
 pub mod sky;
 pub mod sky_exposure;
+pub mod sky_image;
 mod source_image;
 mod tangents;
 pub mod test_human;
@@ -103,18 +104,86 @@ pub fn load_environment(
     if cooked::is_cooked_environment(&bytes) {
         return cooked::decode_environment(&bytes).map_err(unsupported);
     }
-    // A sky asset (Phase 50): its image, turned, tinted and exposed as it says.
-    if path.to_string_lossy().ends_with(".sky.ron") {
-        let text = std::str::from_utf8(&bytes).map_err(|e| unsupported(e.to_string()))?;
-        let asset = sky::SkyAsset::parse(text).map_err(unsupported)?;
-        let source = sky::load_source(&asset, path).map_err(unsupported)?;
-        return Ok(sky::cook(&asset, &source).environment);
+    if cooked::is_cooked_sky(&bytes) || path.to_string_lossy().ends_with(".sky.ron") {
+        return sky_from_bytes(path, &bytes)
+            .map(|sky| sky.environment)
+            .map_err(unsupported);
     }
     let image = environment::HdrImage::decode(&bytes).map_err(unsupported)?;
     Ok(environment::Environment::from_equirectangular(
         &image,
         Default::default(),
     ))
+}
+
+/// Loads a sky (Phase 50): a cooked sky or environment from a pack, a `*.sky.ron` cooked now
+/// (its backdrop as half floats), or an image cooked now as a plain sky. What the renderer
+/// draws and lights from, the scene's sun light follows, and the tint and ground it carries.
+pub fn load_sky(path: impl AsRef<std::path::Path>) -> Result<sky::CookedSky, AssetError> {
+    let path = path.as_ref();
+    let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let unsupported = |reason| AssetError::Unsupported {
+        path: path.to_owned(),
+        reason,
+    };
+    if cooked::is_cooked_environment(&bytes) {
+        return cooked::decode_environment(&bytes)
+            .map(sky::CookedSky::plain)
+            .map_err(unsupported);
+    }
+    if cooked::is_cooked_sky(&bytes) || path.to_string_lossy().ends_with(".sky.ron") {
+        return sky_from_bytes(path, &bytes).map_err(unsupported);
+    }
+    let image = sky::SkySource::decode(&path.to_string_lossy(), &bytes).map_err(unsupported)?;
+    let asset = sky::SkyAsset::image(&path.to_string_lossy());
+    Ok(sky::cook(&asset, &image))
+}
+
+/// What a sky does to the scene's sun light, as cheaply as it can be found: read from a cooked
+/// sky, measured on a loose `*.sky.ron`'s image without cooking its lighting, and
+/// [`sky::SkyLight::Untouched`] for a plain image. What a world with no renderer needs to keep
+/// its sun where the sky puts it.
+pub fn load_sky_light(path: impl AsRef<std::path::Path>) -> Result<sky::SkyLight, AssetError> {
+    let path = path.as_ref();
+    let unsupported = |reason| AssetError::Unsupported {
+        path: path.to_owned(),
+        reason,
+    };
+    let is_asset = path.to_string_lossy().ends_with(".sky.ron");
+    let bytes = ackee_vfs::read(path).map_err(|source| AssetError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    if cooked::is_cooked_sky(&bytes) {
+        return cooked::decode_sky(&bytes)
+            .map(|sky| sky.light)
+            .map_err(unsupported);
+    }
+    if !is_asset {
+        return Ok(sky::SkyLight::Untouched);
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|e| unsupported(e.to_string()))?;
+    let asset = sky::SkyAsset::parse(text).map_err(unsupported)?;
+    if asset.sun == sky::SunMode::None {
+        return Ok(sky::SkyLight::Untouched);
+    }
+    let source = sky::load_source(&asset, path).map_err(unsupported)?;
+    Ok(sky::light(&asset, &source))
+}
+
+/// A cooked sky's bytes, or a `*.sky.ron`'s text cooked now.
+fn sky_from_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<sky::CookedSky, String> {
+    if cooked::is_cooked_sky(bytes) {
+        return cooked::decode_sky(bytes);
+    }
+    // A sky asset: its image, turned, tinted and exposed as it says.
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let asset = sky::SkyAsset::parse(text)?;
+    let source = sky::load_source(&asset, path)?;
+    Ok(sky::cook(&asset, &source))
 }
 
 /// Loads an image file at the precision it was stored in, for a cook or a loose load that

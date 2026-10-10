@@ -72,6 +72,7 @@ dependencies = [
  "glam 0.33.7",
  "gltf",
  "image",
+ "ktx2",
  "pollster",
  "ron",
  "serde",

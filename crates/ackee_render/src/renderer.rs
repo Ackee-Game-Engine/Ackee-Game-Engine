@@ -886,6 +886,9 @@ struct FrameUniform {
     toon_shadow: [f32; 4],
     /// ...and rgb the rim's colour, w the highlight's size.
     toon_rim: [f32; 4],
+    /// rgb: what the specular cube is multiplied by -- a sky asset's tint (Phase 50a), one
+    /// through a blend, whose target has each sky's tint in it already.
+    environment_tint: [f32; 4],
 }
 
 /// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
@@ -1807,9 +1810,15 @@ pub(crate) struct FrameSettings {
     toon: Option<crate::toon::ToonSettings>,
     outline: Option<crate::toon::OutlineSettings>,
     atmosphere: Option<crate::atmosphere::AtmosphereSettings>,
+    /// The night's catalogue stars, Milky Way and moon ([`Renderer::set_night_sky_frame`]).
+    night_sky: crate::atmosphere::NightSkyFrame,
     environment_intensity: f32,
     /// The sky's rotation around +Y in radians ([`Renderer::set_environment_rotation`]).
     environment_rotation: f32,
+    /// How far a sky blend has come ([`Renderer::set_sky_blend`]).
+    environment_blend: f32,
+    /// How much of an image sky shows over a computed one ([`Renderer::set_image_sky_weight`]).
+    image_sky_weight: f32,
     wind: WindFrame,
     previous_wind_seconds: f32,
     /// How each foliage set sways ([`Renderer::set_foliage_wind`]).
@@ -2004,6 +2013,9 @@ pub(crate) struct FrameContent {
     vat: Vec<crate::vat::VatRenderer>,
     /// Reflection probes, at the positions their entities give them.
     reflection_probes: Vec<PlacedProbe>,
+    /// The reflection probes with a captured cube (Phase 50f), in entity order: what the
+    /// Downlevel tier lights a camera inside one's box with.
+    captured_probes: Vec<(Entity, Vec3, Vec3)>,
     /// Boxes and spheres of thicker air, where their entities put them.
     fog_volumes: Vec<crate::fog::PlacedFogVolume>,
     /// Decals, where their entities put them.
@@ -4014,6 +4026,14 @@ pub(crate) struct RenderAssets {
     /// Whether an environment was set, and whether a probe volume was, as the assets half
     /// knows at once; the frame's own state follows by message.
     environment_present: bool,
+    /// Whether a sky blend is under way, and whether the sky it is going to is a sky.
+    environment_blending: bool,
+    incoming_present: bool,
+    /// The backdrop's face size as uploaded, drawn now and arriving.
+    backdrop_size: Option<u32>,
+    incoming_backdrop_size: Option<u32>,
+    /// The reflection probes given a captured cube (Phase 50f).
+    captured_probes: std::collections::HashSet<Entity>,
     light_probes_present: bool,
     /// The diffusion profiles materials have been given indices for, as the assets half
     /// hands them out; the subsurface pass's table follows by message.
@@ -4230,6 +4250,8 @@ pub(crate) struct RenderFrame {
     atmosphere: crate::atmosphere::AtmosphereGpu,
     /// What the scene says the air is made of. `None` leaves the cube-map sky alone.
     atmosphere_settings: Option<crate::atmosphere::AtmosphereSettings>,
+    /// The night's catalogue stars, Milky Way and moon (Phase 50e).
+    night_sky: crate::atmosphere::NightSkyFrame,
     /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
     object_chunk_layout: wgpu::BindGroupLayout,
     /// Full: every object in a storage buffer (only where storage buffers work).
@@ -5302,8 +5324,17 @@ impl Renderer {
         });
         let clusters =
             ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters(), cache);
-        let environment =
-            crate::environment::EnvironmentGpu::new(&device, &queue, fog_view, &shaders.sky, cache);
+        let environment = crate::environment::EnvironmentGpu::new(
+            &device,
+            &queue,
+            fog_view,
+            crate::environment::SkyShaders {
+                sky: &shaders.sky,
+                compose: &shaders.sky_compose,
+                frame_layout: frame_layout_full.as_ref(),
+            },
+            cache,
+        );
         let light_probes = crate::probes::LightProbesGpu::new(&device, &queue);
         let screen_space = ScreenSpace::new(
             &device,
@@ -5603,8 +5634,11 @@ impl Renderer {
             toon: None,
             outline: None,
             atmosphere: None,
+            night_sky: Default::default(),
             environment_intensity: environment.intensity,
             environment_rotation: 0.0,
+            environment_blend: 0.0,
+            image_sky_weight: 0.0,
             wind: WindFrame::default(),
             previous_wind_seconds: 0.0,
             foliage_sway: Default::default(),
@@ -5670,6 +5704,11 @@ impl Renderer {
                 backend_outcome: crate::backend::BackendOutcome::told(adapter_backend),
                 why_no_opacity_micromaps,
                 environment_present: false,
+                environment_blending: false,
+                incoming_present: false,
+                backdrop_size: None,
+                incoming_backdrop_size: None,
+                captured_probes: Default::default(),
                 light_probes_present: false,
                 diffusion_profiles: Default::default(),
                 adapter: adapter.clone(),
@@ -5822,6 +5861,7 @@ impl Renderer {
                 outline_gpu: None,
                 atmosphere,
                 atmosphere_settings: None,
+                night_sky: Default::default(),
                 objects,
                 object_chunk_layout,
                 object_storage_layout,
@@ -6356,16 +6396,283 @@ impl Renderer {
     /// its sky behind everything, or goes back to the hemisphere ambient light and the clear
     /// color. Both tiers shade it the same way.
     pub fn set_environment(&mut self, environment: Option<&ackee_asset::environment::Environment>) {
-        let textures = crate::environment::EnvironmentTextures::upload(
+        self.set_sky_parts(environment.map(crate::environment::SkyParts::plain));
+    }
+
+    /// Lights the scene with a cooked sky (see [`ackee_asset::load_sky`]) and draws its
+    /// backdrop, tint and ground (Phase 50), or goes back to no sky. A plain image's sky is
+    /// exactly [`Renderer::set_environment`]. Ends any blend.
+    ///
+    /// The backdrop is uploaded from its first cooked level that fits: up to the device's
+    /// largest texture on the Full tier and [`crate::DOWNLEVEL_MAX_BACKDROP_SIZE`] on the
+    /// Downlevel tier, BC6H where the device samples it and decoded to half floats where it
+    /// does not.
+    pub fn set_sky(&mut self, sky: Option<&ackee_asset::sky::CookedSky>) {
+        self.set_sky_parts(sky.map(crate::environment::SkyParts::of));
+    }
+
+    fn sky_textures(
+        &self,
+        sky: Option<crate::environment::SkyParts<'_>>,
+    ) -> crate::environment::EnvironmentTextures {
+        let max_size = match self.assets.caps.tier {
+            Tier::Full => self.assets.caps.max_texture_size,
+            _ => self
+                .assets
+                .caps
+                .max_texture_size
+                .min(crate::DOWNLEVEL_MAX_BACKDROP_SIZE),
+        };
+        crate::environment::EnvironmentTextures::upload(
             &self.assets.device,
             &self.assets.queue,
-            environment,
-        );
+            sky,
+            crate::environment::BackdropLimits {
+                max_size,
+                compressed: self.assets.caps.compressed_textures,
+            },
+        )
+    }
+
+    fn set_sky_parts(&mut self, sky: Option<crate::environment::SkyParts<'_>>) {
+        let textures = self.sky_textures(sky);
         self.assets.environment_present = textures.present();
+        self.assets.backdrop_size = textures.present().then(|| textures.backdrop_size());
+        self.assets.environment_blending = false;
+        self.set_sky_blend(0.0);
         self.assets
             .pending
             .changes
             .push(crate::asset_changes::AssetChange::Environment(textures));
+    }
+
+    /// Starts a blend from the sky drawn now to `sky` (`None` is no sky: black, or the
+    /// computed sky where the scene has one), uploading `sky` once (Phase 50d). Each frame
+    /// draws and lights the two mixed by [`Renderer::set_sky_blend`], on the GPU, until
+    /// [`Renderer::end_sky_blend`]. Starting another ends this one where it stands: the sky
+    /// arriving is kept if the blend was past half way, the one leaving if not.
+    pub fn blend_sky_to(&mut self, sky: Option<&ackee_asset::sky::CookedSky>) {
+        if self.assets.environment_blending {
+            let keep = self.assets.settings.environment_blend >= 0.5;
+            self.end_sky_blend(keep);
+        }
+        let textures = self.sky_textures(sky.map(crate::environment::SkyParts::of));
+        self.assets.incoming_present = textures.present();
+        self.assets.incoming_backdrop_size = textures.present().then(|| textures.backdrop_size());
+        self.assets.environment_blending = true;
+        self.set_sky_blend(0.0);
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::EnvironmentIncoming(
+                textures,
+            ));
+    }
+
+    /// How far the blend has come: 0 draws the sky it started from, 1 the one it is going to.
+    pub fn set_sky_blend(&mut self, t: f32) {
+        let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+        self.assets.settings.environment_blend = t;
+        if let Some(frame) = self.frame.eager() {
+            frame.environment.blend = t;
+        }
+    }
+
+    /// Ends a blend: the sky it was going to stays, or with `keep_incoming` false (a blend
+    /// turned back) the one it came from. Nothing is uploaded either way.
+    pub fn end_sky_blend(&mut self, keep_incoming: bool) {
+        if !self.assets.environment_blending {
+            return;
+        }
+        self.assets.environment_blending = false;
+        if keep_incoming {
+            self.assets.environment_present = self.assets.incoming_present;
+            self.assets.backdrop_size = self.assets.incoming_backdrop_size;
+        }
+        self.set_sky_blend(0.0);
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::EnvironmentBlendEnd(
+                keep_incoming,
+            ));
+    }
+
+    /// Whether a sky blend is under way.
+    pub fn sky_blending(&self) -> bool {
+        self.assets.environment_blending
+    }
+
+    /// Texels across a face of the backdrop drawn now, as uploaded: a sky asset's cooked size,
+    /// or the first of its mips this tier and device take. `None` without a sky.
+    pub fn sky_backdrop_size(&self) -> Option<u32> {
+        self.assets.backdrop_size
+    }
+
+    /// How much of the image sky shows, and lights the scene, over a computed sky when the
+    /// scene has both (Phase 50d): 0 leaves the computed sky alone, as a scene with both always
+    /// drew, and 1 shows the image with the computed sky's clouds, haze and fog over it.
+    pub fn set_image_sky_weight(&mut self, weight: f32) {
+        let weight = if weight.is_nan() {
+            0.0
+        } else {
+            weight.clamp(0.0, 1.0)
+        };
+        self.assets.settings.image_sky_weight = weight;
+        if let Some(frame) = self.frame.eager() {
+            frame.environment.image_weight = weight;
+        }
+    }
+
+    /// See [`Renderer::set_image_sky_weight`].
+    pub fn image_sky_weight(&self) -> f32 {
+        self.assets.settings.image_sky_weight
+    }
+
+    /// Gives a reflection probe the cube captured from its position (Phase 50f,
+    /// [`Renderer::capture_cube`] cooked through [`ackee_asset::environment::Environment`]), or
+    /// takes it away. The Downlevel tier, which cannot trace probes, lights a camera inside the
+    /// probe's box with it in place of the sky's cube and harmonics; the Full tier traces its
+    /// own and leaves it.
+    pub fn set_captured_probe(
+        &mut self,
+        entity: Entity,
+        environment: Option<&ackee_asset::environment::Environment>,
+    ) {
+        let textures = environment.map(|environment| {
+            crate::environment::EnvironmentTextures::upload(
+                &self.assets.device,
+                &self.assets.queue,
+                Some(crate::environment::SkyParts::plain(environment)),
+                crate::environment::BackdropLimits {
+                    max_size: 1,
+                    compressed: false,
+                },
+            )
+        });
+        match textures.is_some() {
+            true => self.assets.captured_probes.insert(entity),
+            false => self.assets.captured_probes.remove(&entity),
+        };
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::CapturedProbe(
+                entity, textures,
+            ));
+    }
+
+    /// Draws the world six times from `position`, a quarter turn a face, into a cube map of
+    /// `size` texels a face in the scene's linear light (Phase 50f): what a reflection probe
+    /// captured at bake time holds. Each face is the frame before tone mapping and exposure,
+    /// with nothing temporal and no screen-space reflections (the frame before is another
+    /// face), at the output size it was, which is put back after.
+    pub fn capture_cube(
+        &mut self,
+        world: &World,
+        position: Vec3,
+        size: u32,
+    ) -> Result<ackee_asset::environment::CubeMap, RenderError> {
+        let output = self.assets.output_size;
+        let post = self.post_settings();
+        self.resize(size, size);
+        self.set_post_settings(crate::post::PostSettings {
+            anti_aliasing: AntiAliasing::None,
+            bloom_intensity: 0.0,
+            tonemapping: false,
+            exposure: crate::exposure::Exposure::Manual(1.0),
+            reflections: None,
+            ambient_occlusion: None,
+            depth_of_field: None,
+            motion_blur: None,
+            ..post
+        });
+        let mut texels = Vec::with_capacity(6 * (size * size) as usize);
+        let mut result = Ok(());
+        for face in 0..6 {
+            // The face's centre, and its rows' way down, as a GPU lays a cube map out.
+            let (forward, down) = match face {
+                0 => (Vec3::X, Vec3::NEG_Y),
+                1 => (Vec3::NEG_X, Vec3::NEG_Y),
+                2 => (Vec3::Y, Vec3::Z),
+                3 => (Vec3::NEG_Y, Vec3::NEG_Z),
+                4 => (Vec3::Z, Vec3::NEG_Y),
+                _ => (Vec3::NEG_Z, Vec3::NEG_Y),
+            };
+            let transform = Transform::from_translation(position).looking_to(forward, -down);
+            let camera = Camera {
+                fov_y_radians: std::f32::consts::FRAC_PI_2,
+                near: 0.05,
+                far: 2000.0,
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                active: true,
+                physical: None,
+            };
+            if let Err(error) = self.render_world_with_camera(world, Some((transform, camera))) {
+                result = Err(error);
+                break;
+            }
+            let (width, height, pixels) = match self.read_hdr_pixels() {
+                Ok(read) => read,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            };
+            // A camera's image is mirrored against a cube face's: cube maps are laid out
+            // left-handed, so a face's u runs the other way across the picture.
+            for y in 0..size.min(height) {
+                for x in 0..size.min(width) {
+                    let [r, g, b, _] = pixels[(y * width + (width - 1 - x)) as usize];
+                    texels.push([r, g, b]);
+                }
+            }
+        }
+        self.resize(output.0, output.1);
+        self.set_post_settings(post);
+        result.map(|()| ackee_asset::environment::CubeMap { size, texels })
+    }
+
+    /// Reads the last frame's scene target back before post-processing: linear light, half
+    /// floats widened to floats. Its width, height and texels row by row.
+    pub fn read_hdr_pixels(&self) -> Result<(u32, u32, Vec<[f32; 4]>), RenderError> {
+        let frame = self.frame.sync();
+        let texture = frame
+            .post
+            .hdr_texture
+            .as_ref()
+            .ok_or(RenderError::NotOffscreen)?;
+        read_texture_rgba16f(&frame.device, &frame.queue, texture)
+    }
+
+    /// Gives the computed sky a night sky's map (Phase 50e): a catalogue's stars and the Milky
+    /// Way, in the equatorial frame ([`ackee_scene::night::night_sky_map`]), or takes it away.
+    /// [`Renderer::set_night_sky_frame`] says how it is turned and what of it is drawn. Both
+    /// tiers draw it: the background pass is a fragment pass on each.
+    pub fn set_night_sky(&mut self, map: Option<&ackee_scene::night::NightSkyMap>) {
+        let view = match map {
+            Some(map) => {
+                crate::atmosphere::night_sky_texture(&self.assets.device, &self.assets.queue, map)
+            }
+            None => crate::atmosphere::black_cube(&self.assets.device, &self.assets.queue),
+        };
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::NightSky(
+                view,
+                map.is_some(),
+            ));
+    }
+
+    /// This frame's night: how the night sky's map is turned (the latitude and sidereal time),
+    /// how bright its stars and Milky Way are drawn, and the moon's phase. The default draws
+    /// the hashed star field and a flat moon, as before Phase 50e.
+    pub fn set_night_sky_frame(&mut self, night: crate::atmosphere::NightSkyFrame) {
+        self.assets.settings.night_sky = night;
+        if let Some(frame) = self.frame.eager() {
+            frame.night_sky = night;
+        }
     }
 
     /// Lights surfaces inside a baked light probe volume (see [`ackee_asset::load_light_probes`])
@@ -6459,6 +6766,22 @@ impl RenderFrame {
                 AssetChange::Environment(textures) => {
                     self.environment.replace(&self.device, textures);
                     rebind = true;
+                }
+                AssetChange::EnvironmentIncoming(textures) => {
+                    self.environment.begin_blend(&self.device, textures);
+                    rebind = true;
+                }
+                AssetChange::EnvironmentBlendEnd(keep_incoming) => {
+                    self.environment.end_blend(&self.device, keep_incoming);
+                    rebind = true;
+                }
+                AssetChange::NightSky(view, present) => {
+                    self.atmosphere.set_night_sky(&self.device, view, present);
+                }
+                AssetChange::CapturedProbe(entity, textures) => {
+                    if self.environment.set_local(entity, textures) {
+                        rebind = true;
+                    }
                 }
                 AssetChange::LightProbes(probes) => {
                     self.light_probes = probes;
@@ -7298,9 +7621,6 @@ impl RenderFrame {
         );
         // Frame generation's composite is made again from the new sources on its next frame.
         self.frame_generation.drop_composite();
-        let sky_pipeline = self
-            .environment
-            .create_pipeline(&self.device, &shaders.sky, cache);
         let screen_space = if self.clusters.is_full() != full
             || self.screen_space.packed_depth() != shaders.packed_depth
         {
@@ -7550,7 +7870,15 @@ impl RenderFrame {
         for profile in profiles {
             self.subsurface.profile_index(profile);
         }
-        self.environment.sky_pipeline = sky_pipeline;
+        self.environment.rebuild_pipelines(
+            &self.device,
+            crate::environment::SkyShaders {
+                sky: &shaders.sky,
+                compose: &shaders.sky_compose,
+                frame_layout: self.frame_layout_full.as_ref().filter(|_| full),
+            },
+            cache,
+        );
         // The grooms themselves are buffers rather than pipelines and survive; what is rebuilt
         // is the passes that draw them, and the per-entity state, which the next frame makes
         // again from the groom.
@@ -12621,8 +12949,11 @@ impl RenderFrame {
             toon,
             outline,
             atmosphere,
+            night_sky,
             environment_intensity,
             environment_rotation,
+            environment_blend,
+            image_sky_weight,
             wind,
             previous_wind_seconds,
             foliage_sway,
@@ -12682,6 +13013,9 @@ impl RenderFrame {
         self.outline = outline;
         self.environment.intensity = environment_intensity;
         self.environment.rotation = environment_rotation;
+        self.environment.blend = environment_blend;
+        self.environment.image_weight = image_sky_weight;
+        self.night_sky = night_sky;
         self.wind = wind;
         self.previous_wind_seconds = previous_wind_seconds;
         self.foliage_sway = foliage_sway;
@@ -13547,6 +13881,30 @@ impl Renderer {
                     .collect();
                 crowds.sort_by_key(|(e, _)| *e);
                 crowds.into_iter().map(|(_, r)| r).collect()
+            },
+            captured_probes: match self.assets.captured_probes.is_empty() {
+                true => Vec::new(),
+                false => {
+                    let mut probes: Vec<(Entity, Vec3, Vec3)> = world
+                        .query_ref::<(
+                            Entity,
+                            &Transform,
+                            Option<&GlobalTransform>,
+                            Option<&Interpolated>,
+                            &crate::components::ReflectionProbe,
+                        )>()
+                        .filter(|(entity, ..)| self.assets.captured_probes.contains(entity))
+                        .map(|(entity, t, g, i, probe)| {
+                            (
+                                entity,
+                                render_transform(t, g, i, alpha).translation,
+                                probe.half_extents,
+                            )
+                        })
+                        .collect();
+                    probes.sort_by_key(|(entity, ..)| entity.to_bits());
+                    probes
+                }
             },
             reflection_probes: world
                 .query_ref::<(
@@ -14646,6 +15004,11 @@ impl RenderFrame {
         // needs the pre-pass, which it therefore asks for.
         let atmosphere = self.atmosphere_settings;
         let atmosphere_sky = atmosphere.is_some();
+        // An image sky that shows under the computed one (Phase 50d): drawn first, with the air
+        // laid over it.
+        let image_over_atmosphere = atmosphere_sky
+            && self.environment.present()
+            && self.environment.image_weight_for(true) > 0.0;
         let fog_settings = self.fog_settings;
         let fog_on = fog_settings.any();
         let soft_shadows = self.caps.tier == Tier::Full && self.shadow_settings.soft;
@@ -14811,6 +15174,24 @@ impl RenderFrame {
             let [r, g, b] = extra.color.map(|c| c * extra.intensity);
             extra_colors[i] = [r, g, b, 1.0];
         }
+        // A captured reflection probe lights a Downlevel camera inside its box (Phase 50f):
+        // the tier has no clipmap to trace probes from, so the cube captured at bake time
+        // stands in for the sky's specular cube and harmonics there. The first probe whose box
+        // holds the camera, in entity order; none on the Full tier, which traces its own.
+        let local_probe = match self.caps.tier {
+            Tier::Full => None,
+            _ => content
+                .captured_probes
+                .iter()
+                .find(|(_, centre, half)| {
+                    let d = (camera_position - *centre).abs();
+                    d.x <= half.x && d.y <= half.y && d.z <= half.z
+                })
+                .map(|(entity, ..)| *entity),
+        };
+        if self.environment.choose_local(local_probe) {
+            self.rebuild_frame_bind_group();
+        }
         let toon_params = crate::toon::ToonSettings::frame_params(self.toon.as_ref());
         let frame = FrameUniform {
             camera_forward: camera.forward.extend(0.0).to_array(),
@@ -14868,12 +15249,15 @@ impl RenderFrame {
                 ],
                 None => [0.0; 4],
             },
-            sh: self.environment.sh,
+            sh: self.environment.sh(atmosphere.is_some()),
             environment: [
                 self.environment.shading_intensity(),
-                self.environment.max_mip,
+                self.environment.max_mip(),
                 self.environment.rotation,
-                0.0,
+                match atmosphere.is_some() {
+                    true => self.environment.image_weight_for(true),
+                    false => 0.0,
+                },
             ],
             shadow_params: [
                 f32::from(u8::from(light.shadows)),
@@ -14933,6 +15317,10 @@ impl RenderFrame {
             toon: toon_params[0],
             toon_shadow: toon_params[1],
             toon_rim: toon_params[2],
+            environment_tint: {
+                let [r, g, b] = self.environment.shading_tint();
+                [r, g, b, 0.0]
+            },
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -14941,13 +15329,14 @@ impl RenderFrame {
         if let Some(settings) = outline_frame {
             self.prepare_outline(&settings, camera.projection, view_proj);
         }
-        if self.environment.present {
+        if self.environment.present() {
             self.environment.prepare_sky(
                 &self.queue,
                 &draw_view_proj,
                 camera_position,
                 (self.width, self.height),
                 fog_on,
+                atmosphere.is_some(),
             );
         }
         if fog_on && let Some(fog) = self.fog.as_mut() {
@@ -15022,6 +15411,11 @@ impl RenderFrame {
                     // properly up: a smooth step over the last few degrees of it, which is
                     // twilight said in one number.
                     stars: (STAR_INTENSITY * night(to_sun), self.wind.seconds),
+                    image_weight: match image_over_atmosphere {
+                        true => self.environment.image_weight_for(true),
+                        false => 0.0,
+                    },
+                    night: self.night_sky,
                 },
             );
         }
@@ -17422,6 +17816,16 @@ impl RenderFrame {
         let mut graph = RenderGraph::new();
         graph.inspect(pass_inspect.clone());
         graph.begin_group(RecordingGroup::pool("record setup"));
+        // A sky blend's specular cube (Phase 50d), first of all: everything that reflects the
+        // sky -- the forward pass, the traced reflections, the probes' rays -- reads it through
+        // the frame group.
+        let sky_blend = environment.blending().then(|| {
+            let target = graph.declare("sky blend");
+            graph.add_pass("sky blend", &[], &[target], move |ctx| {
+                environment.record_blend(ctx.encoder);
+            });
+            target
+        });
         // The frame's one skinning pass, before anything that draws or traces: every pass
         // below reads the copies it writes.
         let posed_geometry = skinning
@@ -17888,6 +18292,7 @@ impl RenderFrame {
         });
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
+        forward_reads.extend(sky_blend);
         forward_reads.extend(cloud_shadow);
         forward_reads.extend(posed_geometry);
         // The fog's froxels: what scatters in each one, then the march along the view. It
@@ -18648,10 +19053,16 @@ impl RenderFrame {
             draw_batches(pass, 0..first_blended, depth_reuse);
             // The sky goes after opaque geometry (so depth rejects most of it) and before
             // transparent geometry (which blends over it).
-            if environment.present || atmosphere_sky {
-                match atmosphere_sky {
-                    true => atmosphere_gpu.draw_background(pass),
-                    false => environment.draw_sky(pass),
+            if environment.present() || atmosphere_sky {
+                match (atmosphere_sky, image_over_atmosphere) {
+                    // An image under a computed sky (Phase 50d): the image, its ground and
+                    // their shadows, then the air's clouds, haze and fog laid over it.
+                    (true, true) => {
+                        environment.draw_sky(pass, frame_bind_group);
+                        atmosphere_gpu.draw_background_over(pass);
+                    }
+                    (true, false) => atmosphere_gpu.draw_background(pass),
+                    (false, _) => environment.draw_sky(pass, frame_bind_group),
                 }
             }
         };
@@ -20136,6 +20547,95 @@ pub fn read_texture_async(
     }
 }
 
+/// Reads an `Rgba16Float` texture (created with `COPY_SRC`) back to the CPU as floats,
+/// blocking until the GPU finishes: the scene target before post-processing, for a captured
+/// reflection probe (Phase 50f) and the tests. Its width, height and texels row by row.
+pub fn read_texture_rgba16f(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Result<(u32, u32, Vec<[f32; 4]>), RenderError> {
+    let size = texture.size();
+    let (width, height) = (size.width, size.height);
+    let unpadded = width * 8;
+    let padded =
+        unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee hdr readback"),
+        size: u64::from(padded * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("ackee hdr readback"),
+    });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+        let _ = sender.send(result);
+    });
+    let deadline = std::time::Instant::now() + READBACK_TIMEOUT;
+    loop {
+        let _ = device.poll(wgpu::PollType::Poll);
+        if let Ok(result) = receiver.try_recv() {
+            result.map_err(|e| RenderError::Readback(e.to_string()))?;
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(RenderError::Readback(
+                "the HDR readback did not finish in time".into(),
+            ));
+        }
+        std::thread::yield_now();
+    }
+    let data = buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| RenderError::Readback(e.to_string()))?;
+    let half = |b: &[u8]| {
+        let bits = u16::from_le_bytes([b[0], b[1]]);
+        let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let exponent = i32::from((bits >> 10) & 0x1f);
+        let mantissa = f32::from(bits & 0x3ff);
+        sign * match exponent {
+            0 => mantissa / 1024.0 * 2f32.powi(-14),
+            31 => f32::INFINITY,
+            _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
+        }
+    };
+    let mut texels = Vec::with_capacity((width * height) as usize);
+    for row in 0..height {
+        let start = (row * padded) as usize;
+        for texel in data[start..start + unpadded as usize].as_chunks::<8>().0 {
+            texels.push([
+                half(&texel[0..]),
+                half(&texel[2..]),
+                half(&texel[4..]),
+                half(&texel[6..]),
+            ]);
+        }
+    }
+    drop(data);
+    buffer.unmap();
+    Ok((width, height, texels))
+}
+
 /// Reads an RGBA8 texture (created with `COPY_SRC`) back to the CPU, blocking until the GPU
 /// finishes (for tests, screenshots and tools; not available in browsers).
 pub fn read_texture(
@@ -20856,6 +21356,7 @@ struct BuiltShaders {
     ui: String,
     debug_lines: String,
     sky: String,
+    sky_compose: String,
     motion: String,
     ao: String,
     ssr: String,
@@ -21056,6 +21557,7 @@ impl BuiltShaders {
             ui: sources.build("ui.wgsl", defines)?,
             debug_lines: sources.build("debug_lines.wgsl", defines)?,
             sky: sources.build("sky.wgsl", defines)?,
+            sky_compose: sources.build("sky_compose.wgsl", defines)?,
             sky_events: sources.build("sky_events.wgsl", defines)?,
             flares: sources.build("flares.wgsl", defines)?,
             motion: sources.build("motion.wgsl", defines)?,

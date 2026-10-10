@@ -1728,6 +1728,14 @@ impl Editor {
             if path.to_string_lossy().ends_with(".water.ron") {
                 self.refresh_water(path);
             }
+            // A sky asset the scene draws is drawn again from what the file now says
+            // (Phase 50g): an edit of it, or the undo of one.
+            let relative = path.to_string_lossy().replace('\\', "/");
+            if relative.ends_with(".sky.ron")
+                && self.environment().skybox.as_deref() == Some(relative.as_str())
+            {
+                self.reload_sky();
+            }
             return Ok(());
         }
         edit.apply(&mut self.document)?;

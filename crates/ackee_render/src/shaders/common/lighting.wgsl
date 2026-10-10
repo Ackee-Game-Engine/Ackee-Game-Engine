@@ -31,7 +31,8 @@ struct Frame {
     // The environment's irradiance / PI as L2 spherical harmonics (rgb).
     sh: array<vec4<f32>, 9>,
     // x: sky intensity (0 without an environment), y: the specular cube map's last mip,
-    // z: the sky's rotation around +Y in radians (Phase 50)
+    // z: the sky's rotation around +Y in radians (Phase 50), w: how much of the image sky
+    // lights a frame that has a computed sky too, 0 to 1 (Phase 50d)
     environment: vec4<f32>,
     // The light probe volume: first probe (w: 1 when there is a volume), distance between
     // probes, probes along each axis.
@@ -88,6 +89,9 @@ struct Frame {
     toon_shadow: vec4<f32>,
     // rgb: the rim's colour, w: how large the highlight is
     toon_rim: vec4<f32>,
+    // rgb: what the specular cube is multiplied by (a sky asset's tint, Phase 50a; one through a
+    // blend, whose cube has each sky's tint in it already). The harmonics come tinted.
+    environment_tint: vec4<f32>,
 };
 
 // A point, spot or area light.
@@ -1513,6 +1517,22 @@ fn env_dir(d: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(c * d.x + s * d.z, d.y, c * d.z - s * d.x);
 }
 
+// How much of an image sky lights a frame that has a computed one too (Phase 50d): 0 without
+// an image, which leaves the computed sky to light it alone as it always did.
+fn image_weight() -> f32 {
+    if frame.environment.x <= 0.0 {
+        return 0.0;
+    }
+    return frame.environment.w;
+}
+
+// The image sky's prefiltered radiance along a world direction at a mip, tinted and at its
+// intensity: what a surface of that roughness reflects of it.
+fn environment_specular_at(direction: vec3<f32>, mip: f32) -> vec3<f32> {
+    return textureSampleLevel(environment_specular, environment_sampler, env_dir(direction), mip).rgb
+        * frame.environment_tint.rgb * frame.environment.x;
+}
+
 // Irradiance / PI from the environment's spherical harmonics (sh_basis in environment.rs).
 fn sh_irradiance(world_n: vec3<f32>) -> vec3<f32> {
     let n = env_dir(world_n);
@@ -1536,8 +1556,14 @@ fn environment_light(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v
     var irradiance = max(sh_irradiance(n), vec3<f32>(0.0)) * frame.environment.x;
     if has_atmosphere() {
         // The sky, not a cube map baked from one: a procedural sky changes with the sun, and
-        // spherical harmonics fitted at load time would be yesterday's light.
-        irradiance = sky_ambient(n);
+        // spherical harmonics fitted at load time would be yesterday's light. An image under it
+        // lights by its weight (Phase 50d).
+        let air = sky_ambient(n);
+        if image_weight() > 0.0 {
+            irradiance = mix(air, irradiance, image_weight());
+        } else {
+            irradiance = air;
+        }
     }
     let diffuse = irradiance * albedo * (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
     return diffuse + ambient_specular(frag_coord, position, n, v, roughness, f0);
@@ -1555,13 +1581,18 @@ fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v:
     if has_atmosphere() {
         // A lat-long table is an environment map like any other: the mip stands in for the
         // width of the lobe, and the split-sum BRDF is the same.
-        let prefiltered = sky_radiance_at(reflect(-v, n), roughness * frame.atmosphere.w);
+        var prefiltered = sky_radiance_at(reflect(-v, n), roughness * frame.atmosphere.w);
+        if image_weight() > 0.0 {
+            let image = environment_specular_at(reflect(-v, n), roughness * frame.environment.y);
+            prefiltered = mix(prefiltered, image, image_weight());
+        }
         let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
         reflected = prefiltered * (f0 * brdf.x + brdf.y);
     } else if frame.environment.x <= 0.0 {
         reflected = frame.ambient_color.rgb * f0 * 0.5;
     } else {
-        let prefiltered = textureSampleLevel(environment_specular, environment_sampler, env_dir(reflect(-v, n)), roughness * frame.environment.y).rgb;
+        let prefiltered = textureSampleLevel(environment_specular, environment_sampler, env_dir(reflect(-v, n)), roughness * frame.environment.y).rgb
+            * frame.environment_tint.rgb;
         let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
         reflected = prefiltered * (f0 * brdf.x + brdf.y) * frame.environment.x;
     }

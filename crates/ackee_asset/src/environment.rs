@@ -154,6 +154,13 @@ impl CubeMap {
         Self { size, texels }
     }
 
+    /// The direction through the centre of a texel of a face, as [`CubeMap::from_fn`] samples
+    /// it.
+    pub fn texel_direction(size: u32, face: usize, x: u32, y: u32) -> Vec3 {
+        let (u, v) = Self::texel_coordinates(size, x, y);
+        face_direction(face, u, v).normalize()
+    }
+
     pub(crate) fn texel_coordinates(size: u32, x: u32, y: u32) -> (f32, f32) {
         (
             2.0 * (x as f32 + 0.5) / size as f32 - 1.0,
@@ -271,7 +278,18 @@ impl Environment {
 
     /// Cooks any sky given as radiance by direction (a sky asset's adjusted image, Phase 50).
     pub fn from_fn(sky: impl Fn(Vec3) -> Vec3, settings: EnvironmentSettings) -> Self {
-        let skybox = CubeMap::from_fn(settings.skybox_size, &sky);
+        Self::from_fns(&sky, &sky, settings)
+    }
+
+    /// The same, with the skybox drawn from one function and the lighting cooked from another:
+    /// a sky whose sun is a light of its own keeps the sun in the picture and takes it out of
+    /// the lighting, so the sun is seen once and counted once (Phase 50b).
+    pub fn from_fns(
+        backdrop: impl Fn(Vec3) -> Vec3,
+        sky: impl Fn(Vec3) -> Vec3,
+        settings: EnvironmentSettings,
+    ) -> Self {
+        let skybox = CubeMap::from_fn(settings.skybox_size, &backdrop);
 
         // Blurrier copies of the sky, so each GGX sample reads the mip matching its footprint.
         let mut source = vec![CubeMap::from_fn(settings.specular_size, &sky)];

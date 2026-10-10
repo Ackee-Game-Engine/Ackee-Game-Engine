@@ -291,6 +291,144 @@ pub fn decode_environment(bytes: &[u8]) -> Result<crate::environment::Environmen
     })
 }
 
+pub const SKY_MAGIC: &[u8; 8] = b"ACKSKYMP";
+pub const SKY_VERSION: u32 = 1;
+
+/// Whether the bytes are a cooked sky asset ([`encode_sky`]).
+pub fn is_cooked_sky(bytes: &[u8]) -> bool {
+    bytes.starts_with(SKY_MAGIC)
+}
+
+/// Serializes a cooked sky asset (Phase 50): its lighting, its backdrop (BC6H or half floats,
+/// with every mip), its sun and what it does to the scene's sun light, its tint and its
+/// ground. A plain image keeps [`encode_environment`]'s format, so a pack cooked before sky
+/// assets loads as it did.
+pub fn encode_sky(sky: &crate::sky::CookedSky) -> Vec<u8> {
+    use crate::sky::{GroundShape, SkyLight};
+    let mut w = Writer(Vec::new());
+    w.0.extend_from_slice(SKY_MAGIC);
+    w.u32(SKY_VERSION);
+    w.bytes(&encode_environment(&sky.environment));
+    w.f32(sky.scale);
+    let sun = |w: &mut Writer, sun: &crate::sky::SkySun| {
+        w.f32s(&sun.direction.to_array());
+        w.f32s(&sun.color.to_array());
+        w.f32(sun.illuminance);
+    };
+    match &sky.sun {
+        Some(s) => {
+            w.u8(1);
+            sun(&mut w, s);
+        }
+        None => w.u8(0),
+    }
+    match &sky.light {
+        SkyLight::Untouched => w.u8(0),
+        SkyLight::Sun(s) => {
+            w.u8(1);
+            sun(&mut w, s);
+        }
+        SkyLight::Dark => w.u8(2),
+    }
+    w.f32s(&sky.tint);
+    match &sky.ground {
+        Some(ground) => {
+            w.u8(1);
+            w.u8(match ground.shape {
+                GroundShape::Dome => 0,
+                GroundShape::Cylinder => 1,
+            });
+            w.f32(ground.radius);
+            w.f32(ground.capture_height);
+            w.f32s(&ground.origin);
+            w.f32(ground.blend);
+            w.f32(ground.shadows);
+        }
+        None => w.u8(0),
+    }
+    match &sky.backdrop {
+        Some(backdrop) => {
+            w.u8(1);
+            w.len(backdrop.faces.len());
+            backdrop.faces.iter().for_each(|face| w.texture(face));
+        }
+        None => w.u8(0),
+    }
+    w.0
+}
+
+/// Deserializes a sky written by [`encode_sky`].
+pub fn decode_sky(bytes: &[u8]) -> Result<crate::sky::CookedSky, String> {
+    use crate::sky::{Backdrop, CookedSky, GroundShape, SkyGround, SkyLight, SkySun};
+    let mut r = Reader(bytes);
+    if r.take(8)? != SKY_MAGIC {
+        return Err("not a cooked sky".into());
+    }
+    let version = r.u32()?;
+    if version != SKY_VERSION {
+        return Err(format!(
+            "cooked sky version {version} is not supported (expected {SKY_VERSION}); cook the assets again"
+        ));
+    }
+    let environment = decode_environment(r.bytes()?)?;
+    let scale = r.f32()?;
+    let sun = |r: &mut Reader<'_>| -> Result<SkySun, String> {
+        Ok(SkySun {
+            direction: Vec3::from(r.f32s::<3>()?),
+            color: Vec3::from(r.f32s::<3>()?),
+            illuminance: r.f32()?,
+        })
+    };
+    let found = match r.u8()? {
+        0 => None,
+        _ => Some(sun(&mut r)?),
+    };
+    let light = match r.u8()? {
+        0 => SkyLight::Untouched,
+        1 => SkyLight::Sun(sun(&mut r)?),
+        2 => SkyLight::Dark,
+        other => return Err(format!("unknown sky light {other}")),
+    };
+    let tint = r.f32s::<3>()?;
+    let ground = match r.u8()? {
+        0 => None,
+        _ => Some(SkyGround {
+            shape: match r.u8()? {
+                0 => GroundShape::Dome,
+                1 => GroundShape::Cylinder,
+                other => return Err(format!("unknown ground shape {other}")),
+            },
+            radius: r.f32()?,
+            capture_height: r.f32()?,
+            origin: r.f32s::<3>()?,
+            blend: r.f32()?,
+            shadows: r.f32()?,
+        }),
+    };
+    let backdrop = match r.u8()? {
+        0 => None,
+        _ => {
+            let backdrop = Backdrop {
+                faces: r.vec(Reader::texture)?,
+            };
+            backdrop.validate()?;
+            Some(backdrop)
+        }
+    };
+    if !r.0.is_empty() {
+        return Err("trailing bytes after the sky".into());
+    }
+    Ok(CookedSky {
+        environment,
+        backdrop,
+        scale,
+        sun: found,
+        light,
+        tint,
+        ground,
+    })
+}
+
 pub fn is_cooked_model(bytes: &[u8]) -> bool {
     bytes.starts_with(MODEL_MAGIC)
 }

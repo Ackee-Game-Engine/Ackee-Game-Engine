@@ -181,5 +181,6 @@ fn breachline_unlocks_its_achievements_against_the_recording_backend() {
         "the store has what the run unlocked: {store}"
     );
     assert!(store.contains("presence status Cargo Bay"), "{store}");
-    assert!(services.stats["kills"] >= 3.0);
+    // The ring's two scouts.
+    assert_eq!(services.stats["kills"], 2.0);
 }

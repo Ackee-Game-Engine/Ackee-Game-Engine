@@ -1839,8 +1839,10 @@ files = [\"prefabs/**\"]
     assert!(names.contains(&("prefabs/c.ron", false)), "{names:?}");
     assert!(names.contains(&("prefabs/b.ron", true)), "{names:?}");
     let patched_config = std::fs::read_to_string(v2.join("patch/game.toml")).unwrap();
+    // However the list is laid out: the chunk, then the patch over it.
+    let compact: String = patched_config.split_whitespace().collect();
     assert!(
-        patched_config.contains("packs = [\"layered_prefabs.ackpak\", \"layered_patch1.ackpak\"]"),
+        compact.contains("packs=[\"layered_prefabs.ackpak\",\"layered_patch1.ackpak\""),
         "{patched_config}"
     );
 

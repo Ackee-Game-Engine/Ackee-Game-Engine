@@ -1,7 +1,7 @@
 //! Vertex animation textures (Phase 63b): crowds of a skinned mesh drawn with no skeleton.
 //!
 //! [`Renderer::create_vat`](crate::Renderer::create_vat) uploads a baked
-//! [`VatAsset`](ackee_asset::vat::VatAsset) as two RGBA32F textures, every vertex's position
+//! [`VatAsset`] as two RGBA32F textures, every vertex's position
 //! and normal at every frame. An entity with a [`VatRenderer`] draws its mesh once per
 //! [`VatInstance`] in one instanced draw: the vertex stage reads its two frames' positions
 //! and normals by `vertex_index` and blends them, then turns, scales and moves the result onto

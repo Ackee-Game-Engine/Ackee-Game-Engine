@@ -140,7 +140,16 @@ pub fn post_effect_shader(source: &str) -> String {
 }
 
 /// Checks an effect's source against the interface: `Err` with naga's message where it does
+/// not parse or validate. On the web, where wgpu has no naga of its own, the browser's WebGPU
+/// validates the shader when the pipeline is made, and this passes it.
+#[cfg(target_arch = "wasm32")]
+pub fn validate_post_effect(_source: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// Checks an effect's source against the interface: `Err` with naga's message where it does
 /// not parse or validate.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn validate_post_effect(source: &str) -> Result<(), String> {
     use wgpu::naga;
     let shader = post_effect_shader(source);

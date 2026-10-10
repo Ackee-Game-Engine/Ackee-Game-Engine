@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 43
+#define ACKEE_API_VERSION_MINOR 44
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -148,6 +148,13 @@
 // The first minor version with destruction and soft bodies, [`AckeeApi::destruction_damage_at`]
 // to [`AckeeApi::soft_body_set_compliance`] (Phase 62).
 #define ACKEE_DESTRUCTION_MINOR 43
+
+// The first minor version with crowds and post effects, [`AckeeApi::vat_member_count`] to
+// [`AckeeApi::post_effect_enable`] (Phase 63).
+#define ACKEE_RENDER_EXTRAS_MINOR 44
+
+// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
+#define ACKEE_NO_MEMBER UINT32_MAX
 
 // [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
 // threshold, and a moment after.
@@ -939,6 +946,9 @@
 // The size of [`AckeeApi`] as ABI 1.42 laid it out, which is where the 1.43 entries begin.
 #define ACKEE_API_1_42_SIZE 2952
 
+// The size of [`AckeeApi`] as ABI 1.43 laid it out, which is where the 1.44 entries begin.
+#define ACKEE_API_1_43_SIZE 3016
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1455,6 +1465,21 @@ typedef struct {
     uint32_t connections;
     uint32_t broken;
 } AckeeDestructibleState;
+
+// A member of a crowd (ABI 1.44).
+typedef struct {
+    // Relative to the crowd's entity.
+    AckeeVec3 position;
+    // About +Y, radians.
+    float yaw;
+    float scale;
+    // Index into the crowd's clips, in the order its `*.vat.ron` lists them.
+    uint32_t clip;
+    // Seconds into the clip.
+    float time;
+    // 1 at the clip's own rate.
+    float speed;
+} AckeeVatMember;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -3322,6 +3347,46 @@ typedef struct {
     float (*soft_body_volume)(void *host, AckeeEntity entity);
     // How much a soft body's edges and volume give (XPBD compliance; 0 is rigid).
     bool (*soft_body_set_compliance)(void *host, AckeeEntity entity, float edge, float volume);
+    // How many members a crowd has; 0 for an entity that is not one.
+    uint32_t (*vat_member_count)(void *host, AckeeEntity entity);
+    // A member of a crowd. False for an entity that is not one, or a member past the end.
+    bool (*vat_member)(void *host, AckeeEntity entity, uint32_t member, AckeeVatMember *out);
+    // Replaces a member. False for an entity that is not a crowd, a member past the end or a
+    // clip it does not have.
+    bool (*vat_set_member)(void *host,
+                           AckeeEntity entity,
+                           uint32_t member,
+                           const AckeeVatMember *value);
+    // Adds a member; its index, or [`ACKEE_NO_MEMBER`].
+    uint32_t (*vat_add_member)(void *host, AckeeEntity entity, const AckeeVatMember *value);
+    // Plays a clip by name on a member, from `time` seconds at `speed` times its rate.
+    bool (*vat_play)(void *host,
+                     AckeeEntity entity,
+                     uint32_t member,
+                     const char *clip,
+                     size_t clip_length,
+                     float time,
+                     float speed);
+    // Sets a post effect's parameter from the next frame on. False where there is no such
+    // effect or parameter.
+    bool (*post_effect_set)(void *host,
+                            const char *effect,
+                            size_t effect_length,
+                            const char *parameter,
+                            size_t parameter_length,
+                            float x,
+                            float y,
+                            float z,
+                            float w);
+    // Reads a post effect's parameter into `out` (four floats).
+    bool (*post_effect_get)(void *host,
+                            const char *effect,
+                            size_t effect_length,
+                            const char *parameter,
+                            size_t parameter_length,
+                            float *out);
+    // Turns a post effect on or off. False where there is no such effect.
+    bool (*post_effect_enable)(void *host, const char *effect, size_t effect_length, bool enabled);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

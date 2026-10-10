@@ -28,8 +28,6 @@ mod api_characters;
 mod api_connection;
 mod api_debug;
 mod api_destruction;
-mod api_render_extras;
-mod api_synth;
 mod api_display;
 mod api_frameworks;
 mod api_gameplay;
@@ -44,8 +42,10 @@ mod api_players;
 mod api_privacy;
 mod api_ragdoll;
 mod api_reflect;
+mod api_render_extras;
 mod api_scenes;
 mod api_storefront;
+mod api_synth;
 pub use api_storefront::TestState;
 mod api_sky;
 mod api_terrain;
@@ -574,7 +574,8 @@ pub trait DestructionApi: Send + Sync + std::fmt::Debug {
 /// plays. Installed as [`ActionApi`] is; without one, nothing plays.
 pub trait SynthApi: Send + Sync + std::fmt::Debug {
     /// A synth's handle, or `None` for a graph that does not build.
-    fn play(&self, world: &mut World, path: &str, volume: f32, at: Option<[f32; 3]>) -> Option<u32>;
+    fn play(&self, world: &mut World, path: &str, volume: f32, at: Option<[f32; 3]>)
+    -> Option<u32>;
     fn set(&self, world: &mut World, synth: u32, parameter: &str, value: f32) -> bool;
     fn get(&self, world: &World, synth: u32, parameter: &str) -> Option<f32>;
     fn trigger(&self, world: &mut World, synth: u32, trigger: &str) -> bool;
@@ -601,8 +602,13 @@ pub struct CrowdMember {
 pub trait RenderExtrasApi: Send + Sync + std::fmt::Debug {
     fn member_count(&self, world: &World, entity: Entity) -> u32;
     fn member(&self, world: &World, entity: Entity, member: u32) -> Option<CrowdMember>;
-    fn set_member(&self, world: &mut World, entity: Entity, member: u32, value: CrowdMember)
-    -> bool;
+    fn set_member(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        member: u32,
+        value: CrowdMember,
+    ) -> bool;
     /// The new member's index.
     fn add_member(&self, world: &mut World, entity: Entity, value: CrowdMember) -> Option<u32>;
     fn play(

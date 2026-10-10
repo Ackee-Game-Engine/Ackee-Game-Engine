@@ -595,12 +595,30 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.set_camera_focus_distance` | `entity`: entity, `metres`: f32 |  | `camera_set_focus_distance` |
 | `native.set_exposure_compensation` | `entity`: entity, `stops`: f32 |  | `camera_set_exposure_compensation` |
 
+## Rendering / Crowds
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.add_crowd_member` | `entity`: entity, `position`: vec3, `yaw`: f32, `scale`: f32, `clip`: u32, `time`: f32, `speed`: f32 | `Result`: i32 | `vat_add_member` |
+| `native.crowd_member` (pure) | `entity`: entity, `member`: u32 | `found`: bool, `position`: vec3, `yaw`: f32, `scale`: f32, `clip`: i32, `time`: f32, `speed`: f32 | `vat_member` |
+| `native.crowd_member_count` (pure) | `entity`: entity | `Result`: i32 | `vat_member_count` |
+| `native.play_crowd_clip` | `entity`: entity, `member`: u32, `clip`: string, `time`: f32, `speed`: f32 | `Result`: bool | `vat_play` |
+| `native.set_crowd_member` | `entity`: entity, `member`: u32, `position`: vec3, `yaw`: f32, `scale`: f32, `clip`: u32, `time`: f32, `speed`: f32 | `Result`: bool | `vat_set_member` |
+
 ## Rendering / Materials
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.material_parameter` (pure) | `name`: string | `Result`: vec4 | `material_parameter_get` |
 | `native.set_material_parameter` | `name`: string, `value`: vec4 |  | `material_parameter_set` |
+
+## Rendering / Post Effects
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.enable_post_effect` | `effect`: string, `enabled`: bool | `Result`: bool | `post_effect_enable` |
+| `native.post_effect_parameter` (pure) | `effect`: string, `parameter`: string | `found`: bool, `value`: vec4 | `post_effect_get` |
+| `native.set_post_effect_parameter` | `effect`: string, `parameter`: string, `value`: vec4 | `Result`: bool | `post_effect_set` |
 
 ## Rendering / Sky
 

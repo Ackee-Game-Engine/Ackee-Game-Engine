@@ -47,8 +47,6 @@ mod connection;
 mod context;
 mod debug;
 mod destruction;
-mod render_extras;
-mod synth;
 mod display;
 pub mod ease;
 mod functions;
@@ -66,11 +64,13 @@ mod players;
 mod privacy;
 mod ragdoll;
 mod reflect;
+mod render_extras;
 mod sky;
 mod sound;
 mod storefront;
 mod streaming;
 pub mod strings;
+mod synth;
 mod terrain;
 mod terrain_gen;
 mod text;
@@ -97,8 +97,6 @@ pub use characters::{
 pub use connection::{ConnectionEvent, TalkMode};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use destruction::DestructibleState;
-pub use render_extras::CrowdMember;
-pub use synth::SynthHandle;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
 pub use functions::OwnedValue;
@@ -118,8 +116,10 @@ pub use reflect::{
     AArray, AString, ArgValue, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property,
     Value,
 };
+pub use render_extras::CrowdMember;
 pub use sound::{Rolloff, Spatial};
 pub use streaming::{AddedScene, SceneHandle};
+pub use synth::SynthHandle;
 pub use terrain::TerrainLayer;
 pub use terrain_gen::{Biome, ScatterPoint};
 pub use text::Font;

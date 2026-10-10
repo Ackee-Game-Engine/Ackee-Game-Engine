@@ -1637,6 +1637,7 @@ fn environment_fields() -> Vec<String> {
         floating_origin: Some(ackee_engine::scene::format::FloatingOriginDesc::default()),
         physics_2d: Some(Default::default()),
         ambient_2d: Some([0.2; 3]),
+        post_effects: vec!["probe.post.ron".into()],
         seed: 1,
     };
     serde_json::to_value(&probe)

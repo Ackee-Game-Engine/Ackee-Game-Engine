@@ -133,7 +133,12 @@ fn an_occluded_sun_draws_no_flare_and_a_scene_without_flares_is_unchanged() {
                 .rgba8
                 .chunks(4)
                 .zip(flaring.rgba8.chunks(4))
-                .filter(|(a, b)| b[..3].iter().zip(&a[..3]).any(|(y, x)| *y > x.saturating_add(4)))
+                .filter(|(a, b)| {
+                    b[..3]
+                        .iter()
+                        .zip(&a[..3])
+                        .any(|(y, x)| *y > x.saturating_add(4))
+                })
                 .count();
             assert!(brighter > 100, "{name}: the flare lights {brighter} pixels");
             // And its ghosts cross the centre: the lower left quarter, away from the sun,
@@ -142,7 +147,10 @@ fn an_occluded_sun_draws_no_flare_and_a_scene_without_flares_is_unchanged() {
                 .flat_map(|y| (0..WIDTH / 2).map(move |x| ((y * WIDTH + x) * 4) as usize))
                 .filter(|&i| flaring.rgba8[i..i + 3] != open.rgba8[i..i + 3])
                 .count();
-            assert!(lower_left > 10, "{name}: ghosts past the centre ({lower_left})");
+            assert!(
+                lower_left > 10,
+                "{name}: ghosts past the centre ({lower_left})"
+            );
         }
     }
 }

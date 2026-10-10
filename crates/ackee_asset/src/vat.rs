@@ -14,8 +14,8 @@
 use glam::{Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
-use crate::{MeshData, ModelData};
 use crate::animation::{AnimationClip, Skeleton};
+use crate::{MeshData, ModelData};
 
 /// Texels per row of a vertex animation texture.
 pub const VAT_WIDTH: u32 = 4096;
@@ -198,10 +198,7 @@ pub fn bake_model(
     primitive: Option<usize>,
     clips: &[(String, f32)],
 ) -> Result<(VatAsset, usize), String> {
-    let skeleton = model
-        .skeleton
-        .as_ref()
-        .ok_or("the model has no skeleton")?;
+    let skeleton = model.skeleton.as_ref().ok_or("the model has no skeleton")?;
     let index = match primitive {
         Some(i) if i < model.primitives.len() => i,
         Some(i) => return Err(format!("the model has no primitive {i}")),
@@ -464,8 +461,16 @@ mod tests {
         assert_eq!((primitive, vat.frame_count), (1, 31));
         let (vat, _) = bake_model(&model, None, &[("bend".into(), 10.0)]).unwrap();
         assert_eq!(vat.frame_count, 11);
-        assert!(bake_model(&model, None, &[("run".into(), 10.0)]).unwrap_err().contains("run"));
-        assert!(bake_model(&model, Some(0), &[]).unwrap_err().contains("not skinned"));
+        assert!(
+            bake_model(&model, None, &[("run".into(), 10.0)])
+                .unwrap_err()
+                .contains("run")
+        );
+        assert!(
+            bake_model(&model, Some(0), &[])
+                .unwrap_err()
+                .contains("not skinned")
+        );
     }
 
     #[test]

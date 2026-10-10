@@ -1156,7 +1156,10 @@ fn crowd_ui(
         asset_field(ui, &mut section.vat, root);
     });
     ui.checkbox(&mut section.shadows, "Casts shadows");
-    ui.label(format!("{} members placed one by one", section.instances.len()));
+    ui.label(format!(
+        "{} members placed one by one",
+        section.instances.len()
+    ));
     let mut gridded = section.grid.is_some();
     if ui.checkbox(&mut gridded, "A grid of members").changed() {
         section.grid = gridded.then(VatGridDesc::default);

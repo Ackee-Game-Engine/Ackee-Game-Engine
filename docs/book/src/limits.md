@@ -73,11 +73,19 @@ needs more.
 
 | Limit | Full | Downlevel | Per | Past it | Set by |
 |---|---|---|---|---|---|
-| <a id="terrain-tiles"></a>Tiles on a side of a terrain | 64 | 64 | terrain | The manifest is refused. | ADR 0028; `ackee_terrain::manifest::MAX_TILES` |
+| <a id="terrain-tiles"></a>Tiles on a side of a terrain | 64 | 64 | terrain | The manifest is refused; a larger terrain lists the tiles it has (`sparse`). | ADR 0028; `ackee_terrain::manifest::MAX_TILES` |
+| <a id="terrain-sparse-tiles"></a>Tiles on a side of a sparse terrain | 4,096 | 4,096 | terrain | The manifest is refused. A sparse terrain lists at most 65,536 tiles. | ADR 0092; `ackee_terrain::manifest::MAX_SPARSE_TILES` |
 | <a id="terrain-layers"></a>Splat layers | 8 | 4 | terrain | The manifest is refused past eight; Downlevel blends the first four. | ADR 0028; `ackee_terrain::tile::MAX_LAYERS` |
 | <a id="terrain-trees"></a>Painted trees | 65,536 | 65,536 | tile | Painting stops at it, and a tile file with more is refused. | `ackee_terrain::tile::MAX_TREES` |
-| <a id="terrain-slots"></a>Tiles resident on the GPU | 64 | 64 | terrain | The streaming budget is clamped to it; the nearest tiles stream in first. | ADR 0028; `ackee_render::terrain::MAX_TERRAIN_SLOTS` |
+| <a id="terrain-slots"></a>Tiles resident on the GPU | 128 | 128 | terrain | The streaming budget is clamped to it; the nearest tiles stream in first. | ADR 0028; `ackee_render::terrain::MAX_TERRAIN_SLOTS` |
 | <a id="foliage-lods"></a>Levels of detail in a foliage layer | 4 | 4 | layer | Later levels are not drawn. | `ackee_render::foliage::MAX_FOLIAGE_LODS` |
+
+## Scene
+
+| Limit | Full | Downlevel | Per | Past it | Set by |
+|---|---|---|---|---|---|
+| <a id="vat-texels"></a>Texels in a vertex animation texture (vertices times frames) | 67,108,864 | 67,108,864 | baked asset | The bake is refused: fewer frames a second, or fewer clips. | ADR 0098; `ackee_asset::vat::VAT_MAX_ROWS` |
+| <a id="post-effect-parameters"></a>Parameters of a game post effect | 16 | 16 | effect | The effect is refused when it loads. | ADR 0098; `ackee_scene::render_extras::MAX_POST_PARAMETERS` |
 
 ## Physics, networking and scripting
 

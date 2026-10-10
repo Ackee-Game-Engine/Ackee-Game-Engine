@@ -68,7 +68,13 @@ fn scene(renderer: &mut Renderer) -> World {
         Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.3), Vec3::Y),
         DirectionalLight::default(),
     ));
-    world.spawn_bundle((Transform::default(), MeshRenderer { mesh: cube, material }));
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: cube,
+            material,
+        },
+    ));
     world
 }
 
@@ -114,10 +120,16 @@ fn an_identity_effect_at_any_stage_leaves_the_frame_as_it_was() {
             }
             // Two at once, at every stage, still change nothing.
             renderer
-                .add_post_effect("identity 2", effect(PostStage::AfterTonemap, IDENTITY, Vec::new()))
+                .add_post_effect(
+                    "identity 2",
+                    effect(PostStage::AfterTonemap, IDENTITY, Vec::new()),
+                )
                 .unwrap();
             renderer
-                .add_post_effect("identity 3", effect(PostStage::BeforeTonemap, IDENTITY, Vec::new()))
+                .add_post_effect(
+                    "identity 3",
+                    effect(PostStage::BeforeTonemap, IDENTITY, Vec::new()),
+                )
                 .unwrap();
             renderer.render_world(&world).unwrap();
             assert!(before.rgba8 == renderer.read_pixels().unwrap().rgba8);
@@ -159,7 +171,14 @@ fn a_parameter_set_at_run_time_reaches_the_shader() {
             // Off, the frame is the frame without it.
             assert!(renderer.set_post_effect_enabled("tint", false));
             renderer.render_world(&world).unwrap();
-            assert!(renderer.read_pixels().unwrap().rgba8.chunks(4).any(|p| p[1] > 40));
+            assert!(
+                renderer
+                    .read_pixels()
+                    .unwrap()
+                    .rgba8
+                    .chunks(4)
+                    .any(|p| p[1] > 40)
+            );
             assert!(renderer.remove_post_effect("tint"));
         }
         // No parameter past the ones it declares, and no effect by another name.

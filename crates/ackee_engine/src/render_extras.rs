@@ -19,9 +19,7 @@ use ackee_asset::vat::{VatAsset, VatClip, bake_model, frames_at};
 use ackee_core::math::{Quat, Vec3};
 use ackee_core::{FixedTime, Handle};
 use ackee_ecs::{Component, Entity, World};
-use ackee_render::{
-    GpuMesh, GpuVat, LensFlare, PostEffect, Renderer, VatInstance, VatRenderer,
-};
+use ackee_render::{GpuMesh, GpuVat, LensFlare, PostEffect, Renderer, VatInstance, VatRenderer};
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::hierarchy::world_transform;
 use ackee_scene::render_extras::{
@@ -525,7 +523,12 @@ pub fn apply_post_effects(world: &mut World, asset_root: &Path, paths: &[String]
 }
 
 /// Sets a post effect's parameter by name; `false` where there is no such effect or parameter.
-pub fn set_post_parameter(world: &mut World, effect: &str, parameter: &str, value: [f32; 4]) -> bool {
+pub fn set_post_parameter(
+    world: &mut World,
+    effect: &str,
+    parameter: &str,
+    value: [f32; 4],
+) -> bool {
     let Some(index) = world.resource_mut::<PostEffects>().and_then(|effects| {
         let state = effects.effects.get_mut(effect)?;
         let index = state.parameters.iter().position(|p| p == parameter)?;

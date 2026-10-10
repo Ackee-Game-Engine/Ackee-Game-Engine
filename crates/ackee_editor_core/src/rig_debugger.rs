@@ -116,10 +116,7 @@ pub fn rig_step_lines(
             });
         }
     }
-    let height = joints
-        .iter()
-        .map(|p| p.y)
-        .fold(f32::NEG_INFINITY, f32::max)
+    let height = joints.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max)
         - joints.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
     let size = (height.max(0.5) * CROSS).max(0.01);
     for (at, target) in &step.effectors {
@@ -190,7 +187,12 @@ impl Editor {
     }
 
     /// The lines of the entity's `index`th step, for the scene view.
-    pub fn rig_debug_lines(&mut self, entity: Entity, index: usize, view: RigView) -> Vec<GizmoLine> {
+    pub fn rig_debug_lines(
+        &mut self,
+        entity: Entity,
+        index: usize,
+        view: RigView,
+    ) -> Vec<GizmoLine> {
         let steps = self.rig_debug_steps(entity);
         let Some(step) = steps.get(index) else {
             return Vec::new();
@@ -220,7 +222,7 @@ mod tests {
     use ackee_engine::asset::animation::{Joint, JointPose};
 
     fn chain() -> Skeleton {
-        let joints = (0..3)
+        let joints = (0..3usize)
             .map(|index| Joint {
                 name: format!("j{index}"),
                 parent: index.checked_sub(1),

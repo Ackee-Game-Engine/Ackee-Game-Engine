@@ -104,7 +104,10 @@ pub fn spline_ik(
         }
     } else {
         let start = (points[1] - points[0]).normalize_or_zero();
-        let swing = match ((points[last] - base).try_normalize(), to_target.try_normalize()) {
+        let swing = match (
+            (points[last] - base).try_normalize(),
+            to_target.try_normalize(),
+        ) {
             (Some(from), Some(to)) => Quat::from_rotation_arc(from, to),
             _ => Quat::IDENTITY,
         };
@@ -233,7 +236,8 @@ pub fn constrain(
             let rest = skeleton.global_poses(&skeleton.rest_pose());
             let offset = rest[target].inverse() * rest[joint];
             let globals = skeleton.global_poses(pose);
-            let (_, rotation, position) = (globals[target] * offset).to_scale_rotation_translation();
+            let (_, rotation, position) =
+                (globals[target] * offset).to_scale_rotation_translation();
             place(skeleton, pose, joint, position, weight);
             let model = ModelPose::new(skeleton, pose);
             write_rotations(skeleton, pose, &model, &[(joint, rotation)], weight);
@@ -257,7 +261,7 @@ mod tests {
 
     /// A tail: five bones of 0.2 m along +Z from the origin.
     fn tail() -> Skeleton {
-        let joints = (0..6)
+        let joints = (0..6usize)
             .map(|index| Joint {
                 name: format!("tail{index}"),
                 parent: index.checked_sub(1),
@@ -293,9 +297,16 @@ mod tests {
         spline_ik(&skeleton, &mut pose, &chain, target, 1.0);
         let at = positions(&skeleton, &pose);
         for pair in at.windows(2) {
-            assert!((pair[0].distance(pair[1]) - 0.2).abs() < 1e-4, "bones keep their length");
+            assert!(
+                (pair[0].distance(pair[1]) - 0.2).abs() < 1e-4,
+                "bones keep their length"
+            );
         }
-        assert!(at[5].distance(target) < 0.08, "the tip ends near the target: {}", at[5]);
+        assert!(
+            at[5].distance(target) < 0.08,
+            "the tip ends near the target: {}",
+            at[5]
+        );
         // Evenly: no joint takes the whole bend.
         let bends: Vec<f32> = (1..5)
             .map(|i| {
@@ -316,7 +327,11 @@ mod tests {
         let chain = chain_between(&skeleton, 0, 5).unwrap();
         spline_ik(&skeleton, &mut pose, &chain, Vec3::new(5.0, 0.0, 0.0), 1.0);
         let at = positions(&skeleton, &pose);
-        assert!((at[5] - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-3, "{}", at[5]);
+        assert!(
+            (at[5] - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-3,
+            "{}",
+            at[5]
+        );
     }
 
     #[test]
@@ -354,7 +369,10 @@ mod tests {
         let rest = skeleton.global_poses(&skeleton.rest_pose());
         let offset = globals[1].inverse() * globals[5];
         let rest_offset = rest[1].inverse() * rest[5];
-        assert!(offset.abs_diff_eq(rest_offset, 1e-4), "{offset} vs {rest_offset}");
+        assert!(
+            offset.abs_diff_eq(rest_offset, 1e-4),
+            "{offset} vs {rest_offset}"
+        );
 
         let mut copy = bent.clone();
         constrain(&skeleton, &mut copy, ConstraintKind::Copy, 2, 3, 1.0);

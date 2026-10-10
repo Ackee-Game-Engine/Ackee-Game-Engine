@@ -58,8 +58,6 @@
         "steps": 0.0,
         "fan": 0.0,
         "wind": 0.0,
-        "reach": 0.0,
-        "reach_miss": 0.0,
     },
     entities: [
         // ----- Sky and sun ---------------------------------------------------------------------
@@ -309,7 +307,6 @@
                 (type: "Wardrobe"),
                 (type: "Knockdown", properties: { "down_seconds": 1.6, "get_up_seconds": 1.0 }),
                 (type: "Stroll", properties: { "speed": 1.1, "stop_at": -6.5 }),
-                (type: "Reach"),
             ],
         ),
     ],

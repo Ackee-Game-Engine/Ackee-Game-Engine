@@ -15,6 +15,7 @@
         anti_aliasing: Taa,
         seed: 11,
     ),
+    globals: { "reach": 0.0, "reach_miss": 0.0 },
     entities: [
         (
             name: Some("Camera"),
@@ -61,7 +62,11 @@
             mesh: Some(Gltf("models/character.glb")),
             material: Some((asset: Some("materials/character.material.ron"))),
             animator: Some((clip: Some("Idle"))),
-            components: [(type: "CharacterStage", properties: { "walk_radius": 1.15 })],
+            components: [
+                (type: "CharacterStage", properties: { "walk_radius": 1.15 }),
+                // Phase 65: a reach with full-body IK while it stands in its idle.
+                (type: "Reach"),
+            ],
         ),
     ],
 )

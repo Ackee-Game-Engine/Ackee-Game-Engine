@@ -98,7 +98,13 @@ pub(crate) unsafe extern "C" fn fbik_set_joint(
         return false;
     };
     with_full_body(host, false, |api, world| {
-        api.set_joint(world, from_abi_entity(entity), joint, stiffness, max_degrees)
+        api.set_joint(
+            world,
+            from_abi_entity(entity),
+            joint,
+            stiffness,
+            max_degrees,
+        )
     })
 }
 

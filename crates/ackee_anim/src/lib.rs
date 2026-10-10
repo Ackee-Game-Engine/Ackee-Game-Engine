@@ -30,8 +30,8 @@
 //! usable from the engine, the editor's previews and the tools alike.
 
 pub mod author;
-pub mod constraints;
 pub mod blend_space;
+pub mod constraints;
 pub mod face;
 pub mod fbik;
 pub mod graph;
@@ -48,12 +48,12 @@ pub mod sync;
 pub mod xpbd;
 
 pub use author::{RolePose, clip_from_poses};
+pub use constraints::ConstraintKind;
+pub use fbik::{Effector, EffectorGoal, FullBodyRig, Goal, JointSettings};
 pub use graph::{
     ClipEvent, ClipSet, FiredEvent, GraphState, MATCH_HALFLIFE, PoseArena, PoseExpr, PoseHandle,
     REST, RigStep, TickOutput,
 };
-pub use constraints::ConstraintKind;
-pub use fbik::{Effector, EffectorGoal, FullBodyRig, Goal, JointSettings};
 pub use humanoid::HumanoidRole;
 pub use inertialize::Inertializer;
 pub use montage::{MONTAGE_SUFFIX, Montage, MontageEnd, MontageResult, MontageSection};

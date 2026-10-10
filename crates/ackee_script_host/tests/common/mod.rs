@@ -30,6 +30,8 @@ pub use frameworks::check_frameworks;
 #[allow(unused_imports)]
 pub use front_of_house::{FrontOfHouse, check_front_of_house};
 #[allow(unused_imports)]
+pub use full_body::check_full_body;
+#[allow(unused_imports)]
 pub use inventory::inventory_transcript;
 #[allow(unused_imports)]
 pub use pads::check_pads;
@@ -39,8 +41,6 @@ pub use players::check_players;
 pub use render_extras::check_render_extras;
 #[allow(unused_imports)]
 pub use synth::check_synth;
-#[allow(unused_imports)]
-pub use full_body::check_full_body;
 #[allow(unused_imports)]
 pub use timekeeper::{Timekeeping, check_timekeeper};
 #[allow(unused_imports)]

@@ -55,13 +55,6 @@ const GET_UP_CLIP_SECONDS: f32 = 1.5;
 const FAN_FACING: f32 = -12.8;
 const FAN_SPEED: f32 = 2.25;
 const FAN_EASE_SECONDS: f32 = 1.2;
-/// When she reaches out (Phase 65), how long she holds it and how long she takes to get there
-/// and back, in seconds.
-const REACH_START: f32 = 3.0;
-const REACH_HOLD: f32 = 1.4;
-const REACH_EASE: f32 = 0.6;
-/// Where her right hand goes, from where she stands: in front of her and a little out.
-const REACH_OFFSET: Vec3 = Vec3::new(-0.3, 1.0, 0.42);
 
 /// The character's name in the scene, which is how the components find each other's entities.
 const ADA: &str = "Ada";
@@ -537,64 +530,6 @@ impl Behaviour for FanSpin {
     }
 }
 
-/// The reach (Phase 65): a moment into the performance, Ada reaches her right hand out in front
-/// of her and back again. Full-body IK carries it: the hand goes to the point, her feet are
-/// pinned where the animation has them, and her hips and spine give what the arm alone
-/// cannot. How far the hand ended from the point goes into the report, which is what holds the
-/// solve to the bit in both languages.
-#[derive(Component, Debug)]
-pub struct Reach {
-    #[property]
-    start_at: f32,
-    #[property]
-    hold: f32,
-    #[property]
-    ease: f32,
-    /// How far in the reach is, 0 to 1.
-    #[property]
-    weight: f32,
-}
-
-impl Default for Reach {
-    fn default() -> Self {
-        Self {
-            start_at: REACH_START,
-            hold: REACH_HOLD,
-            ease: REACH_EASE,
-            weight: 0.0,
-        }
-    }
-}
-
-impl Behaviour for Reach {
-    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
-        let me = ctx.entity();
-        let t = ctx.elapsed() as f32 - self.start_at;
-        let ease = self.ease.max(1e-3);
-        let rise = t / ease;
-        let fall = (2.0 * ease + self.hold - t) / ease;
-        let down = ctx.global("down") > 0.5;
-        let was = self.weight;
-        self.weight = if down { 0.0 } else { eased(rise.min(fall)) };
-        ctx.set_global("reach", f64::from(self.weight));
-        if self.weight <= 0.0 {
-            if was > 0.0 {
-                for effector in ["right_hand", "left_foot", "right_foot"] {
-                    ctx.clear_effector(me, effector);
-                }
-            }
-            return;
-        }
-        let target = ctx.transform().translation + REACH_OFFSET;
-        ctx.set_effector(me, "right_hand", target, None, self.weight);
-        ctx.pin_effector(me, "left_foot", self.weight);
-        ctx.pin_effector(me, "right_foot", self.weight);
-        if let Some(miss) = ctx.effector_error(me, "right_hand") {
-            ctx.set_global("reach_miss", f64::from(miss));
-        }
-    }
-}
-
 // The order here is the order the components update in, and it matches the source list in
 // samples/portrait_cpp/CMakeLists.txt so both languages run the frame the same way round. The
 // camera moves first because the look-at aims at where it has just gone; the knockdown runs
@@ -608,8 +543,7 @@ ackee::module!(
         Wardrobe,
         Knockdown,
         Stroll,
-        FanSpin,
-        Reach
+        FanSpin
     ]
 );
 

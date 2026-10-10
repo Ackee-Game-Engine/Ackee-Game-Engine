@@ -46,13 +46,6 @@ inline constexpr float fan_facing = -12.8f;
 inline constexpr float fan_speed = 2.25f;
 inline constexpr float fan_ease_seconds = 1.2f;
 
-// When she reaches out (Phase 65), how long she holds it and how long she takes to get there
-// and back, in seconds; and where her right hand goes, from where she stands.
-inline constexpr float reach_start = 3.0f;
-inline constexpr float reach_hold = 1.4f;
-inline constexpr float reach_ease = 0.6f;
-inline constexpr ackee::Vec3 reach_offset{-0.3f, 1.0f, 0.42f};
-
 /// The character's name in the scene, which is how the components find each other's entities.
 inline constexpr const char* ada = "Ada";
 inline constexpr const char* camera_name = "Camera";

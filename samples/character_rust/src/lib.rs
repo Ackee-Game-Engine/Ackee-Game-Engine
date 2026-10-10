@@ -232,7 +232,76 @@ impl Behaviour for CharacterStage {
     }
 }
 
-ackee::module!("character_rust", [StudioCamera, CharacterStage]);
+/// When the figure reaches out (Phase 65), how long it takes and how long it holds, in
+/// seconds: while it stands in its idle, before the replay asks for the greeting.
+const REACH_START: f32 = 0.5;
+const REACH_EASE: f32 = 0.4;
+const REACH_HOLD: f32 = 0.8;
+/// Where its right hand goes, from where it stands: in front of it at the height of its waist.
+const REACH_OFFSET: Vec3 = Vec3::new(-0.25, 1.15, 0.35);
+
+/// The reach (Phase 65): half a second in, the figure reaches its right hand out in front of
+/// it and back again, carried by full-body IK with both feet pinned. How far the hand ended
+/// from the point goes into the report.
+#[derive(Component, Debug)]
+pub struct Reach {
+    #[property]
+    start_at: f32,
+    #[property]
+    ease: f32,
+    #[property]
+    hold: f32,
+    /// How far in the reach is, 0 to 1.
+    #[property]
+    weight: f32,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        Self {
+            start_at: REACH_START,
+            ease: REACH_EASE,
+            hold: REACH_HOLD,
+            weight: 0.0,
+        }
+    }
+}
+
+/// Smoothstep.
+fn eased(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Behaviour for Reach {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        let me = ctx.entity();
+        let t = ctx.elapsed() as f32 - self.start_at;
+        let ease = self.ease.max(1e-3);
+        let rise = t / ease;
+        let fall = (2.0 * ease + self.hold - t) / ease;
+        let was = self.weight;
+        self.weight = eased(rise.min(fall));
+        ctx.set_global("reach", f64::from(self.weight));
+        if self.weight <= 0.0 {
+            if was > 0.0 {
+                for effector in ["right_hand", "left_foot", "right_foot"] {
+                    ctx.clear_effector(me, effector);
+                }
+            }
+            return;
+        }
+        let target = ctx.transform().translation + REACH_OFFSET;
+        ctx.set_effector(me, "right_hand", target, None, self.weight);
+        ctx.pin_effector(me, "left_foot", self.weight);
+        ctx.pin_effector(me, "right_foot", self.weight);
+        if let Some(miss) = ctx.effector_error(me, "right_hand") {
+            ctx.set_global("reach_miss", f64::from(miss));
+        }
+    }
+}
+
+ackee::module!("character_rust", [StudioCamera, CharacterStage, Reach]);
 
 #[cfg(test)]
 mod tests {

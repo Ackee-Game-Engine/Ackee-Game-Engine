@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 45
+#define ACKEE_API_VERSION_MINOR 46
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -156,6 +156,10 @@
 // The first minor version with synths, [`AckeeApi::synth_play`] to
 // [`AckeeApi::synth_playing`] (Phase 64).
 #define ACKEE_SYNTH_MINOR 45
+
+// The first minor version with full-body IK, [`AckeeApi::fbik_set_effector`] to
+// [`AckeeApi::fbik_effector_error`] (Phase 65).
+#define ACKEE_FULL_BODY_MINOR 46
 
 // [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
 #define ACKEE_NO_MEMBER UINT32_MAX
@@ -955,6 +959,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.44 laid it out, which is where the 1.45 entries begin.
 #define ACKEE_API_1_44_SIZE 3080
+
+// The size of [`AckeeApi`] as ABI 1.45 laid it out, which is where the 1.46 entries begin.
+#define ACKEE_API_1_45_SIZE 3144
 
 typedef int32_t AckeeStatus;
 
@@ -3423,6 +3430,47 @@ typedef struct {
     bool (*synth_stop)(void *host, uint32_t synth, float seconds);
     // Whether a synth is playing: started and not stopped.
     bool (*synth_playing)(void *host, uint32_t synth);
+    // Pulls an effector towards a world-space position, and towards a world-space rotation
+    // when `rotation` is not null (null keeps the joint's rotation). `weight` is how much of
+    // the way there it goes; zero releases it. False for an entity whose skeleton is not a
+    // humanoid with a rig, an effector that is not one of the six, and a null `position`.
+    bool (*fbik_set_effector)(void *host,
+                              AckeeEntity entity,
+                              const char *effector,
+                              size_t effector_length,
+                              const AckeeVec3 *position,
+                              const AckeeQuat *rotation,
+                              float weight);
+    // Holds an effector's joint where the animation puts it, by `weight`, while the rest of the
+    // body reaches.
+    bool (*fbik_pin_effector)(void *host,
+                              AckeeEntity entity,
+                              const char *effector,
+                              size_t effector_length,
+                              float weight);
+    // Releases an effector, so the animation alone decides where its joint is again.
+    bool (*fbik_clear_effector)(void *host,
+                                AckeeEntity entity,
+                                const char *effector,
+                                size_t effector_length);
+    // How stiff a joint is, 0 to 1, and how far it may turn from the animation, in degrees
+    // (180 is no limit). False for a joint the solver does not know.
+    bool (*fbik_set_joint)(void *host,
+                           AckeeEntity entity,
+                           const char *joint,
+                           size_t joint_length,
+                           float stiffness,
+                           float max_degrees);
+    // How much of the gap a hand cannot reach the body closes by moving the hips
+    // (`body_pull`) and by leaning the spine (`lean`), each 0 to 1.
+    bool (*fbik_set_body)(void *host, AckeeEntity entity, float body_pull, float lean);
+    // How far an effector ended from its target at the last solve, in metres. False when it
+    // has not been solved.
+    bool (*fbik_effector_error)(void *host,
+                                AckeeEntity entity,
+                                const char *effector,
+                                size_t effector_length,
+                                float *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

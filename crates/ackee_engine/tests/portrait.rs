@@ -88,12 +88,6 @@ struct Observed {
     /// The frames those two were worst at, for the message when one of them is.
     skirt_stretch_frame: u64,
     skirt_drift_frame: u64,
-    /// The reach (Phase 65): the most of it seen, and while it was all the way in, the worst
-    /// distance between her right wrist and the point it reaches for, and how far either foot
-    /// moved from where it stood when the reach began.
-    reach_peak: f64,
-    reach_hand_worst: f32,
-    reach_feet_moved: f32,
     report: GameReport,
 }
 
@@ -122,9 +116,6 @@ const FOOT: [&str; 2] = ["foot.L", "foot.R"];
 /// rig; `wrist` is the hand.
 const SHOULDER: [&str; 2] = ["clavicle.L", "clavicle.R"];
 const WRIST: [&str; 2] = ["wrist.L", "wrist.R"];
-
-/// Where `Reach` puts her right hand, from where she stands (`REACH_OFFSET` in the module).
-const REACH_OFFSET: Vec3 = Vec3::new(-0.3, 1.0, 0.42);
 
 /// How far the ankle joint rides above the sole in the base's rest pose, in metres. It is what
 /// `Ada.rig.ron` measured and what the foot solver plants the foot by.
@@ -181,7 +172,6 @@ fn run() -> Observed {
         ..Default::default()
     };
     let mut start_z = 0.0f32;
-    let mut reach_feet: Option<[Vec3; 2]> = None;
     for frame in 0..FRAMES {
         game.step().unwrap();
         let world = game.world();
@@ -225,28 +215,6 @@ fn run() -> Observed {
             // Two seconds in: the ease has run and the performance is playing.
             if frame == 120 {
                 out.head_off_lens_settled = off_lens;
-            }
-        }
-
-        // The reach: her right hand to a point in front of her, feet pinned.
-        let reach = global(world, "reach");
-        if reach > 0.0 && reach_feet.is_none() {
-            reach_feet = Some(
-                FOOT.map(|joint| socket_transform(world, ada, joint).map_or(Vec3::ZERO, |(p, _)| p)),
-            );
-        }
-        out.reach_peak = out.reach_peak.max(reach);
-        if reach >= 1.0 {
-            let target = here.translation + REACH_OFFSET;
-            if let Some((wrist, _)) = socket_transform(world, ada, WRIST[1]) {
-                out.reach_hand_worst = out.reach_hand_worst.max(wrist.distance(target));
-            }
-            if let Some(feet) = reach_feet {
-                for (joint, start) in FOOT.iter().zip(feet) {
-                    if let Some((foot, _)) = socket_transform(world, ada, joint) {
-                        out.reach_feet_moved = out.reach_feet_moved.max(foot.distance(start));
-                    }
-                }
             }
         }
 
@@ -431,24 +399,6 @@ fn the_look_at_turns_her_head_onto_the_lens() {
         "the head stays within the chain's limits: {}° off her body at worst",
         observed.head_off_body_worst
     );
-}
-
-#[test]
-fn the_reach_puts_her_hand_on_the_point_and_keeps_her_feet() {
-    let observed = observed();
-    assert_eq!(observed.reach_peak, 1.0, "the reach eased all the way in");
-    assert!(
-        observed.reach_hand_worst < 0.03,
-        "her wrist stayed within 3 cm of the point: {} m",
-        observed.reach_hand_worst
-    );
-    assert!(
-        observed.reach_feet_moved < 0.01,
-        "her pinned feet stayed put: {} m",
-        observed.reach_feet_moved
-    );
-    let miss = observed.report.globals["reach_miss"];
-    assert!((0.0..0.03).contains(&miss), "the module heard the miss: {miss}");
 }
 
 #[test]

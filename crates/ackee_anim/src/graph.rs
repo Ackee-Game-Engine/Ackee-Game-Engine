@@ -956,8 +956,15 @@ impl GraphState {
                 let Some(chain) = chain else {
                     return (pose, motion);
                 };
-                spline_ik(skeleton, &mut pose.joints, &chain, target, share.clamp(0.0, 1.0));
-                let tip_at = ModelPose::new(skeleton, &pose.joints).positions[chain[chain.len() - 1]];
+                spline_ik(
+                    skeleton,
+                    &mut pose.joints,
+                    &chain,
+                    target,
+                    share.clamp(0.0, 1.0),
+                );
+                let tip_at =
+                    ModelPose::new(skeleton, &pose.joints).positions[chain[chain.len() - 1]];
                 let step = RigStep {
                     node,
                     kind: "Spline IK",
@@ -981,7 +988,14 @@ impl GraphState {
                 let Some(joint) = skeleton.joint_index(&joint) else {
                     return (pose, motion);
                 };
-                aim(skeleton, &mut pose.joints, joint, axis, target, share.clamp(0.0, 1.0));
+                aim(
+                    skeleton,
+                    &mut pose.joints,
+                    joint,
+                    axis,
+                    target,
+                    share.clamp(0.0, 1.0),
+                );
                 let at = ModelPose::new(skeleton, &pose.joints).positions[joint];
                 let step = RigStep {
                     node,

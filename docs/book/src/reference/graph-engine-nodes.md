@@ -110,6 +110,18 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.animation_event_name` (pure) | `entity`: entity, `index`: i32 | `Result`: string | `animation_event` |
 | `native.wait_for_animation_event` (latent) | `entity`: entity, `name`: string |  | `animation_event_count`, `animation_event` |
 
+## Animation / Full Body IK
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.clear_effector` | `entity`: entity, `effector`: string | `Result`: bool | `fbik_clear_effector` |
+| `native.effector_error` (pure) | `entity`: entity, `effector`: string | `solved`: bool, `error`: f32 | `fbik_effector_error` |
+| `native.pin_effector` | `entity`: entity, `effector`: string, `weight`: f32 | `Result`: bool | `fbik_pin_effector` |
+| `native.set_effector` | `entity`: entity, `effector`: string, `position`: vec3, `weight`: f32 | `Result`: bool | `fbik_set_effector` |
+| `native.set_effector_rotated` | `entity`: entity, `effector`: string, `position`: vec3, `rotation`: quat, `weight`: f32 | `Result`: bool | `fbik_set_effector` |
+| `native.set_ik_body` | `entity`: entity, `body_pull`: f32, `lean`: f32 | `Result`: bool | `fbik_set_body` |
+| `native.set_ik_joint` | `entity`: entity, `joint`: string, `stiffness`: f32, `max_degrees`: f32 | `Result`: bool | `fbik_set_joint` |
+
 ## Animation / Graphs
 
 | Node | Inputs | Outputs | ABI calls |

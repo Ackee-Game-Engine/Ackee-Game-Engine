@@ -120,6 +120,7 @@ nothing for it.
 
 Each solve iterates a fixed number of times over joints in a fixed order, with no randomness and
 no reading of the frame time. The same pose and effectors give the same bits on every machine.
-The portrait sample has Ada reach out with her right hand three seconds in, with her feet pinned.
-Her Rust and C++ modules report the same pose and the same `reach_miss`, which is how
-`ackee parity` holds the solve to C++ and Rust.
+The character studio's figure reaches out with its right hand half a second in, with its feet
+pinned. Its Rust and C++ modules report the same pose and the same `reach_miss`, which is how
+`ackee parity` holds the solve to C++ and Rust. A skinned humanoid that the scene gives no rig
+gets one, full body only, the first time gameplay sets an effector on it.

@@ -276,7 +276,17 @@ impl CharacterRig {
 
 // ----- Full-body IK (Phase 65a) ---------------------------------------------------------
 
+/// The entity's rig with a full body to solve. A skinned humanoid that was given no rig (a mesh
+/// with an animator and no character file) gets one the first time gameplay asks for an
+/// effector: its full body and nothing else, so its limbs and feet are left as they were.
 fn full_body_rig(world: &mut World, entity: Entity) -> Option<&mut CharacterRig> {
+    if !world.has::<CharacterRig>(entity) {
+        let skeleton = world.get::<Animator>(entity)?.skeleton().clone();
+        let full_body = FullBodyRig::detect(&skeleton)?;
+        let mut rig = CharacterRig::new(Rig::new(&RigAsset::default(), &skeleton).ok()?);
+        rig.full_body = Some(full_body);
+        world.insert(entity, rig).ok()?;
+    }
     world
         .get_mut::<CharacterRig>(entity)
         .filter(|rig| rig.full_body.is_some())
@@ -387,7 +397,13 @@ pub fn fbik_set_body(world: &mut World, entity: Entity, body_pull: f32, lean: f3
     else {
         return false;
     };
-    let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let unit = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
     full_body.body_pull = unit(body_pull);
     full_body.lean = unit(lean);
     true
@@ -441,9 +457,7 @@ fn solve_full_body(
             (effector, goal)
         })
         .collect();
-    let before = rig
-        .record
-        .then(|| ModelPose::new(skeleton, pose).positions);
+    let before = rig.record.then(|| ModelPose::new(skeleton, pose).positions);
     rig.effector_errors = full_body.solve(skeleton, pose, &goals);
     rig.last_solve = before.map(|before| {
         let after = ModelPose::new(skeleton, pose).positions;

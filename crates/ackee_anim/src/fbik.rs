@@ -336,11 +336,9 @@ impl FullBodyRig {
             };
             let (position, rotation, weight) = match *goal {
                 EffectorGoal::Target(goal) => (goal.position, goal.rotation, goal.weight),
-                EffectorGoal::Pin { weight } => (
-                    start.positions[joint],
-                    Some(start.rotations[joint]),
-                    weight,
-                ),
+                EffectorGoal::Pin { weight } => {
+                    (start.positions[joint], Some(start.rotations[joint]), weight)
+                }
             };
             let weight = if weight.is_finite() {
                 weight.clamp(0.0, 1.0)
@@ -366,7 +364,11 @@ impl FullBodyRig {
         for _ in 0..self.iterations.max(1) {
             self.bend_torso(skeleton, pose, &animated, &targets);
             self.reach_limbs(skeleton, pose, &animated, &targets);
-            if self.errors(skeleton, pose, &targets).values().all(|&e| e < 1e-4) {
+            if self
+                .errors(skeleton, pose, &targets)
+                .values()
+                .all(|&e| e < 1e-4)
+            {
                 break;
             }
         }
@@ -508,7 +510,8 @@ impl FullBodyRig {
                 continue;
             }
             let at = model.positions[shoulder];
-            let (Some(from), Some(to)) = ((root - at).try_normalize(), (target - at).try_normalize())
+            let (Some(from), Some(to)) =
+                ((root - at).try_normalize(), (target - at).try_normalize())
             else {
                 continue;
             };
@@ -602,9 +605,17 @@ mod tests {
             ("mixamorig:LeftArm", Some(6), Vec3::new(0.12, 0.0, 0.0)),
             ("mixamorig:LeftForeArm", Some(7), Vec3::new(0.28, 0.0, 0.0)),
             ("mixamorig:LeftHand", Some(8), Vec3::new(0.25, 0.0, 0.0)),
-            ("mixamorig:RightShoulder", Some(3), Vec3::new(-0.05, 0.1, 0.0)),
+            (
+                "mixamorig:RightShoulder",
+                Some(3),
+                Vec3::new(-0.05, 0.1, 0.0),
+            ),
             ("mixamorig:RightArm", Some(10), Vec3::new(-0.12, 0.0, 0.0)),
-            ("mixamorig:RightForeArm", Some(11), Vec3::new(-0.28, 0.0, 0.0)),
+            (
+                "mixamorig:RightForeArm",
+                Some(11),
+                Vec3::new(-0.28, 0.0, 0.0),
+            ),
             ("mixamorig:RightHand", Some(12), Vec3::new(-0.25, 0.0, 0.0)),
             ("mixamorig:LeftUpLeg", Some(0), Vec3::new(0.1, -0.05, 0.0)),
             // A slight bend at the knee, forwards, as a standing pose has.
@@ -612,7 +623,11 @@ mod tests {
             ("mixamorig:LeftFoot", Some(15), Vec3::new(0.0, -0.43, -0.03)),
             ("mixamorig:RightUpLeg", Some(0), Vec3::new(-0.1, -0.05, 0.0)),
             ("mixamorig:RightLeg", Some(17), Vec3::new(0.0, -0.44, 0.03)),
-            ("mixamorig:RightFoot", Some(18), Vec3::new(0.0, -0.43, -0.03)),
+            (
+                "mixamorig:RightFoot",
+                Some(18),
+                Vec3::new(0.0, -0.43, -0.03),
+            ),
         ];
         let joints = bones
             .iter()
@@ -684,7 +699,10 @@ mod tests {
         }
         assert!(at(&skeleton, &pose, 16).distance(feet.0) < 1e-3);
         assert!(at(&skeleton, &pose, 19).distance(feet.1) < 1e-3);
-        assert!(pose.iter().all(|j| j.rotation.is_finite() && j.translation.is_finite()));
+        assert!(
+            pose.iter()
+                .all(|j| j.rotation.is_finite() && j.translation.is_finite())
+        );
     }
 
     #[test]
@@ -706,7 +724,10 @@ mod tests {
         let hand = at(&skeleton, &pose, 9);
         let before = at(&skeleton, &rest, 9).distance(far);
         assert!(errors[&Effector::LeftHand] < before * 0.5, "{errors:?}");
-        assert!(hand.distance(far) < 0.05, "the hand nearly gets there: {hand}");
+        assert!(
+            hand.distance(far) < 0.05,
+            "the hand nearly gets there: {hand}"
+        );
     }
 
     #[test]
@@ -726,7 +747,10 @@ mod tests {
         let reach = leg.reach(&ModelPose::new(&skeleton, &skeleton.rest_pose()));
         let root = at(&skeleton, &pinned, leg.upper);
         let foot = at(&skeleton, &skeleton.rest_pose(), leg.end);
-        assert!(root.distance(foot) <= reach + 1e-3, "the leg still reaches the foot");
+        assert!(
+            root.distance(foot) <= reach + 1e-3,
+            "the leg still reaches the foot"
+        );
         assert!(errors[&Effector::LeftFoot] < 1e-3, "{errors:?}");
         assert!(at(&skeleton, &free, 0).z > at(&skeleton, &pinned, 0).z);
     }
@@ -745,7 +769,10 @@ mod tests {
         let errors = rig.solve(&skeleton, &mut pose, &goals);
         assert!(errors.values().all(|e| *e < 1e-3), "{errors:?}");
         let knee = at(&skeleton, &pose, 15);
-        assert!(knee.z > 0.05, "the knees bend forwards as they were: {knee}");
+        assert!(
+            knee.z > 0.05,
+            "the knees bend forwards as they were: {knee}"
+        );
     }
 
     #[test]
@@ -759,13 +786,19 @@ mod tests {
         rig.solve(&skeleton, &mut pose, &goals);
         for &joint in &rig.torso[..rig.torso.len() - 1] {
             let turned = rest[joint].rotation.angle_between(pose[joint].rotation);
-            assert!(turned <= rig.settings(joint).max_angle + 1e-4, "{joint} turned {turned}");
+            assert!(
+                turned <= rig.settings(joint).max_angle + 1e-4,
+                "{joint} turned {turned}"
+            );
         }
         // A rigid lower back leaves the bending to the joints above it.
-        rig.joints.insert(1, JointSettings {
-            stiffness: 1.0,
-            max_angle: PI,
-        });
+        rig.joints.insert(
+            1,
+            JointSettings {
+                stiffness: 1.0,
+                max_angle: PI,
+            },
+        );
         let mut stiff = rest.clone();
         rig.solve(&skeleton, &mut stiff, &goals);
         assert!(rest[1].rotation.angle_between(stiff[1].rotation) < 1e-5);

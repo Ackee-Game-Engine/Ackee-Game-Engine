@@ -20,5 +20,4 @@ ackee_add_module(portrait_cpp SOURCES
     src/wardrobe.cpp
     src/knockdown.cpp
     src/stroll.cpp
-    src/fan_spin.cpp
-    src/reach.cpp)
+    src/fan_spin.cpp)

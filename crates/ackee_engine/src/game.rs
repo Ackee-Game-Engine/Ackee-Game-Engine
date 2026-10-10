@@ -769,6 +769,9 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             // on by the step.
             system(|world: &mut World| {
                 crate::render_extras::activate_vat_crowds(world);
+                // Crowds that walk (Phase 67) move their members before they play on.
+                crate::crowds::activate_crowds(world);
+                crate::crowds::step_crowds(world);
                 crate::render_extras::step_vat_crowds(world);
             })
             .label(VAT_CROWDS)

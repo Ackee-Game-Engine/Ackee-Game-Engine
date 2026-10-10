@@ -71,6 +71,7 @@ pub mod render_extras_api;
 pub mod render_volumes;
 pub mod replication;
 pub mod reverb_zones;
+pub mod crowds;
 pub mod rigs;
 mod runner;
 pub mod scene_change;

@@ -291,6 +291,56 @@ impl Default for VatGridDesc {
     }
 }
 
+/// A crowd that walks (Phase 67): its members become agents, spawned in a rectangle and sent
+/// to goals, steered around each other and the walls by `ackee_crowd`. Rectangles and goals are
+/// on the ground, x and z, relative to the crowd's entity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CrowdWalkDesc {
+    /// How many agents to spawn, on top of the listed and grid members.
+    pub agents: u32,
+    /// Where they spawn: the rectangle's two corners.
+    pub spawn: [[f32; 2]; 2],
+    /// The ground they walk on; empty is the spawn rectangle with 20 m round it. Where the scene
+    /// has a navigation mesh, only its cells on the mesh are walkable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<[[f32; 2]; 2]>,
+    /// The walkable grid's cell, metres.
+    pub cell: f32,
+    /// Each agent walks to one of these, in turn by its number.
+    pub goals: Vec<[f32; 2]>,
+    pub max_speed: f32,
+    pub radius: f32,
+    /// Distance bands of detail, metres from the nearest camera, and how often far agents step.
+    pub near: f32,
+    pub far: f32,
+    pub far_interval: u32,
+    /// The clips played while walking (sped up with the pace) and while standing.
+    pub walk_clip: String,
+    pub idle_clip: String,
+    pub seed: u64,
+}
+
+impl Default for CrowdWalkDesc {
+    fn default() -> Self {
+        Self {
+            agents: 100,
+            spawn: [[-10.0, -10.0], [10.0, 10.0]],
+            area: None,
+            cell: 0.5,
+            goals: Vec::new(),
+            max_speed: 1.4,
+            radius: 0.3,
+            near: 30.0,
+            far: 80.0,
+            far_interval: 4,
+            walk_clip: "Walk".into(),
+            idle_clip: "Idle".into(),
+            seed: 1,
+        }
+    }
+}
+
 /// An entity's `vat_crowd` section: a crowd of one baked mesh, drawn in one draw (Phase 63b).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -302,6 +352,9 @@ pub struct VatCrowdDesc {
     pub instances: Vec<VatInstanceDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grid: Option<VatGridDesc>,
+    /// Members that walk as a crowd (Phase 67).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub walk: Option<CrowdWalkDesc>,
 }
 
 impl VatCrowdDesc {

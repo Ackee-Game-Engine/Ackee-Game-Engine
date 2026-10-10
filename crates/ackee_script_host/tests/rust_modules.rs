@@ -40,6 +40,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Concierge",
             "probe_rust.Couch",
             "probe_rust.Crowded",
+            "probe_rust.Crowder",
             "probe_rust.Despawner",
             "probe_rust.Director",
             "probe_rust.Diver",
@@ -1181,6 +1182,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Concierge",
             "probe_rust.Couch",
             "probe_rust.Crowded",
+            "probe_rust.Crowder",
             "probe_rust.Director",
             "probe_rust.Diver",
             "probe_rust.Driver",
@@ -1504,6 +1506,47 @@ fn reactivity_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_reactivity(&mut host, &mut world, "probe_rust.Observer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.48: a walking crowd's agents from Rust gameplay code. The C++ half is
+/// `cpp_crowd_agents_from_gameplay_code`; both go through `common::check_crowd_agents`.
+#[test]
+fn crowd_agents_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_crowd_agents(&mut host, &mut world, "probe_rust.Crowder");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.47 (Phase 66's reactivity) loads on a newer host and finds
+/// `event_trigger` where 1.47 put it (Phase 67).
+#[test]
+fn frozen_abi_1_47_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_47())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_47");
+    let ty = "probe_abi_1_47.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_47"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("solved"), Some(PropertyValue::Bool(false)));
+    assert_eq!(
+        get("triggered"),
+        Some(PropertyValue::Bool(false)),
+        "an event with no name"
+    );
     host.unload_all(&mut world);
 }
 

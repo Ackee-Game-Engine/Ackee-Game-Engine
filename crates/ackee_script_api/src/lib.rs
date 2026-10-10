@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 47;
+pub const ACKEE_API_VERSION_MINOR: u32 = 48;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -199,6 +199,11 @@ pub const ACKEE_OBSERVE_CHANGED: u32 = 1;
 pub const ACKEE_OBSERVE_REMOVED: u32 = 2;
 /// When the event `subject` is triggered on an entity ([`AckeeApi::event_trigger`]).
 pub const ACKEE_OBSERVE_EVENT: u32 = 3;
+/// The first minor version with the agents of walking crowds, [`AckeeApi::crowd_agent_count`]
+/// to [`AckeeApi::crowd_agent`] (Phase 67).
+pub const ACKEE_CROWD_AGENTS_MINOR: u32 = 48;
+/// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
+pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
 pub const ACKEE_NO_MEMBER: u32 = u32::MAX;
 /// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
@@ -4090,6 +4095,62 @@ pub struct AckeeApi {
         event: *const c_char,
         event_length: usize,
     ) -> bool,
+
+    // ----- ABI 1.48 -------------------------------------------------------------------------
+    // Crowd agents (Phase 67): the agents of a crowd that walks (a VAT crowd whose scene
+    // section has a `walk`), each with a goal it steers to around the others and the blocked
+    // ground. Positions and goals are relative to the crowd's entity and on its ground
+    // plane: a call ignores the y it is given and answers with y 0. An agent is named by its
+    // id, which is its own until it is removed; a freed id is reused, lowest first, by the next
+    // agent added. A removed agent's member stays standing where it was.
+    /// How many agents a walking crowd has; 0 for an entity that is not one.
+    pub crowd_agent_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// How many of a walking crowd's agents have arrived at their goals; 0 for an entity that
+    /// is not one.
+    pub crowd_arrived_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// Adds an agent at `position` walking to `goal`, drawn as a new member; its id, or
+    /// [`ACKEE_NO_CROWD_AGENT`] for an entity that is not a walking crowd.
+    pub crowd_agent_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        position: *const AckeeVec3,
+        goal: *const AckeeVec3,
+    ) -> u32,
+    /// Removes an agent. False for an entity that is not a walking crowd, or an id that is not
+    /// one of its agents.
+    pub crowd_agent_remove:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, agent: u32) -> bool,
+    /// Gives an agent a new goal; it walks again even if it had arrived. False for an entity
+    /// that is not a walking crowd, or an id that is not one of its agents.
+    pub crowd_agent_set_goal: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        agent: u32,
+        goal: *const AckeeVec3,
+    ) -> bool,
+    /// An agent of a walking crowd. False for an entity that is not one, or an id that is not
+    /// one of its agents.
+    pub crowd_agent: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        agent: u32,
+        out: *mut AckeeCrowdAgent,
+    ) -> bool,
+}
+
+/// An agent of a walking crowd (ABI 1.48). Positions are relative to the crowd's entity, on
+/// its ground plane (y is 0).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeCrowdAgent {
+    pub position: AckeeVec3,
+    /// Metres per second.
+    pub velocity: AckeeVec3,
+    pub goal: AckeeVec3,
+    /// 1 once the agent has arrived at its goal, else 0.
+    pub arrived: u32,
+    /// How far it is from the camera, which sets how often it steers: 0 near, 1 mid, 2 far.
+    pub band: u32,
 }
 
 /// A member of a crowd (ABI 1.44).
@@ -4704,7 +4765,11 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, fbik_set_effector) == ACKEE_API_1_45_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, component_require) == ACKEE_API_1_45_SIZE + 6 * 8);
     assert!(std::mem::offset_of!(AckeeApi, component_require) == ACKEE_API_1_46_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_46_SIZE + 4 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, crowd_agent_count) == ACKEE_API_1_46_SIZE + 4 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, crowd_agent_count) == ACKEE_API_1_47_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_47_SIZE + 6 * 8);
+    assert!(size_of::<AckeeCrowdAgent>() == 44);
+    assert!(std::mem::offset_of!(AckeeCrowdAgent, arrived) == 36);
     assert!(size_of::<AckeeVatMember>() == 32);
     assert!(size_of::<AckeeDestructibleState>() == 16);
     assert!(size_of::<AckeeConnectionEvent>() == 12);
@@ -4845,6 +4910,10 @@ pub const ACKEE_API_1_45_SIZE: usize = 3144;
 /// The size of [`AckeeApi`] as ABI 1.46 laid it out, which is where the 1.47 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_46_SIZE: usize = 3192;
+
+/// The size of [`AckeeApi`] as ABI 1.47 laid it out, which is where the 1.48 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_47_SIZE: usize = 3224;
 
 #[cfg(test)]
 mod tests {

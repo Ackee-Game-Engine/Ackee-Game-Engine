@@ -851,6 +851,19 @@ struct Spatial {
     friend bool operator==(const Spatial&, const Spatial&) = default;
 };
 
+/// One agent of a walking crowd (ABI 1.48), relative to the crowd's entity.
+struct CrowdAgent {
+    Vec3 position{};
+    /// Metres per second.
+    Vec3 velocity{};
+    Vec3 goal{};
+    /// Whether it has arrived at its goal.
+    bool arrived = false;
+    /// How far it is from the camera, which sets how often it steers: 0 near, 1 mid, 2 far.
+    std::uint32_t band = 0;
+    friend bool operator==(const CrowdAgent&, const CrowdAgent&) = default;
+};
+
 /// What an observer watches (ABI 1.47), for `Component::observe`: a component added to an entity
 /// that did not have it, changed on one that did, or about to be removed (or its entity
 /// despawned); or an event triggered on an entity (`Component::trigger_event`).
@@ -2302,6 +2315,60 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.48: crowd agents --------------------------------------------------------------
+    //
+    // A crowd with a `walk` section steps its members as agents, each walking to a goal round the
+    // blocked ground and the other agents. An agent is named by its id, which is its own until it
+    // is removed; a freed id is reused, lowest first, by the next agent added, and a removed
+    // agent's member stays standing where it was. Places are relative to the crowd's entity and
+    // on its ground: the y given is ignored and the y read back is 0. On an older host no entity
+    // is a walking crowd: as the Rust SDK.
+
+    /// Whether the host has the ABI 1.48 calls.
+    [[nodiscard]] bool has_crowd_agents() const { return api().abi_minor >= ACKEE_CROWD_AGENTS_MINOR; }
+    /// How many agents a walking crowd has; 0 for an entity that is not one.
+    [[nodiscard]] std::uint32_t crowd_agent_count(Entity crowd) const {
+        return has_crowd_agents() ? api().crowd_agent_count(context().host, crowd.raw()) : 0;
+    }
+    /// How many of a walking crowd's agents have arrived at their goals.
+    [[nodiscard]] std::uint32_t crowd_arrived_count(Entity crowd) const {
+        return has_crowd_agents() ? api().crowd_arrived_count(context().host, crowd.raw()) : 0;
+    }
+    /// Adds an agent at `at` walking to `goal`; its id. None for an entity that is not a walking
+    /// crowd.
+    std::optional<std::uint32_t> add_crowd_agent(Entity crowd, Vec3 at, Vec3 goal) {
+        if (!has_crowd_agents()) {
+            return std::nullopt;
+        }
+        const AckeeVec3 raw_at{at.x, at.y, at.z};
+        const AckeeVec3 raw_goal{goal.x, goal.y, goal.z};
+        const std::uint32_t agent = api().crowd_agent_add(context().host, crowd.raw(), &raw_at, &raw_goal);
+        if (agent == ACKEE_NO_CROWD_AGENT) {
+            return std::nullopt;
+        }
+        return agent;
+    }
+    /// Removes an agent. False for an id that is not one of the crowd's agents.
+    bool remove_crowd_agent(Entity crowd, std::uint32_t agent) {
+        return has_crowd_agents() && api().crowd_agent_remove(context().host, crowd.raw(), agent);
+    }
+    /// Sends an agent to a new goal; it walks again even if it had arrived. False for an id that is
+    /// not one of the crowd's agents.
+    bool set_crowd_agent_goal(Entity crowd, std::uint32_t agent, Vec3 goal) {
+        const AckeeVec3 raw{goal.x, goal.y, goal.z};
+        return has_crowd_agents() && api().crowd_agent_set_goal(context().host, crowd.raw(), agent, &raw);
+    }
+    /// An agent of a walking crowd.
+    [[nodiscard]] std::optional<CrowdAgent> crowd_agent(Entity crowd, std::uint32_t agent) const {
+        AckeeCrowdAgent out{};
+        if (!has_crowd_agents() || !api().crowd_agent(context().host, crowd.raw(), agent, &out)) {
+            return std::nullopt;
+        }
+        return CrowdAgent{Vec3{out.position.x, out.position.y, out.position.z},
+                          Vec3{out.velocity.x, out.velocity.y, out.velocity.z},
+                          Vec3{out.goal.x, out.goal.y, out.goal.z}, out.arrived != 0, out.band};
     }
 
     // ----- ABI 1.47: required components and observers ---------------------------------------

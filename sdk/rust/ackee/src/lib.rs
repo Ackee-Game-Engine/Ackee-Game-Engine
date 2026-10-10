@@ -45,6 +45,7 @@ mod audio;
 mod characters;
 mod connection;
 mod context;
+mod crowd_agents;
 mod debug;
 mod destruction;
 mod display;
@@ -98,6 +99,7 @@ pub use characters::{
 };
 pub use connection::{ConnectionEvent, TalkMode};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
+pub use crowd_agents::CrowdAgent;
 pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;

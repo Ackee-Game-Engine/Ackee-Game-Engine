@@ -246,6 +246,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(synths());
     natives.extend(full_body());
     natives.extend(reactivity());
+    natives.extend(crowd_agents());
     natives
 }
 
@@ -7226,6 +7227,129 @@ unsafe fn observe_with<const KIND: u32>(
         )
     };
     Ok(Some(PropertyValue::U32(id)))
+}
+
+/// ABI 1.48 (Phase 67): the agents of crowds that walk. Places are relative to the crowd's
+/// entity; their y is ignored on the way in and 0 on the way out.
+fn crowd_agents() -> Vec<Native> {
+    vec![
+        context(
+            "crowd_agent_count",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.crowd_agent_count)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_agent_count"]),
+        context(
+            "crowd_arrived_count",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.crowd_arrived_count)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_arrived_count"]),
+        context(
+            "add_crowd_agent",
+            IMPURE,
+            &[
+                entity(),
+                ("position", TypeDesc::Vec3),
+                ("goal", TypeDesc::Vec3),
+            ],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                let (position, goal) = (v3(&args[1]), v3(&args[2]));
+                // SAFETY: both places are readable for the call.
+                let agent = unsafe {
+                    (HOST_API.crowd_agent_add)(host, target(me, &args[0]), &position, &goal)
+                };
+                Ok(Some(PropertyValue::I32(
+                    if agent == ackee_script_api::ACKEE_NO_CROWD_AGENT {
+                        -1
+                    } else {
+                        agent as i32
+                    },
+                )))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_agent_add"]),
+        context(
+            "remove_crowd_agent",
+            IMPURE,
+            &[entity(), ("agent", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let removed = unsafe {
+                    (HOST_API.crowd_agent_remove)(host, target(me, &args[0]), unsigned(&args[1]))
+                };
+                Ok(Some(PropertyValue::Bool(removed)))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_agent_remove"]),
+        context(
+            "set_crowd_agent_goal",
+            IMPURE,
+            &[entity(), ("agent", TypeDesc::U32), ("goal", TypeDesc::Vec3)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let goal = v3(&args[2]);
+                // SAFETY: the goal is readable for the call.
+                let set = unsafe {
+                    (HOST_API.crowd_agent_set_goal)(
+                        host,
+                        target(me, &args[0]),
+                        unsigned(&args[1]),
+                        &goal,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_agent_set_goal"]),
+        context(
+            "crowd_agent",
+            PURE,
+            &[entity(), ("agent", TypeDesc::U32)],
+            Some(crate::natives::outputs_struct(
+                "crowd_agent",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("position", TypeDesc::Vec3),
+                    ("velocity", TypeDesc::Vec3),
+                    ("goal", TypeDesc::Vec3),
+                    ("arrived", TypeDesc::Bool),
+                    ("band", TypeDesc::I32),
+                ],
+            )),
+            |host, me, args| {
+                let mut out = ackee_script_api::AckeeCrowdAgent::default();
+                // SAFETY: `out` is writable.
+                let found = unsafe {
+                    (HOST_API.crowd_agent)(host, target(me, &args[0]), unsigned(&args[1]), &mut out)
+                };
+                let place = |v: AckeeVec3| PropertyValue::Vec3([v.x, v.y, v.z]);
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("position", place(out.position)),
+                    ("velocity", place(out.velocity)),
+                    ("goal", place(out.goal)),
+                    ("arrived", PropertyValue::Bool(out.arrived != 0)),
+                    ("band", PropertyValue::I32(out.band as i32)),
+                ])))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_agent"]),
+    ]
 }
 
 /// A crowd member from a node's six member inputs.

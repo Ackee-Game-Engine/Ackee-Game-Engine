@@ -26,6 +26,7 @@ mod api_agents;
 mod api_audio;
 mod api_characters;
 mod api_connection;
+mod api_crowd_agents;
 mod api_debug;
 mod api_destruction;
 mod api_display;
@@ -186,6 +187,7 @@ pub struct ScriptHost {
     synth_api: Option<Box<dyn SynthApi>>,
     full_body_api: Option<Box<dyn FullBodyApi>>,
     reactivity_api: Option<Box<dyn ReactivityApi>>,
+    crowd_agents_api: Option<Box<dyn CrowdAgentsApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -632,6 +634,38 @@ pub trait ReactivityApi: Send + Sync + std::fmt::Debug {
     fn inserter(&self, name: &str) -> Option<ackee_ecs::RequireFn>;
 }
 
+/// A walking crowd's agent as the ABI 1.48 calls carry it: on the ground relative to the
+/// crowd's entity, each place as `[x, z]`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CrowdAgentState {
+    pub position: [f32; 2],
+    pub velocity: [f32; 2],
+    pub goal: [f32; 2],
+    pub arrived: bool,
+    /// 0 near, 1 mid, 2 far.
+    pub band: u32,
+}
+
+/// What the engine answers the ABI 1.48 calls with (Phase 67): the agents of crowds that walk,
+/// whose sims live in `ackee_engine`. Places are on the ground relative to the crowd's entity,
+/// as `[x, z]`. Installed as [`ActionApi`] is; without one, every call answers as for an
+/// entity that is not a walking crowd.
+pub trait CrowdAgentsApi: Send + Sync + std::fmt::Debug {
+    fn agent_count(&self, world: &World, entity: Entity) -> u32;
+    fn arrived_count(&self, world: &World, entity: Entity) -> u32;
+    /// The new agent's id.
+    fn add_agent(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        position: [f32; 2],
+        goal: [f32; 2],
+    ) -> Option<u32>;
+    fn remove_agent(&self, world: &mut World, entity: Entity, agent: u32) -> bool;
+    fn set_goal(&self, world: &mut World, entity: Entity, agent: u32, goal: [f32; 2]) -> bool;
+    fn agent(&self, world: &World, entity: Entity, agent: u32) -> Option<CrowdAgentState>;
+}
+
 /// A crowd's member as the ABI 1.44 calls carry it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CrowdMember {
@@ -932,6 +966,7 @@ impl ScriptHost {
             synth_api: None,
             full_body_api: None,
             reactivity_api: None,
+            crowd_agents_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -1087,6 +1122,16 @@ impl ScriptHost {
 
     pub fn reactivity_api(&self) -> Option<&dyn ReactivityApi> {
         self.reactivity_api.as_deref()
+    }
+
+    /// Answers the ABI 1.48 crowd agent calls through `api` (see [`CrowdAgentsApi`]). `None`
+    /// makes them answer as for an entity that is not a walking crowd.
+    pub fn set_crowd_agents_api(&mut self, api: Option<Box<dyn CrowdAgentsApi>>) {
+        self.crowd_agents_api = api;
+    }
+
+    pub fn crowd_agents_api(&self) -> Option<&dyn CrowdAgentsApi> {
+        self.crowd_agents_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

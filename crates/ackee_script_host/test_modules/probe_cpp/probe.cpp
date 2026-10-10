@@ -1095,6 +1095,51 @@ public:
 };
 ACKEE_REGISTER(CppObserver);
 
+// Every ABI 1.48 call from gameplay code, like `Crowder` in the Rust probe.
+class CppCrowder : public ackee::Component {
+    ACKEE_COMPONENT(CppCrowder)
+public:
+    ACKEE_PROPERTY(std::int32_t, agents) = 0;
+    ACKEE_PROPERTY(std::int32_t, arrived) = 0;
+    ACKEE_PROPERTY(std::int32_t, added) = 0;
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(float, x) = 0.0f;
+    ACKEE_PROPERTY(float, height) = 0.0f;
+    ACKEE_PROPERTY(float, z) = 0.0f;
+    ACKEE_PROPERTY(float, pace) = 0.0f;
+    ACKEE_PROPERTY(float, goal_z) = 0.0f;
+    ACKEE_PROPERTY(bool, there) = false;
+    ACKEE_PROPERTY(std::int32_t, band) = 0;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, sent) = false;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, stale) = false;
+
+    void play(ackee::Entity crowd) {
+        agents = static_cast<std::int32_t>(crowd_agent_count(crowd));
+        arrived = static_cast<std::int32_t>(crowd_arrived_count(crowd));
+        const std::optional<std::uint32_t> agent =
+            add_crowd_agent(crowd, ackee::Vec3{0.0f, 5.0f, -5.0f}, ackee::Vec3{20.0f, 0.0f, 10.0f});
+        added = agent ? static_cast<std::int32_t>(*agent) : -1;
+        refused = !add_crowd_agent(entity(), ackee::Vec3{}, ackee::Vec3{});
+        const ackee::CrowdAgent walker = crowd_agent(crowd, 3).value_or(ackee::CrowdAgent{});
+        x = walker.position.x;
+        height = walker.position.y;
+        z = walker.position.z;
+        pace = walker.velocity.x;
+        goal_z = walker.goal.z;
+        there = walker.arrived;
+        band = static_cast<std::int32_t>(walker.band);
+        missing = !crowd_agent(crowd, 30);
+        sent = set_crowd_agent_goal(crowd, 3, ackee::Vec3{-20.0f, 1.0f, 10.0f});
+        removed = remove_crowd_agent(crowd, 3);
+        stale = !remove_crowd_agent(crowd, 30);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("crowd")))
+};
+ACKEE_REGISTER(CppCrowder);
+
 // Every ABI 1.44 call from gameplay code, like `Crowded` in the Rust probe.
 class CppCrowded : public ackee::Component {
     ACKEE_COMPONENT(CppCrowded)

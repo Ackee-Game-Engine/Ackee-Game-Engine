@@ -1101,6 +1101,7 @@ ackee::module!(
         Synthesist,
         Reacher,
         Observer,
+        Crowder,
         Diver,
         Shipper,
         Heard,
@@ -1158,6 +1159,7 @@ ackee::module!(
         Synthesist,
         Reacher,
         Observer,
+        Crowder,
         Diver,
         Shipper,
         Heard,
@@ -3169,6 +3171,72 @@ impl Observer {
 }
 
 impl Behaviour for Observer {}
+
+/// Every ABI 1.48 call from gameplay code (Phase 67): a walking crowd's agents counted, one
+/// added (with a y that is dropped) and one refused, one read, sent somewhere else and removed.
+/// `CppCrowder` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Crowder {
+    #[property]
+    agents: i32,
+    #[property]
+    arrived: i32,
+    #[property]
+    added: i32,
+    #[property]
+    refused: bool,
+    /// Agent 3 as it reads.
+    #[property]
+    x: f32,
+    #[property]
+    height: f32,
+    #[property]
+    z: f32,
+    #[property]
+    pace: f32,
+    #[property]
+    goal_z: f32,
+    #[property]
+    there: bool,
+    #[property]
+    band: i32,
+    #[property]
+    missing: bool,
+    #[property]
+    sent: bool,
+    #[property]
+    removed: bool,
+    #[property]
+    stale: bool,
+}
+
+#[ackee::functions]
+impl Crowder {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, crowd: Entity) {
+        self.agents = ctx.crowd_agent_count(crowd) as i32;
+        self.arrived = ctx.crowd_arrived_count(crowd) as i32;
+        self.added = ctx
+            .add_crowd_agent(crowd, Vec3::new(0.0, 5.0, -5.0), Vec3::new(20.0, 0.0, 10.0))
+            .map_or(-1, |agent| agent as i32);
+        let me = ctx.entity();
+        self.refused = ctx.add_crowd_agent(me, Vec3::ZERO, Vec3::ZERO).is_none();
+        let agent = ctx.crowd_agent(crowd, 3).unwrap_or_default();
+        self.x = agent.position.x;
+        self.height = agent.position.y;
+        self.z = agent.position.z;
+        self.pace = agent.velocity.x;
+        self.goal_z = agent.goal.z;
+        self.there = agent.arrived;
+        self.band = agent.band as i32;
+        self.missing = ctx.crowd_agent(crowd, 30).is_none();
+        self.sent = ctx.set_crowd_agent_goal(crowd, 3, Vec3::new(-20.0, 1.0, 10.0));
+        self.removed = ctx.remove_crowd_agent(crowd, 3);
+        self.stale = !ctx.remove_crowd_agent(crowd, 30);
+    }
+}
+
+impl Behaviour for Crowder {}
 
 /// Every ABI 1.44 call from gameplay code (Phase 63): a crowd's members read, placed, added
 /// and played, and a post effect's parameter. `CppCrowded` in the C++ probe does the same.

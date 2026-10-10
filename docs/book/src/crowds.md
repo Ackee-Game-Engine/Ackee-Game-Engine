@@ -60,16 +60,32 @@ ABI 1.48 adds agents, removes them, sends them places and reads them:
 
 ```rust
 let crowd = ctx.find_entity("Market crowd").unwrap();
-let shopper = ctx.add_crowd_agent(crowd, Vec3::new(0.0, 0.0, -5.0), Vec3::new(20.0, 0.0, 10.0));
-ctx.set_crowd_agent_goal(crowd, shopper, Vec3::new(-20.0, 0.0, 10.0));
-if let Some(agent) = ctx.crowd_agent(crowd, shopper) {
-    // agent.position, agent.velocity, agent.goal, agent.arrived
+let at = Vec3::new(0.0, 0.0, -5.0);
+if let Some(shopper) = ctx.add_crowd_agent(crowd, at, Vec3::new(20.0, 0.0, 10.0)) {
+    ctx.set_crowd_agent_goal(crowd, shopper, Vec3::new(-20.0, 0.0, 10.0));
+    if let Some(agent) = ctx.crowd_agent(crowd, shopper) {
+        // agent.position, agent.velocity, agent.goal, agent.arrived, agent.band
+    }
 }
 let there = ctx.crowd_arrived_count(crowd);
 ```
 
-Positions and goals are relative to the crowd's entity, and their y is ignored. An agent that is
-removed leaves its member standing where it was. A slot that is freed is reused, lowest first.
+```cpp
+const auto shopper = add_crowd_agent(crowd, ackee::Vec3{0.0f, 0.0f, -5.0f}, ackee::Vec3{20.0f, 0.0f, 10.0f});
+if (shopper) {
+    set_crowd_agent_goal(crowd, *shopper, ackee::Vec3{-20.0f, 0.0f, 10.0f});
+    if (const auto agent = crowd_agent(crowd, *shopper); agent && agent->arrived) {
+        remove_crowd_agent(crowd, *shopper);
+    }
+}
+```
+
+`add_crowd_agent` gives the new agent's id, or none for an entity that is not a walking crowd;
+`crowd_agent_count`, `crowd_arrived_count` and the rest answer 0, none or false for one, and on
+an engine older than 1.48 (`has_crowd_agents`). Positions and goals are relative to the crowd's
+entity; their y is ignored on the way in and 0 on the way out. An agent that is removed leaves
+its member standing where it was. A slot that is freed is reused, lowest first. Graphs have the
+same calls under Gameplay|Crowds.
 
 ## Determinism
 

@@ -95,7 +95,7 @@ the music) counts it from the voice's samples, and the live `MusicClock` ignores
 The report's render no longer runs a music-locked clock at its own tempo. The engine writes down
 each music request against its tick (`MusicLog`), and the render follows a `RecordedTempo` built
 from it the way the live music lands tracks: at once with nothing playing, otherwise on the
-playing track's next beat or bar line, heard until a stop's fade ends. The live music starts a
+playing track's next beat or bar line, the track replaced or stopped heard until its fade ends. The live music starts a
 track when the audio thread reaches the request, up to a buffer after its tick; the report holds
 the tick.
 

@@ -140,6 +140,9 @@ pub struct GpuMesh {
     /// the tier, because the tier can move under a running renderer and the mesh data is not
     /// kept to build them from later.
     downlevel: Vec<DownlevelSection>,
+    /// What the voxel clipmap keeps about the mesh (voxel.rs): its own number, which a settled
+    /// surface is known by, and its longest triangles.
+    voxels: crate::voxel::VoxelMesh,
 }
 
 /// One Downlevel draw of a mesh the tier cannot draw whole (see [`GpuMesh::downlevel`]).
@@ -155,6 +158,11 @@ struct DownlevelSection {
 }
 
 impl GpuMesh {
+    /// What the voxel clipmap keeps about the mesh.
+    pub(crate) fn voxels(&self) -> &crate::voxel::VoxelMesh {
+        &self.voxels
+    }
+
     /// The joint indices and weights, for skinned meshes. The ray scene reads them as a
     /// storage buffer to pose its own copy of the mesh.
     pub(crate) fn skin_buffer(&self) -> Option<&wgpu::Buffer> {
@@ -6843,6 +6851,26 @@ impl Renderer {
     pub fn has_voxel_clipmap(&self) -> bool {
         self.frame.published().has_voxel_clipmap
     }
+
+    /// Gives every triangle a voxelizer thread of its own however large it is (`false`), as
+    /// the voxelizer did before large triangles got a thread per row, or goes back to the rows
+    /// (`true`, the default). The voxels are the same either way and only the cost differs;
+    /// this is for testing that they are.
+    pub fn set_voxel_row_threads(&mut self, enabled: bool) {
+        if let Some(voxels) = self.frame.sync_mut().voxels.as_mut() {
+            voxels.set_row_threads(enabled);
+        }
+    }
+
+    /// Voxelizes every surface every frame (`false`), as the clipmap did before it kept the
+    /// surfaces at rest in its settled layer, or keeps them (`true`, the default). The voxels
+    /// are the same either way and only the cost differs; this is for testing that they are,
+    /// and for measuring what the layer saves.
+    pub fn set_voxel_settling(&mut self, enabled: bool) {
+        if let Some(voxels) = self.frame.sync_mut().voxels.as_mut() {
+            voxels.set_settling(enabled);
+        }
+    }
 }
 
 impl RenderFrame {
@@ -10763,6 +10791,12 @@ impl Renderer {
             (bounds, &joint_spheres, morph_displacement),
         );
         let (vertex_buffer, index_buffer) = own_buffers.unzip();
+        let voxels = crate::voxel::VoxelMesh::new(
+            &self.assets.device,
+            &mesh.positions,
+            &mesh.indices,
+            self.assets.mesh_storage,
+        );
         let handle = self.assets.meshes.insert(GpuMesh {
             vertex_buffer,
             index_buffer,
@@ -10777,6 +10811,7 @@ impl Renderer {
             morph_displacement,
             cloth,
             downlevel,
+            voxels,
         });
         // A section only folded draws the whole mesh's vertices and triangles, which are in the
         // arena under the handle just made. The sections were inserted first, as they always
@@ -10893,6 +10928,8 @@ impl Renderer {
                 morph_displacement,
                 cloth: None,
                 downlevel: Vec::new(),
+                // A skin section is skinned, which the clipmap leaves out.
+                voxels: crate::voxel::VoxelMesh::plain(),
             })
         };
         let rows = vertex_morphs.and_then(|_| {
@@ -11379,6 +11416,8 @@ impl RenderFrame {
             morph_displacement: 0.0,
             cloth: None,
             downlevel: Vec::new(),
+            // The vertices are rewritten every frame, which nothing about the mesh gives away.
+            voxels: crate::voxel::VoxelMesh::rewritten(),
         })
     }
 }
@@ -20899,7 +20938,6 @@ struct BuiltShaders {
     probe_classify: String,
     probe_debug: String,
     reflection_probe: String,
-    voxel_clear: String,
     voxel_scene: String,
     voxel_terrain: String,
     voxel_resolve: String,
@@ -21101,7 +21139,6 @@ impl BuiltShaders {
             probe_classify: sources.build("probe_classify.wgsl", defines)?,
             probe_debug: sources.build("probe_debug.wgsl", defines)?,
             reflection_probe: sources.build("reflection_probe.wgsl", defines)?,
-            voxel_clear: sources.build("voxel_clear.wgsl", defines)?,
             voxel_scene: sources.build("voxel_scene.wgsl", defines)?,
             voxel_terrain: sources.build("voxel_terrain.wgsl", defines)?,
             voxel_resolve: sources.build("voxel_resolve.wgsl", defines)?,
@@ -21272,7 +21309,6 @@ impl BuiltShaders {
 
     fn voxels(&self) -> VoxelShaders<'_> {
         VoxelShaders {
-            clear: &self.voxel_clear,
             scene: &self.voxel_scene,
             terrain: &self.voxel_terrain,
             resolve: &self.voxel_resolve,

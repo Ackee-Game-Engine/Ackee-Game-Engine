@@ -213,8 +213,8 @@ pub use ddgi::{
     PROBE_UPDATE_FRACTION, ProbeCascade, ProbeSettings, ProbeSnapshot,
 };
 pub use voxel::{
-    VOXEL_CASCADES, VOXEL_RESOLUTION, VOXELS_PER_CASCADE, VoxelCascade, VoxelSettings,
-    VoxelSnapshot,
+    SETTLE_FRAMES, VOXEL_CASCADES, VOXEL_RESOLUTION, VOXELS_PER_CASCADE, VoxelCascade,
+    VoxelSettings, VoxelSnapshot,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.

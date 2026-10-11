@@ -326,6 +326,7 @@ pub fn rasterize_tiles_gpu(
     settings: &BakeSettings,
     tiles: &[TileJob],
 ) -> Result<Vec<Heightfield>, String> {
+    jobs_device.require_dxc("the navmesh's rasterization")?;
     let (tw, _) = tile_counts(settings);
     let cs = settings.cell_size;
     let params: [u32; 4] = [

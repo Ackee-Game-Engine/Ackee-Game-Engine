@@ -13,6 +13,20 @@ use ackee_nav::tile::{rasterize_tile, tile_counts, tile_triangles};
 use ackee_nav::{AgentType, BakeSettings, NavInput, bake, format};
 use glam::Vec3;
 
+/// The tests' device, where its kernels build: on Direct3D 12 they need DXC (FXC takes
+/// minutes over exact arithmetic), and the tests are skipped with a message without it.
+fn device() -> Option<GpuJobs> {
+    let jobs = GpuJobs::for_tests()?;
+    if jobs.compiles_with_fxc() {
+        eprintln!(
+            "skipped: {} compiles with FXC; set WGPU_DX12_COMPILER=dxc",
+            jobs.adapter_name()
+        );
+        return None;
+    }
+    Some(jobs)
+}
+
 fn same_bake(jobs: &mut GpuJobs, name: &str, input: &NavInput, settings: &BakeSettings) {
     let agents = common::agents();
     let started = Instant::now();
@@ -89,7 +103,7 @@ fn settings_for(size: f32) -> BakeSettings {
 
 #[test]
 fn the_fixtures_bake_the_same_bytes_on_the_gpu() {
-    let Some(mut jobs) = GpuJobs::for_tests() else {
+    let Some(mut jobs) = device() else {
         return;
     };
     for tile in [16, 32, 48] {
@@ -106,7 +120,7 @@ fn the_fixtures_bake_the_same_bytes_on_the_gpu() {
 /// steep walls and upside-down faces: where a rounding decides a span.
 #[test]
 fn triangles_on_cell_boundaries_rasterize_the_same() {
-    let Some(mut jobs) = GpuJobs::for_tests() else {
+    let Some(mut jobs) = device() else {
         return;
     };
     let settings = settings_for(40.0);
@@ -160,7 +174,7 @@ fn triangles_on_cell_boundaries_rasterize_the_same() {
 /// every tile's heightfield span for span, and the whole bake byte for byte.
 #[test]
 fn a_terrain_with_buildings_bakes_the_same_bytes() {
-    let Some(mut jobs) = GpuJobs::for_tests() else {
+    let Some(mut jobs) = device() else {
         return;
     };
     let input = terrain(192.0, 1.5, 60);
@@ -185,7 +199,7 @@ fn a_terrain_with_buildings_bakes_the_same_bytes() {
 /// `auto` keeps the CPU, which is as fast.
 #[test]
 fn bake_on_verifies_and_auto_keeps_the_cpu() {
-    if GpuJobs::for_tests().is_none() {
+    if device().is_none() {
         return;
     }
     let input = common::two_storey();
@@ -204,7 +218,7 @@ fn bake_on_verifies_and_auto_keeps_the_cpu() {
 /// terrain: what the GPU takes over. Prints the times.
 #[test]
 fn rasterizing_a_terrain_on_the_gpu_is_measured() {
-    let Some(mut jobs) = GpuJobs::for_tests() else {
+    let Some(mut jobs) = device() else {
         return;
     };
     let size = 384.0;
@@ -263,7 +277,7 @@ fn rasterizing_a_terrain_on_the_gpu_is_measured() {
 #[test]
 #[ignore = "bakes a 4 x 4 km terrain twice: a minute or so, run by hand"]
 fn a_4km_terrain_bakes_on_both() {
-    let Some(mut jobs) = GpuJobs::for_tests() else {
+    let Some(mut jobs) = device() else {
         return;
     };
     let size = 4096.0;

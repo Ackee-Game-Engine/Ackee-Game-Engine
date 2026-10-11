@@ -30,6 +30,7 @@ pub mod gpu;
 pub mod reference;
 pub mod scene;
 pub mod sky_exposure;
+pub mod sky_exposure_gpu;
 pub mod tracer;
 
 use std::path::{Path, PathBuf};

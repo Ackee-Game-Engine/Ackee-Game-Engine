@@ -431,6 +431,19 @@ impl GpuJobs {
         self.fxc
     }
 
+    /// An error for a task whose kernel is too large for FXC to build in reasonable time (one
+    /// with [`SOFT_F32`] in it, or a block encoder): such a task falls back to the CPU at once on
+    /// Direct3D 12 without DXC, rather than waiting minutes for the compiler.
+    pub fn require_dxc(&self, what: &str) -> Result<(), String> {
+        match self.fxc {
+            true => Err(format!(
+                "{what} needs DXC on {}: FXC takes minutes over its kernel                  (WGPU_DX12_COMPILER=dxc, with dxcompiler.dll and dxil.dll where they load)",
+                self.adapter_name()
+            )),
+            false => Ok(()),
+        }
+    }
+
     /// Whether the device was lost (a driver reset, a GPU removed): its jobs go to the CPU.
     pub fn is_lost(&self) -> bool {
         self.lost.load(Ordering::SeqCst)

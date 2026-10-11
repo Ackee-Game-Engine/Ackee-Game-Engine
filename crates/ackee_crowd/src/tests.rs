@@ -51,23 +51,27 @@ fn a_thousand_agents_go_through_a_door_without_piling_up_and_replay_to_the_bit()
         assert_eq!(crowd.len(), 1000);
         let mut worst = 0.0f32;
         let mut in_walls = 0;
-        for step in 0..1200 {
+        // Every step, not a sample of them: a pile-up that comes and goes between samples is
+        // still a pile-up.
+        for _ in 0..1200 {
             crowd.step(1.0 / 20.0, &[]);
-            if step % 20 == 0 {
-                worst = worst.max(worst_overlap(&crowd));
-                in_walls += crowd
-                    .agents()
-                    .filter(|(_, a)| crowd.walkable().hits(a.position, a.radius * 0.5))
-                    .count();
-            }
+            worst = worst.max(worst_overlap(&crowd));
+            in_walls += crowd
+                .agents()
+                .filter(|(_, a)| crowd.walkable().hits(a.position, a.radius * 0.5))
+                .count();
         }
         let through = crowd.agents().filter(|(_, a)| a.position.x > 31.0).count();
         (crowd.hash(), worst, in_walls, through)
     };
     let (hash, worst, in_walls, through) = run();
+    // A crush at a door squeezes: the walls hold, so the pushes cannot open every gap. But no
+    // two agents are ever more than half a radius into each other (it peaks at about 13 cm of
+    // the 15 here), at any step.
+    let radius = CrowdSettings::default().radius;
     assert!(
-        worst < 0.12,
-        "no two agents overlap by more than 12 cm: {worst}"
+        worst < radius * 0.5,
+        "no two agents overlap by more than half a radius at any step: {worst}"
     );
     assert_eq!(in_walls, 0, "nobody ends up in the wall");
     assert!(
@@ -208,4 +212,113 @@ fn streams_meeting_head_on_pass_and_everyone_gets_there() {
         "everyone is with their goal's crowd: {farthest} m"
     );
     assert!(worst_overlap(&crowd) < 0.12);
+}
+
+/// An agent slows down over the last metre before its goal's circle instead of walking into it
+/// at full speed and stopping dead.
+#[test]
+fn an_agent_slows_down_as_it_reaches_its_goal() {
+    let settings = CrowdSettings::default();
+    let mut crowd = Crowd::new(settings, Walkable::open(Vec2::ZERO, 0.5, 40, 40));
+    let id = crowd.add(Vec2::new(2.0, 10.0), Vec2::new(12.0, 10.0));
+    let mut speeds = Vec::new();
+    for _ in 0..600 {
+        crowd.step(1.0 / 60.0, &[]);
+        let agent = crowd.agent(id).unwrap();
+        speeds.push((agent.position.distance(agent.goal), agent.velocity.length()));
+    }
+    let at = |distance: f32| {
+        speeds
+            .iter()
+            .find(|(d, _)| *d <= distance)
+            .map(|(_, speed)| *speed)
+            .unwrap()
+    };
+    assert!(
+        (at(5.0) - settings.max_speed).abs() < 1e-3,
+        "full speed far out"
+    );
+    assert!(
+        at(1.0) < settings.max_speed * 0.75,
+        "slower a metre out: {}",
+        at(1.0)
+    );
+    assert!(
+        at(0.6) < settings.max_speed * 0.45,
+        "slower still at the circle: {}",
+        at(0.6)
+    );
+    let agent = crowd.agent(id).unwrap();
+    assert!(
+        agent.arrived && agent.position.distance(agent.goal) > 0.3,
+        "{agent:?}"
+    );
+}
+
+/// A near agent steering by ORCA takes the whole way out of a mid-band agent's path: the mid
+/// agent only pushes away from close neighbours and does not take its half, so the near agent's
+/// new velocity must clear it on its own. Against a near neighbour, which takes its half, it
+/// takes only half.
+#[test]
+fn a_near_agent_takes_the_whole_way_out_of_a_mid_agents_path() {
+    let settings = CrowdSettings::default();
+    let walker = |x: f32, vx: f32, band: Band| Agent {
+        position: Vec2::new(x, 0.0),
+        velocity: Vec2::new(vx, 0.0),
+        radius: settings.radius,
+        goal: Vec2::new(x + vx.signum() * 20.0, 0.0),
+        arrived: false,
+        band,
+    };
+    let me = walker(0.0, 1.4, Band::Near);
+    // How near the two come within the time horizon if `other` keeps its velocity.
+    let closest = |mine: Vec2, other: &Agent| {
+        let offset = other.position - me.position;
+        let closing = mine - other.velocity;
+        let t = (offset.dot(closing) / closing.length_squared().max(1e-9))
+            .clamp(0.0, settings.time_horizon);
+        (offset - closing * t).length()
+    };
+    let combined = settings.radius * 2.0;
+    let mid = walker(2.0, -1.4, Band::Mid);
+    let chosen = orca::choose(&me, &[mid], Vec2::new(1.4, 0.0), &settings, 1.0 / 60.0);
+    assert!(
+        closest(chosen, &mid) >= combined - 1e-3,
+        "clears a mid agent on its own: {} m at the closest",
+        closest(chosen, &mid)
+    );
+    let near = walker(2.0, -1.4, Band::Near);
+    let shared = orca::choose(&me, &[near], Vec2::new(1.4, 0.0), &settings, 1.0 / 60.0);
+    assert!(
+        closest(shared, &near) < combined,
+        "and only half the way out of a near one, which steers too: {}",
+        closest(shared, &near)
+    );
+}
+
+/// Whether an agent has arrived is decided after the pushes: a newcomer that shoves an agent
+/// standing on its goal out of the goal's circle leaves it not arrived, and it walks back.
+#[test]
+fn an_agent_pushed_off_its_goal_has_not_arrived() {
+    let mut crowd = Crowd::new(
+        CrowdSettings::default(),
+        Walkable::open(Vec2::ZERO, 0.5, 40, 40),
+    );
+    let goal = Vec2::new(10.0, 10.0);
+    let standing = crowd.add(goal, goal);
+    crowd.step(1.0 / 60.0, &[]);
+    assert!(crowd.agent(standing).unwrap().arrived);
+    // Dropped right on top of it, a little to its left.
+    crowd.add(goal - Vec2::new(0.05, 0.0), Vec2::new(10.0, 30.0));
+    crowd.step(1.0 / 60.0, &[]);
+    let pushed = *crowd.agent(standing).unwrap();
+    assert_eq!(
+        pushed.arrived,
+        pushed.position.distance(goal) <= CrowdSettings::default().arrive_distance,
+        "{pushed:?}"
+    );
+    for _ in 0..120 {
+        crowd.step(1.0 / 60.0, &[]);
+    }
+    assert!(crowd.agent(standing).unwrap().arrived);
 }

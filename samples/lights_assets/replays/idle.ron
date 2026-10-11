@@ -1,0 +1,6 @@
+// The night market takes no input: its crowd and the Shoppers walk on their own. The replay
+// is here so the engine's parity test simulates the market headless in both languages and
+// compares the crowd's agents and members and the Shoppers' globals (Phase 67).
+(
+    events: [],
+)

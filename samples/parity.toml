@@ -51,6 +51,10 @@ package = true
 [[sample]]
 name = "lights"
 frames = 180
+# The night market's 5,000-agent crowd and its Shoppers (Phase 67), simulated headless in both
+# languages: seven seconds is three agents sent to stalls and the shopper's first trip under way.
+replay = "lights_assets/replays/idle.ron"
+simulate_frames = 420
 package = true
 
 [[sample]]

@@ -396,12 +396,17 @@ fn new_rust_project_builds_a_module() {
         .find(|w| w[0] == "--module")
         .map(|w| w[1].as_str().unwrap().replace("${workspaceFolder}", ""))
         .expect("the editor loads the module");
-    // By name: CARGO_TARGET_DIR can put the build elsewhere.
-    let built_name = Path::new(built.trim()).file_name().unwrap();
+    // The very file `ackee build` made, though CARGO_TARGET_DIR puts it outside the project.
+    let module = if Path::new(&module).is_absolute() {
+        PathBuf::from(&module)
+    } else {
+        dir.join("hello_rust").join(module.trim_start_matches('/'))
+    };
     assert_eq!(
-        Path::new(&module).file_name().unwrap(),
-        built_name,
-        "{module}"
+        ackee_project::normalize(&module).unwrap(),
+        ackee_project::normalize(Path::new(built.trim())).unwrap(),
+        "{}",
+        module.display()
     );
     let exe = std::env::consts::EXE_SUFFIX;
     let program = configs[1]["program"].as_str().unwrap();
@@ -565,6 +570,45 @@ fn new_cpp_project_builds_a_module() {
         .join("hello_cpp/build/bin")
         .join(format!("hello_cpp{}", std::env::consts::DLL_SUFFIX));
     assert!(module.is_file(), "missing {}", module.display());
+
+    // The launch configurations `ackee new` wrote for C++ parse, debug with the platform's
+    // native debugger, build first, and load the module `ackee build` made (Phase 47f).
+    let project = dir.join("hello_cpp");
+    let launch = std::fs::read_to_string(project.join(".vscode/launch.json")).unwrap();
+    let launch: serde_json::Value = serde_json::from_str(&launch).unwrap();
+    let configs = launch["configurations"].as_array().unwrap();
+    assert_eq!(configs.len(), 2);
+    let exe = std::env::consts::EXE_SUFFIX;
+    for (config, program) in configs.iter().zip(["ackee_editor", "ackee_player"]) {
+        let path = config["program"].as_str().unwrap();
+        assert!(path.ends_with(&format!("/{program}{exe}")), "{path}");
+        let debugger = if cfg!(windows) { "cppvsdbg" } else { "cppdbg" };
+        assert_eq!(config["type"], debugger);
+        assert_eq!(config["preLaunchTask"], "ackee: build");
+        let loaded = config["args"]
+            .as_array()
+            .unwrap()
+            .windows(2)
+            .find(|w| w[0] == "--module")
+            .map(|w| w[1].as_str().unwrap().replace("${workspaceFolder}/", ""))
+            .expect("loads the module");
+        assert_eq!(
+            ackee_project::normalize(&project.join(loaded)).unwrap(),
+            ackee_project::normalize(&module).unwrap()
+        );
+    }
+    let tasks = std::fs::read_to_string(project.join(".vscode/tasks.json")).unwrap();
+    let tasks: serde_json::Value = serde_json::from_str(&tasks).unwrap();
+    assert_eq!(tasks["tasks"][0]["args"][0], "build");
+    let vs = std::fs::read_to_string(project.join(".vs/launch.vs.json")).unwrap();
+    let vs: serde_json::Value = serde_json::from_str(&vs).unwrap();
+    let vs_configs = vs["configurations"].as_array().unwrap();
+    assert!(
+        vs_configs[1]["project"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/ackee_player{exe}"))
+    );
 
     // Creating over an existing project is refused.
     let out = ackee(&["new", "hello_cpp"], &dir);

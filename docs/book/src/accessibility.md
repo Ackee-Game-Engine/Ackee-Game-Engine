@@ -83,6 +83,44 @@ text, seconds)`. Captions are drawn at the bottom of the screen, newest last, in
 size and on a box of the player's opacity. A game report lists every caption shown, captions
 on or off.
 
+A [sequence](sequences.md) has a caption track of its own, for lines that are not one sound
+each, or that a cutscene times itself:
+
+```ron
+captions: [
+    (time: 0.5, speaker: Some("Ada"), text: "dialogue.ada.bridge", seconds: 2.0),
+    (time: 3.0, text: "[thunder]", seconds: 1.0),
+],
+```
+
+The Sequencer adds one at the playhead (speaker, line or key, seconds) and shows the track as a
+row of its own.
+
+## Right-to-left and complex scripts
+
+A line in Hebrew or Arabic, in an Indic script, or with combining marks is put in visual order
+by the Unicode Bidirectional Algorithm and shaped by rustybuzz (HarfBuzz's shaper in Rust), in
+the font that draws it: Arabic letters join, ligatures form, marks stack, and numbers in a
+right-to-left line keep their own order. Each line takes its direction from its first strong
+letter. The font must have the script's glyphs; the engine's default font (Hack) has Latin,
+Greek and Cyrillic, so a game in another script loads a font of its own (`ui_font`, [In-game UI](ui.md)). Every
+other line is laid out exactly as before.
+
+## Screen readers
+
+A running game gives a screen reader (Narrator, NVDA, VoiceOver) what it shows as text: each
+line, text box and rich text on the screen's canvas in the order they were drawn, with a rich
+text's button icons read as their names, and the captions showing as a live region, spoken as
+they change. Nothing is built while no screen reader is listening.
+
+The editor's panels are read too: egui builds the tree for them.
+
+## Previewing colour vision in the editor
+
+**Show ▸ Colour Vision** in the viewport shows the scene and its UI as a player with
+protanopia, deuteranopia or tritanopia sees them, at full strength, through the same filter the
+`accessibility.color_vision` setting uses. It changes nothing in the scene or the project.
+
 ## Player settings
 
 | Setting | Meaning |
@@ -109,8 +147,7 @@ the screen or asks the player to hold a button.
 
 ## Not yet
 
-- Right-to-left text and complex-script shaping (Arabic, Hebrew, the Indic scripts) wait for
-  rustybuzz and a bidirectional pass. Until then their strings load and fill but lay out left to
-  right, letter by letter.
-- There is no screen-reader output of the focused widget yet.
-- The editor has no colour-vision preview. A designer can use the `simulate` setting in a run.
+- A screen reader can't be told which widget has the focus, or that a widget is a button or a
+  slider: that needs a gameplay call naming them, planned for ABI 1.49. Until then it reads the
+  screen's text in drawing order and the focus stays on the window.
+- Text in a text field is drawn left to right as typed; shaping applies to drawn text only.

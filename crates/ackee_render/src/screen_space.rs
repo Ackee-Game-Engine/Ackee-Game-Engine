@@ -696,6 +696,8 @@ impl ScreenSpace {
                 .create_view(&Default::default())
         };
         use wgpu::TextureUsages as U;
+        // Every target allows copies, so the frame debugger can show it as a pass left it
+        // (Phase 47c); a copy usage changes nothing a pass draws.
         let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
         // Sampled too: a frame whose forward pass tests against it hands it on as the frame's
         // depth (`Renderer::set_depth_reuse`), which the fog's beams read.
@@ -704,7 +706,7 @@ impl ScreenSpace {
             width,
             height,
             DEPTH_FORMAT,
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         // Both are copied into the upscaler's pool while dynamic resolution runs.
         let depth = texture(
@@ -726,35 +728,35 @@ impl ScreenSpace {
             width,
             height,
             NORMAL_FORMAT,
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         let scatter = texture(
             "ackee scatter albedo",
             width,
             height,
             SCATTER_FORMAT,
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         let ao_raw = texture(
             "ackee ambient occlusion (noisy)",
             half_width,
             half_height,
             AO_FORMAT,
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         let ao = texture(
             "ackee ambient occlusion",
             half_width,
             half_height,
             AO_FORMAT,
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         let contact = texture(
             "ackee contact shadows",
             width,
             height,
             AO_FORMAT,
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         let output = texture(
             "ackee taa output",
@@ -783,7 +785,7 @@ impl ScreenSpace {
             half_width,
             half_height,
             REFLECTION_FORMAT,
-            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
         );
         // The finished colour of the previous frame, which the reflections read: a forward
         // renderer has nothing else to reflect.

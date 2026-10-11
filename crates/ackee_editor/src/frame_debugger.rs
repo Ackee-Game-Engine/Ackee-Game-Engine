@@ -1,9 +1,11 @@
 //! The frame debugger panel (Phase 47c): the last frame's passes in order with their GPU
-//! times, a texture a pass read or wrote as that pass left it, and a RenderDoc capture.
+//! times, a texture or buffer a pass read or wrote as that pass left it (transient and
+//! imported textures, the depth buffers and shadow maps among them, and buffers the graph
+//! declares with theirs), and a RenderDoc capture.
 
 use ackee_engine::core::profile;
-use ackee_engine::render::Renderer;
-use ackee_engine::render::graph::PassInspect;
+use ackee_engine::render::graph::{PassInspect, ResourceKind};
+use ackee_engine::render::{PassView, Renderer};
 use egui::RichText;
 
 use crate::app::UiState;
@@ -15,7 +17,53 @@ use crate::widgets::{self, ButtonKind};
 struct Shown {
     inspect: Option<PassInspect>,
     image: Option<(PassInspect, egui::TextureHandle, String)>,
+    /// A buffer's first bytes, and its whole size.
+    buffer: Option<(PassInspect, std::sync::Arc<Vec<u8>>, u64)>,
     error: Option<String>,
+}
+
+/// How many 16-byte rows of a buffer the panel lists.
+const BUFFER_ROWS: usize = 256;
+
+/// A buffer's bytes, a row of 16 to a line: the offset, the bytes in hex, and the four 32-bit
+/// words read as unsigned integers and as floats, which is what most buffers hold.
+fn buffer_rows(ui: &mut egui::Ui, bytes: &[u8]) {
+    egui::ScrollArea::vertical()
+        .id_salt("frame debugger buffer")
+        .max_height(360.0)
+        .show(ui, |ui| {
+            egui::Grid::new("frame debugger buffer grid")
+                .striped(true)
+                .num_columns(4)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Offset").strong());
+                    ui.label(RichText::new("Bytes").strong());
+                    ui.label(RichText::new("u32").strong());
+                    ui.label(RichText::new("f32").strong());
+                    ui.end_row();
+                    for (row, chunk) in bytes.chunks(16).take(BUFFER_ROWS).enumerate() {
+                        ui.monospace(format!("{:06x}", row * 16));
+                        let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+                        ui.monospace(hex.join(" "));
+                        let (words, _) = chunk.as_chunks::<4>();
+                        ui.monospace(
+                            words
+                                .iter()
+                                .map(|w| u32::from_le_bytes(*w).to_string())
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        );
+                        ui.monospace(
+                            words
+                                .iter()
+                                .map(|w| format!("{:.4}", f32::from_le_bytes(*w)))
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
 }
 
 pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &mut UiState) {
@@ -31,10 +79,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
         return;
     };
 
-    // A copy the last frame made, turned into a picture.
+    // A copy the last frame made, turned into a picture or a table of bytes.
     if let Some(result) = renderer.read_pass_capture() {
         match result {
-            Ok(capture) => {
+            Ok(PassView::Image(capture)) => {
                 let image = egui::ColorImage::from_rgba_unmultiplied(
                     [capture.image.width as usize, capture.image.height as usize],
                     &capture.image.rgba8,
@@ -49,6 +97,16 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
                     capture.format, capture.image.width, capture.image.height
                 );
                 shown.image = Some((capture.inspect, texture, format));
+                shown.buffer = None;
+                shown.error = None;
+            }
+            Ok(PassView::Buffer(capture)) => {
+                shown.buffer = Some((
+                    capture.inspect,
+                    std::sync::Arc::new(capture.bytes),
+                    capture.size,
+                ));
+                shown.image = None;
                 shown.error = None;
             }
             Err(error) => shown.error = Some(error),
@@ -74,6 +132,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
         if shown.inspect.is_some() && ui.button("Stop inspecting").clicked() {
             shown.inspect = None;
             shown.image = None;
+            shown.buffer = None;
             renderer.inspect_pass(None);
         }
     });
@@ -136,8 +195,14 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
                                     .map(|t| (t, false))
                                     .chain(pass.writes.iter().map(|t| (t, true)))
                                 {
+                                    let mark = match texture.kind {
+                                        ResourceKind::Transient => "",
+                                        ResourceKind::Imported => " (imported)",
+                                        ResourceKind::Buffer => " (buffer)",
+                                        ResourceKind::Declared => " (data)",
+                                    };
                                     let text = format!(
-                                        "{}{}",
+                                        "{}{}{mark}",
                                         if written { "→ " } else { "" },
                                         texture.name
                                     );
@@ -152,7 +217,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
                                         }
                                     } else {
                                         ui.label(RichText::new(text).weak()).on_hover_text(
-                                            "Imported, or not a texture: the graph can't copy it",
+                                            texture.why_not.unwrap_or("The graph can't copy it"),
                                         );
                                     }
                                 }
@@ -165,8 +230,8 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
         if let Some(error) = &shown.error {
             ui.colored_label(crate::theme::STOP, error);
         }
-        match &shown.image {
-            Some((inspect, texture, format)) => {
+        match (&shown.image, &shown.buffer) {
+            (Some((inspect, texture, format)), _) => {
                 ui.label(format!(
                     "{} after {} ({format})",
                     inspect.texture, inspect.pass
@@ -175,8 +240,20 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
                 let scale = (ui.available_width() / size.x).min(1.0);
                 ui.image((texture.id(), size * scale));
             }
-            None => {
-                ui.label(RichText::new("Click a texture to see it as its pass left it.").weak());
+            (None, Some((inspect, bytes, size))) => {
+                ui.label(format!(
+                    "{} after {} ({} of {size} bytes)",
+                    inspect.texture,
+                    inspect.pass,
+                    bytes.len()
+                ));
+                buffer_rows(ui, bytes);
+            }
+            (None, None) => {
+                ui.label(
+                    RichText::new("Click a texture or buffer to see it as its pass left it.")
+                        .weak(),
+                );
             }
         }
     });

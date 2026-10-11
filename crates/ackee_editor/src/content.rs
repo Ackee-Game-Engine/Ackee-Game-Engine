@@ -212,6 +212,9 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     command = Some(AssetCommand::NewSequence);
                     ui.close();
                 }
+                if let Some(kind) = new_graph_menu(ui) {
+                    command = Some(AssetCommand::NewGraph(kind));
+                }
                 if ui.button("Show in File Manager").clicked() {
                     command = Some(AssetCommand::Reveal(dir.clone()));
                     ui.close();
@@ -248,6 +251,8 @@ enum AssetCommand {
     NewMaterial,
     NewParticles,
     NewSequence,
+    /// A new graph of a kind (Phase 38): a component, a library, a `Types` asset and so on.
+    NewGraph(ackee_engine::graph::GraphKind),
     Rename(PathBuf),
     Duplicate(PathBuf),
     Delete(PathBuf),
@@ -330,6 +335,35 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
     item(ui, "New Material", AssetCommand::NewMaterial);
     item(ui, "New Particles", AssetCommand::NewParticles);
     item(ui, "New Sequence", AssetCommand::NewSequence);
+    if let Some(kind) = new_graph_menu(ui) {
+        chosen = Some(AssetCommand::NewGraph(kind));
+    }
+    chosen
+}
+
+/// The New Graph submenu: one item for each kind of graph a project can hold.
+fn new_graph_menu(ui: &mut egui::Ui) -> Option<ackee_engine::graph::GraphKind> {
+    use ackee_engine::graph::GraphKind;
+    let mut chosen = None;
+    ui.menu_button("New Graph", |ui| {
+        for kind in [
+            GraphKind::Component,
+            GraphKind::FunctionLibrary,
+            GraphKind::MacroLibrary,
+            GraphKind::Types,
+            GraphKind::Animation,
+            GraphKind::Behaviour,
+            GraphKind::Synth,
+        ] {
+            if ui
+                .button(ackee_editor_core::graph_editor::kind_label(kind))
+                .clicked()
+            {
+                chosen = Some(kind);
+                ui.close();
+            }
+        }
+    });
     chosen
 }
 
@@ -516,6 +550,14 @@ fn run(
         AssetCommand::NewParticles => {
             if let Some(path) = state.report(editor.new_particles_file(dir)) {
                 state.pending = Some(PendingAction::OpenParticles(path));
+            }
+            refresh(state);
+        }
+        AssetCommand::NewGraph(kind) => {
+            if let Some(path) =
+                state.report(ackee_editor_core::graph_editor::new_graph_file(dir, kind))
+            {
+                state.pending = Some(PendingAction::OpenGraph(path));
             }
             refresh(state);
         }

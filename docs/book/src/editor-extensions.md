@@ -71,9 +71,33 @@ ackee_editor_api::editor_extension! {
   `"text"` or `[1, 0, 0]`. `set_property` writes one from the same notation as one undo step,
   so an extension's edits undo with the editor's.
 
-From C or C++, the same table and descriptor are plain C structs. Export
-`ackee_editor_extension_init`, which takes `const AckeeEditorApi*` and returns
-`const AckeeEditorExtensionDesc*`. The layouts are in `crates/ackee_editor_api/src/lib.rs`.
+## Writing one in C++
+
+The C++ SDK has the same in `<ackee/editor.hpp>`, over the C header `<ackee/editor_api.h>`
+(generated from `crates/ackee_editor_api`). `ackee::editor::Ui` and `Host` wrap the editor's
+table, and `ACKEE_EDITOR_EXTENSION` writes the entry point:
+
+```cpp
+#include <ackee/editor.hpp>
+
+void level_tools(ackee::editor::Ui& ui, ackee::editor::Host& host) {
+    ui.label("Level Tools");
+    if (auto entity = host.selected(); entity && ui.button("Log the selection")) {
+        host.log(host.entity_name(*entity).value_or("(unnamed)"));
+    }
+}
+
+static const AckeeEditorPanel panels[] = {
+    {"Level Tools", ackee::editor::panel<level_tools>},
+};
+ACKEE_EDITOR_EXTENSION("level_tools", panels, ackee::editor::none_inspectors,
+                       ackee::editor::none_gizmos, ackee::editor::none_menu_items)
+```
+
+CMake builds it with the SDK's `ackee_add_editor_extension(name SOURCES ...)`.
+`samples/level_tools_extension_cpp` is the C++ twin of the Rust sample, and the editor's tests
+load both and check they do the same.
+
 The extension ABI has its own version (1), separate from the gameplay ABI.
 
 ## Loading it

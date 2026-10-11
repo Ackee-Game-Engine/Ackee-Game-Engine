@@ -54,6 +54,7 @@ pub fn check_ui(host: &mut ScriptHost, world: &mut World, type_name: &str) {
             size: [2.0, 0.5],
             units: [400.0, 100.0],
             billboard: false,
+            depth_test: false,
             commands: Vec::new(),
         },
     ));
@@ -172,4 +173,61 @@ pub fn check_widgets(host: &mut ScriptHost, world: &mut World, type_name: &str) 
         "{type_name}: {} draws hash to {draws:#x}",
         commands.len()
     );
+}
+
+/// Phase 59c on the GPU: the world [`check_ui`] left -- its screen draws and the world canvas
+/// on the probe's entity, tested against the scene's depth -- drawn from a camera in front of
+/// the canvas, with a block between them hiding the canvas's right half. `None` without a GPU
+/// adapter, unless `ACKEE_REQUIRE_GPU=1` is set. The second image is the same with the canvas
+/// drawn over the scene, as an untested one is.
+pub fn draw_ui(world: &mut World) -> Option<(ackee_asset::ImageData, ackee_asset::ImageData)> {
+    use ackee_core::math::Vec3;
+    use ackee_render::{
+        Camera, DirectionalLight, MaterialDesc, MeshRenderer, RenderError, Renderer,
+    };
+    let mut renderer = match pollster::block_on(Renderer::headless(320, 180)) {
+        Ok(renderer) => renderer,
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping the GPU half: no adapter available ({e})");
+            return None;
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    };
+    let block = renderer.upload_mesh(&ackee_asset::MeshData::cube(1.0));
+    let grey = renderer.create_material(MaterialDesc {
+        base_color: [0.3, 0.3, 0.3, 1.0],
+        ..Default::default()
+    });
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 2.0, 3.0).looking_at(Vec3::new(0.0, 2.0, 0.0), Vec3::Y),
+        Camera {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.3, -0.5, -1.0), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    world.spawn_bundle((
+        // In front of the right half of the canvas's rounded rectangle, which sits left of
+        // the canvas's middle.
+        Transform::from_xyz(-0.1, 2.0, 1.0).with_scale(Vec3::new(0.7, 1.0, 0.2)),
+        MeshRenderer {
+            mesh: block,
+            material: grey,
+        },
+    ));
+    fn set_depth_test(world: &mut World, on: bool) {
+        for (_, canvas) in world.query::<(ackee_ecs::Entity, &mut WorldCanvas)>() {
+            canvas.depth_test = on;
+        }
+    }
+    set_depth_test(world, true);
+    renderer.render_world(world).unwrap();
+    let tested = renderer.read_pixels().unwrap();
+    set_depth_test(world, false);
+    renderer.render_world(world).unwrap();
+    let over = renderer.read_pixels().unwrap();
+    Some((tested, over))
 }

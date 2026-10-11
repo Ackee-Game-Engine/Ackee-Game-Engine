@@ -74,3 +74,27 @@ ${static_entry}#include \"${ACKEE_SDK_ROOT}/src/module_entry.cpp\"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin$<0:>"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin$<0:>")
 endfunction()
+
+#[[
+ackee_add_editor_extension(<target> SOURCES <files>...)
+
+Builds an Ackee editor extension (Phase 47e): a shared library the editor loads beside the
+project's gameplay modules, and only the editor, written to `${CMAKE_BINARY_DIR}/bin/` with no
+`lib` prefix. Its sources include <ackee/editor.hpp> and end with `ACKEE_EDITOR_EXTENSION(...)`.
+A project lists it under `[editor] extensions` in `ackee.toml`; `ackee package` leaves it out.
+]]
+function(ackee_add_editor_extension target)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "SOURCES")
+    if(NOT ARG_SOURCES)
+        message(FATAL_ERROR "ackee_add_editor_extension(${target}): SOURCES is required")
+    endif()
+    add_library(${target} MODULE ${ARG_SOURCES})
+    target_link_libraries(${target} PRIVATE ackee::sdk)
+    # `$<0:>` keeps multi-config generators from adding a Debug/Release subdirectory.
+    set_target_properties(${target} PROPERTIES
+        PREFIX ""
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin$<0:>"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin$<0:>")
+endfunction()

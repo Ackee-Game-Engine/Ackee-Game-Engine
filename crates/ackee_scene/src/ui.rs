@@ -167,13 +167,17 @@ pub struct UiCanvas {
 ///
 /// Gameplay draws into it in its own UI units (`units` across and down, (0, 0) at its top
 /// left), and it is shown `size` world units across on the entity's XY plane, centred on the
-/// entity, or facing the camera with `billboard`. It is drawn over the scene (not depth
-/// tested) and cleared each frame, like the screen's canvas.
+/// entity, or facing the camera with `billboard`. It is drawn over the scene, or with
+/// `depth_test` hidden where the scene is nearer the camera (a terminal behind a pillar), and
+/// cleared each frame, like the screen's canvas.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorldCanvas {
     pub size: [f32; 2],
     pub units: [f32; 2],
     pub billboard: bool,
+    /// Hidden behind what the scene drew nearer the camera (Phase 59c); on top of it when
+    /// false.
+    pub depth_test: bool,
     pub commands: Vec<UiCommand>,
 }
 
@@ -188,6 +192,9 @@ pub struct WorldCanvasDesc {
     /// UI units across and down.
     pub units: [f32; 2],
     pub billboard: bool,
+    /// Hidden behind what the scene drew nearer the camera; drawn over the scene when false,
+    /// which is what every scene written before Phase 59c's depth testing gets.
+    pub depth_test: bool,
 }
 
 impl Default for WorldCanvasDesc {
@@ -196,6 +203,7 @@ impl Default for WorldCanvasDesc {
             size: [2.0, 0.5],
             units: [400.0, 100.0],
             billboard: false,
+            depth_test: false,
         }
     }
 }
@@ -207,6 +215,8 @@ pub struct WorldDraw {
     /// Column-major, as `Mat4::to_cols_array_2d` gives it.
     pub to_clip: [[f32; 4]; 4],
     pub units: [f32; 2],
+    /// Tested against the scene's depth ([`WorldCanvas::depth_test`]).
+    pub depth_test: bool,
     pub commands: Vec<UiCommand>,
 }
 

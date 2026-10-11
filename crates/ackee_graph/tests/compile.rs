@@ -861,3 +861,42 @@ fn a_macro_that_waits_is_refused_in_a_function() {
         ]
     );
 }
+
+/// Phase 38e: a pure node whose inputs are all constants is computed when the graph is
+/// compiled. Its output register starts at the result and no instruction computes it, while
+/// the same node fed by a variable is computed as it runs.
+#[test]
+fn a_pure_node_of_constants_is_computed_when_compiled() {
+    let text = asset(
+        r#"(name: "folded", type: "f32"), (name: "computed", type: "f32"), (name: "base", type: "f32", default: Some(2.0))"#,
+        r#"(id: 1, key: "event.BeginPlay"),
+           (id: 2, key: "self.set.folded"),
+           (id: 3, key: "math.Add.f32", pins: {"A": 2.0, "B": 3.0}),
+           (id: 4, key: "self.set.computed"),
+           (id: 5, key: "math.Add.f32", pins: {"B": 3.0}),
+           (id: 6, key: "self.get.base")"#,
+        r#"(from: (1, "then"), to: (2, "exec")),
+           (from: (3, "Result"), to: (2, "Value")),
+           (from: (2, "then"), to: (4, "exec")),
+           (from: (6, "Value"), to: (5, "A")),
+           (from: (5, "Result"), to: (4, "Value"))"#,
+        "",
+    );
+    let graph = compile(&text).graph.unwrap();
+    let body = &graph.bodies[0];
+    let maths: Vec<_> = body
+        .code
+        .iter()
+        .zip(&body.origins)
+        .filter(|(instr, _)| matches!(instr, Instr::Math { .. }))
+        .map(|(_, origin)| origin.node)
+        .collect();
+    assert_eq!(maths, [NodeId(5)], "only the node fed by a variable runs");
+    // The folded node's register starts at 2 + 3.
+    assert_eq!(body.initial.len(), 1, "{:?}", body.initial);
+    let (_, constant) = body.initial[0];
+    assert_eq!(
+        graph.constants[constant.0 as usize],
+        PropertyValue::F32(5.0)
+    );
+}

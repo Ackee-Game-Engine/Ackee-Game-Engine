@@ -674,3 +674,32 @@ fn the_material_editor_previews_a_material() {
         "the preview shows the material"
     );
 }
+
+/// Show ▸ Colour Vision (Phase 59e): the scene view as protanopia sees it, through the game's
+/// own filter, so the reds and greens it can't tell apart draw closer together.
+#[test]
+fn the_colour_vision_preview_filters_the_view() {
+    let Some(normal) = render(|_| {}, 4) else {
+        return;
+    };
+    let simulated = render(|app| app.ui.show.color_vision = 1, 4).expect("rendered once already");
+    save(&simulated, "editor_protanopia.png");
+    // How far apart red and green are over the view, on average.
+    let red_green = |image: &ImageData| {
+        let mut sum = 0.0;
+        let mut count = 0.0;
+        for y in (160..460).step_by(3) {
+            for x in (360..920).step_by(3) {
+                let [r, g, _, _] = image.pixel(x, y);
+                sum += (f64::from(r) - f64::from(g)).abs();
+                count += 1.0;
+            }
+        }
+        sum / count
+    };
+    let (before, after) = (red_green(&normal), red_green(&simulated));
+    assert!(
+        after < before * 0.9,
+        "red and green should draw closer: {before:.2} as is, {after:.2} simulated"
+    );
+}

@@ -171,8 +171,15 @@ terminal's screen. `size` is its size in metres and `units` its size in UI units
 Draws go to it between `ui_world_target(Some(entity))` and `ui_world_target(None)` (Rust's
 `ui_on_world` and C++'s `ui_on_world` do both around a closure). Every callback starts on the
 screen. `ui_world_hit(entity)` is where the mouse's ray from the active camera meets the canvas,
-in its units, which is what a button on it needs. A world canvas is drawn over the scene, not
-depth-tested against it.
+in its units, which is what a button on it needs.
+
+A world canvas is drawn over the scene unless it says `depth_test: true`, when the scene hides
+it where something stands in front of it: a terminal's screen behind a pillar, a nameplate
+behind a wall. A health bar meant to be seen through walls leaves it off.
+
+```ron
+world_canvas: Some((size: (1.2, 0.8), units: (480.0, 320.0), billboard: false, depth_test: true))
+```
 
 ## The UI scale
 

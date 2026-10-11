@@ -1,0 +1,10 @@
+(
+    version: 1,
+    kind: Types,
+    structs: [
+        (name: "Loot", fields: [(name: "count", type: "i32"), (name: "kind", type: "Rarity")]),
+    ],
+    enums: [
+        (name: "Rarity", values: [("Common", 0), ("Rare", 5)]),
+    ],
+)

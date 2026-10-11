@@ -351,6 +351,21 @@ fn advance(
             .expect("inserted above");
         requests.sounds.push((key.sound.clone(), key.volume));
     }
+    // Captions go where gameplay's `caption_show` sends them, and are shown, aged and drawn
+    // with the sounds' own (Phase 59e).
+    for key in desc.captions.iter().filter(|k| reached(k.time)) {
+        if world
+            .resource::<ackee_script_host::CaptionRequests>()
+            .is_none()
+        {
+            world.insert_resource(ackee_script_host::CaptionRequests::default());
+        }
+        world
+            .resource_mut::<ackee_script_host::CaptionRequests>()
+            .expect("inserted above")
+            .0
+            .push((key.speaker.clone(), key.text.clone(), key.seconds));
+    }
     for key in desc.particles.iter().filter(|k| reached(k.time)) {
         let emitter = find_path(world, &key.target)
             .and_then(|e| world.get_mut::<ackee_render::ParticleEmitter>(e));

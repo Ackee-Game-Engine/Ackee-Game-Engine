@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--extension tools.dll]... [--input input.ron]
-//!              [--mute] [--mcp [--allow list]] [--live-link] [--frames N]
+//!              [--mute] [--mcp [--allow list]] [--live-link] [--count-memory] [--frames N]
 //!              [--screenshot out.png [--size 1600x900] [--select Name] [--play N]]
 //! ```
 
@@ -13,7 +13,7 @@ use ackee_editor::{EditorApp, ViewCamera};
 use ackee_editor_core::EditorOptions;
 
 const USAGE: &str = "usage: ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--extension tools.dll]... \
-                     [--input input.ron] [--mute] [--mcp [--allow list]] [--live-link] \
+                     [--input input.ron] [--mute] [--mcp [--allow list]] [--live-link] [--count-memory] \
                      [--screenshot out.png [--size WxH] [--frames N] [--select Name] [--play frames] [--graph file.graph.ron]...]";
 
 #[derive(Debug, Default)]
@@ -55,6 +55,8 @@ fn parse_args() -> Result<Args, String> {
             "--mute" => args.options.audio = false,
             "--mcp" => args.mcp = true,
             "--live-link" => args.live_link = true,
+            // CPU allocations by tag from the first one, project loading included (47b).
+            "--count-memory" => ackee_engine::core::memory::set_enabled(true),
             "--allow" => args.allow = Some(value("--allow")?),
             "--screenshot" => args.screenshot = Some(value("--screenshot")?.into()),
             "--size" => {

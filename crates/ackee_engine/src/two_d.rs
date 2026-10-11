@@ -125,6 +125,7 @@ pub fn spawn_sections(
                 size: canvas.size,
                 units: canvas.units,
                 billboard: canvas.billboard,
+                depth_test: canvas.depth_test,
                 commands: Vec::new(),
             },
         );

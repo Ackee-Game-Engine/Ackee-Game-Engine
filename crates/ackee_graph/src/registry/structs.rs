@@ -91,6 +91,30 @@ fn members(
     Ok(chosen)
 }
 
+/// A Make node for a struct, whatever registry it came from: what the compiler puts in front of
+/// a split struct input (Phase 38c).
+pub(crate) fn make_node(desc: &Arc<StructDesc>) -> NodeDef {
+    let ty = TypeDesc::Struct(desc.clone());
+    let mut pins: Vec<PinDef> = desc
+        .fields
+        .iter()
+        .map(|f| field_input(&f.name, &f.ty))
+        .collect();
+    pins.push(PinDef::output("Result", ty));
+    NodeDef {
+        key: format!("struct.Make.{}", desc.name),
+        title: format!("Make {}", desc.name),
+        category: "Structs".to_owned(),
+        tooltip: None,
+        kind: NodeKind::Pure,
+        pins,
+        op: NodeOp::Struct {
+            op: StructOp::Make,
+            fields: desc.fields.iter().map(|f| f.name.clone()).collect(),
+        },
+    }
+}
+
 /// `struct.<Op>.<Type>`.
 pub(super) fn struct_node(
     registry: &NodeRegistry,

@@ -514,6 +514,11 @@ pub struct Node {
     /// field whether or not the pin is split.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub split: BTreeSet<String>,
+    /// Struct inputs split into a pin per field (Phase 38c): `Value.x` takes a wire or a value
+    /// of its own, and the compiler makes the struct from the fields (a field with neither
+    /// takes its type's default). A split input takes no wire or value of its own.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub split_inputs: BTreeSet<String>,
 }
 
 impl Node {
@@ -526,6 +531,7 @@ impl Node {
             settings: BTreeMap::new(),
             comment: None,
             split: BTreeSet::new(),
+            split_inputs: BTreeSet::new(),
         }
     }
 }

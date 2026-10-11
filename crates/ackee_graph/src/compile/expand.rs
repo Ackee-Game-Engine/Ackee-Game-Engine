@@ -93,6 +93,7 @@ fn flatten_in(
         }
     }
     let mut next_id = body.next_id().0;
+    make_split_inputs(&mut flat, body, &mut next_id);
     let instances: Vec<(NodeId, MacroRef)> = flat
         .nodes
         .iter()
@@ -180,6 +181,63 @@ fn flatten_in(
         splice(&mut flat, instance, inner, &mut next_id);
     }
     flat
+}
+
+/// Puts a Make node in front of every split struct input (Phase 38c): the fields' wires and
+/// values go to it, and its result to the input, so the rest of the compiler sees an ordinary
+/// struct input. The Make node answers for the node it serves in diagnostics and the debugger.
+fn make_split_inputs(flat: &mut FlatBody, body: &dyn GraphBody, next_id: &mut u32) {
+    for node in body.nodes() {
+        for whole in &node.split_inputs {
+            let Some(flat_node) = flat.nodes.get(&node.id) else {
+                continue;
+            };
+            let desc = match flat_node.def.pin_at(whole, crate::registry::PinDir::In) {
+                Some(pin) => match &pin.kind {
+                    crate::registry::PinKind::Value(ackee_reflect::TypeDesc::Struct(desc)) => {
+                        desc.clone()
+                    }
+                    _ => continue,
+                },
+                None => continue,
+            };
+            let origin = flat_node.origin;
+            let make = fresh_id(flat, next_id);
+            let prefix = format!("{whole}.");
+            let owner = flat.nodes.get_mut(&node.id).expect("looked up above");
+            owner.pins.remove(whole);
+            let fields: BTreeMap<String, PropertyLiteral> = owner
+                .pins
+                .iter()
+                .filter_map(|(pin, value)| {
+                    let field = pin.strip_prefix(&prefix)?;
+                    Some((field.to_owned(), value.clone()))
+                })
+                .collect();
+            owner.pins.retain(|pin, _| !pin.starts_with(&prefix));
+            flat.nodes.insert(
+                make,
+                FlatNode {
+                    def: crate::registry::make_node(&desc),
+                    pins: fields,
+                    origin,
+                },
+            );
+            for link in &mut flat.links {
+                if link.to.node() == node.id
+                    && let Some(field) = link.to.pin().strip_prefix(&prefix)
+                {
+                    link.to = PinRef::new(make, field);
+                }
+            }
+            flat.links
+                .retain(|l| !(l.to.node() == node.id && l.to.pin() == whole));
+            flat.links.push(Link::new(
+                PinRef::new(make, "Result"),
+                PinRef::new(node.id, whole),
+            ));
+        }
+    }
 }
 
 /// An id from `next` on that no node of the body has, wrapping past `u32::MAX`. The

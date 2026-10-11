@@ -1,0 +1,23 @@
+(
+    version: 1,
+    kind: Component,
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Custom", settings: {"name": "Ring", "params": [{"name": "count", "type": "i32"}]}),
+                (id: 2, key: "event.Emit.Rang"),
+                (id: 3, key: "event.Destroyed"),
+                (id: 4, key: "native.set_global", pins: {"name": "bell_down", "value": 1.0}),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (1, "count"), to: (2, "count")),
+                (from: (3, "then"), to: (4, "exec")),
+            ],
+        ),
+    ],
+    events: [
+        (name: "Rang", params: [(name: "count", type: "i32")]),
+    ],
+)

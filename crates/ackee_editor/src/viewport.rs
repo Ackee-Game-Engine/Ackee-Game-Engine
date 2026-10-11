@@ -41,6 +41,10 @@ pub struct ShowFlags {
     pub game_view: bool,
     /// The baker's path tracer accumulating over the view, for checking lighting (Phase 48b).
     pub path_traced: bool,
+    /// The scene view as a colour-vision deficiency sees it (Phase 59e): 0 as it is, 1
+    /// protanopia, 2 deuteranopia, 3 tritanopia -- the game's own `accessibility.color_vision`
+    /// numbers, simulated at full strength, so a designer checks that what matters still reads.
+    pub color_vision: u8,
 }
 
 impl Default for ShowFlags {
@@ -55,6 +59,7 @@ impl Default for ShowFlags {
             axes: true,
             game_view: false,
             path_traced: false,
+            color_vision: 0,
         }
     }
 }
@@ -365,6 +370,21 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 "The light baker's path tracer, converging while nothing moves: ground truth \
                  to check the lighting against",
             );
+        ui.menu_button("Colour Vision", |ui| {
+            for (value, label) in [
+                (0, "As Is"),
+                (1, "Protanopia (simulated)"),
+                (2, "Deuteranopia (simulated)"),
+                (3, "Tritanopia (simulated)"),
+            ] {
+                ui.radio_value(&mut show.color_vision, value, label);
+            }
+        })
+        .response
+        .on_hover_text(
+            "See the scene and its UI as a player with a colour-vision deficiency does, by the \
+             same filter the game's accessibility settings use",
+        );
         ui.separator();
         ui.add_enabled_ui(!show.game_view, |ui| {
             ui.checkbox(&mut show.grid, "Grid");
@@ -1613,9 +1633,6 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
     }
 }
 
-/// The day's arc over the scene: drawn while the Weather card is on screen, and whenever a
-/// light the weather turns is selected, which are the two moments someone is asking where the
-/// sun goes.
 /// The Path Traced view over the scene (Phase 48b): a sample a pixel more each frame.
 fn draw_path_traced(ui: &egui::Ui, painter: &egui::Painter, editor: &mut Editor, rect: Rect) {
     let id = egui::Id::new("path traced view");
@@ -1647,7 +1664,10 @@ fn draw_path_traced(ui: &egui::Ui, painter: &egui::Painter, editor: &mut Editor,
             painter.text(
                 rect.left_bottom() + egui::vec2(8.0, -8.0),
                 egui::Align2::LEFT_BOTTOM,
-                format!("Path traced: {} samples", image.samples),
+                format!(
+                    "Path traced: {} samples, exposure {:.3e}",
+                    image.samples, image.exposure
+                ),
                 egui::FontId::proportional(12.0),
                 theme::TEXT,
             );
@@ -1677,6 +1697,9 @@ fn draw_extension_gizmos(painter: &egui::Painter, editor: &mut Editor, rect: Rec
     }
 }
 
+/// The day's arc over the scene: drawn while the Weather card is on screen, and whenever a
+/// light the weather turns is selected, which are the two moments someone is asking where the
+/// sun goes.
 fn draw_day_arc(painter: &egui::Painter, editor: &Editor, state: &UiState, rect: Rect) {
     /// How long after the weather card was last drawn the arc stays up. Longer than a frame
     /// at any frame rate the editor runs at, short enough to go away when the tab does.

@@ -15,6 +15,16 @@
 //! text's size in UI units plus the fonts' kerning, so measuring ([`measure`]) and drawing break
 //! at the same places at any window size, and the host measures exactly what the renderer
 //! draws.
+//!
+//! **Shaping and direction (Phase 59d).** A line in a script one character after another
+//! can't draw -- Hebrew and Arabic, which run right to left, Arabic's joining forms and
+//! ligatures, the Indic scripts, combining marks -- is put in visual order by the Unicode
+//! Bidirectional Algorithm (`unicode-bidi`) and each run shaped by `rustybuzz`, HarfBuzz's
+//! shaper ported to Rust, in the face that draws it: what is drawn is the shaper's glyphs at
+//! the shaper's advances and offsets. Every other line is laid out as it always was, character
+//! by character with the faces' kerning, so Latin, Greek, Cyrillic and CJK text, and every
+//! existing image, is unchanged. Lines are broken before they are reordered, each line taking
+//! its own direction from its first strong character.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,6 +38,8 @@ pub struct Face {
     /// The path it was loaded from, relative to the asset directory (`Hack` for the default).
     pub path: String,
     pub font: fontdue::Font,
+    /// The file's bytes, which the shaper reads its tables from.
+    pub bytes: Arc<[u8]>,
 }
 
 impl std::fmt::Debug for Face {
@@ -44,6 +56,7 @@ impl Face {
         Ok(Self {
             path: path.into(),
             font,
+            bytes: Arc::from(bytes),
         })
     }
 
@@ -182,8 +195,51 @@ impl UiFonts {
 /// A character of a laid-out line and the face that draws it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
+    /// The character, or for a shaped glyph the first character of the cluster it draws.
     pub character: char,
     pub face: u32,
+    /// What the shaper made of it, in a line that needed shaping.
+    pub shaped: Option<Shaped>,
+}
+
+/// A glyph the shaper placed (Phase 59d). Advances and offsets are in ems, so they scale to
+/// any size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shaped {
+    /// The glyph's index in its face.
+    pub glyph: u16,
+    pub advance: f32,
+    /// How far the glyph sits from the pen, right and up.
+    pub offset: [f32; 2],
+}
+
+/// Whether text needs the shaper and the bidirectional algorithm: right-to-left and joining
+/// scripts, the scripts that reorder or stack marks, combining marks, and the characters that
+/// steer direction or joining.
+pub fn needs_shaping(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            u32::from(c),
+            0x0300..=0x036F
+                | 0x0590..=0x08FF
+                | 0x0900..=0x0DFF
+                | 0x0E00..=0x0EFF
+                | 0x0F00..=0x109F
+                | 0x1780..=0x17FF
+                | 0x1AB0..=0x1AFF
+                | 0x1DC0..=0x1DFF
+                | 0x200C..=0x200F
+                | 0x202A..=0x202E
+                | 0x2066..=0x2069
+                | 0x20D0..=0x20FF
+                | 0xFB1D..=0xFDFF
+                | 0xFE00..=0xFE0F
+                | 0xFE20..=0xFE2F
+                | 0xFE70..=0xFEFF
+                | 0x10800..=0x10FFF
+                | 0x1E800..=0x1EFFF
+        )
+    })
 }
 
 /// A line of laid-out text.
@@ -201,17 +257,24 @@ impl Line {
     }
 }
 
-/// The advance of `character` in `face` at `size` UI units.
-fn advance(fonts: &UiFonts, face: u32, character: char, size: f32) -> f32 {
-    fonts.faces[face as usize]
-        .font
-        .metrics(character, size)
-        .advance_width
+/// The advance of a placed character in its face at `size` UI units: the shaper's, where it
+/// shaped it.
+fn advance(fonts: &UiFonts, placed: Placed, size: f32) -> f32 {
+    match placed.shaped {
+        Some(shaped) => shaped.advance * size,
+        None => {
+            fonts.faces[placed.face as usize]
+                .font
+                .metrics(placed.character, size)
+                .advance_width
+        }
+    }
 }
 
-/// The kerning between two neighbours drawn from the same face, at `size`; zero across faces.
+/// The kerning between two neighbours drawn from the same face, at `size`; zero across faces
+/// and in shaped text, whose advances the shaper kerned already.
 pub fn kern(fonts: &UiFonts, left: Placed, right: Placed, size: f32) -> Option<f32> {
-    if left.face != right.face {
+    if left.face != right.face || left.shaped.is_some() || right.shaped.is_some() {
         return None;
     }
     fonts.faces[left.face as usize]
@@ -228,9 +291,108 @@ fn run_width(fonts: &UiFonts, glyphs: &[Placed], size: f32) -> f32 {
         {
             width += k;
         }
-        width += advance(fonts, glyph.face, glyph.character, size);
+        width += advance(fonts, *glyph, size);
     }
     width
+}
+
+/// A line's characters in visual order, each run shaped in the face that draws it (see the
+/// module's *Shaping and direction*). `glyphs` are the line's characters in logical order.
+pub fn shape_line(fonts: &UiFonts, glyphs: &[Placed]) -> Vec<Placed> {
+    use unicode_bidi::BidiInfo;
+    let text: String = glyphs.iter().map(|g| g.character).collect();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    // The placed character each byte of the text starts.
+    let mut glyph_at_byte = vec![usize::MAX; text.len() + 1];
+    for (index, (byte, _)) in text.char_indices().enumerate() {
+        glyph_at_byte[byte] = index;
+    }
+    let bidi = BidiInfo::new(&text, None);
+    let mut out = Vec::with_capacity(glyphs.len());
+    for paragraph in &bidi.paragraphs {
+        let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+        for run in runs {
+            let rtl = levels[run.start].is_rtl();
+            // The run in pieces of one face each, in logical order, then in visual order.
+            let mut pieces: Vec<(u32, std::ops::Range<usize>)> = Vec::new();
+            for (offset, character) in text[run.clone()].char_indices() {
+                let byte = run.start + offset;
+                let face = glyphs[glyph_at_byte[byte]].face;
+                let end = byte + character.len_utf8();
+                match pieces.last_mut() {
+                    Some((last, range)) if *last == face && range.end == byte => range.end = end,
+                    _ => pieces.push((face, byte..end)),
+                }
+            }
+            if rtl {
+                pieces.reverse();
+            }
+            for (face, range) in pieces {
+                shape_piece(fonts, face, &text, range, rtl, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// One run of one face, shaped, onto `out` in visual order. A face the shaper can't read
+/// draws the run's characters as they are, reversed when it runs right to left.
+fn shape_piece(
+    fonts: &UiFonts,
+    face: u32,
+    text: &str,
+    range: std::ops::Range<usize>,
+    rtl: bool,
+    out: &mut Vec<Placed>,
+) {
+    let piece = &text[range];
+    let Some(shaper) = rustybuzz::Face::from_slice(&fonts.faces[face as usize].bytes, 0) else {
+        let mut characters: Vec<char> = piece.chars().collect();
+        if rtl {
+            characters.reverse();
+        }
+        out.extend(characters.into_iter().map(|character| Placed {
+            character,
+            face,
+            shaped: None,
+        }));
+        return;
+    };
+    let mut buffer = rustybuzz::UnicodeBuffer::new();
+    buffer.push_str(piece);
+    buffer.set_direction(if rtl {
+        rustybuzz::Direction::RightToLeft
+    } else {
+        rustybuzz::Direction::LeftToRight
+    });
+    buffer.guess_segment_properties();
+    let shaped = rustybuzz::shape(&shaper, &[], buffer);
+    let em = f32::from(shaper.units_per_em().max(1) as u16);
+    for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+        let character = piece[info.cluster as usize..].chars().next().unwrap_or(' ');
+        out.push(Placed {
+            character,
+            face,
+            shaped: Some(Shaped {
+                glyph: info.glyph_id as u16,
+                advance: position.x_advance as f32 / em,
+                offset: [position.x_offset as f32 / em, position.y_offset as f32 / em],
+            }),
+        });
+    }
+}
+
+/// A line of `glyphs` (logical order), shaped and reordered if it needs it.
+fn finish_line(fonts: &UiFonts, glyphs: Vec<Placed>, size: f32) -> Line {
+    let glyphs = if needs_shaping(&glyphs.iter().map(|g| g.character).collect::<String>()) {
+        shape_line(fonts, &glyphs)
+    } else {
+        glyphs
+    };
+    let width = run_width(fonts, &glyphs, size);
+    Line { glyphs, width }
 }
 
 /// Breaks `text` in `font` at `size` UI units into lines: at `\n`, and between words where a
@@ -241,14 +403,14 @@ pub fn layout(fonts: &UiFonts, font: u32, size: f32, text: &str, max_width: f32)
     let place = |character| Placed {
         character,
         face: fonts.pick(&chain, character),
+        shaped: None,
     };
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
         let paragraph = paragraph.strip_suffix('\r').unwrap_or(paragraph);
         if max_width <= 0.0 || !max_width.is_finite() {
             let glyphs: Vec<Placed> = paragraph.chars().map(place).collect();
-            let width = run_width(fonts, &glyphs, size);
-            lines.push(Line { glyphs, width });
+            lines.push(finish_line(fonts, glyphs, size));
             continue;
         }
         let mut current: Vec<Placed> = Vec::new();
@@ -264,19 +426,11 @@ pub fn layout(fonts: &UiFonts, font: u32, size: f32, text: &str, max_width: f32)
             if current.is_empty() || run_width(fonts, &joined, size) <= max_width {
                 current = joined;
             } else {
-                let width = run_width(fonts, &current, size);
-                lines.push(Line {
-                    glyphs: std::mem::take(&mut current),
-                    width,
-                });
+                lines.push(finish_line(fonts, std::mem::take(&mut current), size));
                 current = word;
             }
         }
-        let width = run_width(fonts, &current, size);
-        lines.push(Line {
-            glyphs: current,
-            width,
-        });
+        lines.push(finish_line(fonts, current, size));
     }
     lines
 }

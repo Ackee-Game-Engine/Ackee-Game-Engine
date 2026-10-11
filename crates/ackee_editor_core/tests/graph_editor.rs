@@ -704,30 +704,39 @@ fn macros_signatures_and_locals_are_edits_like_any_other() {
     let e = event();
     // The document starts with `count` added: an undo step of its own, before the first file.
     let base = doc.history().undo_labels().count();
+    // The file after every edit, so each undo step is checked on its own and not only the
+    // first and last.
     let mut files = vec![doc.asset().to_ron()];
-    let mut step = |doc: &GraphDocument| files.push(doc.asset().to_ron());
+    macro_rules! step {
+        ($edit:expr) => {{
+            let made = $edit;
+            files.push(doc.asset().to_ron());
+            made
+        }};
+    }
 
-    let f = doc.add_function("Scaled").unwrap();
-    step(&doc);
-    doc.set_function_signature("Scaled", |f| {
-        f.inputs = vec![Param::new("value", PinType::parse("i32").unwrap())];
-        f.outputs = vec![Param::new("result", PinType::parse("i32").unwrap())];
-        f.flags = vec![ackee_engine::graph::FunctionFlag::Pure];
-    })
-    .unwrap();
-    doc.end_interaction();
-    step(&doc);
-    doc.set_locals(
-        "Scaled",
-        vec![Local {
-            name: "factor".into(),
-            ty: TypeExpr::parse("i32").unwrap(),
-            default: Some(PropertyLiteral::Number(3.0)),
-        }],
-    )
-    .unwrap();
-    doc.end_interaction();
-    step(&doc);
+    let f = step!(doc.add_function("Scaled").unwrap());
+    step!({
+        doc.set_function_signature("Scaled", |f| {
+            f.inputs = vec![Param::new("value", PinType::parse("i32").unwrap())];
+            f.outputs = vec![Param::new("result", PinType::parse("i32").unwrap())];
+            f.flags = vec![ackee_engine::graph::FunctionFlag::Pure];
+        })
+        .unwrap();
+        doc.end_interaction();
+    });
+    step!({
+        doc.set_locals(
+            "Scaled",
+            vec![Local {
+                name: "factor".into(),
+                ty: TypeExpr::parse("i32").unwrap(),
+                default: Some(PropertyLiteral::Number(3.0)),
+            }],
+        )
+        .unwrap();
+        doc.end_interaction();
+    });
     assert!(
         doc.set_locals(
             "Scaled",
@@ -740,92 +749,135 @@ fn macros_signatures_and_locals_are_edits_like_any_other() {
         .is_err(),
         "a local can't take a parameter's name"
     );
-    let get = doc
-        .add_node(&f, "local.get.factor", [0.0, 100.0], none())
-        .unwrap();
-    let times = doc
-        .add_node(&f, "math.Multiply.i32", [200.0, 0.0], none())
-        .unwrap();
-    let ret = doc
-        .add_node(&f, "function.Return", [400.0, 0.0], none())
-        .unwrap();
-    doc.connect(&registry, &f, pin(NodeId(1), "then"), pin(ret, "exec"))
-        .unwrap();
-    doc.connect(&registry, &f, pin(NodeId(1), "value"), pin(times, "A"))
-        .unwrap();
-    doc.connect(&registry, &f, pin(get, "Value"), pin(times, "B"))
-        .unwrap();
-    doc.connect(&registry, &f, pin(times, "Result"), pin(ret, "result"))
-        .unwrap();
-    step(&doc);
+    assert_eq!(
+        files.last(),
+        Some(&doc.asset().to_ron()),
+        "a refused edit changes nothing"
+    );
+    let get = step!(
+        doc.add_node(&f, "local.get.factor", [0.0, 100.0], none())
+            .unwrap()
+    );
+    let times = step!(
+        doc.add_node(&f, "math.Multiply.i32", [200.0, 0.0], none())
+            .unwrap()
+    );
+    let ret = step!(
+        doc.add_node(&f, "function.Return", [400.0, 0.0], none())
+            .unwrap()
+    );
+    step!(
+        doc.connect(&registry, &f, pin(NodeId(1), "then"), pin(ret, "exec"))
+            .unwrap()
+    );
+    step!(
+        doc.connect(&registry, &f, pin(NodeId(1), "value"), pin(times, "A"))
+            .unwrap()
+    );
+    step!(
+        doc.connect(&registry, &f, pin(get, "Value"), pin(times, "B"))
+            .unwrap()
+    );
+    step!(
+        doc.connect(&registry, &f, pin(times, "Result"), pin(ret, "result"))
+            .unwrap()
+    );
 
-    let m = doc.add_macro("Twice").unwrap();
-    step(&doc);
-    doc.set_macro_signature("Twice", |m| {
-        m.outputs = vec![
-            Param::new("then", PinType::Exec),
-            Param::new("again", PinType::Exec),
-        ];
-    })
-    .unwrap();
-    doc.end_interaction();
-    step(&doc);
-    let sequence = doc
-        .add_node(&m, "flow.Sequence", [200.0, 0.0], none())
+    let m = step!(doc.add_macro("Twice").unwrap());
+    step!({
+        doc.set_macro_signature("Twice", |m| {
+            m.outputs = vec![
+                Param::new("then", PinType::Exec),
+                Param::new("again", PinType::Exec),
+            ];
+        })
         .unwrap();
-    doc.connect(&registry, &m, pin(NodeId(1), "exec"), pin(sequence, "exec"))
-        .unwrap();
-    doc.connect(
-        &registry,
-        &m,
-        pin(sequence, "then_0"),
-        pin(NodeId(2), "then"),
-    )
-    .unwrap();
-    doc.connect(
-        &registry,
-        &m,
-        pin(sequence, "then_1"),
-        pin(NodeId(2), "again"),
-    )
-    .unwrap();
-    step(&doc);
+        doc.end_interaction();
+    });
+    let sequence = step!(
+        doc.add_node(&m, "flow.Sequence", [200.0, 0.0], none())
+            .unwrap()
+    );
+    step!(
+        doc.connect(&registry, &m, pin(NodeId(1), "exec"), pin(sequence, "exec"))
+            .unwrap()
+    );
+    step!(
+        doc.connect(
+            &registry,
+            &m,
+            pin(sequence, "then_0"),
+            pin(NodeId(2), "then"),
+        )
+        .unwrap()
+    );
+    step!(
+        doc.connect(
+            &registry,
+            &m,
+            pin(sequence, "then_1"),
+            pin(NodeId(2), "again"),
+        )
+        .unwrap()
+    );
 
-    let begin = doc
-        .add_node(&e, "event.BeginPlay", [0.0, 0.0], none())
-        .unwrap();
-    let twice = doc
-        .add_node(&e, "self.macro.Twice", [200.0, 0.0], none())
-        .unwrap();
-    let set = doc
-        .add_node(&e, "self.set.count", [400.0, 0.0], none())
-        .unwrap();
-    let call = doc
-        .add_node(&e, "self.call.Scaled", [200.0, 200.0], none())
-        .unwrap();
-    let get_count = doc
-        .add_node(&e, "self.get.count", [0.0, 200.0], none())
-        .unwrap();
-    doc.connect(&registry, &e, pin(begin, "then"), pin(twice, "exec"))
-        .unwrap();
-    doc.connect(&registry, &e, pin(twice, "then"), pin(set, "exec"))
-        .unwrap();
-    doc.connect(&registry, &e, pin(get_count, "Value"), pin(call, "value"))
-        .unwrap();
-    doc.connect(&registry, &e, pin(call, "result"), pin(set, "Value"))
-        .unwrap();
-    step(&doc);
+    let begin = step!(
+        doc.add_node(&e, "event.BeginPlay", [0.0, 0.0], none())
+            .unwrap()
+    );
+    let twice = step!(
+        doc.add_node(&e, "self.macro.Twice", [200.0, 0.0], none())
+            .unwrap()
+    );
+    let set = step!(
+        doc.add_node(&e, "self.set.count", [400.0, 0.0], none())
+            .unwrap()
+    );
+    let call = step!(
+        doc.add_node(&e, "self.call.Scaled", [200.0, 200.0], none())
+            .unwrap()
+    );
+    let get_count = step!(
+        doc.add_node(&e, "self.get.count", [0.0, 200.0], none())
+            .unwrap()
+    );
+    step!(
+        doc.connect(&registry, &e, pin(begin, "then"), pin(twice, "exec"))
+            .unwrap()
+    );
+    step!(
+        doc.connect(&registry, &e, pin(twice, "then"), pin(set, "exec"))
+            .unwrap()
+    );
+    step!(
+        doc.connect(&registry, &e, pin(get_count, "Value"), pin(call, "value"))
+            .unwrap()
+    );
+    step!(
+        doc.connect(&registry, &e, pin(call, "result"), pin(set, "Value"))
+            .unwrap()
+    );
     let messages = doc.compile(&registry);
     assert!(messages.is_empty(), "{messages:?}");
 
-    // Every step undoes to the file before it and redoes to the file after it.
+    // Each edit is one undo step, every one of which undoes to the file before it and redoes
+    // to the file after it.
     let built = doc.asset().to_ron();
-    assert_eq!(files.last(), Some(&built));
-    while doc.history().undo_labels().count() > base {
+    assert_eq!(
+        doc.history().undo_labels().count() - base,
+        files.len() - 1,
+        "one undo step an edit"
+    );
+    for (index, before) in files.iter().enumerate().rev().skip(1) {
         assert!(doc.undo());
+        assert_eq!(&doc.asset().to_ron(), before, "undoing edit {}", index + 1);
     }
-    assert_eq!(doc.asset().to_ron(), files[0]);
-    while doc.redo() {}
+    assert_eq!(doc.history().undo_labels().count(), base);
+    for (index, after) in files.iter().enumerate().skip(1) {
+        assert!(doc.redo());
+        assert_eq!(&doc.asset().to_ron(), after, "redoing edit {index}");
+    }
+    assert!(!doc.redo());
     assert_eq!(doc.asset().to_ron(), built);
 
     // The same graph, written by hand, compiles to the same bytecode.
@@ -1171,6 +1223,152 @@ fn struct_outputs_split_and_recombine() {
         !std::fs::read_to_string(doc.path())
             .unwrap()
             .contains("split")
+    );
+}
+
+/// Phase 38c: a struct input splits into a pin per field, each taking a wire or a value; the
+/// graph compiles to what a Make node in front of the input compiles to; and recombining
+/// gathers the fields' values back into the struct's.
+#[test]
+fn struct_inputs_split_and_recombine() {
+    use ackee_engine::reflect::{FieldDesc, StructDesc, TypeDesc};
+    let mut registry = registry();
+    registry.add_struct(
+        "stats.Stats",
+        std::sync::Arc::new(StructDesc {
+            name: "Stats".into(),
+            size: 8,
+            align: 4,
+            fields: vec![
+                FieldDesc::new("Health", TypeDesc::I32, 0),
+                FieldDesc::new("Name", TypeDesc::String, 4),
+            ],
+        }),
+    );
+    let e = event();
+    let mut doc = document("split_inputs");
+    doc.add_variable("stats", TypeExpr::parse("Stats").unwrap())
+        .unwrap();
+    let begin = doc
+        .add_node(&e, "event.BeginPlay", [0.0, 0.0], none())
+        .unwrap();
+    let set = doc
+        .add_node(&e, "self.set.stats", [300.0, 0.0], none())
+        .unwrap();
+    let get = doc
+        .add_node(&e, "self.get.count", [0.0, 150.0], none())
+        .unwrap();
+    doc.connect(&registry, &e, pin(begin, "then"), pin(set, "exec"))
+        .unwrap();
+    // A value set on the whole struct is spread over its fields when it splits.
+    let mut whole = BTreeMap::new();
+    whole.insert("Name".to_owned(), PropertyLiteral::Text("Ada".into()));
+    doc.set_pin_value(&e, set, "Value", Some(PropertyLiteral::Map(whole)))
+        .unwrap();
+    assert!(
+        doc.split_input(&registry, &e, begin, "then").is_err(),
+        "not a struct input"
+    );
+    doc.split_input(&registry, &e, set, "Value").unwrap();
+    let node = doc
+        .asset()
+        .event_graph("EventGraph")
+        .unwrap()
+        .node(set)
+        .unwrap()
+        .clone();
+    assert!(node.split_inputs.contains("Value"));
+    assert_eq!(
+        node.pins.get("Value.Name"),
+        Some(&PropertyLiteral::Text("Ada".into()))
+    );
+    assert!(!node.pins.contains_key("Value"));
+    let def = doc.resolve(&registry, &e, set).unwrap();
+    let (inputs, _) = ackee_editor_core::graph_arrange::shown_pins(&node, &def);
+    let names: Vec<_> = inputs.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["exec", "Value.Health", "Value.Name"]);
+    assert!(
+        ackee_editor_core::graph_arrange::pin_offset(&node, &def, "Value.Name", PinDir::In)
+            .is_some()
+    );
+
+    // One field takes a wire; the whole struct no longer does.
+    doc.connect(&registry, &e, pin(get, "Value"), pin(set, "Value.Health"))
+        .unwrap();
+    assert!(
+        doc.connect(&registry, &e, pin(get, "Value"), pin(set, "Value"))
+            .is_err(),
+        "a split input takes no wire of its own"
+    );
+    let messages = doc.compile(&registry);
+    assert!(messages.is_empty(), "{messages:?}");
+
+    // The same graph with a Make node in front of the input compiles to the same bytecode.
+    let by_hand = GraphAsset::parse(
+        r#"(
+    version: 1,
+    kind: Component,
+    variables: [(name: "count", type: "i32"), (name: "stats", type: "Stats")],
+    event_graphs: [(
+        name: "EventGraph",
+        nodes: [
+            (id: 1, key: "event.BeginPlay"),
+            (id: 2, key: "self.set.stats"),
+            (id: 3, key: "self.get.count"),
+            (id: 4, key: "struct.Make.Stats", pins: {"Name": "Ada"}),
+        ],
+        links: [
+            (from: (1, "then"), to: (2, "exec")),
+            (from: (3, "Value"), to: (4, "Health")),
+            (from: (4, "Result"), to: (2, "Value")),
+        ],
+    )],
+)"#,
+        std::path::Path::new("by_hand.graph.ron"),
+    )
+    .unwrap();
+    let made = doc.asset().compile(&registry).graph.expect("compiles");
+    let written = by_hand.compile(&registry).graph.expect("compiles");
+    // Instruction for instruction; only the debugger's notes of which node each came from
+    // differ, since the Make node answers for the node it serves.
+    assert_eq!(made.constants, written.constants);
+    assert_eq!(made.bodies.len(), written.bodies.len());
+    for (a, b) in made.bodies.iter().zip(&written.bodies) {
+        assert_eq!(a.code, b.code);
+        assert_eq!(a.registers, b.registers);
+        assert_eq!(a.initial, b.initial);
+        assert_eq!(a.scratch, b.scratch);
+    }
+
+    // A wired field keeps the input split; with none it recombines, its values gathered back.
+    assert!(doc.recombine_input(&e, set, "Value").is_err());
+    doc.disconnect(&e, &pin(set, "Value.Health")).unwrap();
+    doc.recombine_input(&e, set, "Value").unwrap();
+    let node = doc
+        .asset()
+        .event_graph("EventGraph")
+        .unwrap()
+        .node(set)
+        .unwrap()
+        .clone();
+    assert!(node.split_inputs.is_empty());
+    let Some(PropertyLiteral::Map(fields)) = node.pins.get("Value") else {
+        panic!("{:?}", node.pins);
+    };
+    assert_eq!(
+        fields.get("Name"),
+        Some(&PropertyLiteral::Text("Ada".into()))
+    );
+    // The split and the recombine each undo in one step.
+    assert!(doc.undo());
+    assert!(
+        doc.asset()
+            .event_graph("EventGraph")
+            .unwrap()
+            .node(set)
+            .unwrap()
+            .split_inputs
+            .contains("Value")
     );
 }
 

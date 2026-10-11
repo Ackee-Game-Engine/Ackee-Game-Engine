@@ -13,7 +13,7 @@ use crate::widgets::{self, ButtonKind};
 
 pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &mut UiState) {
     graph_nodes(ui, editor, state);
-    memory(ui, editor);
+    memory(ui, editor, state);
     let attached = attach(ui, state);
     let mut recording = profile::is_enabled();
     let label = if recording { "Recording" } else { "Record" };
@@ -31,7 +31,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut ackee_editor_core::Editor, state: &m
         {
             recording = !recording;
             profile::set_enabled(recording);
-            ackee_engine::core::memory::set_enabled(recording);
+            // Counting from launch keeps counting whether or not frames are recorded.
+            if !state.prefs.count_memory {
+                ackee_engine::core::memory::set_enabled(recording);
+            }
         }
         if widgets::icon_button(ui, Icon::Trash, "Clear the captured frames").clicked() {
             profile::clear();
@@ -297,19 +300,36 @@ fn attach(ui: &mut egui::Ui, state: &mut UiState) -> Option<Frames> {
         .map(|attached| (attached.frames(), attached.thread_names()))
 }
 
-/// CPU memory by tag, video memory by kind and by asset, and the texture budget (Phase 47b).
-fn memory(ui: &mut egui::Ui, editor: &ackee_editor_core::Editor) {
+/// CPU memory by tag, video memory by kind and by asset, the driver's own figures, and the
+/// texture budget (Phase 47b).
+fn memory(ui: &mut egui::Ui, editor: &ackee_editor_core::Editor, state: &mut UiState) {
+    use ackee_engine::core::memory::OVERFLOW_TAG;
     use ackee_engine::memory_report::{self, mib};
     egui::CollapsingHeader::new("Memory")
         .id_salt("profile memory")
         .default_open(false)
         .show(ui, |ui| {
+            if ui
+                .checkbox(&mut state.prefs.count_memory, "Count CPU allocations from launch")
+                .on_hover_text(
+                    "Count by tag from the moment the project opens (or start the editor with \
+                     --count-memory to count its loading too), not only while recording. \
+                     Counting costs about 17 ns an allocation.",
+                )
+                .changed()
+                && state.prefs.count_memory
+            {
+                ackee_engine::core::memory::set_enabled(true);
+            }
             let snapshot = memory_report::capture(editor.world());
             let cpu = &snapshot.cpu;
             if !cpu.enabled {
                 ui.label(
-                    RichText::new("CPU allocations are counted while recording: press Record.")
-                        .weak(),
+                    RichText::new(
+                        "CPU allocations are counted while recording, or from launch: press \
+                         Record or tick the box above.",
+                    )
+                    .weak(),
                 );
             }
             let row = |ui: &mut egui::Ui, name: &str, bytes: u64| {
@@ -317,28 +337,100 @@ fn memory(ui: &mut egui::Ui, editor: &ackee_editor_core::Editor) {
                 ui.label(format!("{:.2} MiB", mib(bytes)));
                 ui.end_row();
             };
-            if cpu.enabled {
+            if cpu.enabled || cpu.tags.iter().any(|t| t.allocations > 0) {
                 ui.label(RichText::new("CPU, by tag").strong());
-                egui::Grid::new("memory cpu").striped(true).num_columns(3).show(ui, |ui| {
+                egui::Grid::new("memory cpu").striped(true).num_columns(4).show(ui, |ui| {
                     let mut tags = cpu.tags.clone();
                     tags.sort_by_key(|t| std::cmp::Reverse(t.live_bytes));
                     for tag in tags {
                         ui.label(tag.name);
                         ui.label(format!("{:.2} MiB", tag.live_bytes as f64 / f64::from(1u32 << 20)));
                         ui.label(format!("{} blocks", tag.live_allocations));
+                        ui.label(format!("{} made", tag.allocations));
                         ui.end_row();
                     }
                 });
+                // Blocks past the ledger's limit are counted here and in no tag's live
+                // figures: say so, or the shortfall is invisible.
+                if let Some(overflow) = cpu.tag(OVERFLOW_TAG).filter(|t| t.allocations > 0) {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} blocks went past the ledger's limit of {}: they are counted as \
+                             `{OVERFLOW_TAG}` and are missing from every tag's live figures, so \
+                             the tags read short.",
+                            overflow.allocations,
+                            ackee_engine::core::memory::block_limit()
+                        ))
+                        .color(theme::WARNING),
+                    );
+                }
             }
             let Some(gpu) = &snapshot.gpu else {
                 return;
             };
-            ui.label(RichText::new("Video memory, by kind").strong());
+            ui.label(RichText::new("Video memory the renderer counts").strong());
             egui::Grid::new("memory gpu").striped(true).num_columns(2).show(ui, |ui| {
                 for (kind, bytes) in gpu.kinds() {
                     row(ui, kind, bytes);
                 }
             });
+            match &gpu.allocator {
+                Some(allocator) => {
+                    ui.label(RichText::new("Every GPU allocation, by kind").strong())
+                        .on_hover_text(
+                            "The GPU allocator's live allocations, filed by the label the \
+                             renderer gave each texture and buffer",
+                        );
+                    egui::Grid::new("memory allocator").striped(true).num_columns(2).show(ui, |ui| {
+                        for kind in allocator.kinds.iter().filter(|k| k.bytes > 0) {
+                            let label = ui.label(kind.kind);
+                            if !kind.largest.is_empty() {
+                                let largest: Vec<String> = kind
+                                    .largest
+                                    .iter()
+                                    .map(|(name, bytes)| format!("{name}: {:.2} MiB", mib(*bytes)))
+                                    .collect();
+                                label.on_hover_text(largest.join("\n"));
+                            }
+                            ui.label(format!(
+                                "{:.2} MiB in {} allocations",
+                                mib(kind.bytes),
+                                kind.allocations
+                            ));
+                            ui.end_row();
+                        }
+                        row(ui, "allocated", allocator.allocated);
+                        row(ui, "reserved in blocks", allocator.reserved);
+                    });
+                }
+                None => {
+                    ui.label(
+                        RichText::new("This backend's allocator keeps no report of its allocations.")
+                            .weak(),
+                    );
+                }
+            }
+            match &gpu.device {
+                Some(device) => {
+                    ui.label(
+                        RichText::new(format!(
+                            "The driver: {:.0} of {:.0} MiB of the GPU's memory in use, {:.0} MiB of \
+                             system memory",
+                            mib(device.local_usage),
+                            mib(device.local_budget),
+                            mib(device.non_local_usage)
+                        ))
+                        .strong(),
+                    )
+                    .on_hover_text(format!(
+                        "From {}. The whole editor's use, not only the scene's.",
+                        device.source
+                    ));
+                }
+                None => {
+                    ui.label(RichText::new("The driver's own figures can't be asked for here.").weak());
+                }
+            }
             let s = &gpu.streaming;
             if s.active {
                 let over = s.committed_bytes > s.budget_bytes;

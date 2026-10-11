@@ -1,14 +1,14 @@
 //! Arranging graphs (Phase 38c): where a node's pins sit on the canvas, aligning and
 //! straightening a selection, arranging a whole graph, duplicating, promoting a pin to a
-//! variable, and splitting struct outputs into a pin per field. Every change is one undo
+//! variable, and splitting struct outputs and inputs into a pin per field. Every change is one undo
 //! step of the [`GraphDocument`], and auto-arrange depends on nothing but the graph, so the
 //! same graph always lands in the same place.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use ackee_engine::graph::{
-    GraphBody, Link, Node, NodeDef, NodeId, NodeRegistry, PinDef, PinDir, PinKind, PinRef, Section,
-    TypeExpr, Variable,
+    GraphBody, Link, Node, NodeDef, NodeId, NodeRegistry, PinDef, PinDir, PinKind, PinRef,
+    PropertyLiteral, Section, TypeExpr, Variable,
 };
 use ackee_engine::reflect::TypeDesc;
 
@@ -42,15 +42,23 @@ pub enum Alignment {
     Middle,
 }
 
-/// The input and output pins a node shows, in the order drawn. A split struct output gives
-/// way to a pin per field, named `Pin.field` as wires from it are.
+/// The input and output pins a node shows, in the order drawn. A split struct output or input
+/// gives way to a pin per field, named `Pin.field` as wires from and to it are.
 pub fn shown_pins(node: &Node, def: &NodeDef) -> (Vec<PinDef>, Vec<PinDef>) {
-    let inputs = def
-        .pins
-        .iter()
-        .filter(|p| p.dir == PinDir::In)
-        .cloned()
-        .collect();
+    let mut inputs = Vec::new();
+    for pin in def.pins.iter().filter(|p| p.dir == PinDir::In) {
+        match &pin.kind {
+            PinKind::Value(TypeDesc::Struct(desc)) if node.split_inputs.contains(&pin.name) => {
+                for field in &desc.fields {
+                    inputs.push(PinDef::input(
+                        &format!("{}.{}", pin.name, field.name),
+                        field.ty.clone(),
+                    ));
+                }
+            }
+            _ => inputs.push(pin.clone()),
+        }
+    }
     let mut outputs = Vec::new();
     for pin in def.pins.iter().filter(|p| p.dir == PinDir::Out) {
         match &pin.kind {
@@ -585,6 +593,90 @@ impl GraphDocument {
             let graph = body_mut(asset, section)?;
             let node = graph.node_mut(node).ok_or("the node is gone")?;
             node.split.insert(pin.to_owned());
+            Ok(())
+        })
+    }
+
+    /// Splits a struct input into a pin per field (Phase 38c), each taking a wire or a value
+    /// of its own. The input's wire takes the whole struct, so it must have none; a value it
+    /// had is spread over its fields' pins.
+    pub fn split_input(
+        &mut self,
+        registry: &NodeRegistry,
+        section: &Section,
+        node: NodeId,
+        pin: &str,
+    ) -> Result<(), String> {
+        let def = self
+            .resolve(registry, section, node)
+            .ok_or("the node doesn't resolve")?;
+        let desc = match def.pin_at(pin, PinDir::In).map(|p| &p.kind) {
+            Some(PinKind::Value(TypeDesc::Struct(desc))) => desc.clone(),
+            _ => return Err(format!("`{pin}` is not a struct input")),
+        };
+        let graph = body(self.asset(), section)?;
+        if graph
+            .links()
+            .iter()
+            .any(|l| l.to.0 == node && l.to.1 == pin)
+        {
+            return Err(format!(
+                "disconnect `{pin}` first: its wire takes the whole struct"
+            ));
+        }
+        self.edit("Split Struct Pin", None, |asset| {
+            let graph = body_mut(asset, section)?;
+            let node = graph.node_mut(node).ok_or("the node is gone")?;
+            if !node.split_inputs.insert(pin.to_owned()) {
+                return Err(format!("`{pin}` is split already"));
+            }
+            if let Some(PropertyLiteral::Map(fields)) = node.pins.remove(pin) {
+                for field in &desc.fields {
+                    if let Some(value) = fields.get(&field.name) {
+                        node.pins
+                            .insert(format!("{pin}.{}", field.name), value.clone());
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Shows a split struct input as one pin again. Its fields' wires would have nowhere to
+    /// go, so it must have none; their values come back together as the struct's.
+    pub fn recombine_input(
+        &mut self,
+        section: &Section,
+        node: NodeId,
+        pin: &str,
+    ) -> Result<(), String> {
+        let graph = body(self.asset(), section)?;
+        let prefix = format!("{pin}.");
+        if graph
+            .links()
+            .iter()
+            .any(|l| l.to.0 == node && l.to.1.starts_with(&prefix))
+        {
+            return Err(format!("disconnect the fields of `{pin}` first"));
+        }
+        self.edit("Recombine Struct Pin", None, |asset| {
+            let graph = body_mut(asset, section)?;
+            let node = graph.node_mut(node).ok_or("the node is gone")?;
+            if !node.split_inputs.remove(pin) {
+                return Err(format!("`{pin}` is not split"));
+            }
+            let fields: BTreeMap<String, PropertyLiteral> = node
+                .pins
+                .iter()
+                .filter_map(|(name, value)| {
+                    Some((name.strip_prefix(&prefix)?.to_owned(), value.clone()))
+                })
+                .collect();
+            node.pins.retain(|name, _| !name.starts_with(&prefix));
+            if !fields.is_empty() {
+                node.pins
+                    .insert(pin.to_owned(), PropertyLiteral::Map(fields));
+            }
             Ok(())
         })
     }

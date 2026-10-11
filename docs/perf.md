@@ -63,6 +63,26 @@ Measured 2026-09-15 on Windows 11 with an AMD Ryzen 5 7600, Rust 1.98.1 and a re
 | Script host | 10,000 | 101–110 ns | 10.1–11.0 ns | 9.9–10.2× |
 | VM alone (inlined native method) | 1 | 62 ns | 2.4 ns | 25× |
 
+**Measured again 2026-10-11 for Phase 38e (provisional, busy machine):** the same benches in
+release on the same Windows 11 machine (Ryzen 5 7600, RTX 4070), while the GPU test suite of
+`ackee_render` and two other agents' builds ran beside them, so every figure is slower than it
+would be on a quiet machine and the ratios are the more useful numbers. Calls per second are one
+over the time.
+
+| Bench | Components | Graph | Native | Ratio |
+|---|---|---|---|---|
+| Script host | 100 | 152.4 ns (6.6 M calls/s) | 17.0 ns (58.8 M calls/s) | 9.0× |
+| Script host | 1,000 | 167.5 ns (6.0 M calls/s) | 15.7 ns (63.7 M calls/s) | 10.6× |
+| Script host | 10,000 | 241.8 ns (4.1 M calls/s) | 15.7 ns (63.7 M calls/s) | 15.4× |
+| VM alone (inlined native method) | 1 | 63.5 ns (15.7 M calls/s) | 2.57 ns (389 M calls/s) | 24.7× |
+
+The VM alone is where it was (62 ns then, 63.5 ns now): Phase 38's constant folding and the
+clearing of stale registers cost nothing measurable, and the debugger's work stays out of the
+dispatch loop. The script host's graph side is about 1.7 times slower than on 2026-09-15 while
+its native side is 1.5 times slower, which is what a shared machine does to the larger working
+set; the 10,000-component ratio (15.4×) is over the 10× target here and should be measured again
+on a quiet machine before anything is read into it.
+
 The target is met at the bench's default size, with little margin: with 10,000 components the
 graph's scattered per-object state (the object, its VM instance and their vectors) costs cache
 misses the native components don't pay, and the ratio reaches 10×. The VM is about 60% of a graph

@@ -84,7 +84,8 @@ if (shopper) {
 `crowd_agent_count`, `crowd_arrived_count` and the rest answer 0, none or false for one, and on
 an engine older than 1.48 (`has_crowd_agents`). Positions and goals are relative to the crowd's
 entity; their y is ignored on the way in and 0 on the way out. An agent that is removed leaves
-its member standing where it was. A slot that is freed is reused, lowest first. Graphs have the
+its member standing where it was, the idle clip at its own pace; the crowd's last member goes
+with its agent. A slot that is freed is reused, lowest first, and its member with it. Graphs have the
 same calls under Gameplay|Crowds.
 
 ## Determinism
@@ -93,11 +94,21 @@ The new velocities are worked out for all agents at once, on the worker pool, fr
 the start of the step. They come back in agent order and are applied one agent at a time. The
 search costs are integers, ties are broken by cell and agent number, and nothing but square roots
 touches the floats on the way. The same crowd stepped the same way gives the same bits at any
-thread count. The members' hash is in the report under `crowds`, so `ackee parity` holds a crowd
-to C++ and Rust.
+thread count. The members' hash is in the report under `crowds` and the agents' own (places and
+velocities) under `crowd_sims`, so `ackee parity` holds a crowd to C++ and Rust; the lights
+sample's night market is simulated headless in both languages by the engine's parity test.
+
+## Steering
+
+Near agents steer by ORCA, each taking half the way out of a neighbour's path; a neighbour in
+the mid or far band does not steer that way, so a near agent takes the whole of it. Every agent
+slows down over the last metre before its goal's circle, and whether it has arrived is decided
+after the step's pushes.
 
 ## What is not here yet
 
+- **Ground following.** Agents walk on the plane of their crowd's entity; a market on a slope
+  needs one crowd a level.
 - **Impostors** for the farthest agents (Phase 51g's billboards). Far agents are drawn as full
   VAT members, which the one-draw path keeps cheap, but not as cheap as a card.
 - **Agents as Phase 26 data components.** Phase 26 is not built, so agents are the crowd's own

@@ -77,9 +77,21 @@ which the entity's transform follows.
 - ABI 1.43 adds eight calls.
 - Fracture needs closed meshes. A cell of a concave mesh may hold disjoint parts, which are
   one piece with a convex hull collider that covers both.
-- Breaking is server-authoritative; a client's debris is cosmetic. Rapier's physics
-  snapshots, which client prediction rolls back, hold the debris bodies but not the fracture
-  state, which is not predicted.
-- Soft bodies do not push rigid bodies, are not replicated, and are not in physics snapshots.
+- Breaking is server-authoritative; a client's debris is cosmetic.
+- A rollback restores what broke and the soft bodies with the physics (amended 2026-10-10). A
+  client that predicts the world keeps a `SimulationSnapshot` a tick: rapier's snapshot, every
+  collection's state and which body each piece is on, and every soft body's particles. Restoring
+  one puts the physics back, then each piece onto the body it was on (a debris body made since is
+  emptied and goes; one gone since puts its pieces back on the original), then the particles.
+  Breaks are still not predicted: a client applies the server's.
+- Soft bodies do not push rigid bodies and are not replicated.
+- Debris is despawned, not pooled, though the roadmap said pooled. A pooled body would still
+  leave rapier and come back, and its pieces would still be respawned under it, so a pool saves
+  only the entity; despawning keeps the solver's order a matter of entity order. Debris fades
+  over the second after `debris_seconds` and keeps to a budget (64 bodies by default), the oldest
+  going first.
+- A static collection's scene collider is taken off it for its pieces, so the navigation mesh
+  baked with the scene never saw it; activating one rebuilds the mesh under it from its pieces,
+  and a break rebuilds it again (2026-10-10).
 - Blows throw debris by a gameplay rule (0.03 m/s per unit of damage, at most 8 m/s), not by an
   impulse model.

@@ -1001,7 +1001,7 @@ Permission: `read`
 | `path` | string | required | The table, e.g. tables/weapons.table.ron |
 | `csv` | bool | optional | Answer CSV instead of rows |
 
-Returns: columns and rows, or csv.
+Returns: columns and rows, or csv; and `row_type`: the struct the rows are, whether a loaded module reflects it, and how the columns differ from its fields.
 
 ### `gameplay.table_import`
 
@@ -2493,7 +2493,7 @@ Permission: `live`
 |---|---|---|---|
 | `slot` | string | optional | The slot; `quick` by default |
 
-Returns: the slot and how many entities were spawned.
+Returns: the slot, how many entities were spawned, the save version it was written with, and `fell_back`: why the slot itself could not be used when its backup loaded instead (`null` otherwise).
 
 ## `graph`
 

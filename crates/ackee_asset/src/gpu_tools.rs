@@ -124,10 +124,9 @@ pub fn mip_chain_on(
     verify: bool,
 ) -> Result<(Vec<ImageData>, Ran), String> {
     if filter == MipFilter::Nearest {
-        return Ok((
-            image.mip_chain_with(space, filter),
-            Ran::Cpu { reason: None },
-        ));
+        // A copy has no GPU path: there is nothing for `verify` to compare, and it says so.
+        let reason = verify.then(|| "the nearest filter has no GPU path to verify".to_owned());
+        return Ok((image.mip_chain_with(space, filter), Ran::Cpu { reason }));
     }
     let compare = |a: &Vec<ImageData>, b: &Vec<ImageData>| -> Result<(), String> {
         if a.len() != b.len() {
@@ -188,8 +187,23 @@ pub enum BlockSource<'a> {
 /// inside a driver's timeout.
 const BLOCK_ROWS_PER_SUBMIT: u32 = 256;
 
-/// `block_compression`'s GPU encoder for this device, its pipelines built once.
-struct BlockEncoder(block_compression::GpuBlockCompressor);
+/// `block_compression`'s GPU encoder for this device, its pipelines built once, or why they
+/// don't build there: Direct3D 12's default compiler (FXC) rejects its BC6H shader, so on a
+/// D3D12 device without DXC (`WGPU_DX12_COMPILER=dxc` and `dxcompiler.dll`) every level is
+/// the CPU's.
+struct BlockEncoder(Result<block_compression::GpuBlockCompressor, String>);
+
+impl BlockEncoder {
+    fn build(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self(
+            ackee_gpu_jobs::scoped_on(device, "the block encoders do not build", |device| {
+                block_compression::GpuBlockCompressor::new(device.clone(), queue.clone())
+            })
+            // The first lines: the rest is the compiler's every warning.
+            .map_err(|error| error.lines().take(3).collect::<Vec<_>>().join(" ")),
+        )
+    }
+}
 
 /// Block-compresses one level on the GPU with `block_compression`'s compute encoders, which
 /// share their algorithm with the CPU encoders the cook uses (Phase 57b). `width` and `height`
@@ -218,61 +232,80 @@ pub fn compress_on(
     if bytes.len() != width as usize * height as usize * texel_bytes {
         return Err(format!("{} bytes for {width} × {height}", bytes.len()));
     }
+    if jobs.compiles_with_fxc() {
+        return Err(format!(
+            "the block encoders need DXC on {}: FXC rejects BC6H's and takes minutes over the \
+             rest (WGPU_DX12_COMPILER=dxc, with dxcompiler.dll and dxil.dll where they load)",
+            jobs.adapter_name()
+        ));
+    }
+    let size = variant.blocks_byte_size(width, height) as u64;
+    jobs.check_buffer(&format!("a {width} × {height} level's blocks"), size, true)?;
+    // One band of rows at a time through a texture a band tall: a level's texels are never on
+    // the GPU all at once (a 16K half-float level is two gigabytes), and every band is
+    // encoded from the top of its texture. `block_compression` 0.10's BC1-BC5 shaders ignore
+    // the row offset its tasks take (only BC6H's and BC7's add it), so a band read from
+    // further down one tall texture would encode the first band's rows again.
+    let band = height.min(BLOCK_ROWS_PER_SUBMIT);
     let device = jobs.device().clone();
     let queue = jobs.queue().clone();
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("block source"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+    let (texture, view, blocks) = jobs.scoped(
+        &format!("cannot hold a {width} × {height} level"),
+        |device| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("block source"),
+                size: wgpu::Extent3d {
+                    width,
+                    height: band,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let blocks = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("blocks"),
+                size,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            (texture, view, blocks)
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    queue.write_texture(
-        texture.as_image_copy(),
-        bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(width * texel_bytes as u32),
-            rows_per_image: Some(height),
-        },
-        texture.size(),
-    );
-    let view = texture.create_view(&Default::default());
-    let size = variant.blocks_byte_size(width, height) as u64;
-    let blocks = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("blocks"),
-        size,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    if let Some(error) = pollster::block_on(scope.pop()) {
-        return Err(format!("cannot hold a {width} × {height} level: {error}"));
-    }
+    )?;
+    let row_bytes = width as usize * texel_bytes;
     let mut row = 0;
     while row < height {
-        let rows = (height - row).min(BLOCK_ROWS_PER_SUBMIT);
+        let rows = (height - row).min(band);
+        queue.write_texture(
+            texture.as_image_copy(),
+            &bytes[row as usize * row_bytes..(row + rows) as usize * row_bytes],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes as u32),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d {
+                width,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let encoder = jobs.kept(|device, queue| {
-            BlockEncoder(block_compression::GpuBlockCompressor::new(
-                device.clone(),
-                queue.clone(),
-            ))
-        });
-        encoder.0.add_compression_task(
+        let encoder = match &mut jobs.kept(BlockEncoder::build).0 {
+            Ok(encoder) => encoder,
+            Err(reason) => return Err(reason.clone()),
+        };
+        encoder.add_compression_task(
             variant,
             &view,
             width,
             rows,
             &blocks,
-            Some(row),
+            None,
             Some(variant.blocks_byte_size(width, row) as u32),
         );
         let mut commands =
@@ -282,9 +315,9 @@ pub fn compress_on(
                 label: Some("block compression"),
                 timestamp_writes: None,
             });
-            encoder.0.compress(&mut pass);
+            encoder.compress(&mut pass);
         }
-        queue.submit([commands.finish()]);
+        jobs.submit([commands.finish()]);
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(format!("the block encoder failed: {error}"));
         }

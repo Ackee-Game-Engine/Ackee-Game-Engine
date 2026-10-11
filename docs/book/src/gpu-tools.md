@@ -20,11 +20,15 @@ every GPU path is held to it.
 - **`cpu`** never touches the GPU.
 - **`--verify`** runs both, fails the cook where the GPU's result is further from the CPU's
   than the task allows, and packs the CPU's result. It is how a driver that breaks a path is
-  caught on the machine it breaks on.
+  caught on the machine it breaks on. A verification whose GPU half did not run -- no GPU, a
+  device lost, a shader the driver rejects, a job too large for the device -- fails too, saying
+  it compared nothing: it is never reported as a pass.
 
 A machine with no GPU of the Full tier (Vulkan, Direct3D 12 or Metal with compute shaders) runs
-everything on the CPU. A device that is lost mid-job, or a shader that does not build, falls back
-to the CPU for that task, with the reason in the log. Software adapters (llvmpipe, WARP) are
+everything on the CPU. A device that is lost mid-job, a shader that does not build, or a job
+larger than the device's largest buffer falls back to the CPU for that task, with the reason in
+the log. On Direct3D 12 the block encoders need DXC (`WGPU_DX12_COMPILER=dxc`, or
+`dxcompiler.dll` where Windows finds it): with FXC, wgpu's fallback, textures stay on the CPU. Software adapters (llvmpipe, WARP) are
 used only with `ACKEE_GPU_SOFTWARE=1`: they are slow, but they check the shaders on a machine
 without a GPU.
 
@@ -35,8 +39,10 @@ without a GPU.
 | Mip chains (box filter, sRGB or linear) | an integer compute kernel with the CPU's sRGB table | the same bytes | yes |
 | Block compression (BC7, BC5, BC6H) | `block_compression`'s compute encoders, the same algorithm as its CPU ones | every level within 45 dB PSNR of the CPU's decoded texels | no |
 
-The measured distance from the CPU on the samples' textures (llvmpipe): BC7 51.1 dB at worst
-(the blaster ship), BC5 57.2 dB, BC6H the same bytes (the studio sky).
+The measured distance from the CPU on an RTX 4070 (worst level, decoded texels; BC6H over its
+whole range, as `log2(1 + v)`): BC7 58.1 dB (D3D12) and 65.1 dB (Vulkan) on the blaster
+nebula, BC5 62.5 dB on the portrait's normal map, BC6H 66.7 dB on the studio sky. The full
+table, with times, is in the roadmap's Phase 57b.
 
 Everything else on the Phase 57 list still runs on the CPU: the IBL prefilter and SH
 projection, the sky-exposure and puddle maps, the navmesh's voxelization, opacity micromaps,
@@ -49,9 +55,12 @@ Every GPU path goes through `ackee_gpu_jobs`:
 
 - One headless device of the Full tier, shared by every tool in a process.
 - A kernel is WGSL that starts with `KERNEL_PRELUDE`. It computes item `slice.offset + id.x`
-  over a range that the framework splits across dispatches, each waited for, so that no one
-  packet of work runs near a driver's timeout. A job split across many dispatches gives the
-  bytes of one dispatch, and the tests hold it to that.
+  over a range that the framework splits across dispatches, each waited for and timed: the next
+  dispatch of a kernel is sized to take about 100 ms at the rate the last one ran, so that no
+  one packet of work runs near a driver's timeout (two seconds on Windows). A job split across
+  many dispatches gives the bytes of one dispatch, and the tests hold it to that.
+- Buffers are checked against the device's limits before they are made, and everything a job
+  makes is under error scopes, so a job the device cannot take is a fallback, not a crash.
 - Each task names its `Equivalence`: `Identical`, `Within(tolerance)` in its own measure, or
   `Unverified`. `run` picks the device from the setting and the equivalence. It falls back with
   the reason and, under `--verify`, compares the two results.

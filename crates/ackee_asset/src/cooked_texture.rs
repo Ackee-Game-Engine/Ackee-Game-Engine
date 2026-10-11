@@ -377,23 +377,28 @@ impl CookedTexture {
     }
 
     /// The peak signal-to-noise ratio of one level against the same level of `reference`, on
-    /// decoded texels (0–1 for eight-bit encodings, clamped to 0–1 for BC6H): infinite when
-    /// they are the same.
+    /// decoded texels: infinite when they are the same.
+    ///
+    /// Eight-bit encodings are measured on their values from 0 to 1. Floating-point ones
+    /// (BC6H) are measured over their whole range, not clamped to 0–1: each value `v` as
+    /// `log2(1 + v)`, so a sky's shadows and its sun count alike, against the reference
+    /// level's brightest such value as the peak (one stop of error at a texel of 1 is
+    /// `1 - log2(1.5)`, about 0.42, in this measure).
     pub fn level_psnr(&self, reference: &Self, level: usize) -> f64 {
-        let (a, b): (Vec<f64>, Vec<f64>) = match self.encoding.is_float() {
-            true => (
-                self.decode_level_f32(level)
-                    .iter()
-                    .flatten()
-                    .map(|&v| f64::from(v.clamp(0.0, 1.0)))
-                    .collect(),
-                reference
-                    .decode_level_f32(level)
-                    .iter()
-                    .flatten()
-                    .map(|&v| f64::from(v.clamp(0.0, 1.0)))
-                    .collect(),
-            ),
+        let (a, b, peak): (Vec<f64>, Vec<f64>, f64) = match self.encoding.is_float() {
+            true => {
+                let log = |texels: Vec<[f32; 4]>| -> Vec<f64> {
+                    texels
+                        .iter()
+                        .flat_map(|t| &t[..3])
+                        .map(|&v| f64::from(v.max(0.0)).ln_1p() / std::f64::consts::LN_2)
+                        .collect()
+                };
+                let a = log(self.decode_level_f32(level));
+                let b = log(reference.decode_level_f32(level));
+                let peak = b.iter().copied().fold(0.0f64, f64::max).max(1.0);
+                (a, b, peak)
+            }
             false => (
                 self.decode_level(level)
                     .rgba8
@@ -406,6 +411,7 @@ impl CookedTexture {
                     .iter()
                     .map(|&v| f64::from(v) / 255.0)
                     .collect(),
+                1.0,
             ),
         };
         let error = a
@@ -416,7 +422,7 @@ impl CookedTexture {
             / a.len().max(1) as f64;
         match error {
             0.0 => f64::INFINITY,
-            error => -10.0 * error.log10(),
+            error => 10.0 * (peak * peak / error).log10(),
         }
     }
 

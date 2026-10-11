@@ -88,3 +88,19 @@ off by default, so a shipped game copies nothing.
 - Nothing here is physical. A powered ragdoll's motors follow whatever pose the solve leaves,
   since the rigs run before the ragdolls are driven, which is how a reaching character pushes
   on the world.
+
+## Amendment (2026-10-10, the audit of Phases 36-67)
+
+- **Recording can be asked for before the rig exists.** A skinned humanoid with no rig gets its
+  full-body rig from the first effector gameplay sets, so the debugger had nothing to switch on
+  until then, and the editor said the figure had no rig. `ackee_engine::rigs::record_rig` now
+  remembers the request on such an entity (a `RecordRig` marker) and the rig it is given records
+  from its first solve; the editor calls it.
+- **Spline IK puts the tip on a reachable target.** Its FABRIK passes were fixed at eight, and a
+  1 m tail ended up to 8 cm short; it now runs up to 64 passes and stops once the tip is within
+  a tenth of a millimetre (`SPLINE_TIP_TOLERANCE`), and the tests hold the tip to a millimetre.
+- **Each rig node is tested as a graph node.** An animation graph asset with each node, on the
+  test humanoid, compiled and evaluated by the engine: the node's promise (a hand on its point,
+  a tip on its target, an axis on its target, a hand on another), a reference pose to a tenth of
+  a millimetre, and the rig debugger's step for it; the Spring swings an arm while the figure is
+  carried and repeats to the bit.

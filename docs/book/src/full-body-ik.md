@@ -93,7 +93,7 @@ other pose node.
 | Node | What it does |
 |---|---|
 | **Full Body IK** | The solver above, with a target and a weight for each effector as pins. With `PinFeet` set, a foot that has no effector stays where the source pose put it. |
-| **Spline IK** | Lays the chain from `Root` down to `Tip` along a curve to `Target`. Tails, spines and tentacles bend evenly instead of kinking at one joint. Bones keep their lengths. |
+| **Spline IK** | Lays the chain from `Root` down to `Tip` along a curve to `Target`. Tails, spines and tentacles bend evenly instead of kinking at one joint. Bones keep their lengths, and a target within reach has the tip on it to a tenth of a millimetre. |
 | **Aim** | Turns `Joint` so that its `Axis` (in its own space) points at `Target`, for a turret's barrel, a head or a palm. |
 | **Constraint** | Holds `Joint` to `Target` (another joint) by `Kind`. `Parent` follows it as a child would, keeping the offset between the two in the rest pose. `Point` sits where it is. `Orient` turns as it is turned. `Copy` takes its local rotation and scale, as a twist joint copying the wrist does. |
 | **Spring** | The chain from `Root` to `Tip` swings on springs: ears, straps, antennae. The springs live in world space, so walking and turning swing them. Each node keeps its own motion from tick to tick. |
@@ -112,6 +112,11 @@ and the furthest any effector missed its target. Pick a row to draw that step ov
 - faint lines from each joint that moved to where it went;
 - each effector's target as a cross, with a line from where its joint ended;
 - each constraint's and aim's line.
+
+A character that has no rig yet -- a skinned humanoid with no character file, such as the
+character studio's figure, gets its full-body rig from the first effector gameplay sets -- can
+be recorded all the same: the request is remembered, and the rig records from the tick it is
+made, so the solve that attached it is in the list.
 
 Nothing is recorded while the box is unticked, so a game that never opens the debugger pays
 nothing for it.

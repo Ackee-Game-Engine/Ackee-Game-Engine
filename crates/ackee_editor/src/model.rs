@@ -516,7 +516,7 @@ fn rig_debugger(
                         });
                     } else {
                         state.model.message =
-                            Some("this entity has no animation graph or rig to record".into());
+                            Some("this entity has no animation graph, rig or humanoid skeleton to record".into());
                     }
                 }
             }

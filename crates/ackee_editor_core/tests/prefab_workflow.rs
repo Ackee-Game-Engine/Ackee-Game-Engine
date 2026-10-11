@@ -224,3 +224,117 @@ fn a_variant_of_a_variant_resolves_its_components_in_order() {
     };
     assert_eq!((number("speed"), number("armour")), (3.0, 5.0));
 }
+
+/// Phase 47a: a gameplay component's overrides apply and revert as a section's do. Applying
+/// merges the instance's properties over the prefab's (adding the component to the prefab if
+/// it hasn't got it); reverting takes the instance's properties off. Each is one undo step,
+/// the file and the instance together.
+#[test]
+fn a_components_overrides_apply_and_revert_with_undo() {
+    let dir = project("prefab_component_overrides");
+    std::fs::write(
+        dir.join("prefabs/crate.ron"),
+        r#"(
+    name: Some("Crate"),
+    mesh: Some(Cube),
+    components: [(type: "game.Stats", properties: {"speed": 1.0, "armour": 1.0})],
+)"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [
+            (id: Some(2), name: Some("Fast crate"), prefab: Some("prefabs/crate.ron"),
+             components: [
+                (type: "game.Stats", properties: {"speed": 3.0}),
+                (type: "game.Glow", properties: {"strength": 2.0}),
+             ]),
+        ])"#,
+    )
+    .unwrap();
+    let mut editor = open(&dir);
+    let fast = |editor: &Editor| find(editor, "Fast crate");
+    let component = |name: &str| PrefabOverride::Component(name.into());
+    assert_eq!(
+        editor.prefab_overrides(fast(&editor)).unwrap(),
+        vec![component("game.Stats"), component("game.Glow")]
+    );
+    let number = |entity: &EntityDesc, ty: &str, key: &str| {
+        let found = entity
+            .components
+            .iter()
+            .find(|c| c.type_name == ty)
+            .unwrap_or_else(|| panic!("no {ty}"));
+        match found.properties.get(key) {
+            Some(ackee_engine::scene::format::PropertyLiteral::Number(n)) => Some(*n),
+            _ => None,
+        }
+    };
+
+    // Revert the speed: the prefab's 1.0 shows through, and its armour all along.
+    editor
+        .revert_override(fast(&editor), &component("game.Stats"))
+        .unwrap();
+    assert_eq!(
+        editor.prefab_overrides(fast(&editor)).unwrap(),
+        vec![component("game.Glow")]
+    );
+    let shown = editor.description(fast(&editor)).unwrap();
+    assert_eq!(number(&shown, "game.Stats", "speed"), Some(1.0));
+    assert_eq!(number(&shown, "game.Stats", "armour"), Some(1.0));
+    editor.undo().unwrap();
+    let shown = editor.description(fast(&editor)).unwrap();
+    assert_eq!(number(&shown, "game.Stats", "speed"), Some(3.0));
+    assert_eq!(
+        number(&shown, "game.Stats", "armour"),
+        Some(1.0),
+        "merged, not replaced"
+    );
+
+    // Apply the speed: merged over the prefab's properties, which keep the armour.
+    let before = std::fs::read_to_string(dir.join("prefabs/crate.ron")).unwrap();
+    editor
+        .apply_override(fast(&editor), &component("game.Stats"))
+        .unwrap();
+    let file = prefab_file(&dir);
+    assert_eq!(number(&file, "game.Stats", "speed"), Some(3.0));
+    assert_eq!(number(&file, "game.Stats", "armour"), Some(1.0));
+    assert_eq!(
+        editor.prefab_overrides(fast(&editor)).unwrap(),
+        vec![component("game.Glow")]
+    );
+    // Apply a component the prefab lacks: it is added to the prefab.
+    editor
+        .apply_override(fast(&editor), &component("game.Glow"))
+        .unwrap();
+    let file = prefab_file(&dir);
+    assert_eq!(number(&file, "game.Glow", "strength"), Some(2.0));
+    assert!(editor.prefab_overrides(fast(&editor)).unwrap().is_empty());
+    let shown = editor.description(fast(&editor)).unwrap();
+    assert_eq!(
+        number(&shown, "game.Stats", "speed"),
+        Some(3.0),
+        "inherited now"
+    );
+    assert_eq!(number(&shown, "game.Glow", "strength"), Some(2.0));
+
+    // Undo, twice: the file and the instance come back together each time.
+    editor.undo().unwrap();
+    assert!(
+        prefab_file(&dir)
+            .components
+            .iter()
+            .all(|c| c.type_name != "game.Glow")
+    );
+    editor.undo().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("prefabs/crate.ron")).unwrap(),
+        before
+    );
+    assert_eq!(
+        editor.prefab_overrides(fast(&editor)).unwrap(),
+        vec![component("game.Stats"), component("game.Glow")]
+    );
+    editor.redo().unwrap();
+    assert_eq!(number(&prefab_file(&dir), "game.Stats", "speed"), Some(3.0));
+}

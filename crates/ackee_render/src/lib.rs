@@ -29,6 +29,7 @@ pub mod ddgi;
 pub mod debug_lines;
 pub mod decals;
 mod device_health;
+pub mod device_memory;
 mod dlss_device;
 pub mod dynamic_resolution;
 mod environment;
@@ -180,13 +181,14 @@ pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLEC
 #[doc(hidden)]
 pub use renderer::set_parallel_pipelines;
 pub use renderer::{
-    DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
-    WIND_REFERENCE_SPEED, WindFrame,
+    ALLOCATION_KINDS, AllocatorReport, GeometryMemoryReport, GpuMemoryReport, GpuMesh, GpuTexture,
+    KindUsage, Material, MaterialDesc, MaterialTexture, PassBuffer, PassImage, PassView, Readback,
+    Renderer, RendererInfo, TextureOptions, TextureStreamingStats, allocation_kind,
+    file_allocations, read_texture, read_texture_async,
 };
 pub use renderer::{
-    GeometryMemoryReport, GpuMemoryReport, GpuMesh, GpuTexture, Material, MaterialDesc,
-    MaterialTexture, PassImage, Readback, Renderer, RendererInfo, TextureOptions,
-    TextureStreamingStats, read_texture, read_texture_async,
+    DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
+    WIND_REFERENCE_SPEED, WindFrame,
 };
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::Scalability;

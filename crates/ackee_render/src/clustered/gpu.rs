@@ -895,6 +895,15 @@ impl ClusterData {
         }
     }
 
+    /// The Full tier's per-cluster ranges (where each cluster's lights start, and how many
+    /// lights, decals and fog volumes it lists), for the frame debugger to show (Phase 47c).
+    pub fn ranges_buffer(&self) -> Option<&wgpu::Buffer> {
+        match self {
+            Self::Full(full) => Some(&full.ranges),
+            Self::Downlevel(_) => None,
+        }
+    }
+
     /// Records the Full tier's compute passes.
     pub fn run_compute(&self, encoder: &mut wgpu::CommandEncoder, work: ComputeWork) {
         let Self::Full(full) = self else {

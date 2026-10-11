@@ -47,6 +47,7 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         return;
     };
     prefab_overrides(ui, editor, state, entity);
+    set_override_marks(ui, editor, entity);
     // The project's own inspectors for the entity's components (Phase 47e), first.
     crate::extension_ui::inspectors(ui, editor, entity);
     let Some(original) = editor.description(entity) else {
@@ -826,6 +827,48 @@ struct CopiedComponent {
     json: String,
 }
 
+/// The sections and components the selected prefab instance overrides (Phase 47a), kept in
+/// egui's memory for the frame so each card can mark itself.
+fn override_marks_id() -> egui::Id {
+    egui::Id::new("prefab override marks")
+}
+
+fn set_override_marks(ui: &mut Ui, editor: &Editor, entity: Entity) {
+    use ackee_editor_core::prefab_edit::PrefabOverride;
+    let marks: std::collections::BTreeSet<String> = editor
+        .prefab_overrides(entity)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| match item {
+            PrefabOverride::Section(name) | PrefabOverride::Component(name) => name,
+        })
+        .collect();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(override_marks_id(), std::sync::Arc::new(marks)));
+}
+
+/// The section a card's title names in a scene file (`Point Light` is `point_light`).
+pub(crate) fn section_key(title: &str) -> String {
+    title.to_ascii_lowercase().replace([' ', '-'], "_")
+}
+
+/// Whether the card titled `title` (an engine section, or a gameplay component's type) is one
+/// the selected prefab instance overrides.
+fn is_overridden(ui: &Ui, title: &str) -> bool {
+    let marks: Option<std::sync::Arc<std::collections::BTreeSet<String>>> =
+        ui.ctx().data(|d| d.get_temp(override_marks_id()));
+    marks.is_some_and(|marks| marks.contains(&section_key(title)) || marks.contains(title))
+}
+
+/// The mark an overridden card shows in its header: the instance sets this, not its prefab.
+fn override_mark(ui: &mut Ui) {
+    ui.label(RichText::new("● Override").small().color(theme::ACCENT))
+        .on_hover_text(
+            "This instance overrides its prefab here: apply it to the prefab or revert it in the \
+             card's menu or under Overrides",
+        );
+}
+
 fn optional<T>(
     ui: &mut Ui,
     title: &str,
@@ -850,6 +893,7 @@ fn optional<T>(
     // What "Reset to Defaults" resets to: the value an empty entry in a scene file gives.
     let default = || serde_json::from_value::<T>(serde_json::json!({})).ok();
     let (icon, tint) = component_icon(title);
+    let overridden = is_overridden(ui, title);
     widgets::card(
         ui,
         title,
@@ -859,6 +903,9 @@ fn optional<T>(
         // A prefab's own components stay with it: they can be overridden, not removed.
         (!removable).then_some(("PREFAB", theme::BLUE)),
         |ui| {
+            if overridden {
+                override_mark(ui);
+            }
             widgets::kebab_menu(ui, |ui| {
                 if ui
                     .button("Copy Values")
@@ -2767,6 +2814,16 @@ fn gameplay_component(
     }
     let mut remove = false;
     let removable = editing && !component.inherited;
+    // A prefab instance's component that sets its own properties (Phase 47a): marked, with
+    // Apply and Revert for this component alone.
+    let item =
+        ackee_editor_core::prefab_edit::PrefabOverride::Component(component.type_name.clone());
+    let overridden = editing
+        && editor
+            .prefab_overrides(entity)
+            .is_ok_and(|items| items.contains(&item));
+    let mut apply = false;
+    let mut revert = false;
     widgets::card(
         ui,
         ("gameplay", &component.type_name),
@@ -2775,9 +2832,28 @@ fn gameplay_component(
         &component.type_name,
         tag,
         |ui| {
-            if removable {
+            if overridden {
+                override_mark(ui);
+            }
+            if removable || overridden {
                 widgets::kebab_menu(ui, |ui| {
-                    if ui.button("Remove component").clicked() {
+                    if overridden {
+                        if ui
+                            .button("Apply to Prefab")
+                            .on_hover_text("Write these properties into the prefab")
+                            .clicked()
+                        {
+                            apply = true;
+                        }
+                        if ui
+                            .button("Revert to Prefab")
+                            .on_hover_text("Take this instance's properties off")
+                            .clicked()
+                        {
+                            revert = true;
+                        }
+                    }
+                    if removable && ui.button("Remove component").clicked() {
                         remove = true;
                     }
                 });
@@ -2820,6 +2896,12 @@ fn gameplay_component(
     if remove {
         let result = editor.remove_component(entity, &component.type_name);
         state.report(result);
+    }
+    if apply {
+        state.report(editor.apply_override(entity, &item));
+    }
+    if revert {
+        state.report(editor.revert_override(entity, &item));
     }
 }
 

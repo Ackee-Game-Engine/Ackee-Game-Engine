@@ -1613,9 +1613,6 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
     }
 }
 
-/// The day's arc over the scene: drawn while the Weather card is on screen, and whenever a
-/// light the weather turns is selected, which are the two moments someone is asking where the
-/// sun goes.
 /// The Path Traced view over the scene (Phase 48b): a sample a pixel more each frame.
 fn draw_path_traced(ui: &egui::Ui, painter: &egui::Painter, editor: &mut Editor, rect: Rect) {
     let id = egui::Id::new("path traced view");
@@ -1647,7 +1644,10 @@ fn draw_path_traced(ui: &egui::Ui, painter: &egui::Painter, editor: &mut Editor,
             painter.text(
                 rect.left_bottom() + egui::vec2(8.0, -8.0),
                 egui::Align2::LEFT_BOTTOM,
-                format!("Path traced: {} samples", image.samples),
+                format!(
+                    "Path traced: {} samples, exposure {:.3e}",
+                    image.samples, image.exposure
+                ),
                 egui::FontId::proportional(12.0),
                 theme::TEXT,
             );
@@ -1677,6 +1677,9 @@ fn draw_extension_gizmos(painter: &egui::Painter, editor: &mut Editor, rect: Rec
     }
 }
 
+/// The day's arc over the scene: drawn while the Weather card is on screen, and whenever a
+/// light the weather turns is selected, which are the two moments someone is asking where the
+/// sun goes.
 fn draw_day_arc(painter: &egui::Painter, editor: &Editor, state: &UiState, rect: Rect) {
     /// How long after the weather card was last drawn the arc stays up. Longer than a frame
     /// at any frame rate the editor runs at, short enough to go away when the tab does.

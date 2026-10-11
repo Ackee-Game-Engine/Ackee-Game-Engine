@@ -722,6 +722,11 @@ impl EditorApp {
     fn load_preferences(&mut self) {
         if let Some(project) = self.editor.project() {
             self.ui.prefs = crate::prefs::Preferences::load(&project.dir);
+            // Counting from launch: on as soon as the project's preferences say so (an
+            // `--count-memory` run turned it on before anything loaded).
+            if self.ui.prefs.count_memory {
+                ackee_engine::core::memory::set_enabled(true);
+            }
         }
         if let Some(scene) = self.editor.scene_path().map(std::path::Path::to_path_buf) {
             self.ui.prefs.opened(&scene);

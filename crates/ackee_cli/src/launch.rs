@@ -49,14 +49,33 @@ pub struct LaunchTarget<'a> {
     pub input: Option<&'a str>,
     /// Graph modules, `(name, dir relative to the project)`.
     pub graphs: Vec<(String, String)>,
+    /// Where Cargo builds a Rust project, as Cargo reports it: relative to the project when
+    /// inside it, absolute otherwise (`CARGO_TARGET_DIR`, or a workspace above the project).
+    /// `None` is Cargo's default, `target` in the project.
+    pub cargo_target_dir: Option<String>,
+    /// The library's name when it differs from the project's (Cargo's `[lib] name`, or a
+    /// package name with dashes).
+    pub lib_name: Option<String>,
 }
 
-/// The debug module `ackee build` makes, from the workspace folder.
+/// Whether a forward-slashed path is absolute on either platform (`/x`, `C:/x`, `//server`).
+fn is_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/') || (bytes.len() > 2 && bytes[1] == b':' && bytes[2] == b'/')
+}
+
+/// The debug module `ackee build` makes: relative to the workspace folder, or absolute when the
+/// build lands outside it.
 pub fn module_path(target: &LaunchTarget<'_>, os: TargetOs) -> Option<String> {
-    let name = target.name;
+    let name = target.lib_name.as_deref().unwrap_or(target.name);
+    let cargo = target
+        .cargo_target_dir
+        .as_deref()
+        .unwrap_or("target")
+        .trim_end_matches('/');
     match (target.language, os) {
-        (Language::Rust, TargetOs::Windows) => Some(format!("target/debug/{name}.dll")),
-        (Language::Rust, TargetOs::Linux) => Some(format!("target/debug/lib{name}.so")),
+        (Language::Rust, TargetOs::Windows) => Some(format!("{cargo}/debug/{name}.dll")),
+        (Language::Rust, TargetOs::Linux) => Some(format!("{cargo}/debug/lib{name}.so")),
         (Language::Cpp, TargetOs::Windows) => Some(format!("build/bin/{name}.dll")),
         (Language::Cpp, TargetOs::Linux) => Some(format!("build/bin/{name}.so")),
         (Language::Graph, _) => None,
@@ -69,7 +88,13 @@ fn forward(path: &Path) -> String {
 
 /// The editor's and the player's arguments, with `folder` standing for the project directory.
 fn arguments(target: &LaunchTarget<'_>, os: TargetOs, folder: &str) -> (Vec<String>, Vec<String>) {
-    let module = module_path(target, os).map(|m| format!("{folder}/{m}"));
+    let module = module_path(target, os).map(|m| {
+        if is_absolute(&m) {
+            m
+        } else {
+            format!("{folder}/{m}")
+        }
+    });
     let mut editor = vec!["--project".to_owned(), folder.to_owned()];
     let mut player = vec![
         "--project".to_owned(),
@@ -190,6 +215,27 @@ pub fn files(
     ]
 }
 
+/// Where Cargo puts a Rust project's build and what its library is called, asked of Cargo
+/// itself so `CARGO_TARGET_DIR`, `build.target-dir` and workspaces are followed. `(None, None)`
+/// when Cargo can't say, which falls back to `target` in the project.
+fn cargo_layout(project: &Project) -> (Option<String>, Option<String>) {
+    let Ok(layout) = crate::builder::rust_layout(project) else {
+        return (None, None);
+    };
+    let dir = match ackee_project::normalize(&layout.target_directory) {
+        Ok(dir) => dir,
+        Err(_) => layout.target_directory.clone(),
+    };
+    let dir = match dir.strip_prefix(&project.dir) {
+        Ok(relative) => forward(relative),
+        Err(_) => forward(&dir),
+    };
+    let lib = layout
+        .lib_name
+        .filter(|lib| *lib != project.manifest.project.name);
+    (Some(dir), lib)
+}
+
 /// Writes the launch configurations into a loaded project, leaving any file that is already
 /// there alone (it may be the user's own). The files written.
 pub fn write_missing(project: &Project, bin_dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -200,12 +246,18 @@ pub fn write_missing(project: &Project, bin_dir: &Path) -> Result<Vec<PathBuf>, 
         .iter()
         .map(|g| (g.name.clone(), g.dir.clone()))
         .collect();
+    let (cargo_target_dir, lib_name) = match project.manifest.project.language {
+        Language::Rust => cargo_layout(project),
+        _ => (None, None),
+    };
     let target = LaunchTarget {
         name: &project.manifest.project.name,
         language: project.manifest.project.language,
         scene: game.map(|g| g.scene.as_str()),
         input: game.and_then(|g| g.input.as_deref()),
         graphs,
+        cargo_target_dir,
+        lib_name,
     };
     let mut written = Vec::new();
     for (relative, text) in files(&target, TargetOs::host(), bin_dir) {
@@ -233,6 +285,8 @@ mod tests {
             scene: Some("assets/level.ron"),
             input: Some("assets/input.ron"),
             graphs: Vec::new(),
+            cargo_target_dir: None,
+            lib_name: None,
         }
     }
 
@@ -314,6 +368,41 @@ mod tests {
             module_path(&cpp, TargetOs::Linux).unwrap(),
             "build/bin/crates_game.so"
         );
+        // A build outside the project (`CARGO_TARGET_DIR`, a workspace) is named absolutely,
+        // with the library's own name; one inside it stays relative to the folder.
+        for (dir, os, expected) in [
+            (
+                "D:/builds/shared",
+                TargetOs::Windows,
+                "D:/builds/shared/debug/crates_lib.dll",
+            ),
+            (
+                "/home/me/ws/target",
+                TargetOs::Linux,
+                "/home/me/ws/target/debug/libcrates_lib.so",
+            ),
+            (
+                "out/cargo",
+                TargetOs::Linux,
+                "${workspaceFolder}/out/cargo/debug/libcrates_lib.so",
+            ),
+        ] {
+            let elsewhere = LaunchTarget {
+                cargo_target_dir: Some(dir.to_owned()),
+                lib_name: Some("crates_lib".to_owned()),
+                ..target(Language::Rust)
+            };
+            let launch: Value = serde_json::from_str(&vscode_launch(&elsewhere, os, bin)).unwrap();
+            for config in launch["configurations"].as_array().unwrap() {
+                let args = config["args"].as_array().unwrap();
+                let module = args
+                    .windows(2)
+                    .find(|w| w[0] == "--module")
+                    .map(|w| w[1].as_str().unwrap())
+                    .unwrap();
+                assert_eq!(module, expected);
+            }
+        }
         // A graph project has no module to build or step through.
         let graph = target(Language::Graph);
         let launch: Value =

@@ -153,6 +153,39 @@ impl Tag {
     }
 }
 
+/// What the task pool's work is counted under when whoever gave it had no tag of its own.
+pub static TASKS: Tag = Tag::new("tasks");
+
+/// The tag the calling thread counts under now, carried to work that runs on another thread
+/// (Phase 47b): the task pool's workers count what they do for a system under the system's tag,
+/// rather than as `untagged`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inherited(u8);
+
+impl Inherited {
+    /// The calling thread's tag.
+    pub fn here() -> Self {
+        Self(CURRENT.try_with(Cell::get).unwrap_or(UNTAGGED))
+    }
+
+    /// Counts this thread's allocations under the inherited tag until the guard is dropped, or
+    /// under `fallback` where the work was given untagged. Off, it does nothing.
+    pub fn enter(self, fallback: &'static Tag) -> TagGuard {
+        if !is_enabled() {
+            return TagGuard { previous: None };
+        }
+        let index = if self.0 == UNTAGGED {
+            fallback.index()
+        } else {
+            self.0
+        };
+        let previous = CURRENT.with(|current| current.replace(index));
+        TagGuard {
+            previous: Some(previous),
+        }
+    }
+}
+
 /// Puts the previous tag back when dropped ([`Tag::enter`]).
 #[derive(Debug)]
 #[must_use = "the tag is left as soon as the guard is dropped"]

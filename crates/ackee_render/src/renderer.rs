@@ -58,8 +58,11 @@ use crate::voxel::{
     VoxelSnapshot, VoxelView,
 };
 pub use ackee_scene::format::MaterialTemplate;
-pub use frame_debugger::PassImage;
-pub use memory::GpuMemoryReport;
+pub use frame_debugger::{PassBuffer, PassImage, PassView};
+pub use memory::{
+    ALLOCATION_KINDS, AllocatorReport, GpuMemoryReport, KindUsage, allocation_kind,
+    file_allocations,
+};
 pub use texture_residency::TextureStreamingStats;
 
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -18004,8 +18007,12 @@ impl RenderFrame {
                 );
             });
         }
-        // The cluster lists compute passes fill (Full tier).
-        let light_clusters = graph.declare("light clusters");
+        // The cluster lists compute passes fill (Full tier), with the ranges buffer for the
+        // frame debugger to show.
+        let light_clusters = match clusters.ranges_buffer() {
+            Some(ranges) => graph.declare_buffer("light clusters", ranges),
+            None => graph.declare("light clusters"),
+        };
         if compute_work.cull {
             graph.add_pass("light cull", &[], &[light_clusters], |ctx| {
                 clusters.run_compute(ctx.encoder, compute_work);

@@ -8,5 +8,10 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[dev-dependencies]
+# The C header (`sdk/cpp/include/ackee/editor_api.h`) is checked against what it generates, as
+# the gameplay ABI's is (`ackee_script_api`).
+cbindgen = { version = "0.29", default-features = false }
+
 [lints]
 workspace = true

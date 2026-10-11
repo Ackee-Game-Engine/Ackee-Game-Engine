@@ -454,13 +454,13 @@ fn a_crowd_is_drawn_by_distance_bands() {
         let local = a as u32 - clip.start;
         if d >= 30.0 {
             assert!(
-                local % 4 == 0 && a == b && t == 0.0,
+                local.is_multiple_of(4) && a == b && t == 0.0,
                 "{d}: {:?}",
                 instance.frames
             );
         } else if d >= 15.0 {
             assert!(
-                local % 2 == 0 && a == b && t == 0.0,
+                local.is_multiple_of(2) && a == b && t == 0.0,
                 "{d}: {:?}",
                 instance.frames
             );

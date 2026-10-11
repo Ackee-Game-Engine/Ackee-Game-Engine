@@ -93,6 +93,7 @@ fn ground_under_a_roof_stays_dry_while_the_open_ground_soaks() {
         sky: map.exposure_at(x, z),
         puddle: map.puddle_at(x, z),
         water: 0.0,
+        height: None,
     };
     for _ in 0..HALF_A_MINUTE {
         grid.advance(&downpour(), STEP, Vec3::ZERO, &probe);
@@ -178,6 +179,7 @@ fn a_hollow_reads_as_a_puddle_and_the_flat_does_not() {
         sky: map.exposure_at(x, z),
         puddle: map.puddle_at(x, z),
         water: 0.0,
+        height: None,
     };
     let mut grid = SurfaceGrid::default();
     grid.advance(&downpour(), STEP, Vec3::ZERO, &probe);
@@ -511,6 +513,7 @@ fn the_grid_after_an_hour_of_ticks_hashes_the_same_across_runs_and_thread_counts
             sky: if x.abs() < 10.0 { 0.0 } else { 1.0 },
             puddle: 0.0,
             water: 0.0,
+            height: None,
         };
         let mut pressed = 0.0f32;
         for tick in 0..3600u32 {

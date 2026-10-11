@@ -6,7 +6,8 @@
 //! rotation identity and its scale one, and its mesh (a copy of its own, uploaded for it) is
 //! rewritten each step with the vertices where the cage carried them, relative to that centre.
 //! The colliders push the particles; the particles do not push the bodies back. A soft body has
-//! no rigid body or collider of its own, as a garment has none.
+//! no rigid body or collider of its own, as a garment has none. A rollback puts the particles
+//! back with the physics ([`snapshot_soft_bodies`], [`crate::rollback`]).
 
 use std::collections::BTreeMap;
 
@@ -240,6 +241,34 @@ pub fn apply_impulse(
             true
         }
         None => false,
+    }
+}
+
+/// Every soft body's particles at one moment (Phase 62c), for a rollback to put back: what the
+/// simulation snapshot carries beside the physics.
+#[derive(Debug, Clone, Default)]
+pub struct SoftBodySnapshot(Vec<(Entity, SoftBody)>);
+
+/// Copies every soft body's state, in entity order.
+pub fn snapshot_soft_bodies(world: &World) -> SoftBodySnapshot {
+    let mut bodies: Vec<(Entity, SoftBody)> = world
+        .query_ref::<(Entity, &SoftBodyState)>()
+        .map(|(entity, state)| (entity, state.body.clone()))
+        .collect();
+    bodies.sort_by_key(|(entity, _)| entity.to_bits());
+    SoftBodySnapshot(bodies)
+}
+
+/// Puts the soft bodies back as a snapshot had them: their particles, and the entity and mesh
+/// that follow the cage. A soft body made since keeps its own state.
+pub fn restore_soft_bodies(world: &mut World, snapshot: &SoftBodySnapshot) {
+    for (entity, body) in &snapshot.0 {
+        let Some(mut state) = world.remove::<SoftBodyState>(*entity) else {
+            continue;
+        };
+        state.body = body.clone();
+        place(world, *entity, &mut state);
+        let _ = world.insert(*entity, state);
     }
 }
 

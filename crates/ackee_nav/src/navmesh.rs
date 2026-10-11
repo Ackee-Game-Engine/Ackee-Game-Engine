@@ -106,6 +106,41 @@ pub struct NavMesh {
 }
 
 impl NavMesh {
+    /// Moves the mesh by `-delta` with the rest of the world (a floating origin's rebase, Phase
+    /// 55c): every vertex, link, connection and bound, and the baked bounds its tiles are laid
+    /// out from, so a query asked `delta` closer to the origin answers the same.
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        self.settings.bounds_min -= delta;
+        self.settings.bounds_max -= delta;
+        for tile in &mut self.tiles {
+            for v in &mut tile.verts {
+                *v -= delta;
+            }
+            for detail in &mut tile.details {
+                for v in &mut detail.verts {
+                    *v -= delta;
+                }
+            }
+            for ledge in &mut tile.ledges {
+                ledge.point -= delta;
+            }
+        }
+        for link in &mut self.links {
+            link.start -= delta;
+            link.end -= delta;
+        }
+        for conn in &mut self.conns {
+            conn.from -= delta;
+            conn.to -= delta;
+        }
+        for tile in &mut self.bounds {
+            for (min, max) in tile {
+                *min -= delta;
+                *max -= delta;
+            }
+        }
+    }
+
     /// A mesh over baked tiles (one per tile position, row by row). Call [`NavMesh::connect`]
     /// before querying it.
     pub fn new(

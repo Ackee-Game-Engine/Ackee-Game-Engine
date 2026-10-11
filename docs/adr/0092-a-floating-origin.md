@@ -72,5 +72,10 @@ origins with positions sent relative to a replicated one.
   only gains `world_origin` once the origin has moved.
 - State that holds world positions outside transforms has to be listed in `shift_world`. A new
   one that is not is a bug that shows as a jump at a rebase; the module docs say so.
-- Navigation meshes are world-space and are not moved: a navigation-baked scene and a floating
-  origin don't yet mix (agents query in the old coordinates). Noted in the roadmap.
+- Navigation meshes are world-space, and a rebase moves them with everything else
+  (`NavWorld::shift_origin`, 2026-10-10): every tile's vertices, details and ledges, the links
+  and their connections, the bounds the tiles are laid out from, a flyer's grid, and the regions
+  waiting to be rebuilt; the paths latent `move_to`s are walking move too. A path asked for
+  after a rebase is the path asked for before it, moved, to within the rounding of the new
+  coordinates (`tests/large_worlds.rs`). Before this, a navigation-baked scene and a floating
+  origin did not mix.

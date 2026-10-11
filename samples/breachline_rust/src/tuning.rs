@@ -16,7 +16,15 @@ pub const MAX_SHIELD: f32 = 50.0;
 /// Seconds without being hit before the shield starts to come back, and how fast it does.
 pub const SHIELD_DELAY: f32 = 4.0;
 pub const SHIELD_RATE: f32 = 14.0;
+/// What a medkit gives back: `effects/medkit.effect.ron` adds it (Phase 54b), and the pickup's
+/// message says it.
 pub const HEALTH_PICKUP: f32 = 35.0;
+
+/// The gameplay effects (Phase 54b) a hit and a medkit are: a hit takes the player's
+/// `incoming_shield` off the shield and `incoming_health` off the health, a medkit adds
+/// [`HEALTH_PICKUP`] health.
+pub const HIT_EFFECT: &str = "effects/hit.effect.ron";
+pub const MEDKIT_EFFECT: &str = "effects/medkit.effect.ron";
 
 pub const SPREAD_RECOVERY: f32 = 9.0;
 pub const KICK_RECOVERY: f32 = 10.0;

@@ -311,20 +311,57 @@ fn the_server_breaks_and_a_client_breaks_the_same() {
     assert_eq!(broken(&late), broken(&server));
 }
 
+/// How tall and how wide a soft body's cage is: the spread of its particles up, and across.
+fn cage_extent(world: &World, entity: Entity) -> (f32, f32) {
+    let body = &world.get::<SoftBodyState>(entity).unwrap().body;
+    let spread = |axis: usize| {
+        let (lo, hi) = body
+            .x
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p[axis]), hi.max(p[axis]))
+            });
+        hi - lo
+    };
+    (spread(1), spread(0).max(spread(2)))
+}
+
 #[test]
 fn a_soft_crate_lands_squashes_and_keeps_its_volume_the_same_every_run() {
     let dir = assets("soft");
     let run = || {
         let mut game = game(&dir);
-        steps(&mut game, 180);
+        // Falling, still the shape it was made.
+        steps(&mut game, 5);
+        let jelly = support::named(game.world(), "Jelly");
+        let falling = cage_extent(game.world(), jelly);
+        steps(&mut game, 175);
         let world = game.world();
-        let jelly = support::named(world, "Jelly");
         let state = world.get::<SoftBodyState>(jelly).unwrap();
         let ratio = state.volume_ratio();
         let y = world.get::<Transform>(jelly).unwrap().translation.y;
-        (GameReport::capture(world).to_json(), ratio, y)
+        let resting = cage_extent(world, jelly);
+        (
+            GameReport::capture(world).to_json(),
+            ratio,
+            y,
+            falling,
+            resting,
+        )
     };
-    let (first, ratio, y) = run();
+    let (first, ratio, y, falling, resting) = run();
+    // Squashed: its own weight presses it lower and spreads it wider than it fell. It is a
+    // stiff jelly (an edge compliance of 0.001), so by a millimetre or two.
+    assert!(
+        resting.0 < falling.0 - 0.001,
+        "it squashes under its own weight: {} m tall falling, {} m resting",
+        falling.0,
+        resting.0
+    );
+    assert!(
+        resting.1 > falling.1,
+        "and bulges: {falling:?} then {resting:?}"
+    );
     assert!((0.9..=1.1).contains(&ratio), "volume kept: {ratio}");
     assert!(y > 0.2 && y < 1.0, "it rests on the floor: {y}");
     assert!(first.contains("\"soft_bodies\""), "{first}");
@@ -350,4 +387,215 @@ fn the_playground_wall_breaks_and_the_crate_keeps_its_volume() {
     assert!((900.0..=1100.0).contains(&volume), "{volume}");
     assert!(report.destruction.contains_key("BreakableWall"));
     assert!(report.soft_bodies.contains_key("SoftCrate"));
+}
+
+/// Phase 62b: debris keeps to the budget, the oldest going first, and fades: its pieces shrink
+/// over the second after `debris_seconds` and then it goes.
+#[test]
+fn debris_keeps_to_its_budget_and_fades() {
+    use ackee_engine::destruction::{DestructionSettings, shatter};
+    let dir = assets("budget");
+    std::fs::write(
+        dir.join("level.ron"),
+        LEVEL.replace("debris_seconds: 30.0", "debris_seconds: 1.0"),
+    )
+    .unwrap();
+    let mut game = game(&dir);
+    game.world_mut()
+        .insert_resource(DestructionSettings { debris_budget: 5 });
+    steps(&mut game, 10);
+    let wall = wall(game.world());
+    assert!(shatter(game.world_mut(), wall) > 0);
+    steps(&mut game, 1);
+    let debris = |world: &World| -> Vec<(Entity, f32)> {
+        let mut found: Vec<(Entity, f32)> = world
+            .query_ref::<(Entity, &Debris)>()
+            .map(|(e, d)| (e, d.age))
+            .collect();
+        found.sort_by_key(|(e, _)| e.to_bits());
+        found
+    };
+    let now = debris(game.world());
+    assert!(
+        !now.is_empty() && now.len() <= 5,
+        "within the budget: {}",
+        now.len()
+    );
+    // Shattered, sixteen pieces would be fifteen bodies off the anchored bottom; the budget
+    // took the rest, and pieces whose body went are no longer anywhere.
+    let d = game.world().get::<Destructible>(wall).unwrap();
+    assert!(d.pieces_off(wall) > now.len());
+
+    // Before `debris_seconds` the pieces are whole size; in the second after they shrink.
+    let piece_scale = |world: &World, body: Entity| -> Option<f32> {
+        let children = world.get::<ackee_engine::scene::hierarchy::Children>(body)?;
+        let first = *children.0.first()?;
+        Some(world.get::<Transform>(first)?.scale.x)
+    };
+    let body = now[0].0;
+    steps(&mut game, 50);
+    assert_eq!(piece_scale(game.world(), body), Some(1.0), "not fading yet");
+    steps(&mut game, 30);
+    let fading = piece_scale(game.world(), body).expect("still there");
+    assert!(fading < 0.9 && fading > 0.0, "fading: {fading}");
+    steps(&mut game, 40);
+    assert!(!game.world().is_alive(body), "gone after the fade");
+    assert!(debris(game.world()).is_empty());
+}
+
+/// The default budget is 64 bodies.
+#[test]
+fn the_default_debris_budget_is_sixty_four() {
+    assert_eq!(
+        ackee_engine::destruction::DestructionSettings::default().debris_budget,
+        64
+    );
+}
+
+const CORRIDOR: &str = r#"(
+    environment: (
+        navigation: Some((
+            agents: [(name: "walker", radius: 0.3, height: 1.8, step_height: 0.3)],
+            bounds: Some((min: (-12.0, -1.0, -12.0), max: (12.0, 5.0, 12.0))),
+            tile_size: 32,
+        )),
+    ),
+    entities: [
+        (name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)),
+         collider: Some((shape: Cuboid(half_extents: (12.0, 0.5, 12.0))))),
+        // Two long walls make a corridor along x; the breakable one closes it at x = 0.
+        (name: Some("North"), transform: (translation: (0.0, 1.5, -2.25)),
+         collider: Some((shape: Cuboid(half_extents: (12.0, 1.5, 0.25))))),
+        (name: Some("South"), transform: (translation: (0.0, 1.5, 2.25)),
+         collider: Some((shape: Cuboid(half_extents: (12.0, 1.5, 0.25))))),
+        (name: Some("Wall"), transform: (translation: (0.0, 1.5, 0.0)),
+         mesh: Some(Cube),
+         rigid_body: Some((kind: Fixed)),
+         collider: Some((shape: Cuboid(half_extents: (0.15, 1.5, 2.0)), friction: 0.8)),
+         destructible: Some((fracture: "wall.fracture.ron", anchored: false, debris_seconds: 30.0))),
+    ],
+)"#;
+
+const CORRIDOR_WALL: &str = r#"(
+    mesh: Box(half_extents: (0.15, 1.5, 2.0)),
+    settings: (pattern: Voronoi(pieces: 8), seed: 3, strength: 60.0),
+)"#;
+
+/// Phase 62b: a wall across a corridor blocks the navigation mesh; once it is broken and its
+/// pieces have gone, the tiles under it are rebuilt and a path runs through where it stood.
+#[test]
+fn a_broken_wall_opens_a_path() {
+    use ackee_engine::destruction::shatter;
+    let dir = support::scratch("destruction", "corridor");
+    std::fs::write(dir.join("level.ron"), CORRIDOR).unwrap();
+    std::fs::write(dir.join("wall.fracture.ron"), CORRIDOR_WALL).unwrap();
+    let mut game = game(&dir);
+    steps(&mut game, 10);
+    let (from, to) = (Vec3::new(-8.0, 0.0, 0.0), Vec3::new(8.0, 0.0, 0.0));
+    let path = |world: &World| {
+        world
+            .resource::<ackee_engine::nav::NavWorld>()
+            .expect("the corridor's navigation")
+            .find_path(0, from, to)
+    };
+    let blocked = path(game.world());
+    assert!(
+        blocked.as_ref().is_none_or(|p| p.partial),
+        "the wall closes the corridor: {blocked:?}"
+    );
+
+    let wall = wall(game.world());
+    assert!(shatter(game.world_mut(), wall) > 0);
+    // The pieces fall and roll; the rebuild is asked for as they part.
+    steps(&mut game, 240);
+    let open = path(game.world()).expect("a path");
+    assert!(!open.partial, "through where the wall stood: {open:?}");
+    let length: f32 = open
+        .points
+        .windows(2)
+        .map(|w| (w[1].pos - w[0].pos).length())
+        .sum();
+    assert!(length < 20.0, "straight down the corridor: {length} m");
+}
+
+/// Phase 62: a rollback puts the simulation back as it was, broken pieces and soft bodies with
+/// the physics. Restored to before a blow, the wall is whole again and its debris gone; the
+/// soft crate is where it was; and played on from there without the blow, nothing breaks.
+#[test]
+fn a_rollback_restores_broken_pieces_and_soft_bodies() {
+    use ackee_engine::rollback::{restore_simulation, snapshot_simulation};
+    let dir = assets("rollback");
+    let mut game = game(&dir);
+    steps(&mut game, 30);
+    let wall = wall(game.world());
+    let jelly = support::named(game.world(), "Jelly");
+    let hashes = |world: &World| {
+        (
+            ackee_engine::destruction::destruction_hashes(world),
+            ackee_engine::soft_bodies::soft_body_hashes(world),
+        )
+    };
+    let snapshot = snapshot_simulation(game.world()).expect("physics");
+    let before = hashes(game.world());
+    let jelly_then = game.world().get::<Transform>(jelly).unwrap().translation;
+
+    damage_at(
+        game.world_mut(),
+        None,
+        Vec3::new(0.3, 2.4, -0.5),
+        1.4,
+        500.0,
+    );
+    steps(&mut game, 60);
+    assert!(pieces_off(game.world()) > 0);
+    assert!(game.world().query_ref::<(Entity, &Debris)>().count() > 0);
+    assert_ne!(hashes(game.world()), before);
+
+    restore_simulation(game.world_mut(), &snapshot);
+    assert_eq!(pieces_off(game.world()), 0, "every piece back on the wall");
+    assert_eq!(
+        game.world().query_ref::<(Entity, &Debris)>().count(),
+        0,
+        "and the debris bodies gone"
+    );
+    assert_eq!(
+        game.world().get::<Transform>(jelly).unwrap().translation,
+        jelly_then
+    );
+    assert_eq!(
+        hashes(game.world()).1,
+        before.1,
+        "the crate's particles as they were"
+    );
+    let d = game.world().get::<Destructible>(wall).unwrap();
+    assert!(d.state.broken_list().is_empty(), "nothing broken");
+    assert_eq!(
+        game.world().query_ref::<(Entity, &PieceOf)>().count(),
+        16,
+        "sixteen pieces again"
+    );
+    // Played on without the blow: it stands.
+    steps(&mut game, 60);
+    assert_eq!(pieces_off(game.world()), 0);
+
+    // A snapshot taken after the break puts the debris back on the bodies it was on.
+    damage_at(
+        game.world_mut(),
+        None,
+        Vec3::new(0.3, 2.4, -0.5),
+        1.4,
+        500.0,
+    );
+    steps(&mut game, 2);
+    let broken = snapshot_simulation(game.world()).expect("physics");
+    let then = hashes(game.world());
+    let off = pieces_off(game.world());
+    steps(&mut game, 90);
+    restore_simulation(game.world_mut(), &broken);
+    assert_eq!(pieces_off(game.world()), off);
+    assert_eq!(
+        hashes(game.world()),
+        then,
+        "the pieces and their bodies as they were"
+    );
 }

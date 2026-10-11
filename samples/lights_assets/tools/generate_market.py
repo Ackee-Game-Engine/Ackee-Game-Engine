@@ -106,7 +106,7 @@ def level():
         'name: Some("Market crowd")',
         "vat_crowd: Some((vat: \"robots.vat.ron\", walk: Some(("
         f"agents: {SHOPPERS}, spawn: ((-38.0, -38.0), (38.0, 38.0)), area: Some(((-40.0, -40.0), (40.0, 40.0))), "
-        f"blocked: [{rows}], goals: [(0.0, -34.0), (0.0, 34.0), (-30.0, 0.0), (30.0, 0.0)], seed: 7)))))",
+        f"blocked: [{rows}], goals: [(0.0, -34.0), (0.0, 34.0), (-30.0, 0.0), (30.0, 0.0)], seed: 7))))",
         'components: [(type: "Shoppers", properties: { "interval": 2.0 })]',
     ]))
     lines += ["    ],", ")", ""]

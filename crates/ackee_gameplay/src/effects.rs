@@ -5,7 +5,12 @@
 //! damage) as *predicted*. When the server's word arrives the client confirms it, keeping it as
 //! it is, or rejects it, which takes it away *and undoes what it did to bases*, so the attribute
 //! is where it would have been had the effect never landed — the same correction movement gets.
-//! These are building blocks: abilities, costs and cooldowns stay in game code.
+//! A prediction made at a known fixed tick ([`Effects::apply_predicted_at`]) is settled by the
+//! engine as movement is: confirmed when the server's state for that tick agrees, rejected and
+//! re-simulated when it does not ([`Effects::confirm_through`], [`Effects::reject_predictions`]),
+//! or superseded by the server's state for an entity the client does not predict
+//! ([`Effects::supersede_through`], [`Effects::replay_after`]). These are building blocks:
+//! abilities, costs and cooldowns stay in game code.
 
 use serde::{Deserialize, Serialize};
 
@@ -85,14 +90,26 @@ pub struct ActiveEffect {
     pub base_changes: Vec<(String, f32)>,
 }
 
+/// A predicted instant effect: it leaves no instance behind, so what it did is kept here until
+/// the server's word comes.
+#[derive(Debug, Clone, PartialEq)]
+struct PendingInstant {
+    id: u64,
+    /// What each base was before it, in order: its undo.
+    changes: Vec<(String, f32)>,
+    /// Its modifiers as they landed (magnitudes read), to do it again over a server's state.
+    modifiers: Vec<Modifier>,
+}
+
 /// The effects on an entity, and the tags they grant.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Effects {
     active: Vec<ActiveEffect>,
     next_id: u64,
-    /// A predicted instant effect leaves no instance behind, so its undo is kept here until
-    /// the server's word comes: (id, base changes).
-    pending_instants: Vec<(u64, Vec<(String, f32)>)>,
+    pending_instants: Vec<PendingInstant>,
+    /// The fixed tick each prediction the engine can settle was made at: (id, tick), oldest
+    /// first.
+    predicted_at: Vec<(u64, u64)>,
 }
 
 impl Effects {
@@ -122,11 +139,30 @@ impl Effects {
         desc: &EffectDesc,
         predicted: bool,
     ) -> u64 {
+        // Magnitudes are read once, as the effect lands.
+        let resolved;
+        let desc = if desc.modifiers.iter().any(|m| m.magnitude.is_some()) {
+            resolved = EffectDesc {
+                modifiers: desc
+                    .modifiers
+                    .iter()
+                    .map(|m| m.resolved(attributes))
+                    .collect(),
+                ..desc.clone()
+            };
+            &resolved
+        } else {
+            desc
+        };
         if let EffectDuration::Instant = desc.duration {
             let id = self.next_id();
             let changes = apply_to_bases(attributes, &desc.modifiers, 1);
             if predicted {
-                self.pending_instants.push((id, changes));
+                self.pending_instants.push(PendingInstant {
+                    id,
+                    changes,
+                    modifiers: desc.modifiers.clone(),
+                });
             }
             return id;
         }
@@ -169,6 +205,96 @@ impl Effects {
         id
     }
 
+    /// [`Effects::apply`] as a prediction made at fixed tick `tick`, which the engine settles
+    /// when the server's state for that tick arrives (see the module).
+    pub fn apply_predicted_at(
+        &mut self,
+        attributes: &mut Attributes,
+        asset: &str,
+        desc: &EffectDesc,
+        tick: u64,
+    ) -> u64 {
+        let id = self.apply(attributes, asset, desc, true);
+        if !self.predicted_at.iter().any(|(i, _)| *i == id) {
+            self.predicted_at.push((id, tick));
+        }
+        id
+    }
+
+    /// The predictions waiting for the server's word, with the tick each was made at, oldest
+    /// first. Only those made at a known tick.
+    pub fn predictions(&self) -> &[(u64, u64)] {
+        &self.predicted_at
+    }
+
+    /// Whether `id` is a prediction still waiting for the server's word.
+    pub fn is_pending(&self, id: u64) -> bool {
+        self.pending_instants.iter().any(|p| p.id == id)
+            || self.active.iter().any(|e| e.id == id && e.predicted)
+    }
+
+    /// The server's state for `tick` agreed with the prediction: every prediction made at or
+    /// before it is kept as it is. How many.
+    pub fn confirm_through(&mut self, tick: u64) -> usize {
+        let ids: Vec<u64> = self
+            .predicted_at
+            .iter()
+            .filter(|(_, at)| *at <= tick)
+            .map(|(id, _)| *id)
+            .collect();
+        for &id in &ids {
+            self.confirm(id);
+        }
+        ids.len()
+    }
+
+    /// The server's state disagreed: every prediction made at a known tick is taken away and
+    /// what it did undone, latest first, so the server's state can be laid over the state as
+    /// it was without them and the ticks since played again. How many.
+    pub fn reject_predictions(&mut self, attributes: &mut Attributes) -> usize {
+        let ids: Vec<u64> = self.predicted_at.iter().rev().map(|(id, _)| *id).collect();
+        for &id in &ids {
+            self.reject(attributes, id);
+        }
+        self.predicted_at.clear();
+        ids.len()
+    }
+
+    /// The server's state for `tick` has been written over the bases of an entity the client
+    /// does not predict: predictions made at or before it are answered by that state, whether
+    /// the server applied them or not, so their instances go (the server's values show what is
+    /// in force) without undoing anything. How many.
+    pub fn supersede_through(&mut self, attributes: &mut Attributes, tick: u64) -> usize {
+        let ids: Vec<u64> = self
+            .predicted_at
+            .iter()
+            .filter(|(_, at)| *at <= tick)
+            .map(|(id, _)| *id)
+            .collect();
+        for &id in &ids {
+            self.pending_instants.retain(|p| p.id != id);
+            if self.active.iter().any(|e| e.id == id && e.predicted) {
+                self.remove(attributes, id);
+            }
+        }
+        self.predicted_at.retain(|(_, at)| *at > tick);
+        ids.len()
+    }
+
+    /// After a server's state for `tick` was written over the bases: the instant predictions
+    /// made since, which the server has not answered yet, are done again over it, so a hit the
+    /// client predicted stays shown until the server's word on it arrives.
+    pub fn replay_after(&mut self, attributes: &mut Attributes, tick: u64) {
+        for &(id, at) in &self.predicted_at {
+            if at <= tick {
+                continue;
+            }
+            if let Some(pending) = self.pending_instants.iter_mut().find(|p| p.id == id) {
+                pending.changes = apply_to_bases(attributes, &pending.modifiers, 1);
+            }
+        }
+    }
+
     /// Takes an effect away, and its modifiers. Whether it was there.
     pub fn remove(&mut self, attributes: &mut Attributes, id: u64) -> bool {
         let Some(index) = self.active.iter().position(|e| e.id == id) else {
@@ -184,15 +310,17 @@ impl Effects {
         if let Some(effect) = self.active.iter_mut().find(|e| e.id == id) {
             effect.predicted = false;
         }
-        self.pending_instants.retain(|(i, _)| *i != id);
+        self.pending_instants.retain(|p| p.id != id);
+        self.predicted_at.retain(|(i, _)| *i != id);
     }
 
     /// The server disagrees: a predicted effect is taken away and what it did to bases undone,
     /// latest change first. Whether there was such a prediction.
     pub fn reject(&mut self, attributes: &mut Attributes, id: u64) -> bool {
-        if let Some(index) = self.pending_instants.iter().position(|(i, _)| *i == id) {
-            let (_, changes) = self.pending_instants.remove(index);
-            undo(attributes, &changes);
+        self.predicted_at.retain(|(i, _)| *i != id);
+        if let Some(index) = self.pending_instants.iter().position(|p| p.id == id) {
+            let pending = self.pending_instants.remove(index);
+            undo(attributes, &pending.changes);
             return true;
         }
         let Some(index) = self.active.iter().position(|e| e.id == id && e.predicted) else {
@@ -351,5 +479,101 @@ mod tests {
         e.confirm(kept);
         assert!(!e.reject(&mut a, kept));
         assert_eq!(a.value("health"), Some(60.0));
+    }
+
+    /// Phase 54b: a modifier with a magnitude reads it from an attribute as the effect lands,
+    /// so one asset carries whatever amount the game worked out.
+    #[test]
+    fn a_magnitude_is_read_from_an_attribute_as_the_effect_lands() {
+        let mut descs = BTreeMap::new();
+        descs.insert(
+            "health".to_owned(),
+            AttributeDesc {
+                base: 100.0,
+                min: 0.0,
+                max: 100.0,
+            },
+        );
+        descs.insert("incoming".to_owned(), AttributeDesc::default());
+        let mut a = Attributes::new(descs);
+        let mut e = Effects::default();
+        let hit = effect(
+            "(duration: Instant, modifiers: [(attribute: \"health\", value: -1.0, magnitude: Some(\"incoming\"))])",
+        );
+        a.set_base("incoming", 37.5);
+        e.apply(&mut a, "hit.effect.ron", &hit, false);
+        assert_eq!(a.value("health"), Some(62.5));
+        a.set_base("incoming", 12.25);
+        e.apply(&mut a, "hit.effect.ron", &hit, false);
+        assert_eq!(a.value("health"), Some(50.25));
+        // A held modifier keeps the magnitude it landed with.
+        let slow = effect(
+            "(duration: Permanent, modifiers: [(attribute: \"health\", op: Multiply, value: 0.5, magnitude: Some(\"incoming\"))])",
+        );
+        a.set_base("incoming", 2.0);
+        e.apply(&mut a, "slow.effect.ron", &slow, false);
+        a.set_base("incoming", 0.0);
+        assert_eq!(a.value("health"), Some(50.25));
+    }
+
+    /// Phase 54b: predictions made at known ticks are settled as movement is: confirmed up to
+    /// a tick the server agreed on, rejected and undone when it did not, or answered by the
+    /// server's state for an entity the client does not predict, the later ones done again
+    /// over it.
+    #[test]
+    fn predictions_at_known_ticks_are_settled_by_the_servers_state() {
+        let hit = effect("(duration: Instant, modifiers: [(attribute: \"health\", value: -10.0)])");
+        let slow = effect(
+            "(duration: Timed(9.0), modifiers: [(attribute: \"speed\", op: Multiply, value: 0.5)])",
+        );
+
+        // Confirmed through tick 5: the one at 5 is kept, the one at 7 still waits.
+        let mut a = target();
+        let mut e = Effects::default();
+        let first = e.apply_predicted_at(&mut a, "hit.effect.ron", &hit, 5);
+        let second = e.apply_predicted_at(&mut a, "hit.effect.ron", &hit, 7);
+        assert_eq!(e.confirm_through(5), 1);
+        assert!(!e.is_pending(first) && e.is_pending(second));
+        assert_eq!(e.predictions(), &[(second, 7)]);
+        assert_eq!(a.value("health"), Some(80.0));
+
+        // Rejected: everything predicted is undone, latest first.
+        let held = e.apply_predicted_at(&mut a, "slow.effect.ron", &slow, 8);
+        assert_eq!(a.value("speed"), Some(2.5));
+        assert_eq!(e.reject_predictions(&mut a), 2);
+        assert_eq!(
+            a.value("health"),
+            Some(90.0),
+            "only the confirmed hit stands"
+        );
+        assert_eq!(a.value("speed"), Some(5.0));
+        assert!(!e.is_pending(held) && e.predictions().is_empty());
+
+        // Superseded: the server's state for tick 10 is written over the bases. The hit at 9
+        // and the slow at 10 are answered by it; the hit at 12 is done again over it.
+        let mut a = target();
+        let mut e = Effects::default();
+        e.apply_predicted_at(&mut a, "hit.effect.ron", &hit, 9);
+        e.apply_predicted_at(&mut a, "slow.effect.ron", &slow, 10);
+        let late = e.apply_predicted_at(&mut a, "hit.effect.ron", &hit, 12);
+        assert_eq!(a.value("health"), Some(80.0));
+        // The server's word: it applied the first hit and not the slow.
+        a.set_base("health", 90.0);
+        assert_eq!(e.supersede_through(&mut a, 10), 2);
+        e.replay_after(&mut a, 10);
+        assert_eq!(
+            a.value("health"),
+            Some(80.0),
+            "the server's 90 less the hit at 12"
+        );
+        assert_eq!(
+            a.value("speed"),
+            Some(5.0),
+            "the slow the server never applied is gone"
+        );
+        assert_eq!(e.predictions(), &[(late, 12)]);
+        // And it can still be rejected, back to the server's state.
+        assert!(e.reject(&mut a, late));
+        assert_eq!(a.value("health"), Some(90.0));
     }
 }

@@ -1,8 +1,9 @@
 //! Phase 45b: one blackboard, every language, the same step.
 //!
-//! An agent carries a C++ component that writes its `alarm` key each fixed step, a Rust
-//! component that reads it, and a behaviour graph whose decorator checks it and whose task
-//! copies it to another key. All three see the value of the step they run in. C++ is skipped
+//! An agent carries a C++ component that writes its `alarm` key on even fixed steps and clears
+//! it on odd ones, a Rust component that reads it, and a behaviour graph whose decorator checks
+//! it and whose task copies it to another key. All three see the value of the step they run
+//! in: the task copies it on the even steps, and the decorator keeps it out on the odd ones. C++ is skipped
 //! when CMake is unavailable, unless `ACKEE_REQUIRE_CPP=1`.
 
 mod support;
@@ -90,7 +91,8 @@ fn a_key_written_from_cpp_is_read_the_same_step_by_rust_and_a_graph() {
         net: Default::default(),
     });
     let mut sim = app.into_simulation().unwrap();
-    let mut checked = 0;
+    // Steps the alarm was raised in, and steps it was cleared in.
+    let (mut raised, mut cleared) = (0, 0);
     for _ in 0..20 {
         sim.step().unwrap();
         let world = sim.world();
@@ -100,21 +102,42 @@ fn a_key_written_from_cpp_is_read_the_same_step_by_rust_and_a_graph() {
             Some(PropertyValue::I32(v)) => v,
             other => panic!("{ty}.{name}: {other:?}"),
         };
-        let written = property("probe_cpp20.CppAlarmWriter", "ticks");
-        if written == 0 {
+        let ticks = property("probe_cpp20.CppAlarmWriter", "ticks");
+        if ticks == 0 {
             continue;
         }
-        assert_eq!(
-            property("probe_rust.AlarmReader", "seen"),
-            written,
-            "Rust read what C++ wrote this step"
-        );
-        assert_eq!(
-            blackboard_get(world, agent, "copied"),
-            Some(BlackboardValue::Int(written)),
-            "the graph's decorator let it in and its task copied this step's value"
-        );
-        checked += 1;
+        let seen = property("probe_rust.AlarmReader", "seen");
+        let copied = blackboard_get(world, agent, "copied");
+        if ticks % 2 == 0 {
+            // C++ raised the alarm with this step's count.
+            assert_eq!(seen, ticks, "Rust read what C++ wrote this step");
+            assert_eq!(
+                copied,
+                Some(BlackboardValue::Int(ticks)),
+                "the graph's decorator let it in and its task copied this step's value"
+            );
+            raised += 1;
+        } else {
+            // C++ cleared it: Rust reads it unset, and the decorator keeps the task out, so
+            // `copied` still holds what the last raised step copied.
+            assert_eq!(seen, -1, "Rust read it cleared this step");
+            assert_ne!(
+                copied,
+                Some(BlackboardValue::Int(ticks)),
+                "the decorator blocked the task"
+            );
+            if ticks > 1 {
+                assert_eq!(
+                    copied,
+                    Some(BlackboardValue::Int(ticks - 1)),
+                    "nothing was copied this step"
+                );
+            }
+            cleared += 1;
+        }
     }
-    assert!(checked >= 15, "{checked} steps checked");
+    assert!(
+        raised >= 7 && cleared >= 7,
+        "{raised} raised and {cleared} cleared steps checked"
+    );
 }

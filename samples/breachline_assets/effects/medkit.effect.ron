@@ -1,0 +1,6 @@
+// A medkit (Phase 54b): thirty-five health back (`HEALTH_PICKUP`), no more than the health's
+// top.
+(
+    duration: Instant,
+    modifiers: [(attribute: "health", value: 35.0)],
+)

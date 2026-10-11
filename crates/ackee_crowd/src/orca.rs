@@ -5,7 +5,7 @@
 
 use glam::Vec2;
 
-use crate::{Agent, CrowdSettings};
+use crate::{Agent, Band, CrowdSettings};
 
 const EPSILON: f32 = 1e-5;
 
@@ -77,8 +77,12 @@ pub(crate) fn choose(
             direction = Vec2::new(unit_w.y, -unit_w.x);
             u = unit_w * (combined * inv_dt - w_length);
         }
+        // Reciprocal: each of two agents steering by ORCA takes half the way out. A neighbour
+        // in the mid or far band only pushes away from its neighbours and does not take its
+        // half, so this agent takes all of it.
+        let share = if other.band == Band::Near { 0.5 } else { 1.0 };
         lines.push(Line {
-            point: agent.velocity + u * 0.5,
+            point: agent.velocity + u * share,
             direction,
         });
     }

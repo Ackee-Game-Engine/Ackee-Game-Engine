@@ -235,31 +235,36 @@
 
         // ----- The weather over the island (Phase 53) ------------------------------------------
         (
-            // The high ground: thirty metres up and more, colder by six degrees and snowing
-            // whatever the shore does, from the same clouds.
+            // The high ground: eighteen metres up and more (the hill tops out a little over
+            // twenty), below freezing and snowing whatever the shore does, from the same
+            // clouds. The surface grid samples the weather at each cell's own ground, so snow
+            // gathers on the hill while the beach under the camera is rained on; the camera
+            // itself, eleven metres up on the shore, is never in it.
             name: Some("Hilltop"),
-            transform: (translation: (0.0, 90.0, 0.0)),
+            transform: (translation: (0.0, 78.0, 0.0)),
             weather_volume: Some((
                 shape: Box(half_extents: (2400.0, 60.0, 2400.0)),
-                falloff: 8.0,
+                falloff: 2.0,
                 priority: 1,
                 weather: (temperature: Some(-3.0), kind: Some(Auto)),
             )),
         ),
         (
-            // A cell out to sea in the west that the wind carries over the island: rain, wind
-            // and bolts strongest at its heart, building for a minute and gone in twelve.
+            // A cell out to sea to the north-east that the storm's wind carries across the
+            // island and off it to the south-west: rain, wind and bolts strongest at its heart.
+            // It builds in two seconds and is gone in eighteen, which in this day of twenty-four
+            // seconds is a squall that crosses in an afternoon.
             name: Some("SquallLine"),
-            transform: (translation: (-1600.0, 0.0, 200.0)),
+            transform: (translation: (300.0, 0.0, -430.0)),
             storm_cell: Some((
-                radius: 900.0,
+                radius: 200.0,
                 precipitation: 0.7,
                 lightning_rate: 2.0,
                 wind: 6.0,
-                grow: 60.0,
-                hold: 480.0,
-                decay: 180.0,
-                drift: 1.6,
+                grow: 2.0,
+                hold: 12.0,
+                decay: 4.0,
+                drift: 3.0,
                 chill: 3.0,
             )),
         ),

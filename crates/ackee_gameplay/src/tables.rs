@@ -24,7 +24,13 @@ pub enum ColumnType {
 }
 
 impl ColumnType {
-    fn name(self) -> &'static str {
+    /// Whether a column of this type holds a field of type `field`: the same type, or an asset
+    /// column for a text field (a path is text).
+    pub fn holds(self, field: Self) -> bool {
+        self == field || (self == Self::Asset && field == Self::Text)
+    }
+
+    pub fn name(self) -> &'static str {
         match self {
             Self::Int => "Int",
             Self::Float => "Float",
@@ -233,6 +239,44 @@ impl DataTable {
         Ok(())
     }
 
+    /// Checks the columns against the fields of the reflected struct `row_type` names: every
+    /// column is a field of the column's type, and every field has a column. `fields` are the
+    /// struct's, each with the column type that holds it (`None` for a type no column holds).
+    /// An error lists every difference.
+    pub fn check_row_type(&self, fields: &[(String, Option<ColumnType>)]) -> Result<(), String> {
+        let name = self.row_type.as_deref().unwrap_or("the row type");
+        let mut problems = Vec::new();
+        for column in &self.columns {
+            match fields.iter().find(|(field, _)| *field == column.name) {
+                None => problems.push(format!(
+                    "the column `{}` is not a field of `{name}`",
+                    column.name
+                )),
+                Some((_, None)) => problems.push(format!(
+                    "the field `{}` of `{name}` is of a type no column holds",
+                    column.name
+                )),
+                Some((_, Some(ty))) if !column.ty.holds(*ty) => problems.push(format!(
+                    "the column `{}` is {}, and the field of `{name}` is {}",
+                    column.name,
+                    column.ty.name(),
+                    ty.name()
+                )),
+                Some(_) => {}
+            }
+        }
+        for (field, _) in fields {
+            if self.column(field).is_none() {
+                problems.push(format!("the field `{field}` of `{name}` has no column"));
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
     /// The column's index.
     pub fn column(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|c| c.name == name)
@@ -371,6 +415,47 @@ mod tests {
         .unwrap_err();
         assert!(
             error.starts_with("line 3 (`b`), column `rounds`"),
+            "{error}"
+        );
+    }
+
+    /// Phase 54c: a table's columns are checked against the struct its `row_type` names.
+    #[test]
+    fn the_columns_are_checked_against_the_row_type() {
+        let table = DataTable::parse(
+            r#"(
+                row_type: Some("game.Weapon"),
+                columns: [(name: "damage", type: Float), (name: "rounds", type: Int), (name: "model", type: Asset)],
+                rows: [("rifle", [Float(30.0), Int(30), Text("models/rifle.glb")])],
+            )"#,
+        )
+        .unwrap();
+        let field = |name: &str, ty: Option<ColumnType>| (name.to_owned(), ty);
+        let weapon = [
+            field("damage", Some(ColumnType::Float)),
+            field("rounds", Some(ColumnType::Int)),
+            field("model", Some(ColumnType::Text)),
+        ];
+        assert_eq!(table.check_row_type(&weapon), Ok(()));
+        let wrong = [
+            field("damage", Some(ColumnType::Int)),
+            field("rounds", Some(ColumnType::Int)),
+            field("model", Some(ColumnType::Text)),
+            field("owner", None),
+        ];
+        let error = table.check_row_type(&wrong).unwrap_err();
+        assert!(
+            error.contains("the column `damage` is Float, and the field of `game.Weapon` is Int"),
+            "{error}"
+        );
+        assert!(
+            error.contains("the field `owner` of `game.Weapon` has no column"),
+            "{error}"
+        );
+        let short = [field("damage", Some(ColumnType::Float))];
+        let error = table.check_row_type(&short).unwrap_err();
+        assert!(
+            error.contains("the column `rounds` is not a field"),
             "{error}"
         );
     }

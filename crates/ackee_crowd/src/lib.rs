@@ -15,13 +15,15 @@
 //!    search, not a thousand paths.
 //! 3. **Avoidance.** Near agents choose a velocity by ORCA (optimal reciprocal collision
 //!    avoidance, van den Berg et al.). Each neighbour within reach adds a half-plane of
-//!    velocities that cannot collide with it within the time horizon, if both share the effort.
-//!    A small linear program finds the velocity closest to the preferred one that satisfies all
-//!    of them, or the least bad one if none does.
+//!    velocities that cannot collide with it within the time horizon, if both share the effort;
+//!    a neighbour in the mid or far band does not steer by ORCA, so the near agent takes all of
+//!    it. A small linear program finds the velocity closest to the preferred one that satisfies
+//!    all of them, or the least bad one if none does. Agents slow down over the last metre
+//!    before their goal's circle.
 //! 4. **Moving.** New velocities are worked out for all agents at once, in parallel, from the
 //!    state at the start of the step, and returned in slot order. They are then applied one agent
 //!    at a time in slot order: each agent slides along walls it would walk into, and overlapping
-//!    pairs are pushed apart.
+//!    pairs are pushed apart. Whether each has arrived is decided after the pushes.
 //!
 //! Nothing depends on the thread count or on when a worker finishes. Floating-point operations
 //! happen in a fixed order (`sqrt` is exact in IEEE 754, and there is no trigonometry), so the
@@ -296,10 +298,14 @@ impl Crowd {
             agent.position = self
                 .walkable
                 .slide(agent.position, velocity * step, agent.radius);
-            agent.arrived =
-                agent.position.distance_squared(agent.goal) <= settings.arrive_distance.powi(2);
         }
         self.push_apart();
+        // Whether each is there, from where the pushes left it: an agent shoved out of its
+        // goal's circle is not there any more, and one shoved in is.
+        let arrive = settings.arrive_distance.powi(2);
+        for agent in self.agents.iter_mut().flatten() {
+            agent.arrived = agent.position.distance_squared(agent.goal) <= arrive;
+        }
     }
 
     /// Pushes overlapping neighbours apart, half each, in slot order; walls still hold.
@@ -392,10 +398,15 @@ fn preferred_velocity(
     let direction = field
         .and_then(|field| field.direction_at(walkable, agent.position))
         .unwrap_or(to_goal / distance);
-    // Slow down over the last metre rather than overshooting and turning back.
-    let speed = settings.max_speed * (distance / settings.arrive_distance.max(1e-3)).min(1.0);
-    direction * speed.min(settings.max_speed)
+    // Slow down over the last metre before the goal's circle rather than overshooting it and
+    // turning back: full speed from a metre out, and a third of it at the circle's edge.
+    let slowing = settings.arrive_distance + SLOWING_DISTANCE;
+    let speed = settings.max_speed * (distance / slowing).min(1.0);
+    direction * speed
 }
+
+/// How far before an agent's goal's circle it starts to slow down, metres.
+const SLOWING_DISTANCE: f32 = 1.0;
 
 /// The mid and far bands' steering: the preferred velocity with a push away from neighbours
 /// that are too close, held to the top speed.

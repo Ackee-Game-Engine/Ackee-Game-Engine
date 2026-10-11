@@ -1911,3 +1911,70 @@ fn frozen_abi_1_38_module_still_loads() {
     );
     host.unload_all(&mut world);
 }
+
+/// Phase 54c: a data table's `row_type` is checked against the struct a module reflects, the
+/// first time it is read: `probe_rust.Stats` (health, level, title and a mood enum) against a
+/// table whose columns are its fields and one whose columns are not.
+#[test]
+fn a_tables_row_type_is_checked_against_the_reflected_struct() {
+    use ackee_gameplay::tables::ColumnType;
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    let fields = host
+        .table_row_fields("probe_rust.Stats")
+        .expect("reflected");
+    assert_eq!(
+        fields,
+        [
+            ("health".to_owned(), Some(ColumnType::Float)),
+            ("level".to_owned(), Some(ColumnType::Int)),
+            ("title".to_owned(), Some(ColumnType::Text)),
+            ("mood".to_owned(), Some(ColumnType::Int)),
+        ]
+    );
+    assert!(host.table_row_fields("probe_rust.Nothing").is_none());
+    assert!(host.table_row_fields("elsewhere.Stats").is_none());
+
+    let root = std::env::temp_dir().join(format!("ackee_row_types_{}", std::process::id()));
+    std::fs::create_dir_all(root.join("tables")).unwrap();
+    std::fs::write(
+        root.join("tables/good.table.ron"),
+        r#"(row_type: Some("probe_rust.Stats"),
+            columns: [(name: "health", type: Float), (name: "level", type: Int),
+                      (name: "title", type: Text), (name: "mood", type: Int)],
+            rows: [("rookie", [Float(100.0), Int(1), Text("Rookie"), Int(0)])])"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tables/bad.table.ron"),
+        r#"(row_type: Some("probe_rust.Stats"),
+            columns: [(name: "health", type: Int), (name: "level", type: Int), (name: "speed", type: Float)],
+            rows: [("rookie", [Int(100), Int(1), Float(2.0)])])"#,
+    )
+    .unwrap();
+    ackee_scene::gameplay::install(&mut world, &root);
+    let check = |world: &mut World, table: &str| {
+        let fields = |row_type: &str| host.table_row_fields(row_type);
+        ackee_scene::gameplay::check_table_row_type(world, table, &fields)
+    };
+    assert_eq!(check(&mut world, "tables/good.table.ron"), Some(Ok(())));
+    let error = check(&mut world, "tables/bad.table.ron")
+        .expect("checked")
+        .unwrap_err();
+    for part in [
+        "the column `health` is Int, and the field of `probe_rust.Stats` is Float",
+        "the column `speed` is not a field",
+        "the field `title` of `probe_rust.Stats` has no column",
+        "the field `mood` of `probe_rust.Stats` has no column",
+    ] {
+        assert!(error.contains(part), "{part} in {error}");
+    }
+    // The table is still read by its columns.
+    assert_eq!(
+        ackee_scene::gameplay::table_cell(&mut world, "tables/bad.table.ron", "rookie", "speed"),
+        Some(ackee_gameplay::tables::Cell::Float(2.0))
+    );
+    host.unload_all(&mut world);
+}

@@ -26,7 +26,8 @@ A scene without it never moves, exactly as before.
 In one step at the start of a frame: every root entity, the physics (bodies, terrain colliders,
 the water things float on), what the renderer remembers of last frame (so motion blur, TAA,
 reflections and frame generation see nothing happen), particles and trails, the listener and
-every positional sound, storms, the surface grid and agents' memories. Foliage grows again
+every positional sound, storms, the surface grid, agents' memories, the navigation meshes and
+the paths agents are walking on them. Foliage grows again
 where it was; cloth and hair settle as after a teleport. Nothing in the world moves relative to
 anything else.
 

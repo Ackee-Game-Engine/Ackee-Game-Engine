@@ -690,3 +690,94 @@ fn a_prefabs_children_never_take_a_later_spawns_id() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const EFFECTS_LEVEL: &str = r#"(entities: [
+    (id: Some(1), name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0))))),
+    (id: Some(2), name: Some("Target"), transform: (translation: (2.0, 0.0, 0.0)), replicated: Some((interpolate: false)),
+     attributes: Some({"health": (base: 100.0, min: 0.0, max: 100.0), "speed": (base: 5.0)})),
+])"#;
+
+/// Phase 54b: an effect a client predicts on an entity the server simulates is settled by the
+/// server's state, as movement is corrected: one the server never applies is gone with what it
+/// did once the server's state for its tick is in, one the server applies too is the server's
+/// (once, not twice), and a hit predicted after the server's latest tick stays shown until the
+/// server answers it. Nothing in gameplay calls `settle_effect`.
+#[test]
+fn predicted_effects_are_settled_by_the_servers_state() {
+    use ackee_engine::gameplay::{GameplayAttributes, apply_effect, attribute};
+    let dir = std::env::temp_dir().join(format!("ackee_netplay_{}_effects", std::process::id()));
+    std::fs::create_dir_all(dir.join("effects")).unwrap();
+    std::fs::write(dir.join("level.ron"), EFFECTS_LEVEL).unwrap();
+    std::fs::write(
+        dir.join("effects/hit.effect.ron"),
+        r#"(duration: Instant, modifiers: [(attribute: "health", value: -10.0)])"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("effects/slow.effect.ron"),
+        r#"(duration: Timed(30.0), modifiers: [(attribute: "speed", op: Multiply, value: 0.5)])"#,
+    )
+    .unwrap();
+    let hub = LoopbackHub::new();
+    let mut server = game(&dir);
+    let mut client = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(client.world_mut(), hub.client()).unwrap();
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let pending = |client: &Simulation| {
+        let target = find(client.world(), "Target");
+        client
+            .world()
+            .get::<GameplayAttributes>(target)
+            .unwrap()
+            .effects
+            .predictions()
+            .len()
+    };
+
+    // Predicted and never applied by the server: rolled back.
+    let target = find(client.world(), "Target");
+    apply_effect(client.world_mut(), target, "effects/hit.effect.ron", true).unwrap();
+    apply_effect(client.world_mut(), target, "effects/slow.effect.ron", true).unwrap();
+    assert_eq!(attribute(client.world(), target, "health"), Some(90.0));
+    assert_eq!(attribute(client.world(), target, "speed"), Some(2.5));
+    assert_eq!(pending(&client), 2, "made at the client's tick");
+    for _ in 0..20 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let target = find(client.world(), "Target");
+    assert_eq!(pending(&client), 0, "answered by the server's state");
+    assert_eq!(attribute(client.world(), target, "health"), Some(100.0));
+    assert_eq!(attribute(client.world(), target, "speed"), Some(5.0));
+
+    // Predicted, and applied by the server too: the server's, once.
+    apply_effect(client.world_mut(), target, "effects/hit.effect.ron", true).unwrap();
+    let on_server = find(server.world(), "Target");
+    apply_effect(
+        server.world_mut(),
+        on_server,
+        "effects/hit.effect.ron",
+        false,
+    )
+    .unwrap();
+    // Before the server's word, the prediction is shown over each snapshot that comes first.
+    step_all(&mut [&mut server, &mut client]);
+    assert_eq!(attribute(client.world(), target, "health"), Some(90.0));
+    for _ in 0..20 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    assert_eq!(pending(&client), 0);
+    assert_eq!(
+        attribute(client.world(), target, "health"),
+        Some(90.0),
+        "the server's 90, not 80"
+    );
+    assert_eq!(attribute(server.world(), on_server, "health"), Some(90.0));
+}

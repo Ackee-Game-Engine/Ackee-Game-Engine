@@ -208,3 +208,40 @@ fn a_cloud_save_the_save_directory_lacks_is_fetched() {
     );
     assert!(!dir.join("escape.ron").exists() && !dir.join("saves/settings.ron").exists());
 }
+
+/// Phase 39a: a cloud save is put in place the way a save slot is written, so a fetch killed
+/// half way leaves no half a slot behind: the slot is still missing, and the next start fetches
+/// it whole.
+#[test]
+fn a_cloud_fetch_killed_half_way_is_fetched_again_whole() {
+    let dir = assets("fetch_killed");
+    let slot = ackee_engine::scene::format::SceneFile::default();
+    let text = ackee_engine::scene::save_slot::encode(&slot, 3);
+    let store = || {
+        let mut store = RecordingServices::new(&[]);
+        store
+            .cloud
+            .insert("saves/elsewhere.ron".into(), text.as_bytes().to_vec());
+        store
+    };
+    ackee_engine::scene::save_slot::stop_next_write(
+        Path::new("fetch_killed").join("saves/elsewhere.ron"),
+        ackee_engine::scene::save_slot::Step::HalfWritten,
+    );
+    drop(run(&dir, Box::new(store())));
+    assert!(
+        !dir.join("saves/elsewhere.ron").exists(),
+        "half a slot is not a slot"
+    );
+    assert!(
+        dir.join("saves/elsewhere.ron.tmp").exists(),
+        "only a stale `.tmp`"
+    );
+
+    drop(run(&dir, Box::new(store())));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("saves/elsewhere.ron")).unwrap(),
+        text
+    );
+    assert!(!dir.join("saves/elsewhere.ron.tmp").exists());
+}

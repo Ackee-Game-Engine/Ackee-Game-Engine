@@ -310,6 +310,62 @@ impl Graph {
     }
 }
 
+impl Graph {
+    /// [`Graph::prepare_with`] in whole mode with every field evaluated on the GPU (Phase 57f):
+    /// each routed input over the whole terrain on the GPU and routed on the CPU as whole mode
+    /// routes it, then every output over the whole terrain on the GPU. The fields are held to
+    /// the CPU's within `gpu::TOLERANCE`. A terrain the CPU prepares a tile at a time (more than
+    /// [`WHOLE_SAMPLES`] samples) is refused: its routing is on a coarser grid the GPU path does
+    /// not build.
+    pub fn prepare_gpu(
+        &self,
+        images: Arc<Images>,
+        jobs: &mut ackee_gpu_jobs::GpuJobs,
+    ) -> Result<Prepared, String> {
+        ackee_core::profile_scope!("terragen::prepare_gpu");
+        self.check()?;
+        let terrain = self.terrain_rect();
+        if terrain.width * terrain.height > WHOLE_SAMPLES {
+            return Err(format!(
+                "a terrain of {} x {} samples is prepared a tile at a time, on the CPU",
+                terrain.width, terrain.height
+            ));
+        }
+        let mut prepared = Prepared {
+            graph: self.clone(),
+            images,
+            flows: HashMap::new(),
+            whole: None,
+            terrain,
+        };
+        for node in &self.nodes {
+            let Some(input) = Self::global_input(&node.op) else {
+                continue;
+            };
+            if prepared.flows.contains_key(input) {
+                continue;
+            }
+            let mut fields = crate::gpu::fields_on_gpu(&prepared, jobs, terrain, &[input])?;
+            let field = fields
+                .remove(input)
+                .ok_or_else(|| format!("no `{input}` from the GPU"))?;
+            prepared.flows.insert(
+                input.to_owned(),
+                Flow {
+                    stride: 1,
+                    field: hydrology::flow_accumulation(&field),
+                    height: field,
+                },
+            );
+        }
+        let wanted = self.output_names();
+        prepared.whole = Some(crate::gpu::fields_on_gpu(
+            &prepared, jobs, terrain, &wanted,
+        )?);
+        Ok(prepared)
+    }
+}
+
 /// Terrain samples between the flow grid's samples: one, or the least power of two that keeps
 /// the grid within [`FLOW_SIDE`] along each side.
 fn flow_stride(terrain: Rect) -> usize {

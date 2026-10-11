@@ -427,6 +427,93 @@ impl StackContext {
         Ok(prepared)
     }
 
+    /// Prepares every visible generator of `stack` on the GPU (Phase 57f,
+    /// [`Graph::prepare_gpu`]): the next [`Self::rebuild`] cuts its tiles from the GPU's
+    /// whole-terrain fields. [`Self::forget_prepared`] goes back to the CPU's.
+    pub fn prepare_gpu(
+        &mut self,
+        stack: &[StackLayer],
+        jobs: &mut ackee_gpu_jobs::GpuJobs,
+    ) -> Result<(), String> {
+        for layer in stack.iter().filter(|l| l.visible && l.opacity > 0.0) {
+            if let StackSource::Generator { graph } = &layer.source {
+                let source = self
+                    .graphs
+                    .get(graph)
+                    .ok_or_else(|| format!("no generator graph `{graph}`"))?;
+                let prepared = source.value.prepare_gpu(self.images.clone(), jobs)?;
+                self.prepared.insert(graph.clone(), Arc::new(prepared));
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops every prepared generator, so the next rebuild prepares them again on the CPU.
+    pub fn forget_prepared(&mut self) {
+        self.prepared.clear();
+    }
+
+    /// [`Self::rebuild`] on the device asked for (Phase 57f): with `Gpu` (or `verify`) its
+    /// generators are evaluated over the whole terrain on the GPU, and with `verify` the tiles
+    /// are rebuilt on the CPU too and every height held to the CPU's within
+    /// `gpu::TOLERANCE` of the height range (and a sample's rounding). `auto` keeps the CPU,
+    /// whose tiles are the ones the manifest's hashes are of.
+    pub fn rebuild_on(
+        &mut self,
+        asset: &mut TerrainAsset,
+        only: Option<&[(u32, u32)]>,
+        device: ackee_gpu_jobs::ToolDevice,
+        verify: bool,
+    ) -> Result<(Vec<(u32, u32)>, ackee_gpu_jobs::Ran), String> {
+        use ackee_gpu_jobs::{GpuJobs, Ran, ToolDevice};
+        if device != ToolDevice::Gpu && !verify {
+            return Ok((self.rebuild(asset, only)?, Ran::Cpu { reason: None }));
+        }
+        let stack = asset.manifest.stack.clone();
+        let reference = match verify {
+            true => {
+                self.forget_prepared();
+                let mut cpu = asset.clone();
+                self.rebuild(&mut cpu, only)?;
+                Some(cpu)
+            }
+            false => None,
+        };
+        let prepared = GpuJobs::shared().and_then(|shared| {
+            let mut jobs = shared.lock().unwrap_or_else(|p| p.into_inner());
+            self.prepare_gpu(&stack, &mut jobs)
+        });
+        if let Err(reason) = prepared {
+            self.forget_prepared();
+            if verify {
+                return Err(format!(
+                    "terrain: --verify compared nothing: the GPU path did not run ({reason})"
+                ));
+            }
+            ackee_core::log::warn!(%reason, "building the terrain on the CPU instead");
+            return Ok((
+                self.rebuild(asset, only)?,
+                Ran::Cpu {
+                    reason: Some(reason),
+                },
+            ));
+        }
+        let changed = self.rebuild(asset, only);
+        self.forget_prepared();
+        let changed = changed?;
+        if let Some(reference) = reference {
+            let worst = tile_height_difference(asset, &reference);
+            let allowed = (crate::gpu::TOLERANCE * f64::from(u16::MAX)).ceil() as u32 + 1;
+            if worst > allowed {
+                return Err(format!(
+                    "terrain: the GPU's heights are up to {worst} samples from the CPU's, past \
+                     {allowed}; the GPU path is broken on this machine"
+                ));
+            }
+        }
+        Ok((changed, Ran::Gpu))
+    }
+
     fn prepare_all(&mut self, stack: &[StackLayer]) -> Result<(), String> {
         for layer in stack.iter().filter(|l| l.visible && l.opacity > 0.0) {
             if let StackSource::Generator { graph } = &layer.source {
@@ -1038,6 +1125,21 @@ pub fn collapse(manifest: &Path, asset: &mut TerrainAsset) -> Result<(), String>
     let layer = base_layer(manifest, asset, "Base")?;
     asset.manifest.stack = vec![layer];
     Ok(())
+}
+
+/// The largest difference between two terrains' heights, in height samples, over every tile.
+pub fn tile_height_difference(a: &TerrainAsset, b: &TerrainAsset) -> u32 {
+    let mut worst = 0u32;
+    for (x, z) in a.manifest.tile_coords() {
+        let (ta, tb) = (a.tile(x, z), b.tile(x, z));
+        for row in 0..=CELL_RESOLUTION {
+            for column in 0..=CELL_RESOLUTION {
+                let d = u32::from(ta.height(column, row).abs_diff(tb.height(column, row)));
+                worst = worst.max(d);
+            }
+        }
+    }
+    worst
 }
 
 #[cfg(test)]

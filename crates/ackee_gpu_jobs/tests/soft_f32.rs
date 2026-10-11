@@ -6,9 +6,9 @@
 use ackee_gpu_jobs::*;
 
 /// What the kernel computes for each pair, in this order.
-const OPERATIONS: [&str; 16] = [
+const OPERATIONS: [&str; 18] = [
     "add", "sub", "mul", "div", "floor", "ceil", "to_i32", "to_u32", "from_i32", "from_u32", "lt",
-    "le", "eq", "min", "max_num", "dot",
+    "le", "eq", "min", "max_num", "dot", "sqrt", "round",
 ];
 
 fn kernel() -> String {
@@ -22,7 +22,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     if (i >= slice.count) {{ return; }}
     let a = pairs[i].x;
     let b = pairs[i].y;
-    let o = 16u * i;
+    let o = 18u * i;
     out[o] = sf_add(a, b);
     out[o + 1u] = sf_sub(a, b);
     out[o + 2u] = sf_mul(a, b);
@@ -39,12 +39,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     out[o + 13u] = sf_min(a, b);
     out[o + 14u] = sf_max_num(a, b);
     out[o + 15u] = sv_dot(vec3<u32>(a, b, a), vec3<u32>(b, a, 0x3f800000u));
+    out[o + 16u] = sf_sqrt(a);
+    out[o + 17u] = sf_round(a);
 }}"
     )
 }
 
 /// The CPU's answers, in the kernel's order.
-fn cpu(a: u32, b: u32) -> [u32; 16] {
+fn cpu(a: u32, b: u32) -> [u32; 18] {
     let (x, y) = (f32::from_bits(a), f32::from_bits(b));
     let glam_min = if x < y { x } else { y };
     let dot = glam::Vec3::new(x, y, x).dot(glam::Vec3::new(y, x, 1.0));
@@ -65,6 +67,8 @@ fn cpu(a: u32, b: u32) -> [u32; 16] {
         glam_min.to_bits(),
         x.max(y).to_bits(),
         dot.to_bits(),
+        x.sqrt().to_bits(),
+        x.round().to_bits(),
     ]
 }
 
@@ -175,7 +179,7 @@ fn every_operation_is_the_cpus_to_the_bit() {
             count,
             &[
                 Binding::Read(bytemuck::cast_slice(&pairs)),
-                Binding::Output(u64::from(count) * 16 * 4),
+                Binding::Output(u64::from(count) * 18 * 4),
             ],
         )
         .unwrap();
@@ -184,7 +188,7 @@ fn every_operation_is_the_cpus_to_the_bit() {
     for (i, &[a, b]) in pairs.iter().enumerate() {
         let expected = cpu(a, b);
         for (operation, &want) in expected.iter().enumerate() {
-            let got = gpu[16 * i + operation];
+            let got = gpu[18 * i + operation];
             if !agrees(operation, got, want) {
                 failures.push(format!(
                     "{}({:e} [{a:#010x}], {:e} [{b:#010x}]): GPU {got:#010x}, CPU {want:#010x}",

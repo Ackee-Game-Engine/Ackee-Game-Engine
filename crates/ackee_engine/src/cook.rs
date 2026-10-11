@@ -396,8 +396,8 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     let usages = texture_usages(&entities, &names, root);
     let hulls = hull_models(&entities, root);
     let geometry = virtual_models(&entities, &names, root)?;
-    let exposure = sky_exposure_maps(options, &names);
-    let navigation = navigation_maps(options, &names);
+    let exposure = sky_exposure_maps(options, &names)?;
+    let navigation = navigation_maps(options, &names)?;
     let context = CookContext {
         options,
         root,
@@ -537,7 +537,7 @@ fn cook_one(
             .map_err(|e| format!("`{name}`: {e}"))?;
             // The masked primitives' opacity micromaps, from the textures as they were just
             // cooked: what the GPU will sample is what is baked.
-            out.extend(cook_micromaps(context, name, &model));
+            out.extend(cook_micromaps(context, name, &model)?);
             // Its images' top levels as side entries of their own, which a renderer with a
             // texture budget reads when a frame asks for them.
             if context.options.stream_textures {
@@ -648,8 +648,16 @@ fn cook_one(
                 ackee_asset::sky::SkyAsset::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
             let source = ackee_asset::sky::load_source(&asset, path)
                 .map_err(|e| format!("`{name}`: {e}"))?;
-            let sky =
-                ackee_asset::sky::cook_with(&asset, &source, context.options.compress_textures);
+            // On the device the cook was asked for (Phase 57c): the GPU's sky is held to the
+            // CPU's within its tolerances, so `auto` keeps the CPU.
+            let (sky, _) = ackee_asset::sky::cook_with_on(
+                &asset,
+                &source,
+                context.options.compress_textures,
+                context.options.tool_device,
+                context.options.verify_gpu,
+            )
+            .map_err(|e| format!("`{name}`: {e}"))?;
             (
                 CookKind::Environment,
                 ackee_asset::cooked::encode_sky(&sky),
@@ -1113,12 +1121,12 @@ fn cook_micromaps(
     context: &CookContext<'_>,
     name: &str,
     model: &ackee_asset::ModelData,
-) -> Option<CookedEntry> {
+) -> Result<Option<CookedEntry>, String> {
     let settings = ackee_geometry::micromap::BakeSettings::default();
     if !(0..model.primitives.len())
         .any(|index| ackee_asset::micromap::is_masked_static(model, index))
     {
-        return None;
+        return Ok(None);
     }
     let key = format!(
         "{:016x}-omm-v{}",
@@ -1134,7 +1142,18 @@ fn cook_micromaps(
     let data = match cached {
         Some(bytes) => bytes,
         None => {
-            let file = ackee_asset::micromap::bake_model(model, &settings)?;
+            // On the device the cook was asked for (Phase 57g): the GPU's micromaps are the
+            // CPU's bytes, so the cache does not need to know which made them.
+            let (file, _) = ackee_asset::micromap::bake_model_on(
+                model,
+                &settings,
+                context.options.tool_device,
+                context.options.verify_gpu,
+            )
+            .map_err(|e| format!("`{name}`: {e}"))?;
+            let Some(file) = file else {
+                return Ok(None);
+            };
             let bytes = ackee_geometry::micromap::encode(&file);
             if let Some(cache) = context.options.cache.as_deref()
                 && std::fs::create_dir_all(cache).is_ok()
@@ -1147,7 +1166,7 @@ fn cook_micromaps(
             bytes
         }
     };
-    Some(CookedEntry {
+    Ok(Some(CookedEntry {
         name: ackee_geometry::micromap::micromap_name(name),
         kind: CookKind::OpacityMicromap,
         source_size: 0,
@@ -1155,7 +1174,7 @@ fn cook_micromaps(
         compress: true,
         meshlets: (0, 0),
         clusters: (0, 0),
-    })
+    }))
 }
 
 /// The cached entries for a key, or `None` when there is no usable cache for it.
@@ -1250,25 +1269,26 @@ struct TerrainPlacement {
 /// Nothing here is fatal. A terrain that will not load, a scene that will not resolve and a
 /// map that cannot be written are all reported where they belong -- the terrain's own cook
 /// fails on a bad manifest -- and a missing map simply means open sky at run time.
-fn sky_exposure_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<u8>)> {
-    use ackee_bake::sky_exposure::{
-        SkyExposureSettings, TerrainTarget, bake_over, terrain_occluders,
-    };
+fn sky_exposure_maps(
+    options: &CookOptions,
+    names: &[String],
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    use ackee_bake::sky_exposure::{SkyExposureSettings, TerrainTarget, terrain_occluders};
 
     let root = &options.root;
     let Some(scene) = options.scene.as_deref() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Ok(scene) = std::fs::read_to_string(scene)
         .map_err(|e| e.to_string())
         .and_then(|text| SceneFile::parse(&text, scene).map_err(|e| e.to_string()))
         .and_then(|scene| scene.resolve_prefabs(root).map_err(|e| e.to_string()))
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let placements = terrain_placements(&scene.entities, root);
     if placements.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let settings = SkyExposureSettings::default();
     // What the answer depends on, beside the terrain: the geometry that can shade it. The
@@ -1356,7 +1376,16 @@ fn sky_exposure_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Ve
                 };
                 let mut occluders = scene_triangles.clone();
                 terrain_occluders(&target, &mut occluders);
-                let map = bake_over(&ackee_bake::bvh::Bvh::new(occluders), &target, &settings);
+                // On the device the cook was asked for (Phase 57d): the GPU's map is the CPU's
+                // bytes, so the cache does not need to know which made it.
+                let (map, _) = ackee_bake::sky_exposure_gpu::bake_over_on(
+                    &ackee_bake::bvh::Bvh::new(occluders),
+                    &target,
+                    &settings,
+                    options.tool_device,
+                    options.verify_gpu,
+                )
+                .map_err(|e| format!("`{}`: {e}", placement.name))?;
                 let bytes = ackee_asset::cooked::encode_sky_exposure(&map);
                 if let Some(cache) = options.cache.as_deref()
                     && std::fs::create_dir_all(cache).is_ok()
@@ -1372,7 +1401,7 @@ fn sky_exposure_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Ve
         }
         out.push((placement.name, data));
     }
-    out
+    Ok(out)
 }
 
 /// The pack name of a scene's navigation: `main_street.ron` gives `main_street.nav`.
@@ -1390,7 +1419,10 @@ pub fn navigation_name(scene: &str) -> String {
 /// player will compute, and a loose run and a packaged one navigate the same mesh. Baked files
 /// are cached by that hash and, like the sky-exposure maps, also written beside the scene on
 /// disk. A scene that will not spawn is left to its own cook to report.
-fn navigation_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<u8>)> {
+fn navigation_maps(
+    options: &CookOptions,
+    names: &[String],
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     let root = &options.root;
     let scenes: Vec<(String, SceneFile)> = names
         .iter()
@@ -1432,7 +1464,18 @@ fn navigation_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<
         let bytes = match cached {
             Some(bytes) => bytes,
             None => {
-                let data = ackee_nav::bake(&input, &settings, &agents);
+                // On the device the cook was asked for (Phase 57e): the GPU's rasterization gives
+                // the CPU's bytes, and `auto` keeps the CPU.
+                let data = match ackee_nav::gpu::bake_on(
+                    &input,
+                    &settings,
+                    &agents,
+                    options.tool_device,
+                    options.verify_gpu,
+                ) {
+                    Ok((data, _)) => data,
+                    Err(error) => return Some(Err(format!("`{name}`: {error}"))),
+                };
                 let bytes = ackee_nav::format::write(&data);
                 if let Some(cache) = options.cache.as_deref()
                     && std::fs::create_dir_all(cache).is_ok()
@@ -1446,7 +1489,7 @@ fn navigation_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<
         if let Err(error) = std::fs::write(root.join(&file), &bytes) {
             ackee_core::log::warn!(%error, file, "cannot write a scene's navigation");
         }
-        Some((name, bytes))
+        Some(Ok((name, bytes)))
     });
     baked.into_iter().flatten().collect()
 }

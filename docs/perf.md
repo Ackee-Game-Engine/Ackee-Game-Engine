@@ -3599,3 +3599,41 @@ sound, and it runs off the game thread, so it costs the frame rate nothing measu
 that a render is the same bytes on every platform costs about 4%. The test holds a release build
 to 10 ms a second and the test profile to 50 ms; the 20 ms the book used to give, and the "under
 a millisecond" of the test's old comment (a simpler five-node graph), are replaced by these.
+
+## The GPU toolbelt (Phase 57i)
+
+Each Phase 57 task's time on the CPU and on the GPU, measured 2026-10-10 on Windows 11 with a
+Ryzen 5 7600 (the engine's pool of 11 workers) and an RTX 4070, from the release-profile tests
+that hold each GPU path to the CPU (`--nocapture` prints these). The machine was shared with
+other builds at close to full CPU, so the CPU columns vary between runs: ranges are given where
+a task was measured more than once. These are tool times, not frame costs, so they are given
+in milliseconds only. GPU times include uploads and read-backs and exclude building a kernel the
+first time in a process (seconds for the exact-arithmetic kernels, about a minute for the
+block encoders on D3D12 with DXC).
+
+| Task (test) | Input | CPU | GPU, Vulkan | GPU, D3D12 (DXC) | Promise |
+|---|---|---:|---:|---:|---|
+| BC7 (`gpu_tools`) | `nebula.png`, 320 × 180, every level | 542–572 ms | 49–52 ms | 105 ms | 45 dB |
+| BC6H (`gpu_tools`) | `studio.hdr`, 1024 × 512 | 1,184–1,217 ms | 46 ms | 110 ms | 45 dB |
+| BC5 (`gpu_tools`) | a 1024² normal map | 34–47 ms | 28–30 ms | 45–46 ms | 45 dB |
+| GGX prefilter (`gpu_sky`) | 128 a face, 5 mips, 128 samples | 440–514 ms | 9–16 ms | 13 ms | 1e-4 |
+| An HDRI's sun and lux (`gpu_sky`) | 8192 × 4096 | 2,629–2,864 ms | 393 ms | 161 ms | 0.05° |
+| The same (`gpu_sky`, by hand) | 16384 × 8192 | not run (4 GB more) | 3,829 ms | — | — |
+| Sky exposure (`sky_exposure_gpu`) | 1 km of hills, 33.5 million rays | 1,674–2,149 ms | 835–894 ms | 843 ms | same bytes |
+| Navmesh rasterization (`ackee_nav` `gpu`) | 384 m terrain, 729 tiles | 78–151 ms | 427–902 ms | 153 ms | same bytes |
+| Navmesh bake, rasterizing on the GPU | 4 × 4 km, 4,096 tiles | 10,330 ms | 10,713 ms | — | same bytes |
+| Opacity micromaps (`gpu_micromap`) | 200,000 leaves, 7.6 million micro-triangles | 3,873–4,142 ms | 930–944 ms | 944 ms | same bytes |
+| Maps from a mesh (`mesh_maps`) | 2048 × 1024, 147,456 triangles, 64 AO rays | 16,124–18,241 ms | 930 ms | 819 ms | 0.5° |
+| Generator graph, whole terrain (`whole_terrain_gpu`) | the highlands, 2049² samples | 7,622–14,955 ms | 2,090–8,972 ms | — | 1/256 |
+| Terrain stack rebuild, generator on the GPU | the highlands, 64 tiles | 7,411–8,346 ms | 5,983–7,322 ms | — | 1/256 |
+| Terrain dabs (`terrain_dabs_gpu`) | 200 dabs | 2.6 ms | 531 ms | — | same heights |
+
+- **Where the GPU wins:** block compression, the sky's prefilter and HDRI measuring, mesh maps
+  (about 20×), micromaps (4×) and sky exposure (2–2.5×). `auto` takes the paths that give the
+  same bytes (mips, sky exposure, micromaps); `--gpu` takes the rest.
+- **Where it does not:** the navmesh's exact rasterization (no faster than the pool) and single
+  terrain dabs (a round trip each); both stay on the CPU unless asked. The whole highlands
+  build is mostly splines, rules and scatter, which stay on the CPU.
+- **Not measured:** an AMD and an Intel GPU (this machine has neither), and Downlevel-only
+  machines, where every task is the CPU's by construction (no device of the Full tier).
+

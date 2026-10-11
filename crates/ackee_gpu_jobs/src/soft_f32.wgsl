@@ -9,7 +9,7 @@
 // as an x86-64 CPU's SSE does. The algorithms are Berkeley SoftFloat 3e's (BSD-3-Clause, John
 // R. Hauser), written again for WGSL's 32-bit integers.
 //
-// Operations: `sf_add`, `sf_sub`, `sf_mul`, `sf_div`, `sf_floor`, `sf_ceil`, `sf_lt`, `sf_le`,
+// Operations: `sf_add`, `sf_sub`, `sf_mul`, `sf_div`, `sf_sqrt`, `sf_floor`, `sf_ceil`, `sf_round`, `sf_lt`, `sf_le`,
 // `sf_gt`, `sf_ge`, `sf_eq`, `sf_neg`, `sf_abs`, `sf_min` and `sf_max` (glam's: `a < b ? a : b`),
 // `sf_max_num` and `sf_min_num` (Rust's `f32::max` and `min`, which ignore a NaN),
 // `sf_to_i32` and `sf_to_u32` (Rust's saturating `as`), `sf_from_i32`, `sf_from_u32`, and
@@ -312,6 +312,80 @@ fn sf_floor(a: u32) -> u32 {
     if ((a & mask) == 0u) { return a; }
     if ((a >> 31u) != 0u) { return (a + mask + 1u) & ~mask; }
     return a & ~mask;
+}
+
+// Rust's `f32::round`: to the nearest integer, halves away from zero.
+fn sf_round(a: u32) -> u32 {
+    let e = sf_exp(a);
+    if (e >= 150u) { return a; }
+    let sign = a & SF_SIGN;
+    if (e < 126u) { return sign; }
+    if (e == 126u) { return sign | 0x3f800000u; }
+    let frac_bits = 150u - e;
+    let mask = (1u << frac_bits) - 1u;
+    return (a + (1u << (frac_bits - 1u))) & ~mask;
+}
+
+// A 64-bit number as (high word, low word), for the square root's digits.
+fn sf_shl2_or(x: vec2<u32>, bits: u32) -> vec2<u32> {
+    return vec2<u32>((x.x << 2u) | (x.y >> 30u), (x.y << 2u) | bits);
+}
+
+fn sf_ge64(x: vec2<u32>, y: vec2<u32>) -> bool {
+    return x.x > y.x || (x.x == y.x && x.y >= y.y);
+}
+
+fn sf_sub64(x: vec2<u32>, y: vec2<u32>) -> vec2<u32> {
+    let low = x.y - y.y;
+    return vec2<u32>(x.x - y.x - select(0u, 1u, x.y < y.y), low);
+}
+
+// `f32::sqrt`, correctly rounded: the significand's square root digit by digit, two bits of
+// the radicand at a time, and whether a remainder is left for the rounding.
+fn sf_sqrt(a: u32) -> u32 {
+    var e = i32(sf_exp(a));
+    var m = sf_frac(a);
+    if (sf_is_nan(a)) { return a | 0x400000u; }
+    if ((a & 0x7fffffffu) == 0u) { return a; }
+    if ((a >> 31u) != 0u) { return SF_DEFAULT_NAN; }
+    if (e == 0xff) { return a; }
+    if (e == 0) {
+        let n = sf_norm_subnormal(m);
+        e = n.x;
+        m = bitcast<u32>(n.y);
+    }
+    m = m | 0x800000u;
+    // The value is m · 2^(e - 150); make that power even.
+    var power = e - 150;
+    if ((power & 1) != 0) {
+        m = m << 1u;
+        power = power - 1;
+    }
+    // r = floor(sqrt(m · 2^36)), between 2^29.5 and 2^30.5.
+    let radicand = vec2<u32>(m << 4u, 0u);
+    var remainder = vec2<u32>(0u, 0u);
+    var root = 0u;
+    for (var pair = 31; pair >= 0; pair--) {
+        let shift = u32(pair) * 2u;
+        var bits: u32;
+        if (shift >= 32u) {
+            bits = (radicand.x >> (shift - 32u)) & 3u;
+        } else {
+            bits = (radicand.y >> shift) & 3u;
+        }
+        remainder = sf_shl2_or(remainder, bits);
+        // The trial is (root << 2) | 1, up to 33 bits.
+        let trial = vec2<u32>(root >> 30u, (root << 2u) | 1u);
+        if (sf_ge64(remainder, trial)) {
+            remainder = sf_sub64(remainder, trial);
+            root = (root << 1u) | 1u;
+        } else {
+            root = root << 1u;
+        }
+    }
+    if (remainder.x != 0u || remainder.y != 0u) { root = root | 1u; }
+    // root · 2^(power / 2 - 18), with `sf_norm_round_pack` taking sig · 2^(exp - 156).
+    return sf_norm_round_pack(0u, power / 2 - 18 + 156, root);
 }
 
 fn sf_ceil(a: u32) -> u32 {

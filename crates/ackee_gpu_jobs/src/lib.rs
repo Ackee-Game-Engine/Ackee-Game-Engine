@@ -437,7 +437,7 @@ impl GpuJobs {
     pub fn require_dxc(&self, what: &str) -> Result<(), String> {
         match self.fxc {
             true => Err(format!(
-                "{what} needs DXC on {}: FXC takes minutes over its kernel                  (WGPU_DX12_COMPILER=dxc, with dxcompiler.dll and dxil.dll where they load)",
+                "{what} needs DXC on {}: FXC takes minutes over its kernel (WGPU_DX12_COMPILER=dxc, with dxcompiler.dll and dxil.dll where they load)",
                 self.adapter_name()
             )),
             false => Ok(()),

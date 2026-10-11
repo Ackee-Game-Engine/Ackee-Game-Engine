@@ -28,8 +28,8 @@ A machine with no GPU of the Full tier (Vulkan, Direct3D 12 or Metal with comput
 everything on the CPU. A device that is lost mid-job, a shader that does not build, or a job
 larger than the device's largest buffer falls back to the CPU for that task, with the reason in
 the log. On Direct3D 12 the block encoders need DXC (`WGPU_DX12_COMPILER=dxc`, or
-`dxcompiler.dll` where Windows finds it): with FXC, wgpu's fallback, textures stay on the CPU. Software adapters (llvmpipe, WARP) are
-used only with `ACKEE_GPU_SOFTWARE=1`: they are slow, but they check the shaders on a machine
+`dxcompiler.dll` where Windows finds it): with FXC, wgpu's fallback, textures stay on the CPU.
+Software adapters (llvmpipe, WARP) are used only with `ACKEE_GPU_SOFTWARE=1`: they are slow, but they check the shaders on a machine
 without a GPU.
 
 ## What has a GPU path
@@ -42,6 +42,8 @@ without a GPU.
 | Sky-exposure maps (rays against the bake's BVH) | one invocation a ray: each box and triangle decision in the GPU's floats where certain, in exact soft floats where not | the same bytes | yes (with DXC on D3D12) |
 | Opacity micromaps (each micro-triangle's alpha range) | integer geometry on fixed-point corners, one invocation a micro-triangle; the floats stay on the CPU | the same bytes | yes |
 | Baking maps from a high-poly mesh (normal, AO, thickness, curvature, position) | one invocation a texel, every ray in the GPU's floats | normals within 0.5° and AO and thickness within two rays on all but 0.5% of texels | no |
+| A generator graph over a whole terrain (noise, erosion, rivers) | Phase 51b's kernels over every sample at once, the water routed on the CPU | every height within 1/256 of the range | no |
+| Terrain height dabs (raise, lower, smooth, flatten) | one invocation a vertex, in exact soft floats; the CPU keeps the tiles and the undo | the same heights | no: the editor's `tool_device` must be `Gpu` |
 | Navmesh rasterization (heightfield spans) | one invocation per triangle of a tile, in exact soft floats (`SOFT_F32`) | the same bytes | no: measured no faster than the worker pool; `--gpu` takes it |
 
 The measured distance from the CPU on an RTX 4070 (worst level, decoded texels; BC6H over its
@@ -49,9 +51,14 @@ whole range, as `log2(1 + v)`): BC7 58.1 dB (D3D12) and 65.1 dB (Vulkan) on the 
 nebula, BC5 62.5 dB on the portrait's normal map, BC6H 66.7 dB on the studio sky. The full
 table, with times, is in the roadmap's Phase 57b.
 
-Everything else on the Phase 57 list still runs on the CPU: the sky-exposure and puddle maps, the navmesh's voxelization, opacity micromaps,
-terrain generation, scatter and impostors, and baking maps from a high-poly mesh. The
-roadmap says which of them is next and why.
+Everything else on the Phase 57 list still runs on the CPU: the puddle mask, the navmesh's
+filters, regions and polygons, meshlets and virtual geometry (measured, and not worth moving or
+not identical), Poisson-disk scatter, and the noise, ramp and paint brushes. Impostors and
+captured reflection probes already render on the GPU through the renderer. The roadmap's
+Phase 57 says why for each.
+
+Kernels of exact arithmetic (the navmesh, the sky-exposure map, terrain dabs) and the block and
+mesh-map encoders need DXC on Direct3D 12; with FXC they fall back to the CPU at once.
 
 ## The framework
 

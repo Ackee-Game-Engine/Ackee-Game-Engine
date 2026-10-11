@@ -697,6 +697,10 @@ pub struct Editor {
     pub(crate) terrains: HashMap<PathBuf, crate::terrain::TerrainDocument>,
     /// The terrain brush stroke in progress.
     pub(crate) terrain_stroke: Option<crate::terrain::TerrainStroke>,
+    /// Where the tools' GPU paths run (Phase 57): `Auto` (the default, as `[tools] device`),
+    /// `Gpu` or `Cpu`. Terrain height brushes run as compute dabs only for `Gpu`: a dab is a
+    /// few thousand vertices, which the CPU does sooner than a GPU's round trip.
+    pub tool_device: ackee_gpu_jobs::ToolDevice,
     /// The layer of a terrain's stack that sculpting writes into (Phase 51a).
     pub(crate) terrain_layer: Option<usize>,
     /// Each stacked terrain's files and prepared graphs, by manifest path in the asset
@@ -823,6 +827,7 @@ impl Editor {
             graph_pause: None,
             terrains: HashMap::new(),
             terrain_stroke: None,
+            tool_device: ackee_gpu_jobs::ToolDevice::Auto,
             terrain_layer: None,
             terrain_contexts: HashMap::new(),
             terrain_files: HashMap::new(),

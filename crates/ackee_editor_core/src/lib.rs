@@ -49,6 +49,7 @@ mod sub_levels;
 pub use sub_levels::SubLevelFile;
 pub mod terrain;
 pub mod terrain_files;
+pub mod terrain_gpu;
 pub mod terrain_stack;
 pub mod tile_painter;
 pub mod water;

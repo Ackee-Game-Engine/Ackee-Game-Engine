@@ -104,6 +104,19 @@ pub fn bake(input: &NavInput, settings: &BakeSettings, agents: &[AgentType]) -> 
 }
 
 impl NavData {
+    /// Moves every agent's navigation by `-delta` with the rest of the world (a floating
+    /// origin's rebase, Phase 55c).
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        self.settings.bounds_min -= delta;
+        self.settings.bounds_max -= delta;
+        for nav in &mut self.navs {
+            match nav {
+                AgentNav::Walk(mesh) => mesh.shift_origin(delta),
+                AgentNav::Fly(grid) => grid.shift_origin(delta),
+            }
+        }
+    }
+
     /// Relinks every mesh to the scene's links (after loading, or when the links change).
     pub fn connect(&mut self, input: &NavInput) {
         for nav in &mut self.navs {

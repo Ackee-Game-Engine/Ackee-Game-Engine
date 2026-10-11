@@ -69,6 +69,7 @@ mod graph;
 mod module;
 mod natives;
 pub use natives::{Coverage, graph_nodes_reference, graph_nodes_reference_path};
+pub use natives_api::shift_latent_moves;
 
 /// How graphs reach each call of the scripting ABI, in the ABI table's order (Phase 36f): the
 /// same for every host, so tools can ask without one.

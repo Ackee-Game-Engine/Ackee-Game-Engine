@@ -463,7 +463,7 @@ Permission: `edit`
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
 | `position` | array<number> | optional | Where it goes, as [x, y, z] |
-| `rotation` | array<number> | optional | Euler angles in degrees, as the scene file writes them: [x, y, z] applied                  Y, then X, then Z |
+| `rotation` | array<number> | optional | Euler angles in degrees, as the scene file writes them: [x, y, z] applied Y, then X, then Z |
 | `scale` | array<number> | optional | Scale along each axis |
 | `world` | bool | optional | Read the values as world space |
 
@@ -1822,6 +1822,131 @@ Permission: `edit`
 | `locals` | array<object> | required | The whole list of locals |
 
 Returns: the function's locals as they now stand.
+
+### `graph.declare_event`
+
+Declares an event a component graph raises, or replaces its parameters.
+
+An `event.Emit.<name>` node raises it; other graphs bind to it with `event.Bind.<Type>.<name>`, and C++ and Rust hear it as they hear a module component's (Phase 37f). A parameter's type is a value type; maps and sets are refused, since other languages can't take them.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The event's name |
+| `params` | array<object> | optional | Its parameters, in order (none if left out) |
+
+Returns: the graph's events with their parameters.
+
+### `graph.rename_event`
+
+Renames a declared event and the graph's Emit nodes raising it.
+
+Graphs that bind to it elsewhere name it too, and say so when compiled.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The event |
+| `to` | string | required | Its new name |
+
+Returns: the graph's events with their parameters.
+
+### `graph.remove_event`
+
+Removes a declared event that no Emit node raises.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The event |
+
+Returns: the graph's events with their parameters.
+
+### `graph.declare_struct`
+
+Declares a struct in a `types` graph, or replaces its fields.
+
+Fields are laid out in order, as C lays them out; a field's type is a value type, or another struct or enum (Phase 37g).
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The struct's name |
+| `fields` | array<object> | required | Its fields, in order |
+
+Returns: the asset's structs and enums.
+
+### `graph.declare_enum`
+
+Declares an enum in a `types` graph, or replaces its values.
+
+Each value has a `name` and the `number` saves and the network keep; a value without one takes the number after the value before it.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The enum's name |
+| `values` | array<object> | required | Its values, in order |
+
+Returns: the asset's structs and enums.
+
+### `graph.rename_type`
+
+Renames a struct or enum of a `types` graph and its fields that use it.
+
+Graphs that use it elsewhere name it too, and say so when compiled.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The struct or enum |
+| `to` | string | required | Its new name |
+
+Returns: the asset's structs and enums.
+
+### `graph.remove_type`
+
+Removes a struct or enum no field of the asset uses.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The struct or enum |
+
+Returns: the asset's structs and enums.
+
+### `graph.split_pin`
+
+Shows a struct pin as a pin per field (`Pin.field`), or as one pin again.
+
+A split output is only drawn so: a wire from `Pin.field` takes the field either way. A split input takes a wire or a value for each field, and the struct is made from them (Phase 38c). A pin with a wire of its own can't split, and one with wires to its fields can't recombine.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `section` | string | optional | `event:<name>`, `function:<name>` or `macro:<name>`; the first event graph when left out |
+| `node` | int | required | The node |
+| `pin` | string | required | The struct pin |
+| `direction` | string | required | `in` for an input, `out` for an output |
+| `split` | bool | optional | Split (the default), or `false` to recombine |
+
+Returns: the node as it now stands.
 
 ### `graph.compile`
 

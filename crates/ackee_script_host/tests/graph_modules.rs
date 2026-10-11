@@ -1729,48 +1729,9 @@ fn graph_timers_run_on_frames_and_travel_in_a_hidden_saved_field() {
 /// Phase 37g: a module's `Types` asset declares a struct and an enum, and a component of the
 /// same module keeps one in a replicated, saved variable, which reflection reads and writes
 /// as it does a C++ or Rust module's.
-const LOOT_TYPES: &str = r#"(
-    version: 1,
-    kind: Types,
-    structs: [
-        (name: "Loot", fields: [(name: "count", type: "i32"), (name: "kind", type: "Rarity")]),
-    ],
-    enums: [
-        (name: "Rarity", values: [("Common", 0), ("Rare", 5)]),
-    ],
-)
-"#;
+const LOOT_TYPES: &str = include_str!("probe_graphs/Shared.graph.ron");
 
-const CHEST: &str = r#"(
-    version: 1,
-    kind: Component,
-    variables: [
-        (name: "prize", type: "Loot", flags: [replicated, save_game]),
-        (name: "label", type: "string"),
-    ],
-    event_graphs: [
-        (
-            name: "EventGraph",
-            nodes: [
-                (id: 1, key: "event.BeginPlay"),
-                (id: 2, key: "self.set.prize"),
-                (id: 3, key: "struct.Make.Loot", pins: {"count": 3.0, "kind": "Rare"}),
-                (id: 4, key: "event.Tick"),
-                (id: 5, key: "self.set.label"),
-                (id: 6, key: "enum.ToString.Rarity"),
-                (id: 7, key: "self.get.prize"),
-            ],
-            links: [
-                (from: (1, "then"), to: (2, "exec")),
-                (from: (3, "Result"), to: (2, "Value")),
-                (from: (4, "then"), to: (5, "exec")),
-                (from: (7, "Value.kind"), to: (6, "Value")),
-                (from: (6, "Result"), to: (5, "Value")),
-            ],
-        ),
-    ],
-)
-"#;
+const CHEST: &str = include_str!("probe_graphs/Chest.graph.ron");
 
 #[test]
 fn a_types_asset_gives_its_module_structs_and_enums_reflection_sees() {

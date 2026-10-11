@@ -13,30 +13,7 @@ use ackee_script_host::{EventBinding, ScriptHost};
 use common::{module_path, probe_cpp_bin};
 
 /// A graph component that declares `Rang` and raises it from its `Ring` function.
-const BELL: &str = r#"(
-    version: 1,
-    kind: Component,
-    event_graphs: [
-        (
-            name: "EventGraph",
-            nodes: [
-                (id: 1, key: "event.Custom", settings: {"name": "Ring", "params": [{"name": "count", "type": "i32"}]}),
-                (id: 2, key: "event.Emit.Rang"),
-                (id: 3, key: "event.Destroyed"),
-                (id: 4, key: "native.set_global", pins: {"name": "bell_down", "value": 1.0}),
-            ],
-            links: [
-                (from: (1, "then"), to: (2, "exec")),
-                (from: (1, "count"), to: (2, "count")),
-                (from: (3, "then"), to: (4, "exec")),
-            ],
-        ),
-    ],
-    events: [
-        (name: "Rang", params: [(name: "count", type: "i32")]),
-    ],
-)
-"#;
+const BELL: &str = include_str!("probe_graphs/Bell.graph.ron");
 
 /// A graph listener: binds its `OnRang` to a bell, its `OnItem` to a C++ inventory and its
 /// `OnGone` to an entity's despawn, and hears the server's clients.

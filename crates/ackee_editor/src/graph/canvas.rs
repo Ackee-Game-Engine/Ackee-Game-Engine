@@ -1226,26 +1226,35 @@ fn context_menu(
         let structs: Vec<&PinDef> = def
             .pins
             .iter()
-            .filter(|p| {
-                p.dir == PinDir::Out && matches!(p.kind, PinKind::Value(TypeDesc::Struct(_)))
-            })
+            .filter(|p| matches!(p.kind, PinKind::Value(TypeDesc::Struct(_))))
             .collect();
         if let Some(graph) = &graph
             && !structs.is_empty()
         {
             ui.menu_button("Split Struct Pin", |ui| {
                 for pin in structs {
-                    let split = graph.split.contains(&pin.name);
-                    let label = if split {
-                        format!("Recombine {}", pin.name)
+                    let input = pin.dir == PinDir::In;
+                    let split = if input {
+                        graph.split_inputs.contains(&pin.name)
                     } else {
-                        format!("Split {}", pin.name)
+                        graph.split.contains(&pin.name)
+                    };
+                    let side = if input { "input" } else { "output" };
+                    let label = if split {
+                        format!("Recombine {} ({side})", pin.name)
+                    } else {
+                        format!("Split {} ({side})", pin.name)
                     };
                     if ui.button(label).clicked() {
-                        let result = if split {
-                            tab.doc.recombine_pin(&section, node, &pin.name)
-                        } else {
-                            tab.doc.split_pin(registry, &section, node, &pin.name)
+                        let result = match (input, split) {
+                            (true, true) => tab.doc.recombine_input(&section, node, &pin.name),
+                            (true, false) => {
+                                tab.doc.split_input(registry, &section, node, &pin.name)
+                            }
+                            (false, true) => tab.doc.recombine_pin(&section, node, &pin.name),
+                            (false, false) => {
+                                tab.doc.split_pin(registry, &section, node, &pin.name)
+                            }
                         };
                         tab.report(result, if split { "Recombined" } else { "Split" });
                         ui.close();

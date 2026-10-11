@@ -200,9 +200,15 @@ pub struct AnimationGraph {
     /// Whether a runtime error has been reported for this entity; one line per graph, not one
     /// a tick.
     reported: bool,
-    /// How each montage this graph played ended, by id (Phase 42d).
+    /// How each montage this graph played ended, by id (Phase 42d): the last
+    /// [`MONTAGE_RESULTS_KEPT`], so a character playing one-shots all game keeps a bounded
+    /// record.
     montage_results: BTreeMap<u32, ackee_anim::MontageResult>,
 }
+
+/// How many ended montages a graph remembers. Ids only grow, so the oldest go first; asked
+/// after one that has gone, [`AnimationGraph::montage_state`] answers `Unknown`.
+pub const MONTAGE_RESULTS_KEPT: usize = 64;
 
 /// Where a montage is, as gameplay asks after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,6 +308,9 @@ impl AnimationGraph {
     fn collect_montage_ends(&mut self) {
         for end in self.state.take_montage_ends() {
             self.montage_results.insert(end.id, end.result);
+        }
+        while self.montage_results.len() > MONTAGE_RESULTS_KEPT {
+            self.montage_results.pop_first();
         }
     }
 

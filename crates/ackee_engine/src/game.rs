@@ -7128,6 +7128,10 @@ pub struct GameReport {
     /// hashed (Phase 64): `"<handle> <path>"` to the hash. Left out of the JSON when there are
     /// none.
     pub synths: std::collections::BTreeMap<String, u64>,
+    /// Each playing sequence's time and the numbers its property tracks key, as they stand
+    /// (Phase 42, [`crate::sequences::report`]), so a frame caught mid-sequence compares by
+    /// its values. Left out of the JSON while no sequence plays.
+    pub sequences: std::collections::BTreeMap<String, f64>,
 }
 
 impl GameReport {
@@ -7225,6 +7229,7 @@ impl GameReport {
             soft_bodies: crate::soft_bodies::soft_body_hashes(world),
             crowds: crate::render_extras::crowd_hashes(world),
             synths: crate::synths::synth_hashes(world),
+            sequences: crate::sequences::report(world, &root),
         }
     }
 
@@ -7320,8 +7325,16 @@ impl GameReport {
         let crowds = hashes("crowds", &self.crowds);
         // And synths (Phase 64).
         let synths = hashes("synths", &self.synths);
+        // And the sequences playing (Phase 42), on the same terms.
+        let sequences = numbers(
+            "sequences",
+            self.sequences
+                .iter()
+                .map(|(k, v)| format!("    {k:?}: {v}"))
+                .collect(),
+        );
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7343,7 +7356,8 @@ impl GameReport {
             destruction,
             soft_bodies,
             crowds,
-            synths
+            synths,
+            sequences
         )
     }
 }

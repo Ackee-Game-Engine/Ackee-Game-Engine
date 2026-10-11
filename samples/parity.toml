@@ -25,6 +25,17 @@ replay = "demo_assets/replays/collect.ron"
 simulate_frames = 360
 graph = true
 
+# The demo's opening caught part way (Phase 42): at frame 60 the sun is near the bottom of its
+# dip, so the screenshot is taken inside the sequence, and the report carries the sequence's
+# time and the sun's intensity ("sequences"), in all three languages.
+[[sample]]
+name = "demo_opening"
+sample = "demo"
+frames = 60
+replay = "demo_assets/replays/collect.ron"
+simulate_frames = 60
+graph = true
+
 # The demo's couch (Phase 60): two pads join as two local players, each with a robot.
 [[sample]]
 name = "demo_couch"

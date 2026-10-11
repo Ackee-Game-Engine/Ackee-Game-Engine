@@ -368,19 +368,33 @@ fn flipbooks_play_the_same_on_both_tiers() {
 
 /// Phase 41b: a soft particle fades where it meets the floor behind it, so the band just above
 /// the floor is darker than the same particles hard-edged, and far from it they are the same.
+/// Phase 41b: soft particles fade where they meet the scene, unlit and lit, on both tiers.
 #[test]
 fn soft_particles_fade_into_the_scene_behind_them() {
     let Some(mut renderer) = headless_renderer(160, 120) else {
         return;
     };
+    let tiers: &[Tier] = match renderer.caps().tier {
+        Tier::Full => &[Tier::Full, Tier::Downlevel],
+        _ => &[Tier::Downlevel],
+    };
+    for &tier in tiers {
+        for lit in [false, true] {
+            renderer.set_tier(tier).unwrap();
+            soft_particles_fade(&mut renderer, tier, lit);
+        }
+    }
+}
+
+fn soft_particles_fade(renderer: &mut Renderer, tier: Tier, lit: bool) {
     let floor = renderer.upload_mesh(&MeshData::plane(40.0, 1.0));
     let black = renderer.create_material(MaterialDesc {
         base_color: [0.0, 0.0, 0.0, 1.0],
         ..Default::default()
     });
-    let smoke = |soft| ParticlesDesc {
+    let smoke = |soft, burst| ParticlesDesc {
         rate: 0.0,
-        burst: 200,
+        burst,
         max_particles: 200,
         lifetime: [10.0, 10.0],
         speed: [0.0, 0.0],
@@ -390,10 +404,11 @@ fn soft_particles_fade_into_the_scene_behind_them() {
         color_end: [1.0, 1.0, 1.0, 0.8],
         additive: false,
         soft,
+        lit,
         ..Default::default()
     };
-    let draw = |renderer: &mut Renderer, soft| {
-        let (mut world, _) = scene(smoke(soft), 0.1);
+    let draw = |renderer: &mut Renderer, soft, burst| {
+        let (mut world, _) = scene(smoke(soft, burst), 0.1);
         // The floor through the middle of the cloud, at the emitter's height.
         world.spawn_bundle((
             Transform::from_xyz(0.0, 0.3, 0.0),
@@ -402,13 +417,29 @@ fn soft_particles_fade_into_the_scene_behind_them() {
                 material: black,
             },
         ));
+        // Lit smoke needs light to be seen by: a white lamp in front of it.
+        if lit {
+            world.spawn_bundle((
+                Transform::from_xyz(0.0, 1.5, 3.0),
+                PointLight {
+                    color: [1.0, 1.0, 1.0],
+                    intensity: 4000.0,
+                    range: 12.0,
+                    ..Default::default()
+                },
+            ));
+        }
         quiet(renderer);
         render(renderer, &world)
     };
-    let hard = draw(&mut renderer, 0.0);
-    let soft = draw(&mut renderer, 1.0);
-    save(&hard, "particles_hard.png");
-    save(&soft, "particles_soft.png");
+    let hard = draw(renderer, 0.0, 200);
+    let soft = draw(renderer, 1.0, 200);
+    // The floor and the lamp alone: what the smoke is measured over, since a lamp lights the
+    // floor too.
+    let bare = draw(renderer, 0.0, 0);
+    let name = format!("{tier:?}_{}", if lit { "lit" } else { "unlit" });
+    save(&hard, &format!("particles_hard_{name}.png"));
+    save(&soft, &format!("particles_soft_{name}.png"));
     // Each row's brightness. The camera looks along the floor, so a view ray that passes a
     // particle more than a few rows above the floor's edge meets the floor well over a metre
     // behind it: only the last rows before the edge fade, and the rows above are untouched.
@@ -417,8 +448,12 @@ fn soft_particles_fade_into_the_scene_behind_them() {
             .rgba8
             .as_chunks::<4>()
             .0
+            .iter()
+            .zip(bare.rgba8.as_chunks::<4>().0)
+            .map(|(p, q)| u64::from(p[0].saturating_sub(q[0])))
+            .collect::<Vec<u64>>()
             .chunks(160)
-            .map(|row| row.iter().map(|p| u64::from(p[0])).sum())
+            .map(|row| row.iter().sum())
             .collect()
     };
     let (hard_rows, soft_rows) = (rows(&hard), rows(&soft));
@@ -430,13 +465,13 @@ fn soft_particles_fade_into_the_scene_behind_them() {
     let far = |rows: &[u64]| rows[..edge - 3].iter().sum::<u64>();
     assert!(
         band(&soft_rows) * 10 < band(&hard_rows) * 8,
-        "the band above the floor fades: soft {} against hard {}",
+        "{name}: the band above the floor fades: soft {} against hard {}",
         band(&soft_rows),
         band(&hard_rows)
     );
     assert!(
         far(&soft_rows) * 100 >= far(&hard_rows) * 99 && far(&soft_rows) > 0,
-        "far from the floor they are the same: soft {} against hard {}",
+        "{name}: far from the floor they are the same: soft {} against hard {}",
         far(&soft_rows),
         far(&hard_rows)
     );
@@ -790,4 +825,258 @@ fn trails_draw_ribbons_that_follow_their_width() {
         lit(&trailed),
         lit(&plain)
     );
+}
+
+/// Falls a burst of particles through a floor with a depth collision, `frames` frames at 60
+/// a second, rendering each frame and giving the emitter the hits read back, as the engine does
+/// (Phase 41c). Returns the last frame and the emitter as it ended.
+fn fall_through_depth(
+    renderer: &mut Renderer,
+    response: Option<ackee_scene::format::CollisionResponse>,
+    frames: u32,
+) -> (ImageData, ParticleEmitter) {
+    use ackee_scene::format::ParticleCollisionDesc;
+    let floor = renderer.upload_mesh(&MeshData::plane(40.0, 1.0));
+    let black = renderer.create_material(MaterialDesc {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        ..Default::default()
+    });
+    let desc = ParticlesDesc {
+        rate: 0.0,
+        burst: 200,
+        max_particles: 200,
+        lifetime: [10.0, 10.0],
+        speed: [0.0, 0.0],
+        area: [2.0, 0.1, 0.6],
+        gravity: [0.0, -4.0, 0.0],
+        size: [0.12, 0.12],
+        color_start: [1.0, 1.0, 1.0, 1.0],
+        color_end: [1.0, 1.0, 1.0, 1.0],
+        additive: false,
+        collision: response.map(|response| ParticleCollisionDesc {
+            response,
+            bounce: 0.8,
+            friction: 0.0,
+            physics: false,
+            depth: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // Born 1.2 m up; the camera looks down at the floor from above and in front, so the
+    // floor's depth is behind every particle on its way down.
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 3.0, 5.0).looking_at(Vec3::new(0.0, 0.3, 0.0), Vec3::Y),
+        Camera {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.3, -1.0, -0.5), Vec3::Y),
+        DirectionalLight {
+            intensity: 0.0,
+            ambient: [0.0; 3],
+            shadows: false,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default(),
+        MeshRenderer {
+            mesh: floor,
+            material: black,
+        },
+    ));
+    let at = Transform::from_xyz(0.0, 1.2, 0.0);
+    let entity = world.spawn_bundle((at, ParticleEmitter::new(desc, None, 7)));
+    quiet(renderer);
+    let mut image = None;
+    for _ in 0..frames {
+        if let Some(emitter) = world.get_mut::<ParticleEmitter>(entity) {
+            emitter.update(1.0 / 60.0, &at);
+        }
+        image = Some(render(renderer, &world));
+        let hits: Vec<ackee_render::ParticleDepthHit> = renderer
+            .take_particle_depth_hits()
+            .into_iter()
+            .filter(|(owner, _)| *owner == entity)
+            .map(|(_, hit)| hit)
+            .collect();
+        if let Some(emitter) = world.get_mut::<ParticleEmitter>(entity) {
+            emitter.apply_depth_hits(&hits);
+        }
+    }
+    let emitter = world.get::<ParticleEmitter>(entity).unwrap().clone();
+    (image.unwrap(), emitter)
+}
+
+/// Phase 41c: on the Full tier a depth collision changes the simulation, not only the
+/// drawing. Particles falling onto a floor that kills them die (the emitter is left empty and
+/// draws nothing); ones that bounce come back up and are drawn above the floor, where with no
+/// collision they would have gone through it; ones that stick rest on it.
+#[test]
+fn depth_collision_bounces_kills_and_sticks_the_simulated_particles() {
+    use ackee_scene::format::CollisionResponse;
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: depth collision is the Full tier's");
+        return;
+    }
+    let lit = |image: &ImageData| {
+        image
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 60)
+            .count()
+    };
+    // 1.2 m at 4 m/s/s is 0.77 s to the floor; a second and a half sees every one land.
+    let (through, free) = fall_through_depth(&mut renderer, None, 90);
+    let (killed, dead) = fall_through_depth(&mut renderer, Some(CollisionResponse::Die), 90);
+    let (bounced, bouncing) =
+        fall_through_depth(&mut renderer, Some(CollisionResponse::Bounce), 60);
+    let (stuck, resting) = fall_through_depth(&mut renderer, Some(CollisionResponse::Stick), 90);
+    save(&through, "particles_depth_sim_none.png");
+    save(&killed, "particles_depth_sim_die.png");
+    save(&bounced, "particles_depth_sim_bounce.png");
+    save(&stuck, "particles_depth_sim_stick.png");
+    // Without a collision they all fall through, out of sight.
+    assert_eq!(free.particles.len(), 200);
+    assert!(free.particles.iter().all(|p| free.position_of(p).y < -0.5));
+    assert!(lit(&through) < 20, "under the floor: {}", lit(&through));
+    // Killed by it: none left, and nothing drawn.
+    assert!(dead.particles.is_empty(), "{} left", dead.particles.len());
+    assert!(lit(&killed) < 5, "nothing drawn: {}", lit(&killed));
+    // Bounced by it: every one still alive, none under the floor, most on their way back up
+    // after their first bounce, and drawn.
+    assert_eq!(bouncing.particles.len(), 200);
+    let under = bouncing
+        .particles
+        .iter()
+        .filter(|p| bouncing.position_of(p).y < -0.15)
+        .count();
+    assert!(under < 10, "{under} went through");
+    let bounced_up = bouncing
+        .particles
+        .iter()
+        .filter(|p| p.collided_at.is_finite())
+        .count();
+    assert!(bounced_up > 150, "{bounced_up} bounced");
+    assert!(
+        lit(&bounced) > 200,
+        "drawn above the floor: {}",
+        lit(&bounced)
+    );
+    // Stuck to it: every one resting on the floor.
+    assert!(resting.particles.iter().filter(|p| p.stuck).count() > 180);
+    assert!(
+        resting
+            .particles
+            .iter()
+            .filter(|p| p.stuck)
+            .all(|p| resting.position_of(p).y.abs() < 0.1)
+    );
+    assert!(lit(&stuck) > 120, "on the floor: {}", lit(&stuck));
+}
+
+/// The classic scenes the golden frames were drawn from (`tests/golden/`): a fountain, additive
+/// sparks and lit smoke under a red lamp, with only the fields a `ParticlesDesc` had before
+/// Phase 41.
+fn classic_scenes() -> Vec<(&'static str, World)> {
+    let sparks = ParticlesDesc {
+        rate: 200.0,
+        burst: 100,
+        max_particles: 1000,
+        lifetime: [0.6, 1.2],
+        speed: [3.0, 6.0],
+        spread_degrees: 60.0,
+        direction: [0.3, 1.0, 0.0],
+        gravity: [0.0, -9.0, 0.0],
+        size: [0.06, 0.02],
+        color_start: [1.0, 0.9, 0.5, 1.0],
+        color_end: [1.0, 0.3, 0.0, 0.5],
+        additive: true,
+        ..Default::default()
+    };
+    let smoke = ParticlesDesc {
+        rate: 0.0,
+        burst: 300,
+        max_particles: 300,
+        lifetime: [10.0, 10.0],
+        speed: [0.0, 0.0],
+        area: [1.0, 1.0, 0.2],
+        size: [0.4, 0.4],
+        color_start: [0.8, 0.8, 0.8, 1.0],
+        color_end: [0.8, 0.8, 0.8, 1.0],
+        additive: false,
+        lit: true,
+        ..Default::default()
+    };
+    let (mut lit, _) = scene(smoke, 0.1);
+    lit.spawn_bundle((
+        Transform::from_xyz(1.5, 1.0, 1.0),
+        PointLight {
+            color: [1.0, 0.1, 0.1],
+            intensity: 40_000.0,
+            range: 8.0,
+            ..Default::default()
+        },
+    ));
+    vec![
+        ("fountain", scene(fountain(), 1.2).0),
+        ("sparks", scene(sparks, 0.7).0),
+        ("lit", lit),
+    ]
+}
+
+/// Phase 41's promise: a `ParticlesDesc` without the new fields renders as it did before the
+/// phase. The golden frames in `tests/golden/` were drawn by the renderer as it stood before
+/// Phase 41 began (commit 64de8374), on both tiers, on the reference RTX 4070 (Vulkan). On that
+/// GPU today's frames are the same bytes; elsewhere a driver may round a little differently, so
+/// a few levels in a few pixels are allowed, and nothing like the scramble a mismatch between
+/// the compute pass's instance layout and the billboards' (fixed in 4ea7dcb8) makes.
+#[test]
+fn a_particles_desc_without_the_new_fields_renders_as_before_phase_41() {
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let tiers: &[Tier] = match renderer.caps().tier {
+        Tier::Full => &[Tier::Full, Tier::Downlevel],
+        _ => &[Tier::Downlevel],
+    };
+    for &tier in tiers {
+        renderer.set_tier(tier).unwrap();
+        for (name, world) in classic_scenes() {
+            quiet(&mut renderer);
+            let image = render(&mut renderer, &world);
+            let file = format!("particles_classic_{name}_{tier:?}.png");
+            save(&image, &file);
+            let expected = ackee_asset::load_image(golden.join(&file)).unwrap();
+            assert_eq!(
+                (image.width, image.height),
+                (expected.width, expected.height)
+            );
+            let error = ackee_render::testing::mean_error(&image, &expected);
+            let off = image
+                .rgba8
+                .chunks(4)
+                .zip(expected.rgba8.chunks(4))
+                .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 3))
+                .count();
+            if image.rgba8 != expected.rgba8 {
+                eprintln!("{file}: not byte-identical (mean error {error:.4}, {off} pixels off)");
+            }
+            assert!(
+                error < 0.1 && off <= 20,
+                "{file}: the classic emitter draws differently from before Phase 41: mean \
+                 error {error:.4}, {off} pixels more than 3 levels off"
+            );
+        }
+    }
 }

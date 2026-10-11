@@ -959,9 +959,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::Update,
             // Exclusive: the physics is a resource the parallel particle walk cannot hold
             // (Phase 41c). After the update that moved the particles.
+            // The renderer too: the depth hits it read back are applied first (Phase 41c).
             system(collide_particles)
                 .label(PARTICLE_COLLISION)
-                .after(ANIMATION),
+                .after(ANIMATION)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::Update,
@@ -1475,7 +1477,22 @@ fn build_emitter(
 /// Particles that collide with the physics scene (Phase 41c): each emitter's last segments,
 /// tested against the colliders on the layers its collision names, after the frame's update.
 /// Exclusive, as the physics is a resource the parallel particle walk cannot hold.
+///
+/// First, the depth hits the renderer has read back since the last frame (the Full tier's
+/// depth collision) go to the emitters they came from, which bounce, stick or kill those
+/// particles as a physics hit would.
 pub fn collide_particles(world: &mut World) {
+    let depth_hits = world
+        .resource_mut::<Renderer>()
+        .map(Renderer::take_particle_depth_hits)
+        .unwrap_or_default();
+    // In entity order, each entity's hits together (they come sorted).
+    for chunk in depth_hits.chunk_by(|a, b| a.0 == b.0) {
+        let hits: Vec<ackee_render::ParticleDepthHit> = chunk.iter().map(|(_, h)| *h).collect();
+        if let Some(emitter) = world.get_mut::<ParticleEmitter>(chunk[0].0) {
+            emitter.apply_depth_hits(&hits);
+        }
+    }
     let colliding: Vec<Entity> = world
         .query_ref::<(Entity, &ParticleEmitter)>()
         .filter(|(_, emitter)| emitter.collides())
@@ -7145,6 +7162,48 @@ pub struct GameReport {
     /// hashed (Phase 64): `"<handle> <path>"` to the hash. Left out of the JSON when there are
     /// none.
     pub synths: std::collections::BTreeMap<String, u64>,
+    /// Every named particle emitter's live particles, its sub-emitters' with them: how many,
+    /// and a hash of each one's number, age, place and velocity to the bit (Phase 41). What the
+    /// CPU simulates on every tier, so the parity runs cover effects. Left out of the JSON when
+    /// no named emitter has anything alive.
+    pub particles: std::collections::BTreeMap<String, (u32, u64)>,
+}
+
+/// Every named emitter's live particles and their hash, for [`GameReport::particles`]. Emitters
+/// sharing a name are taken together, in entity order.
+pub fn particle_states(world: &World) -> std::collections::BTreeMap<String, (u32, u64)> {
+    let mut emitters: Vec<(u64, String, &ParticleEmitter)> = world
+        .query_ref::<(Entity, &Name, &ParticleEmitter)>()
+        .map(|(entity, name, emitter)| (entity.to_bits(), name.0.clone(), emitter))
+        .collect();
+    emitters.sort_by_key(|(entity, ..)| *entity);
+    let mut out: std::collections::BTreeMap<String, (u32, u64)> = Default::default();
+    for (_, name, root) in emitters {
+        let (count, hash) = out.entry(name).or_insert((0, 0xcbf2_9ce4_8422_2325u64));
+        for emitter in root.with_children() {
+            for p in &emitter.particles {
+                let at = emitter.position_of(p);
+                let velocity = emitter.velocity_of(p);
+                let words = [
+                    p.id,
+                    p.age.to_bits(),
+                    at.x.to_bits(),
+                    at.y.to_bits(),
+                    at.z.to_bits(),
+                    velocity.x.to_bits(),
+                    velocity.y.to_bits(),
+                    velocity.z.to_bits(),
+                    u32::from(p.stuck),
+                ];
+                for word in words {
+                    *hash = (*hash ^ u64::from(word)).wrapping_mul(0x0100_0000_01b3);
+                }
+                *count += 1;
+            }
+        }
+    }
+    out.retain(|_, (count, _)| *count > 0);
+    out
 }
 
 impl GameReport {
@@ -7242,6 +7301,7 @@ impl GameReport {
             soft_bodies: crate::soft_bodies::soft_body_hashes(world),
             crowds: crate::render_extras::crowd_hashes(world),
             synths: crate::synths::synth_hashes(world),
+            particles: particle_states(world),
         }
     }
 
@@ -7337,8 +7397,20 @@ impl GameReport {
         let crowds = hashes("crowds", &self.crowds);
         // And synths (Phase 64).
         let synths = hashes("synths", &self.synths);
+        // And particles (Phase 41): how many each named emitter has alive, and their hash.
+        let particles = match self.particles.is_empty() {
+            true => String::new(),
+            false => {
+                let entries: Vec<String> = self
+                    .particles
+                    .iter()
+                    .map(|(k, (count, hash))| format!("    {k:?}: [{count}, {hash}]"))
+                    .collect();
+                format!(",\n  \"particles\": {{\n{}\n  }}", entries.join(",\n"))
+            }
+        };
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7360,7 +7432,8 @@ impl GameReport {
             destruction,
             soft_bodies,
             crowds,
-            synths
+            synths,
+            particles
         )
     }
 }

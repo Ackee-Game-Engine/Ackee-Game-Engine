@@ -157,7 +157,7 @@ pub use morphs::VERTEX_MORPH_SLOTS;
 pub use native_caps::NativeCaps;
 pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
-pub use particles::{CurveTables, Particle, ParticleEmitter, ParticleHit};
+pub use particles::{CurveTables, Particle, ParticleDepthHit, ParticleEmitter, ParticleHit};
 pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{
     AmbientOcclusion, AntiAliasing, DEFAULT_SHARPNESS, PostSettings, RAY_TRACED_MAX_ROUGHNESS,

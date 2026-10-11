@@ -41,9 +41,26 @@ Collision against the physics scene (`physics: true`) is a CPU raycast along eac
 particle's last segment, in an exclusive system after the particle walk, on every tier: it moves
 particles, kills them and fires sub-emitters, so it is part of the simulation and replays.
 Collision against the frame's depth (`depth: true`) is the Full tier's compute pass reading the
-pre-pass, and changes only what is drawn -- a bounced or stuck particle is drawn off the surface,
-a dead one hidden -- because a GPU read-back of the result would put the GPU's timing into
-gameplay. The Downlevel tier draws without it, which the book says.
+pre-pass. As first built it changed only what is drawn -- a bounced or stuck particle drawn off
+the surface, a dead one hidden -- because a GPU read-back of the result would put the GPU's
+timing into gameplay. The Downlevel tier draws without it, which the book says.
+
+**Amended (2026-10-10): the depth collision reaches the simulation.** A collision that only
+moves the drawing leaves a bounced spark falling on under the floor, a "dead" one still counted
+and still firing its death sub-emitters later, and a stuck one sliding off its wall the moment
+the camera turns. So the compute pass now also records each particle it finds behind the depth
+as a hit (the surface point, its normal facing the camera, the particle's number, which
+particles now carry from birth, and its age then), the hits are read back once the frame has
+finished on the GPU, and the emitter applies them with the same response function the physics
+test uses: bounce with its bounce and friction, stick, or die, with the collision sub-emitters
+fired. The read-back is asynchronous, so a hit arrives one or two frames late; a bounced
+particle is put back where it met the surface and stepped on for the time since, a hit older
+than the particle's last collision is spent, and until it arrives the drawing still does what
+it did, so nothing shows through the floor in between. The price is the one the first decision
+named: an emitter with `depth: true` depends on the view and on the GPU's timing, so it is not
+replay-stable. That is accepted because a depth collision is one by its nature (what the camera
+cannot see, it cannot collide with), and no sample uses it; gameplay that must replay uses the
+physics test, which is unchanged.
 
 ### Sub-emitters are emitters inside their parent
 
@@ -85,8 +102,10 @@ shows, headless tests drive it, and it needs no GPU. Curve and gradient edits li
 
 ## Consequences
 
-- Particles a game reads are the same on every tier and in every replay; the Full tier adds only
-  looks (depth collision).
+- Particles a game reads are the same on every tier and in every replay, apart from those of an
+  emitter that collides with the depth, which the Full tier alone has and which follows the
+  view and the GPU's timing. The game report hashes every named emitter's particles, so the
+  parity runs compare effects too.
 - Stepped emitters cost CPU per particle per sub-step. They are the ones that asked for a curve
   of speed or drag, or for physics collision; most emitters are still placed by the GPU alone.
 - Mesh particles and trails are built on the CPU each frame, so very large counts of them are a

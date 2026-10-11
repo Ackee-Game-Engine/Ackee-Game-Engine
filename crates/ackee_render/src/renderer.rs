@@ -4069,6 +4069,8 @@ pub(crate) struct RenderAssets {
     impostors: SharedPool<crate::impostor::GpuImpostor>,
     impostor_layout: wgpu::BindGroupLayout,
     impostor_sampler: wgpu::Sampler,
+    /// Particles' depth hits read back by the frame half, for the game to take (Phase 41c).
+    particle_hits: crate::particles::DepthHitQueue,
     /// Whether mesh buffers are bound as storage buffers (the voxelizer reads them there).
     mesh_storage: bool,
     /// What the assets half changed since the last frame was read, for the next packet to
@@ -4370,6 +4372,8 @@ pub(crate) struct RenderFrame {
     overlay: Overlay,
     /// The Full tier's particle simulation.
     particle_compute: Option<ParticleCompute>,
+    /// Where its depth hits go once read back (Phase 41c), kept for a simulation made again.
+    particle_hits: crate::particles::DepthHitQueue,
     /// Rain and snow, and the occlusion map that keeps them out from under a roof.
     precipitation: crate::precipitation::Precipitation,
     /// Water surfaces (Phase 52c).
@@ -5235,6 +5239,8 @@ impl Renderer {
         };
         // The scene's pipelines (themselves built on the worker pool) beside the overlay, the
         // UI, the debug lines and the particles, each of which builds a few of its own.
+        // Depth hits read back by the frame half and taken by the game (Phase 41c).
+        let particle_hits = crate::particles::DepthHitQueue::default();
         let build_overlays = || {
             let overlay = Overlay::new(
                 &device,
@@ -5253,9 +5259,9 @@ impl Renderer {
                 &shaders.debug_lines,
                 cache,
             );
-            let particle_compute = caps
-                .compute_shaders
-                .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
+            let particle_compute = caps.compute_shaders.then(|| {
+                ParticleCompute::new(&device, &shaders.particles, cache, particle_hits.clone())
+            });
             let precipitation = crate::precipitation::Precipitation::new(
                 &device,
                 &caps,
@@ -5717,6 +5723,7 @@ impl Renderer {
                 impostors: SharedPool::new(),
                 impostor_layout: impostor.layout().0.clone(),
                 impostor_sampler: impostor.layout().1.clone(),
+                particle_hits: particle_hits.clone(),
                 mesh_storage,
                 pending: Default::default(),
                 grooms: SharedPool::new(),
@@ -5853,6 +5860,7 @@ impl Renderer {
                 morph_groups: std::collections::HashMap::new(),
                 overlay,
                 particle_compute,
+                particle_hits,
                 precipitation,
                 water,
                 sky_events,
@@ -7245,6 +7253,7 @@ impl RenderFrame {
                 &self.device,
                 &shaders.particles,
                 cache,
+                self.particle_hits.clone(),
             )),
             (_, false) => None,
         };
@@ -7831,6 +7840,29 @@ impl Renderer {
 
     pub fn vat(&self, vat: Handle<crate::GpuVat>) -> Option<&crate::GpuVat> {
         self.assets.vat_sets.get(vat)
+    }
+
+    /// The particles that met the frame's depth on the Full tier and have been read back since
+    /// the last call (Phase 41c), each with the entity whose emitter it is: what
+    /// [`ParticleEmitter::apply_depth_hits`](crate::ParticleEmitter::apply_depth_hits) takes.
+    /// A frame's hits come back once the GPU has finished it, one or two frames later; where the
+    /// frame half is here, its copies are looked at now. Empty on the Downlevel tier, which has
+    /// no depth collision.
+    pub fn take_particle_depth_hits(
+        &mut self,
+    ) -> Vec<(Entity, crate::particles::ParticleDepthHit)> {
+        if let Some(compute) = self
+            .frame
+            .eager()
+            .and_then(|frame| frame.particle_compute.as_mut())
+        {
+            compute.poll_hits(&self.assets.device);
+        }
+        self.assets
+            .particle_hits
+            .lock()
+            .map(|mut hits| std::mem::take(&mut *hits))
+            .unwrap_or_default()
     }
 
     /// Bakes an octahedral impostor of meshes, each with its material, as they stand in their
@@ -13539,17 +13571,27 @@ impl Renderer {
             particles: world
                 .query_ref::<(Entity, &ParticleEmitter)>()
                 .filter(|(e, _)| !self.assets.hidden.contains(e))
-                // An emitter's sub-emitters are drawn beside it, each on its own (Phase 41c).
-                .flat_map(|(_, emitter)| emitter.with_children())
-                .filter(|emitter| !emitter.particles.is_empty())
-                .filter(|emitter| {
+                // An emitter's sub-emitters are drawn beside it, each on its own (Phase 41c),
+                // each copy knowing which of its entity's emitters it is, for its depth hits.
+                .flat_map(|(e, emitter)| {
+                    emitter
+                        .with_children()
+                        .enumerate()
+                        .map(move |(i, emitter)| (e, i as u32, emitter))
+                })
+                .filter(|(.., emitter)| !emitter.particles.is_empty())
+                .filter(|(.., emitter)| {
                     let kept = !rooms.active || keeps(Some(crate::rooms::particle_bounds(emitter)));
                     culled.emitters += u32::from(!kept);
                     kept
                 })
                 // Mesh particles are drawn with the meshes, below.
-                .filter(|emitter| emitter.mesh.is_none())
-                .map(ParticleEmitter::without_children)
+                .filter(|(.., emitter)| emitter.mesh.is_none())
+                .map(|(e, i, emitter)| {
+                    let mut copy = emitter.without_children();
+                    copy.owner = Some((e, i));
+                    copy
+                })
                 .collect(),
             particle_meshes,
             trails,
@@ -16765,6 +16807,10 @@ impl RenderFrame {
             false => crate::particles::ParticleCamera::NONE,
         };
         let particle_batches = if simulate_particles {
+            // Last frames' depth hits that have come back go to the game first (Phase 41c).
+            if let Some(compute) = self.particle_compute.as_mut() {
+                compute.poll_hits(&self.device);
+            }
             let upload = crate::overlay::build_particle_states(&content.particles, camera.position);
             self.overlay
                 .upload(&self.device, &self.queue, &sprite_vertices, &[]);
@@ -16787,6 +16833,8 @@ impl RenderFrame {
                         &particle_camera,
                         pre_pass.then(|| self.screen_space.depth_view()),
                     ),
+                    &upload.owners,
+                    upload.collides,
                 );
             upload.batches
         } else {
@@ -19676,6 +19724,9 @@ impl RenderFrame {
             culler.start_readback();
         }
         self.precipitation.start_occlusion_readback();
+        if let Some(compute) = self.particle_compute.as_mut() {
+            compute.start_readback();
+        }
         if let Some(ring) = self.texture_feedback.as_ref() {
             ring.submitted();
         }

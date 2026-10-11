@@ -127,7 +127,8 @@ fn poly_haven() -> Recording {
     Recording(r)
 }
 
-/// Poly Haven with one sky, which a download copies as its `.hdr` without reading it.
+/// Poly Haven with one sky: a small real `.hdr`, which "Use as Sky" reads to calibrate it
+/// and look for its sun (Phase 50g).
 fn poly_haven_sky() -> Recording {
     let mut r = HashMap::new();
     let body = |value: Value| serde_json::to_vec(&value).unwrap();
@@ -138,9 +139,14 @@ fn poly_haven_sky() -> Recording {
                 "authors": {"Greg Zaal": "All"}, "max_resolution": [1024, 512]},
         })),
     );
-    let sky = b"#?RADIANCE
-"
-    .to_vec();
+    let mut sky = Vec::new();
+    image::DynamicImage::ImageRgb32F(image::Rgb32FImage::from_pixel(
+        16,
+        8,
+        image::Rgb([1.5, 1.0, 0.5]),
+    ))
+    .write_to(&mut std::io::Cursor::new(&mut sky), image::ImageFormat::Hdr)
+    .unwrap();
     let url = "https://dl.polyhaven.org/kloofendal_sky_1k.hdr".to_owned();
     r.insert(
         "https://api.polyhaven.com/files/kloofendal_sky".into(),
@@ -811,13 +817,16 @@ fn a_library_sky_can_become_the_scenes_sky_in_the_same_step() {
     let scene = std::fs::read_to_string(dir.join("assets/level.ron")).unwrap();
     let hierarchy = harness.call("scene.hierarchy", json!({}));
     let environment = ok(&hierarchy)["scene"]["environment"].to_string();
+    // The sky is a sky asset beside the image, calibrated, made in the same step (Phase 50g).
     assert!(
-        environment.contains("skies/kloofendal_sky.hdr"),
+        environment.contains("skies/kloofendal_sky.sky.ron"),
         "{environment}"
     );
+    assert!(dir.join("assets/skies/kloofendal_sky.sky.ron").is_file());
 
     ok(&harness.call("scene.undo", json!({})));
     assert!(!dir.join("assets/skies/kloofendal_sky.hdr").exists());
+    assert!(!dir.join("assets/skies/kloofendal_sky.sky.ron").exists());
     let hierarchy = harness.call("scene.hierarchy", json!({}));
     let environment = ok(&hierarchy)["scene"]["environment"].to_string();
     assert!(!environment.contains("kloofendal_sky"), "{environment}");

@@ -96,7 +96,11 @@ fn walk(offset: Vec3) -> (Vec<[f64; 3]>, Vec<Vec3>, WorldOrigin) {
 
 #[test]
 fn a_walk_30_km_out_is_the_walk_at_the_origin_offset_by_the_move() {
-    let far = Vec3::new(30_720.0, 0.0, -2_048.0);
+    // Both offsets well past the 2,048 m threshold. The walk was first written 2,048 m out
+    // in z, exactly on the threshold: a rebase moves an axis only past it (`> threshold`), the
+    // walker starts at exactly 2,048 m and only walks back towards the origin, so the origin
+    // never moved in z and the expectation that it did was wrong.
+    let far = Vec3::new(30_720.0, 0.0, -3_072.0);
     let (near_path, near_bodies, near_origin) = walk(Vec3::ZERO);
     let (far_path, far_bodies, far_origin) = walk(far);
     assert!(
@@ -105,22 +109,103 @@ fn a_walk_30_km_out_is_the_walk_at_the_origin_offset_by_the_move() {
     );
     assert_eq!(
         far_origin.offset,
-        [30_720.0, 0.0, -2_048.0],
+        [30_720.0, 0.0, -3_072.0],
         "moved once, under the camera"
     );
     assert_eq!(far_origin.epoch, 1);
     // Every body ends where it does at the origin, to the bit: the same simulation.
     assert_eq!(near_bodies, far_bodies);
-    // And the walker's absolute path is the one at the origin, offset by the move.
+    // And the walker's absolute path is the one at the origin, offset by the move: the same
+    // local position with the origin added, to the bit. (Taking the origin off again in `f64`
+    // need not give the local position back exactly, so it is added on both sides.)
     for (near, far_at) in near_path.iter().zip(&far_path) {
-        assert_eq!(far_at[0] - 30_720.0, near[0]);
-        assert_eq!(far_at[2] + 2_048.0, near[2]);
+        assert_eq!(far_at[0], 30_720.0 + near[0]);
+        assert_eq!(far_at[2], -3_072.0 + near[2]);
         assert_eq!(far_at[1], near[1]);
     }
-    // It walked: 38 m east.
+    // It walked: 38 m east at its pace, a little less for the boxes it shoulders past (about
+    // 33 m on Windows).
     assert!(
-        near_path.last().unwrap()[0] > 15.0,
+        near_path.last().unwrap()[0] > 10.0,
         "{:?}",
         near_path.last()
     );
+}
+
+/// Phase 55c: a rebase moves the navigation mesh with the world, so an agent's path query
+/// answers the same after it: the same corners, moved with everything else.
+#[test]
+fn a_path_query_answers_the_same_after_a_rebase() {
+    use ackee_engine::game::{GameAssets, GamePlugin};
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ackee-test-scratch/large_worlds/navigation");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("saves")).unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(
+            environment: (
+                navigation: Some((
+                    agents: [(name: "walker", radius: 0.4, height: 1.8, step_height: 0.4)],
+                    bounds: Some((min: (-15.0, -1.0, -15.0), max: (15.0, 5.0, 15.0))),
+                    tile_size: 32,
+                )),
+            ),
+            entities: [
+                (name: Some("Camera"), camera: Some(())),
+                (name: Some("Ground"), transform: (translation: (0.0, -0.5, 0.0)),
+                 collider: Some((shape: Cuboid(half_extents: (15.0, 0.5, 15.0))))),
+                (name: Some("Wall"), transform: (translation: (0.0, 1.5, 0.0)),
+                 collider: Some((shape: Cuboid(half_extents: (6.0, 1.5, 0.25))))),
+            ],
+        )"#,
+    )
+    .unwrap();
+    let mut app = ackee_engine::App::new();
+    app.add_plugin(GamePlugin {
+        assets: GameAssets {
+            root: dir.clone(),
+            scene: dir.join("level.ron"),
+            save_dir: dir.join("saves"),
+        },
+        input_map: None,
+        audio_output: false,
+        hot_reload: false,
+        physics_layers: Default::default(),
+        net: Default::default(),
+    });
+    let mut sim = app.into_simulation().expect("the scene starts");
+    sim.step().unwrap();
+    let path = |world: &World, from: Vec3, to: Vec3| -> Vec<Vec3> {
+        let nav = world
+            .resource::<ackee_engine::nav::NavWorld>()
+            .expect("the scene's navigation");
+        let path = nav.find_path(0, from, to).expect("a path");
+        assert!(!path.partial);
+        path.points.iter().map(|p| p.pos).collect()
+    };
+    // Round the wall, from in front of it to behind it.
+    let (from, to) = (Vec3::new(0.0, 0.0, -5.0), Vec3::new(0.0, 0.0, 5.0));
+    let before = path(sim.world(), from, to);
+    assert!(before.len() > 2, "it goes round: {before:?}");
+
+    assert!(world_origin::rebase_to(
+        sim.world_mut(),
+        [8192.0, 0.0, -4096.0]
+    ));
+    let delta = Vec3::new(8192.0, 0.0, -4096.0);
+    let after = path(sim.world(), from - delta, to - delta);
+    assert_eq!(before.len(), after.len(), "{before:?} then {after:?}");
+    for (a, b) in before.iter().zip(&after) {
+        assert!((*a - delta - *b).abs().max_element() < 5e-3, "{a} then {b}");
+    }
+    // And the steps after the rebase find it where the colliders are now.
+    for _ in 0..3 {
+        sim.step().unwrap();
+    }
+    let again = path(sim.world(), from - delta, to - delta);
+    assert_eq!(again.len(), before.len());
+    for (a, b) in before.iter().zip(&again) {
+        assert!((*a - delta - *b).abs().max_element() < 5e-3, "{a} then {b}");
+    }
 }

@@ -3,8 +3,9 @@
 //! A slot is written to `<slot>.tmp` beside it, flushed to disk, and renamed over the slot;
 //! the slot it replaces becomes `<slot>.bak` first, and the new one is read back before the
 //! save counts as done. So at every moment one of the slot and its `.bak` is whole: a crash or
-//! a power cut while writing leaves the old slot, and one between the two renames leaves the
-//! `.bak`, which loading falls back to.
+//! a power cut while writing leaves the old slot (and a stale `.tmp`, which nothing reads and
+//! the next save writes over), and one between the two renames leaves the `.bak`, which
+//! loading falls back to.
 //!
 //! The slot's first line is a RON comment, so older loaders still read it:
 //!
@@ -20,15 +21,21 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::format::{SceneError, SceneFile};
 
 /// The header's tag.
 const MAGIC: &str = "// ackee-save 1";
 
-/// A slot's steps, for tests that stop a save after each one.
+/// A slot's steps, for tests that stop a save after each one, as a crash or a killed process
+/// would.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
+    /// `<slot>.tmp` made, nothing in it yet.
+    Created,
+    /// Half of the slot's bytes in `<slot>.tmp`, not flushed: killed in the middle of writing.
+    HalfWritten,
     /// `<slot>.tmp` written and flushed.
     Written,
     /// The old slot moved to `<slot>.bak`.
@@ -137,19 +144,80 @@ pub fn write_until(
     version: u32,
     stop: Option<Step>,
 ) -> Result<(), SceneError> {
+    write_text_until(slot, &encode(scene, version), stop)
+}
+
+/// Writes a slot (see the module).
+pub fn write(slot: &Path, scene: &SceneFile, version: u32) -> Result<(), SceneError> {
+    write_until(slot, scene, version, None)
+}
+
+/// Writes a slot's text as it is, header and all, the same way [`write`] writes a scene: a
+/// slot fetched from cloud storage is put in place like this.
+pub fn write_text(slot: &Path, text: &str) -> Result<(), SceneError> {
+    write_text_until(slot, text, None)
+}
+
+/// Slots whose next write stops at a step (tests): see [`stop_next_write`].
+static STOPS: Mutex<Vec<(PathBuf, Step)>> = Mutex::new(Vec::new());
+
+/// Makes the next write of a slot whose path ends with `slot` stop at `step`, as a process
+/// killed there would: nothing after it runs, the files are left as they are, and the write
+/// answers an error. Only for tests of what a game finds after such a crash; the one write
+/// that stops is the only one affected.
+#[doc(hidden)]
+pub fn stop_next_write(slot: impl Into<PathBuf>, step: Step) {
+    STOPS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((slot.into(), step));
+}
+
+/// The step a write of `slot` is to stop at, taken from [`stop_next_write`]'s list.
+fn armed_stop(slot: &Path) -> Option<Step> {
+    let mut stops = STOPS.lock().unwrap_or_else(|e| e.into_inner());
+    let at = stops.iter().position(|(path, _)| slot.ends_with(path))?;
+    Some(stops.remove(at).1)
+}
+
+fn write_text_until(slot: &Path, text: &str, stop: Option<Step>) -> Result<(), SceneError> {
+    // A stop armed from outside stands for a crash: the caller is told the save didn't happen.
+    let (stop, killed) = match armed_stop(slot) {
+        Some(step) => (Some(step), true),
+        None => (stop, false),
+    };
+    let stopped = |step: Step| -> Option<Result<(), SceneError>> {
+        (stop == Some(step)).then(|| {
+            if killed {
+                Err(write_error(slot, format!("the save was stopped: {step:?}")))
+            } else {
+                Ok(())
+            }
+        })
+    };
     if let Some(parent) = slot.parent() {
         std::fs::create_dir_all(parent).map_err(|e| write_error(parent, e))?;
     }
-    let text = encode(scene, version);
     let temp = temp_path(slot);
     {
+        // A `.tmp` a crash left behind is written over.
         let mut file = std::fs::File::create(&temp).map_err(|e| write_error(&temp, e))?;
-        file.write_all(text.as_bytes())
+        if let Some(done) = stopped(Step::Created) {
+            return done;
+        }
+        let bytes = text.as_bytes();
+        let half = bytes.len() / 2;
+        file.write_all(&bytes[..half])
+            .map_err(|e| write_error(&temp, e))?;
+        if let Some(done) = stopped(Step::HalfWritten) {
+            return done;
+        }
+        file.write_all(&bytes[half..])
             .map_err(|e| write_error(&temp, e))?;
         file.sync_all().map_err(|e| write_error(&temp, e))?;
     }
-    if stop == Some(Step::Written) {
-        return Ok(());
+    if let Some(done) = stopped(Step::Written) {
+        return done;
     }
     let backup = backup_path(slot);
     if slot.exists() {
@@ -161,13 +229,13 @@ pub fn write_until(
             std::fs::rename(slot, &backup).map_err(|e| write_error(&backup, e))?;
         }
     }
-    if stop == Some(Step::BackedUp) {
-        return Ok(());
+    if let Some(done) = stopped(Step::BackedUp) {
+        return done;
     }
     std::fs::rename(&temp, slot).map_err(|e| write_error(slot, e))?;
     sync_dir(slot);
-    if stop == Some(Step::Renamed) {
-        return Ok(());
+    if let Some(done) = stopped(Step::Renamed) {
+        return done;
     }
     // Read back: the save is done only when the slot reads as what was written.
     let back = std::fs::read_to_string(slot).map_err(|e| write_error(slot, e))?;
@@ -175,11 +243,6 @@ pub fn write_until(
         return Err(write_error(slot, "the save read back differently"));
     }
     Ok(())
-}
-
-/// Writes a slot (see the module).
-pub fn write(slot: &Path, scene: &SceneFile, version: u32) -> Result<(), SceneError> {
-    write_until(slot, scene, version, None)
 }
 
 /// Makes the renames last through a power cut, where the platform can (Unix).
@@ -271,27 +334,75 @@ mod tests {
 
     #[test]
     fn a_save_stopped_at_any_step_leaves_a_slot_that_loads() {
-        for stop in [Step::Written, Step::BackedUp, Step::Renamed] {
+        let steps = [
+            Step::Created,
+            Step::HalfWritten,
+            Step::Written,
+            Step::BackedUp,
+            Step::Renamed,
+        ];
+        for stop in steps {
             let dir = dir(&format!("{stop:?}"));
             let slot = dir.join("slot1.ron");
+            let temp = temp_path(&slot);
             write(&slot, &scene(1.0), 2).unwrap();
             write(&slot, &scene(2.0), 2).unwrap();
+            assert!(!temp.exists(), "a finished save leaves no `.tmp`");
             write_until(&slot, &scene(3.0), 2, Some(stop)).unwrap();
+            // Stopped before the rename, the `.tmp` is still there with as much of the save as
+            // was written: nothing, half of it, or all of it.
+            let left = std::fs::read_to_string(&temp).ok();
+            let whole = encode(&scene(3.0), 2);
+            match stop {
+                Step::Created => assert_eq!(left.as_deref(), Some("")),
+                Step::HalfWritten => {
+                    let left = left.expect("a stale `.tmp`");
+                    assert!(!left.is_empty() && left.len() < whole.len(), "{stop:?}");
+                    assert!(whole.starts_with(&left));
+                }
+                Step::Written | Step::BackedUp => assert_eq!(left.as_deref(), Some(&*whole)),
+                Step::Renamed => assert_eq!(left, None),
+            }
             let loaded = load(&slot).unwrap();
-            let expected: &[f64] = match stop {
-                // The old slot is still in place.
-                Step::Written => &[2.0],
-                // Between the renames there is no slot: the backup is the old one.
-                Step::BackedUp => &[2.0],
-                Step::Renamed => &[3.0],
+            let expected = match stop {
+                // The old slot is still in place, or (between the renames) is the backup.
+                Step::Created | Step::HalfWritten | Step::Written | Step::BackedUp => 2.0,
+                Step::Renamed => 3.0,
             };
-            assert!(
-                expected.contains(&score(&loaded)),
-                "{stop:?}: {}",
-                score(&loaded)
-            );
+            assert_eq!(score(&loaded), expected, "{stop:?}");
             assert_eq!(loaded.version, Some(2));
+            // The next save goes over the stale `.tmp` and finishes.
+            write(&slot, &scene(4.0), 2).unwrap();
+            assert_eq!(score(&load(&slot).unwrap()), 4.0, "{stop:?}");
+            assert!(!temp.exists(), "{stop:?}");
         }
+    }
+
+    #[test]
+    fn a_write_stopped_from_outside_says_so_and_stops_only_once() {
+        let dir = dir("armed");
+        let slot = dir.join("slot1.ron");
+        write(&slot, &scene(1.0), 1).unwrap();
+        stop_next_write(Path::new("armed").join("slot1.ron"), Step::HalfWritten);
+        let error = write(&slot, &scene(2.0), 1).unwrap_err().to_string();
+        assert!(error.contains("stopped"), "{error}");
+        assert_eq!(score(&load(&slot).unwrap()), 1.0);
+        assert!(temp_path(&slot).exists());
+        // The stop is used up.
+        write(&slot, &scene(3.0), 1).unwrap();
+        assert_eq!(score(&load(&slot).unwrap()), 3.0);
+    }
+
+    #[test]
+    fn a_slot_written_as_text_is_written_the_same_way() {
+        let dir = dir("text");
+        let slot = dir.join("slot1.ron");
+        let text = encode(&scene(6.0), 2);
+        write_text(&slot, &text).unwrap();
+        assert_eq!(std::fs::read_to_string(&slot).unwrap(), text);
+        assert!(!temp_path(&slot).exists());
+        let loaded = load(&slot).unwrap();
+        assert_eq!((score(&loaded), loaded.version), (6.0, Some(2)));
     }
 
     #[test]

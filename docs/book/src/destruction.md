@@ -81,10 +81,20 @@ form islands:
   the original body.
 - Every other island becomes a body of its own, moving as the original moved and thrown away
   from the blow that broke it off.
-- A static wall that loses pieces asks the navigation mesh to rebuild under it.
+- A static wall that loses pieces asks the navigation mesh to rebuild under it. (A static wall is
+  made of its pieces as it starts, and the mesh under it is rebuilt from them then, so it blocks
+  the way until it breaks.)
 
-A broken-off body fades after `debris_seconds`. Past `DestructionSettings::debris_budget` (64
-bodies), the oldest goes at once.
+A broken-off body fades after `debris_seconds`: its pieces shrink away over the next second,
+and then it goes. Past `DestructionSettings::debris_budget` (64 bodies), the oldest goes at once.
+Debris that goes is despawned, not kept in a pool.
+
+**Rollback.** A client that predicts the world rolls back a `SimulationSnapshot`
+(`ackee_engine::rollback`): the physics, every collection's broken connections and which body
+each piece is on, and every soft body's particles. Restoring one before a break puts the pieces
+back on the wall and the debris bodies made since go; restoring one after a break puts each piece
+back on the debris body it was on, where that body was. Breaks themselves are still the
+server's.
 
 | | Rust | C++ |
 |---|---|---|

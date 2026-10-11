@@ -117,6 +117,8 @@ pub fn play(world: &mut World, root: &Path, asset: &str, quantize: Quantize, fad
         }
     }
     let track = tracks.0[asset].track(asset, root);
+    // The report's synth renders follow the music from the record (Phase 64).
+    crate::synths::note_music(world, Some(track.tempo), quantize, fade);
     if let Some(audio) = world.resource_mut::<Audio>() {
         audio.music_play(track, quantize, fade);
     }

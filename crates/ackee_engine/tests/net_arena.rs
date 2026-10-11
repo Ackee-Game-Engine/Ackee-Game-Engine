@@ -1036,6 +1036,18 @@ impl PlatformServices for LobbyStore {
         lobby.data.insert(key.to_owned(), value.to_owned());
         true
     }
+    fn lobby_host_relay_id(&self) -> Option<u64> {
+        Some(self.lobby.lock().unwrap().owner).filter(|&owner| owner != 0)
+    }
+    /// Only the owner hands the lobby on, as in Steam.
+    fn hand_lobby_to(&mut self, relay_id: u64) -> bool {
+        let mut lobby = self.lobby.lock().unwrap();
+        if lobby.owner != self.id {
+            return false;
+        }
+        lobby.owner = relay_id;
+        true
+    }
     /// The player's one endpoint; the engine shares it between its connections.
     fn relay(&self) -> Option<Box<dyn DatagramRelay>> {
         let relay = self.relay.lock().unwrap().take()?;
@@ -1133,13 +1145,34 @@ fn relay_sessions_follow_the_net_settings() {
 /// and takes its seat back, and the lobby, now A's, is told where the host is.
 #[test]
 fn a_lobby_game_carries_on_over_the_relay_when_its_host_quits() {
+    the_host_quits_a_lobby_game("lobby", 41, NewOwner::Successor);
+}
+
+/// The same, with the store handing the lobby to B rather than to the successor, as Steam may:
+/// B names A in the lobby's data and hands the lobby to it, so A owns its lobby again.
+#[test]
+fn a_lobby_handed_to_a_client_goes_on_to_the_new_host() {
+    the_host_quits_a_lobby_game("lobby_to_b", 43, NewOwner::Other);
+}
+
+/// Whom the store hands the lobby to when its host quits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewOwner {
+    /// The client that takes over as the host.
+    Successor,
+    /// Another client.
+    Other,
+}
+
+fn the_host_quits_a_lobby_game(name: &str, seed: u64, new_owner: NewOwner) {
     let module = support::rust_module("net_arena_rust");
-    let hub = LoopbackRelayHub::with_seed(41);
+    let hub = LoopbackRelayHub::with_seed(seed);
     let lobby: Arc<Mutex<StandInLobby>> = Default::default();
     let migrating = |net: &mut NetConfig| net.host_migration = true;
-    let (mut host, host_id) = lobby_game(&module, "lobby_host", &hub, &lobby, migrating);
-    let (mut a, a_relay) = lobby_game(&module, "lobby_a", &hub, &lobby, migrating);
-    let (mut b, _) = lobby_game(&module, "lobby_b", &hub, &lobby, migrating);
+    let save = |who: &str| format!("{name}_{who}");
+    let (mut host, host_id) = lobby_game(&module, &save("host"), &hub, &lobby, migrating);
+    let (mut a, a_relay) = lobby_game(&module, &save("a"), &hub, &lobby, migrating);
+    let (mut b, b_relay) = lobby_game(&module, &save("b"), &hub, &lobby, migrating);
     lobby.lock().unwrap().owner = host_id;
     platform_services::host_over_relay(host.world_mut()).unwrap();
     platform_services::join_over_relay(a.world_mut()).unwrap();
@@ -1162,11 +1195,19 @@ fn a_lobby_game_carries_on_over_the_relay_when_its_host_quits() {
         assert_eq!(players(game.world()).len(), 3);
     }
 
-    // The host quits, and the store hands the lobby to A, as Steam hands it to a member.
+    // The host quits, and the store hands the lobby to a member, as Steam does.
     stop(host.world_mut());
     drop(host);
-    lobby.lock().unwrap().owner = a_relay;
+    lobby.lock().unwrap().owner = match new_owner {
+        NewOwner::Successor => a_relay,
+        NewOwner::Other => b_relay,
+    };
     step(&mut [&mut a, &mut b], 180);
+    assert_eq!(
+        lobby.lock().unwrap().owner,
+        a_relay,
+        "the new host owns the lobby"
+    );
 
     assert_eq!(
         a.world().resource::<NetRole>(),
@@ -1197,4 +1238,54 @@ fn a_lobby_game_carries_on_over_the_relay_when_its_host_quits() {
     key(&mut b, KeyCode::KeyA, true);
     step(&mut [&mut a, &mut b], 60);
     assert!((position(a.world(), b_on_a) - from).length() > 1.0);
+}
+
+/// Phase 40 in the replay the parity row runs: the camera starts the ambience bed, the shots
+/// are positional container voices, and they duck the bed, a report line for each turn of the
+/// ducking with its frame.
+#[test]
+fn the_gunfire_ducks_the_ambience_bed() {
+    let project = Project::load(&samples().join("net_arena_rust")).unwrap();
+    let layers = &project.manifest.physics.layers;
+    let assets = samples().join("net_arena_assets");
+    let recording = ackee_engine::platform::InputRecording::load(&assets.join("replays/play.ron"))
+        .expect("the parity row's replay");
+    let report = support::simulate_scene_with_graphics(
+        Some(&support::rust_module("net_arena_rust")),
+        &[],
+        &assets.join("level.ron"),
+        Some(&assets.join("input.ron")),
+        CollisionLayers::new(&layers.names, &layers.ignore).unwrap(),
+        &Default::default(),
+        &project.manifest.audio,
+        recording,
+        600,
+        &support::scratch("net_arena", "ducking"),
+    );
+    let lines = &report.sounds;
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("container ") && l.contains("/arena_hum.sound.ron ambience ")),
+        "the bed: {lines:?}"
+    );
+    let shots = lines
+        .iter()
+        .filter(|l| l.starts_with("container ") && l.contains("/shot.sound.ron sfx "))
+        .count();
+    let ducks: Vec<&String> = lines.iter().filter(|l| l.starts_with("duck ")).collect();
+    eprintln!("{shots} shots, ducking: {ducks:?}");
+    assert!(shots > 0, "the replay fires: {lines:?}");
+    assert!(
+        ducks
+            .iter()
+            .any(|l| l.starts_with("duck ambience -6 frame ")),
+        "a shot ducks the bed all the way: {ducks:?}"
+    );
+    assert!(
+        ducks
+            .iter()
+            .any(|l| l.starts_with("duck ambience 0 frame ")),
+        "and lets it go: {ducks:?}"
+    );
 }

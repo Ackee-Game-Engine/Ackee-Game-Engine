@@ -10,6 +10,7 @@
 //! web player, only see mounted sources.
 
 pub mod pack;
+pub mod reader;
 pub mod task;
 
 use std::io;
@@ -17,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub use pack::{Pack, PackEntry, PackWriter, content_hash};
+pub use reader::{ReadSeek, Reader};
 
 pub mod layers;
 pub use task::{Pending, set_worker_delay, spawn_blocking};
@@ -33,6 +35,18 @@ pub trait Source: Send + Sync + std::fmt::Debug {
 
     /// Reads a file, blocking.
     fn read(&self, name: &str) -> io::Result<Vec<u8>>;
+
+    /// Opens a file to be read a piece at a time (Phase 39b: a sound that streams). The
+    /// default reads it whole and hands it over from memory; sources that can do better
+    /// override it.
+    fn open(&self, name: &str) -> io::Result<Reader> {
+        self.read(name).map(Reader::from_bytes)
+    }
+
+    /// A file's length in bytes. The default reads it; sources that know override it.
+    fn size(&self, name: &str) -> io::Result<u64> {
+        self.read(name).map(|bytes| bytes.len() as u64)
+    }
 
     /// Reads a file without blocking the caller. The default runs [`Source::read`] on the I/O
     /// workers; sources that are asynchronous by nature override it.
@@ -56,6 +70,18 @@ impl Source for Pack {
 
     fn read(&self, name: &str) -> io::Result<Vec<u8>> {
         Pack::read(self, name)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name))
+    }
+
+    fn open(&self, name: &str) -> io::Result<Reader> {
+        self.open_entry(name)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name))
+    }
+
+    fn size(&self, name: &str) -> io::Result<u64> {
+        self.entry(name)
+            .filter(|entry| !entry.is_removed())
+            .map(|entry| entry.size)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name))
     }
 }
 
@@ -84,10 +110,22 @@ impl Source for DirectorySource {
     }
 
     fn read(&self, name: &str) -> io::Result<Vec<u8>> {
-        let path = self
-            .path(name)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, name))?;
-        std::fs::read(path)
+        std::fs::read(self.checked(name)?)
+    }
+
+    fn open(&self, name: &str) -> io::Result<Reader> {
+        Reader::from_file(std::fs::File::open(self.checked(name)?)?)
+    }
+
+    fn size(&self, name: &str) -> io::Result<u64> {
+        Ok(std::fs::metadata(self.checked(name)?)?.len())
+    }
+}
+
+impl DirectorySource {
+    fn checked(&self, name: &str) -> io::Result<PathBuf> {
+        self.path(name)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, name))
     }
 }
 
@@ -207,6 +245,27 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     }
 }
 
+/// Opens a file from the mounted sources or the disk to be read a piece at a time (Phase 39b):
+/// a file on the disk or stored as it is in a pack is never in memory whole.
+pub fn open(path: impl AsRef<Path>) -> io::Result<Reader> {
+    let path = path.as_ref();
+    match find(path) {
+        Some((source, name)) => source.open(&name),
+        None if removed(path) => Err(gone(path)),
+        None => open_disk(path),
+    }
+}
+
+/// A file's length in bytes, from the mounted sources or the disk, without reading it.
+pub fn size(path: impl AsRef<Path>) -> io::Result<u64> {
+    let path = path.as_ref();
+    match find(path) {
+        Some((source, name)) => source.size(&name),
+        None if removed(path) => Err(gone(path)),
+        None => size_disk(path),
+    }
+}
+
 fn gone(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
@@ -235,10 +294,35 @@ fn read_disk(path: &Path) -> io::Result<Vec<u8>> {
 
 #[cfg(not(feature = "disk"))]
 fn read_disk(path: &Path) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
+    Err(not_mounted(path))
+}
+
+#[cfg(feature = "disk")]
+fn open_disk(path: &Path) -> io::Result<Reader> {
+    Reader::from_file(std::fs::File::open(path)?)
+}
+
+#[cfg(not(feature = "disk"))]
+fn open_disk(path: &Path) -> io::Result<Reader> {
+    Err(not_mounted(path))
+}
+
+#[cfg(feature = "disk")]
+fn size_disk(path: &Path) -> io::Result<u64> {
+    Ok(std::fs::metadata(path)?.len())
+}
+
+#[cfg(not(feature = "disk"))]
+fn size_disk(path: &Path) -> io::Result<u64> {
+    Err(not_mounted(path))
+}
+
+#[cfg(not(feature = "disk"))]
+fn not_mounted(path: &Path) -> io::Error {
+    io::Error::new(
         io::ErrorKind::NotFound,
         format!("`{}` isn't in a mounted source", path.display()),
-    ))
+    )
 }
 
 /// [`read`] as UTF-8 text.
@@ -390,6 +474,39 @@ mod tests {
         // Names can't climb out of a mounted directory.
         assert!(!DirectorySource::new(dir.join("loose")).contains("../loose/b.txt"));
 
+        unmount(&root);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Phase 39b: a file opens to be read in pieces from a pack, a mounted directory or the
+    /// disk, and its size is known without reading it.
+    #[test]
+    fn files_open_from_every_source_and_know_their_size() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("ackee_vfs_open_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("loose")).unwrap();
+        std::fs::write(dir.join("disk.ogg"), vec![5u8; 3000]).unwrap();
+        std::fs::write(dir.join("loose/dir.ogg"), vec![6u8; 2000]).unwrap();
+        let root = dir.join("content");
+        let mut writer = PackWriter::new();
+        writer.add("packed.ogg", vec![7u8; 1000], false).unwrap();
+        mount(&root, Pack::from_bytes(writer.to_bytes()).unwrap());
+        mount_source(&root, DirectorySource::new(dir.join("loose")));
+        for (path, byte, len) in [
+            (dir.join("disk.ogg"), 5u8, 3000u64),
+            (root.join("dir.ogg"), 6, 2000),
+            (root.join("packed.ogg"), 7, 1000),
+        ] {
+            assert_eq!(size(&path).unwrap(), len, "{}", path.display());
+            let mut reader = open(&path).unwrap();
+            assert_eq!(reader.len(), len);
+            assert!(!reader.is_in_memory(), "{}", path.display());
+            let mut all = Vec::new();
+            reader.read_to_end(&mut all).unwrap();
+            assert_eq!(all, vec![byte; len as usize]);
+        }
+        assert!(open(root.join("missing.ogg")).is_err());
+        assert!(size(root.join("missing.ogg")).is_err());
         unmount(&root);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -119,3 +119,83 @@ fn an_observer_chain_is_the_same_on_four_threads() {
     let _ = ackee_engine::core::tasks::configure(4);
     assert_eq!(chain(), expected());
 }
+
+fn headless_renderer() -> Option<ackee_engine::render::Renderer> {
+    use ackee_engine::render::{RenderError, Renderer};
+    match pollster::block_on(Renderer::headless(64, 64)) {
+        Ok(renderer) => Some(renderer),
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            None
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    }
+}
+
+/// Phase 66b: a despawn through the engine (`game::despawn_entity`) runs the Removed observers
+/// before Phase 30a's cleanup gives back what the entity holds. The observer reads the entity's
+/// material from the renderer and its scene id from the map, and finds both; after the despawn
+/// both are gone.
+#[test]
+fn a_despawn_runs_removed_observers_before_the_cleanup() {
+    use ackee_engine::asset::MeshData;
+    use ackee_engine::render::{MaterialDesc, MeshRenderer, Renderer};
+    use ackee_engine::scene::Transform;
+    use ackee_engine::scene::ids::{EntityMap, assign_scene_id};
+
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let mesh = renderer.upload_mesh(&MeshData::cube(1.0));
+    let material = renderer.create_material(MaterialDesc::default());
+    let mut world = World::new();
+    world.insert_resource(renderer);
+    let entity = world.spawn_bundle((Transform::default(), MeshRenderer { mesh, material }));
+    let id = assign_scene_id(&mut world, entity, Some(7));
+    let log: Log = Log::default();
+    let mesh_renderer = world.register_component::<MeshRenderer>();
+    {
+        let log = log.clone();
+        world.observe(
+            Trigger::Removed(mesh_renderer),
+            Arc::new(move |world: &mut World, gone: Entity| {
+                let held = world.get::<MeshRenderer>(gone).unwrap().material;
+                let material = world
+                    .resource::<Renderer>()
+                    .unwrap()
+                    .material_desc(held)
+                    .is_some();
+                let mapped = world
+                    .resource::<EntityMap>()
+                    .unwrap()
+                    .entity(world, id)
+                    .is_some_and(|e| e == gone);
+                log.lock()
+                    .unwrap()
+                    .push(format!("material {material}, id mapped {mapped}"));
+            }),
+        );
+    }
+    assert!(ackee_engine::game::despawn_entity(&mut world, entity));
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["material true, id mapped true"],
+        "the observer ran once, before the cleanup"
+    );
+    assert!(!world.is_alive(entity));
+    assert!(
+        world
+            .resource::<Renderer>()
+            .unwrap()
+            .material_desc(material)
+            .is_none(),
+        "the cleanup freed the material after"
+    );
+    assert!(
+        world
+            .resource::<EntityMap>()
+            .unwrap()
+            .entity(&world, id)
+            .is_none()
+    );
+}

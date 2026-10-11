@@ -1113,6 +1113,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .after(RENDER_VOLUMES)
             .resource_mut::<Renderer>(),
     );
+    // The night's stars, Milky Way and moon phase from the weather's clock (Phase 50e).
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::sky::update_night_sky)
+            .after(SUN_AND_MOON)
+            .resource_mut::<Renderer>(),
+    );
 }
 
 /// Physics debug drawing: while `enabled`, the physics debug lines for `mode` are drawn every
@@ -2776,30 +2783,40 @@ pub struct LoadedSky(pub Option<String>);
 /// Loads the scene's sky into the renderer for the skybox and image-based lighting, or
 /// removes it.
 fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root: &Path) {
-    if ackee_render::is_headless(world) {
-        // Nothing draws it, so nothing is loaded; which sky it is still counts (Phase 50).
-        world.insert_resource(crate::sky::CurrentSky {
-            path: skybox.map(str::to_owned),
-            environment: None,
-        });
-        return;
-    }
+    let headless = ackee_render::is_headless(world);
     let loaded = world.resource::<LoadedSky>().and_then(|l| l.0.as_deref());
-    if loaded != skybox {
-        let environment = skybox.and_then(|path| match crate::sky::load(asset_root, path) {
-            Ok(environment) => Some(environment),
-            Err(error) => {
-                ackee_core::log::error!(%error, "cannot load the sky");
-                None
+    if loaded != skybox || world.resource::<crate::sky::CurrentSky>().is_none() {
+        // Nothing draws it in a headless world, so only what it does to the sun light is read
+        // there; which sky it is still counts (Phase 50).
+        let entry = match skybox {
+            Some(path) if headless => ackee_asset::load_sky_light(asset_root.join(path))
+                .map(|light| crate::sky::SkyEntry {
+                    path: Some(path.to_owned()),
+                    sky: None,
+                    light,
+                })
+                .map_err(|e| e.to_string()),
+            Some(path) => crate::sky::load(asset_root, path).map(|sky| crate::sky::SkyEntry {
+                path: Some(path.to_owned()),
+                light: sky.light,
+                sky: Some(sky),
+            }),
+            None => Ok(crate::sky::SkyEntry::default()),
+        };
+        let entry = entry.unwrap_or_else(|error| {
+            ackee_core::log::error!(%error, "cannot load the sky");
+            crate::sky::SkyEntry {
+                path: skybox.map(str::to_owned),
+                ..Default::default()
             }
         });
         world.remove_resource::<crate::sky::SkyBlend>();
-        crate::sky::install(world, skybox.map(str::to_owned), environment);
+        // The scene's own sky, which the environment applying it already says it is.
+        crate::sky::install(world, entry, false);
     }
-    world
-        .resource_mut::<Renderer>()
-        .expect("checked above")
-        .set_environment_intensity(intensity);
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        renderer.set_environment_intensity(intensity);
+    }
 }
 
 /// A baked light probe volume on an entity: the file it was loaded from.
@@ -3453,6 +3470,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 blend: probe.blend,
             },
         );
+        // Its cube captured at bake time, for the Downlevel tier (Phase 50f).
+        if let Some(path) = &probe.captured {
+            crate::reflection_capture::load_captured(world, entity, asset_root, path);
+        }
     }
     if let Some(decal) = &desc.decal {
         // The images go into the renderer's own atlas, which is what a per-fragment decal loop
@@ -3546,10 +3567,12 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     if let Some(portal) = &desc.portal {
         let _ = world.insert(entity, ackee_render::Portal::from_desc(portal));
     }
-    if let Some(sky) = &desc.sky_atmosphere
-        && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()
-    {
-        renderer.set_atmosphere(Some(atmosphere_from(sky)));
+    if let Some(sky) = &desc.sky_atmosphere {
+        // The night is drawn from it too (Phase 50e), in a system of its own.
+        world.insert_resource(crate::sky::SceneAtmosphere(*sky));
+        if let Some(renderer) = world.resource_mut::<ackee_render::Renderer>() {
+            renderer.set_atmosphere(Some(atmosphere_from(sky)));
+        }
     }
     if let Some(volume) = &desc.render_volume {
         let profile = match &volume.profile {
@@ -7179,10 +7202,17 @@ pub struct GameReport {
     /// A hash of every named crowd's members: their clips, times and places (Phase 63b). Left
     /// out of the JSON when there are none.
     pub crowds: std::collections::BTreeMap<String, u64>,
+    /// A hash of every named crowd that walks (Phase 67): its agents' places and velocities, to
+    /// the bit, as the step left them. Left out of the JSON when there are none.
+    pub crowd_sims: std::collections::BTreeMap<String, u64>,
     /// Each synth gameplay started, rendered offline from its start to the run's end and
     /// hashed (Phase 64): `"<handle> <path>"` to the hash. Left out of the JSON when there are
     /// none.
     pub synths: std::collections::BTreeMap<String, u64>,
+    /// Each playing sequence's time and the numbers its property tracks key, as they stand
+    /// (Phase 42, [`crate::sequences::report`]), so a frame caught mid-sequence compares by
+    /// its values. Left out of the JSON while no sequence plays.
+    pub sequences: std::collections::BTreeMap<String, f64>,
     /// Every named particle emitter's live particles, its sub-emitters' with them: how many,
     /// and a hash of each one's number, age, place and velocity to the bit (Phase 41). What the
     /// CPU simulates on every tier, so the parity runs cover effects. Left out of the JSON when
@@ -7321,7 +7351,9 @@ impl GameReport {
             destruction: crate::destruction::destruction_hashes(world),
             soft_bodies: crate::soft_bodies::soft_body_hashes(world),
             crowds: crate::render_extras::crowd_hashes(world),
+            crowd_sims: crate::crowds::crowd_sim_hashes(world),
             synths: crate::synths::synth_hashes(world),
+            sequences: crate::sequences::report(world, &root),
             particles: particle_states(world),
         }
     }
@@ -7416,6 +7448,7 @@ impl GameReport {
         let soft_bodies = hashes("soft_bodies", &self.soft_bodies);
         // And crowds (Phase 63b).
         let crowds = hashes("crowds", &self.crowds);
+        let crowd_sims = hashes("crowd_sims", &self.crowd_sims);
         // And synths (Phase 64).
         let synths = hashes("synths", &self.synths);
         // And particles (Phase 41): how many each named emitter has alive, and their hash.
@@ -7430,8 +7463,16 @@ impl GameReport {
                 format!(",\n  \"particles\": {{\n{}\n  }}", entries.join(",\n"))
             }
         };
+        // And the sequences playing (Phase 42), on the same terms.
+        let sequences = numbers(
+            "sequences",
+            self.sequences
+                .iter()
+                .map(|(k, v)| format!("    {k:?}: {v}"))
+                .collect(),
+        );
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7453,7 +7494,9 @@ impl GameReport {
             destruction,
             soft_bodies,
             crowds,
+            crowd_sims,
             synths,
+            sequences,
             particles
         )
     }

@@ -338,7 +338,7 @@ pub enum AudioEvent {
         seconds: f32,
     },
     /// A sound container played a voice (Phase 40d): which file it chose, at what volume and
-    /// pitch, and where.
+    /// pitch, where, and on which frame.
     Container {
         handle: SoundHandle,
         container: String,
@@ -347,7 +347,18 @@ pub enum AudioEvent {
         volume: f32,
         pitch: f32,
         position: Option<Vec3>,
+        frame: u64,
     },
+    /// A positional sound's occlusion started heading for `target` (0 heard, 1 behind a wall)
+    /// on a frame (Phase 40b): the engine's rays decide it, so it is part of what a run did.
+    Occlusion {
+        handle: SoundHandle,
+        target: f32,
+        frame: u64,
+    },
+    /// A bus's ducking started heading for `gain_db` (0 or less) on a frame, because what the
+    /// bus ducks under got louder or quieter (Phase 40a); see [`Audio::duck_gain_db`].
+    Duck { bus: Bus, gain_db: f32, frame: u64 },
     /// A container's voice stopped being mixed, kept in time.
     VoiceVirtual { handle: SoundHandle },
     /// A virtual voice came back, this many seconds into its file.
@@ -529,6 +540,7 @@ impl AudioEvent {
                 volume,
                 pitch,
                 position,
+                frame,
             } => {
                 let mut line = format!(
                     "container {handle} {container} {bus} {} {} {}",
@@ -539,8 +551,18 @@ impl AudioEvent {
                 if let Some(p) = position {
                     line += &format!(" at {} {} {}", number(p.x), number(p.y), number(p.z));
                 }
-                line
+                line + &format!(" frame {frame}")
             }
+            AudioEvent::Occlusion {
+                handle,
+                target,
+                frame,
+            } => format!("occlusion {handle} {} frame {frame}", number(*target)),
+            AudioEvent::Duck {
+                bus,
+                gain_db,
+                frame,
+            } => format!("duck {bus} {} frame {frame}", number(*gain_db)),
             AudioEvent::VoiceVirtual { handle } => format!("voice {handle} virtual"),
             AudioEvent::MusicPlay {
                 track,
@@ -853,6 +875,44 @@ pub struct Audio {
     finished: Option<std::sync::Mutex<Receiver<SoundHandle>>>,
     /// Where the music is, written by the audio thread (Phase 64).
     music_clock: Arc<music::MusicClock>,
+    /// The frame the engine says it is, for the report lines that name one.
+    frame: u64,
+    /// The project's ducking as the record follows it (Phase 40a), and what each bus plays into.
+    ducks: Vec<RecordDuck>,
+    parents: BTreeMap<Bus, Bus>,
+    /// The sounds playing on buses that key a duck, as loud as they peak.
+    keyed: Vec<KeyedSound>,
+    /// Each keyed file's length in seconds and its peak, decoded once; `None` for a file that
+    /// cannot be decoded or that streams.
+    clips: HashMap<PathBuf, Option<(f64, f32)>>,
+    /// Sounds larger than this stream, as the audio thread was told.
+    stream_over: Option<u64>,
+    /// Each loop's or positional sound's own filters, as last sent.
+    voice_filters: BTreeMap<SoundHandle, FilterSettings>,
+}
+
+/// A sound counted towards its bus's level by the record's ducking (Phase 40a).
+#[derive(Debug, Clone, PartialEq)]
+struct KeyedSound {
+    bus: Bus,
+    /// A loop's, a positional sound's or a container voice's handle; none for a one-shot.
+    handle: Option<SoundHandle>,
+    /// Its file's peak, linear.
+    peak: f32,
+    /// Its own volume.
+    volume: f32,
+    /// When it ends on the record's clock; `None` for one that plays until it is stopped.
+    until: Option<f64>,
+}
+
+/// One `[[audio.duck]]` as the record follows it: where its gain is and where it is heading.
+#[derive(Debug, Clone, PartialEq)]
+struct RecordDuck {
+    bus: Bus,
+    key: Bus,
+    settings: DuckSettings,
+    gain_db: f32,
+    target_db: f32,
 }
 
 impl std::fmt::Debug for Audio {
@@ -923,7 +983,26 @@ impl Audio {
             spatial: BTreeMap::new(),
             finished: None,
             music_clock: Arc::default(),
+            frame: 0,
+            ducks: Vec::new(),
+            parents: BTreeMap::new(),
+            keyed: Vec::new(),
+            clips: HashMap::new(),
+            stream_over: None,
+            voice_filters: BTreeMap::new(),
         }
+    }
+
+    /// Tells the record which frame it is: the frame the report lines that name one carry
+    /// (containers, occlusion, ducking). The engine sets it from its clock before it plays
+    /// anything in a frame.
+    pub fn set_frame(&mut self, frame: u64) {
+        self.frame = frame;
+    }
+
+    /// The frame the record was last told it is.
+    pub fn frame(&self) -> u64 {
+        self.frame
     }
 
     /// Whether sounds reach an audio device.
@@ -948,6 +1027,7 @@ impl Audio {
             path: path.clone(),
             volume,
         });
+        self.key(bus, None, &path, volume, 1.0, false);
         self.send(Command::Play { bus, path, volume });
     }
 
@@ -990,6 +1070,7 @@ impl Audio {
             volume,
         });
         self.live.insert(handle);
+        self.key(bus, Some(handle), &path, volume, 1.0, true);
         self.send(Command::PlayLoop {
             handle,
             bus,
@@ -1070,6 +1151,7 @@ impl Audio {
             },
         );
         self.forget_old_one_shots();
+        self.key(bus, Some(handle), &path, volume, 1.0, looping);
         self.send(Command::PlayAt {
             handle,
             bus,
@@ -1274,6 +1356,7 @@ impl Audio {
         if let Some(sound) = self.spatial.get_mut(&handle) {
             sound.volume = volume;
         }
+        self.rekey(handle, volume);
         self.events.push(AudioEvent::Volume { handle, volume });
         self.send(Command::SetVolume {
             handle,
@@ -1288,6 +1371,7 @@ impl Audio {
         if let Some(sound) = self.spatial.get_mut(&handle) {
             sound.volume = volume;
         }
+        self.rekey(handle, volume);
         self.events.push(AudioEvent::Fade {
             handle,
             volume,
@@ -1312,6 +1396,8 @@ impl Audio {
         self.events.push(AudioEvent::Stop { handle, seconds });
         self.live.remove(&handle);
         self.spatial.remove(&handle);
+        self.voice_filters.remove(&handle);
+        self.keyed.retain(|k| k.handle != Some(handle));
         self.send(Command::Stop { handle, seconds });
         if self.voices.remove(handle) {
             self.settle_voices();
@@ -1392,6 +1478,7 @@ impl Audio {
             filter,
             seconds,
         });
+        self.voice_filters.insert(handle, filter);
         self.send(Command::VoiceFilter {
             handle,
             filter,
@@ -1408,8 +1495,10 @@ impl Audio {
         for def in &config.buses {
             let bus = Bus::register(&def.name)?;
             let parent = Bus::parse(&def.parent).unwrap_or(Bus::Master);
+            self.parents.insert(bus, parent);
             self.send(Command::AddBus { bus, parent });
         }
+        self.ducks.clear();
         for bus in Bus::all() {
             self.send(Command::Duck {
                 bus,
@@ -1421,6 +1510,13 @@ impl Audio {
             let (Some(bus), Some(key)) = (Bus::parse(&duck.bus), Bus::parse(&duck.by)) else {
                 continue;
             };
+            self.ducks.push(RecordDuck {
+                bus,
+                key,
+                settings: duck.settings,
+                gain_db: 0.0,
+                target_db: 0.0,
+            });
             self.send(Command::Duck {
                 bus,
                 key: Some(key),
@@ -1498,6 +1594,7 @@ impl Audio {
             self.spatial.remove(&handle);
         }
         self.settle_voices();
+        self.follow_ducks(dt);
     }
 
     /// Plays a voice of a sound container (Phase 40d): the engine has chosen its file, volume
@@ -1531,8 +1628,10 @@ impl Audio {
             volume,
             pitch,
             position: place.map(|(p, _)| p),
+            frame: self.frame,
         });
         self.live.insert(handle);
+        self.key(bus, Some(handle), &path, volume, pitch, looping);
         if let Some((position, spatial)) = place {
             // Kept until its voice ends by the clock, not by the device.
             self.spatial.insert(
@@ -1725,6 +1824,7 @@ impl Audio {
     /// than being decoded whole and cached; `None` streams only sounds marked by a side-car
     /// (see [`wants_stream`]). Music and long ambience beds are what this is for.
     pub fn set_stream_over(&mut self, bytes: Option<u64>) {
+        self.stream_over = bytes;
         self.send(Command::StreamOver(bytes));
     }
 
@@ -1777,6 +1877,226 @@ impl Audio {
             .iter()
             .filter_map(|event| event.to_line(root))
             .collect()
+    }
+
+    /// Writes down that a positional sound's occlusion is heading for `target` from this frame
+    /// (Phase 40b). The engine's occlusion calls it when the target changes.
+    pub fn note_occlusion(&mut self, handle: SoundHandle, target: f32) {
+        self.events.push(AudioEvent::Occlusion {
+            handle,
+            target,
+            frame: self.frame,
+        });
+    }
+
+    /// Sends one of a bus's EQ bands (0 the low shelf, 1 the peak, 2 the high shelf) towards
+    /// `band` over `seconds`, leaving its cutoffs and its other bands where gameplay last sent
+    /// them (Phase 40a). False for a band that is not one.
+    pub fn set_bus_eq(&mut self, bus: Bus, index: usize, band: EqBand, seconds: f32) -> bool {
+        if index >= 3 {
+            return false;
+        }
+        let mut filter = self.bus(bus).filter_to;
+        filter.eq[index] = band;
+        self.set_bus_filter(bus, filter, seconds);
+        true
+    }
+
+    /// [`Audio::set_bus_eq`] for a loop's or a positional sound's own filters.
+    pub fn set_voice_eq(
+        &mut self,
+        handle: SoundHandle,
+        index: usize,
+        band: EqBand,
+        seconds: f32,
+    ) -> bool {
+        if index >= 3 {
+            return false;
+        }
+        let mut filter = self.voice_filter(handle);
+        filter.eq[index] = band;
+        self.set_voice_filter(handle, filter, seconds);
+        true
+    }
+
+    /// The filters a loop or a positional sound was last sent ([`FilterSettings::OFF`] until
+    /// it is), without occlusion's.
+    pub fn voice_filter(&self, handle: SoundHandle) -> FilterSettings {
+        self.voice_filters
+            .get(&handle)
+            .copied()
+            .unwrap_or(FilterSettings::OFF)
+    }
+
+    /// How far down a bus is ducked now, in decibels (0 or less), as the record follows it.
+    ///
+    /// The device ducks by the level its meters measure. The record has no samples to
+    /// measure, so it takes a key bus's level to be the loudest sound playing on it (or on a
+    /// bus playing into it): its file's peak times its volume, times what distance and walls
+    /// leave of a positional one. A sound that streams, and a one-shot whose file cannot be
+    /// decoded, count for nothing. The gain then moves as the device's does, frame by frame
+    /// at the duck's attack and release. Where the target changes, a report line says so.
+    pub fn duck_gain_db(&self, bus: Bus) -> f32 {
+        self.ducks
+            .iter()
+            .filter(|duck| duck.bus == bus)
+            .map(|duck| duck.gain_db)
+            .fold(0.0, f32::min)
+    }
+
+    /// Where a bus's ducking is heading, in decibels.
+    pub fn duck_target_db(&self, bus: Bus) -> f32 {
+        self.ducks
+            .iter()
+            .filter(|duck| duck.bus == bus)
+            .map(|duck| duck.target_db)
+            .fold(0.0, f32::min)
+    }
+
+    /// Counts a sound towards its bus's level when the bus (or one it plays into) keys a duck.
+    fn key(
+        &mut self,
+        bus: Bus,
+        handle: Option<SoundHandle>,
+        path: &Path,
+        volume: f32,
+        pitch: f32,
+        looping: bool,
+    ) {
+        if !self
+            .ducks
+            .iter()
+            .any(|duck| self.feeds(bus, duck.key).is_some())
+        {
+            return;
+        }
+        let Some((length, peak)) = self.clip(path) else {
+            return;
+        };
+        let until = (!looping).then(|| self.clock + length / f64::from(pitch.max(1.0e-3)));
+        self.keyed.push(KeyedSound {
+            bus,
+            handle,
+            peak,
+            volume,
+            until,
+        });
+    }
+
+    /// A keyed sound's volume changed.
+    fn rekey(&mut self, handle: SoundHandle, volume: f32) {
+        for keyed in self.keyed.iter_mut().filter(|k| k.handle == Some(handle)) {
+            keyed.volume = volume;
+        }
+    }
+
+    /// A file's length and peak, decoded the first time it is asked for. A file that streams
+    /// is never decoded whole here either.
+    fn clip(&mut self, path: &Path) -> Option<(f64, f32)> {
+        if let Some(known) = self.clips.get(path) {
+            return *known;
+        }
+        let streams =
+            ackee_vfs::size(path).is_ok_and(|size| wants_stream(path, size, self.stream_over));
+        let info = (!streams)
+            .then(|| load_sound(path).ok())
+            .flatten()
+            .map(|data| {
+                let peak = data
+                    .frames
+                    .iter()
+                    .fold(0.0f32, |peak, f| peak.max(f.left.abs()).max(f.right.abs()));
+                (data.duration().as_secs_f64(), peak)
+            });
+        self.clips.insert(path.to_owned(), info);
+        info
+    }
+
+    /// The product of the volumes a sound on `bus` passes through before it reaches `key`'s
+    /// meter, or `None` when `bus` does not play into `key`. The key's own volume comes after
+    /// its meter, as kira applies a track's volume after its effects.
+    fn feeds(&self, bus: Bus, key: Bus) -> Option<f32> {
+        let mut at = bus;
+        let mut gain = 1.0;
+        for _ in 0..MAX_BUSES {
+            if at == key {
+                return Some(gain);
+            }
+            gain *= self.mix_now(at).volume;
+            at = match at {
+                Bus::Master => return None,
+                Bus::Custom(_) => self.parents.get(&at).copied().unwrap_or(Bus::Master),
+                _ => Bus::Master,
+            };
+        }
+        None
+    }
+
+    /// Moves each duck a frame of `dt` seconds on, as the device would with what the record
+    /// knows is playing.
+    fn follow_ducks(&mut self, dt: f64) {
+        if self.ducks.is_empty() {
+            return;
+        }
+        let now = self.clock;
+        let voices = &self.voices;
+        self.keyed.retain(|k| {
+            let ended = k.until.is_some_and(|until| until <= now);
+            // A container voice the table has let go of has ended or been stopped.
+            let gone = k.handle.is_some_and(|h| {
+                voices.get(h).is_none() && !self.live.contains(&h) && !self.spatial.contains_key(&h)
+            });
+            !(ended || gone)
+        });
+        for index in 0..self.ducks.len() {
+            let key = self.ducks[index].key;
+            let level = self
+                .keyed
+                .iter()
+                .filter_map(|k| {
+                    let through = self.feeds(k.bus, key)?;
+                    // A virtual voice is not mixed.
+                    if k.handle
+                        .and_then(|h| self.voices.get(h))
+                        .is_some_and(|v| !v.real)
+                    {
+                        return None;
+                    }
+                    let heard = k
+                        .handle
+                        .and_then(|h| self.spatial_mix(h))
+                        .map_or(1.0, |mix| mix.gain);
+                    Some(k.peak * k.volume.max(0.0) * heard * through)
+                })
+                .fold(0.0f32, f32::max);
+            let duck = &mut self.ducks[index];
+            // Adding zero makes the "no ducking" of a quiet key 0 rather than -0.
+            let target = duck.settings.target_db(dsp::to_db(level)) + 0.0;
+            if target != duck.target_db {
+                duck.target_db = target;
+                let (bus, frame) = (duck.bus, self.frame);
+                self.events.push(AudioEvent::Duck {
+                    bus,
+                    gain_db: target,
+                    frame,
+                });
+            }
+            let duck = &mut self.ducks[index];
+            let seconds = if duck.target_db < duck.gain_db {
+                duck.settings.attack
+            } else {
+                duck.settings.release
+            };
+            let k = if seconds > 0.0 {
+                libm::exp(-dt / f64::from(seconds)) as f32
+            } else {
+                0.0
+            };
+            duck.gain_db = duck.target_db + (duck.gain_db - duck.target_db) * k;
+            if duck.gain_db > -1.0e-4 {
+                duck.gain_db = 0.0;
+            }
+        }
     }
 
     fn send(&self, command: Command) {
@@ -2782,8 +3102,12 @@ pub fn wants_stream(path: &Path, size: u64, stream_over: Option<u64>) -> bool {
     stream_over.is_some_and(|limit| size > limit) || ackee_vfs::is_file(stream_marker(path))
 }
 
-/// A sound to play: streamed when [`wants_stream`] says so (never cached, so it holds only
-/// its file's bytes), otherwise decoded whole through the cache. `None` after logging why not.
+/// A sound to play: streamed when [`wants_stream`] says so (never cached, and read from the
+/// disk or the pack a piece at a time as it plays, see [`open_streaming`]), otherwise decoded
+/// whole through the cache. `None` after logging why not.
+///
+/// Whether a sound streams is decided from its size as the file system knows it, without
+/// reading it, so a sound under the limit is read once, to be decoded.
 fn source(
     cache: &mut SoundCache,
     pinned: &HashSet<PathBuf>,
@@ -2794,9 +3118,9 @@ fn source(
     if !cache.contains(path) {
         let marked = ackee_vfs::is_file(stream_marker(path));
         if marked || stream_over.is_some() {
-            match ackee_vfs::read(path) {
-                Ok(bytes) if wants_stream(path, bytes.len() as u64, stream_over) => {
-                    return match StreamingSoundData::from_cursor(std::io::Cursor::new(bytes)) {
+            match ackee_vfs::size(path) {
+                Ok(size) if wants_stream(path, size, stream_over) => {
+                    return match open_streaming(path) {
                         Ok(data) => Some(Source::Streaming(data)),
                         Err(error) => {
                             ackee_core::log::error!(%error, path = %path.display(), "cannot stream sound");
@@ -2815,6 +3139,46 @@ fn source(
     #[cfg(target_arch = "wasm32")]
     let _ = stream_over;
     decode(cache, pinned, path).map(Source::Static)
+}
+
+/// A file from the virtual file system as symphonia reads one: in pieces, seeking as it needs.
+#[cfg(not(target_arch = "wasm32"))]
+struct VfsMedia(ackee_vfs::Reader);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::io::Read for VfsMedia {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.0, buf)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::io::Seek for VfsMedia {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.0, pos)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl symphonia_core::io::MediaSource for VfsMedia {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.0.len())
+    }
+}
+
+/// A sound that streams (Phase 39b), opened from a mounted pack or the disk: kira decodes it a
+/// buffer ahead of where it plays, and the file is read a piece at a time as it does, so a
+/// track of any length holds a fixed amount of memory. (A pack entry stored compressed can
+/// only be read whole; the cook stores sounds marked to stream as they are, see
+/// [`stream_marker`].)
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_streaming(path: &Path) -> Result<StreamingSoundData<FromFileError>, String> {
+    let reader = ackee_vfs::open(path).map_err(|e| e.to_string())?;
+    StreamingSoundData::from_media_source(VfsMedia(reader)).map_err(|e| e.to_string())
 }
 
 /// The decoded clip for `path`, or `None` after logging why not.
@@ -2840,10 +3204,9 @@ pub fn clip_seconds(path: &Path) -> Result<f64, String> {
 
 /// Decodes a sound from a mounted pack or the disk.
 ///
-/// Sounds are decoded whole unless they stream (see [`wants_stream`]): a streamed sound holds
-/// its file's compressed bytes, which [`ackee_vfs`] hands back whole, and decodes as it plays,
-/// where a decoded one holds every sample; for a few minutes of music that is ten times the
-/// memory or more.
+/// Sounds are decoded whole unless they stream (see [`wants_stream`]): a streamed sound reads
+/// its file a piece at a time and decodes as it plays ([`open_streaming`]), where a decoded one
+/// holds every sample; for a few minutes of music that is ten times the memory or more.
 fn load_sound(path: &Path) -> Result<StaticSoundData, String> {
     let bytes = ackee_vfs::read(path).map_err(|e| e.to_string())?;
     StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())
@@ -3197,6 +3560,7 @@ mod tests {
                         volume: Some(0.5),
                         low_pass: Some(500.0),
                         high_pass: None,
+                        eq: [None; 3],
                     },
                 )]
                 .into_iter()
@@ -3389,10 +3753,13 @@ mod tests {
     #[test]
     fn a_container_past_its_limit_parks_a_voice_and_brings_it_back_in_time() {
         let mut audio = Audio::silent();
+        audio.set_frame(1);
         audio.play_container(footstep(1, 50, "a.wav"));
         audio.advance(0.1);
+        audio.set_frame(7);
         audio.play_container(footstep(2, 50, "b.wav"));
         audio.advance(0.1);
+        audio.set_frame(13);
         audio.play_container(footstep(3, 50, "c.wav"));
         assert_eq!(
             audio.voice_is_real(SoundHandle(1)),
@@ -3413,9 +3780,9 @@ mod tests {
         assert_eq!(
             audio.event_lines(Path::new("")),
             [
-                "container 1 steps.sound.ron sfx a.wav 0.9 1",
-                "container 2 steps.sound.ron sfx b.wav 0.9 1",
-                "container 3 steps.sound.ron sfx c.wav 0.9 1",
+                "container 1 steps.sound.ron sfx a.wav 0.9 1 frame 1",
+                "container 2 steps.sound.ron sfx b.wav 0.9 1 frame 7",
+                "container 3 steps.sound.ron sfx c.wav 0.9 1 frame 13",
                 "voice 1 virtual",
                 "loop 2 stop",
                 "voice 1 real 0.3",
@@ -3437,5 +3804,138 @@ mod tests {
             let length = clip_seconds(&sounds.join(name)).unwrap();
             assert!((length - seconds).abs() < 1e-3, "{name}: {length}");
         }
+    }
+
+    /// Phase 40a: the record follows a duck as the device does, from what it knows is playing
+    /// on the key bus; where the target changes it writes a line naming the frame.
+    #[test]
+    fn the_record_ducks_under_a_loud_key_and_lets_go_when_it_ends() {
+        let shot = wav("duck_shot.wav", 0.5);
+        let mut audio = Audio::silent();
+        audio
+            .configure(&MixConfig {
+                ducks: vec![DuckDef {
+                    bus: "ambience".into(),
+                    by: "sfx".into(),
+                    settings: DuckSettings {
+                        amount_db: -6.0,
+                        threshold_db: -14.0,
+                        attack: 0.05,
+                        release: 0.3,
+                    },
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        let bed = audio.next_handle();
+        audio.play_loop_with_handle(bed, Bus::Ambience, &shot, 0.5);
+        // Too quiet to duck anything: a tenth of a half-scale file is -26 dB.
+        audio.set_frame(1);
+        audio.play_on(Bus::Sfx, &shot, 0.1);
+        let dt = 1.0f32 / 60.0;
+        audio.advance(dt);
+        assert_eq!(audio.duck_target_db(Bus::Ambience), 0.0);
+        // A full shot: the file peaks at half scale, -6 dB, over the threshold by more than
+        // the 6 dB the ducking takes to be all the way down.
+        let mut gains = Vec::new();
+        for frame in 2..=360u64 {
+            audio.set_frame(frame);
+            if frame == 10 {
+                audio.play_on(Bus::Sfx, &shot, 1.0);
+            }
+            audio.advance(dt);
+            gains.push(audio.duck_gain_db(Bus::Ambience));
+        }
+        // Down within a few attack times, back up a release later.
+        let down = gains[8 + 25];
+        assert!((down + 6.0).abs() < 0.01, "{down}");
+        assert!(gains[..8].iter().all(|g| *g == 0.0));
+        assert_eq!(*gains.last().unwrap(), 0.0, "{gains:?}");
+        assert!(
+            gains.windows(2).skip(40).all(|w| w[1] >= w[0]),
+            "letting go"
+        );
+        let lines: Vec<String> = audio
+            .event_lines(Path::new(""))
+            .into_iter()
+            .filter(|line| line.starts_with("duck "))
+            .collect();
+        // Played on frame 10 at the clock's 0.15 s, half a second long: over at 0.65 s, which
+        // the thirty-ninth advance, frame 39's, reaches.
+        assert_eq!(
+            lines,
+            ["duck ambience -6 frame 10", "duck ambience 0 frame 39"]
+        );
+        // Nothing keys a bus nobody ducks under, so nothing is decoded for it.
+        assert!(audio.clips.contains_key(&shot));
+        assert_eq!(audio.clips.len(), 1);
+    }
+
+    /// Phase 40a: one EQ band of a bus or a voice is set without moving its cutoffs or its
+    /// other bands, and a snapshot carries EQ bands as it carries cutoffs.
+    #[test]
+    fn eq_bands_are_set_one_at_a_time_and_snapshots_carry_them() {
+        let mut audio = Audio::silent();
+        audio.set_bus_filter(Bus::Music, FilterSettings::low_pass(800.0), 0.0);
+        let band = EqBand {
+            freq: 3_000.0,
+            gain_db: -6.0,
+            q: 1.4,
+        };
+        assert!(audio.set_bus_eq(Bus::Music, 1, band, 0.5));
+        assert!(!audio.set_bus_eq(Bus::Music, 3, band, 0.0), "three bands");
+        let filter = audio.bus_filter(Bus::Music);
+        assert_eq!(filter.low_pass, 800.0);
+        assert_eq!(filter.eq[1], band);
+        assert_eq!(filter.eq[0], FilterSettings::OFF.eq[0]);
+
+        let radio = audio.next_handle();
+        audio.play_loop_with_handle(radio, Bus::Sfx, "radio.ogg", 1.0);
+        audio.set_voice_filter(radio, FilterSettings::high_pass(300.0), 0.0);
+        let shelf = EqBand {
+            freq: 4_000.0,
+            gain_db: 5.0,
+            q: 0.7,
+        };
+        assert!(audio.set_voice_eq(radio, 2, shelf, 0.0));
+        assert_eq!(audio.voice_filter(radio).high_pass, 300.0);
+        assert_eq!(audio.voice_filter(radio).eq[2], shelf);
+        let lines = audio.event_lines(Path::new(""));
+        assert_eq!(
+            lines[1],
+            "bus music filter lp 800 hp 0 eq 200 0 0.707 eq 3000 -6 1.4 eq 5000 0 0.707 0.5"
+        );
+        assert_eq!(
+            lines[4],
+            "loop 1 filter lp 20000 hp 300 eq 200 0 0.707 eq 1000 0 0.707 eq 4000 5 0.7 0"
+        );
+
+        let mut config = mix_config();
+        config
+            .snapshots
+            .get_mut("underwater")
+            .unwrap()
+            .buses
+            .get_mut("sfx")
+            .unwrap()
+            .eq[0] = Some(EqBand {
+            freq: 150.0,
+            gain_db: 4.0,
+            q: 0.707,
+        });
+        audio.configure(&config).unwrap();
+        audio.blend_snapshot("underwater", 1.0, 0.0).unwrap();
+        let mix = audio.bus_mix(Bus::Sfx);
+        assert_eq!(mix.filter.eq[0].gain_db, 4.0);
+        assert_eq!(mix.filter.low_pass, 500.0);
+    }
+
+    /// Phase 40b: occlusion's targets are report lines with their frame.
+    #[test]
+    fn an_occlusion_target_is_a_line_with_its_frame() {
+        let mut audio = Audio::silent();
+        audio.set_frame(42);
+        audio.note_occlusion(SoundHandle(3), 1.0);
+        assert_eq!(audio.event_lines(Path::new("")), ["occlusion 3 1 frame 42"]);
     }
 }

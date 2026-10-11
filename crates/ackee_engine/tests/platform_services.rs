@@ -208,3 +208,114 @@ fn a_cloud_save_the_save_directory_lacks_is_fetched() {
     );
     assert!(!dir.join("escape.ron").exists() && !dir.join("saves/settings.ron").exists());
 }
+
+/// Phase 39a: a cloud save is put in place the way a save slot is written, so a fetch killed
+/// half way leaves no half a slot behind: the slot is still missing, and the next start fetches
+/// it whole.
+#[test]
+fn a_cloud_fetch_killed_half_way_is_fetched_again_whole() {
+    let dir = assets("fetch_killed");
+    let slot = ackee_engine::scene::format::SceneFile::default();
+    let text = ackee_engine::scene::save_slot::encode(&slot, 3);
+    let store = || {
+        let mut store = RecordingServices::new(&[]);
+        store
+            .cloud
+            .insert("saves/elsewhere.ron".into(), text.as_bytes().to_vec());
+        store
+    };
+    ackee_engine::scene::save_slot::stop_next_write(
+        Path::new("fetch_killed").join("saves/elsewhere.ron"),
+        ackee_engine::scene::save_slot::Step::HalfWritten,
+    );
+    drop(run(&dir, Box::new(store())));
+    assert!(
+        !dir.join("saves/elsewhere.ron").exists(),
+        "half a slot is not a slot"
+    );
+    assert!(
+        dir.join("saves/elsewhere.ron.tmp").exists(),
+        "only a stale `.tmp`"
+    );
+
+    drop(run(&dir, Box::new(store())));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("saves/elsewhere.ron")).unwrap(),
+        text
+    );
+    assert!(!dir.join("saves/elsewhere.ron.tmp").exists());
+}
+
+/// What a subscriber of one thread writes, for reading back.
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What installing `backend` logs.
+fn install_logged(backend: Box<dyn PlatformServices>) -> String {
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || writer.clone())
+        .finish();
+    let mut app = App::new();
+    tracing::subscriber::with_default(subscriber, || {
+        platform_services::install(app.world_mut(), backend, None);
+    });
+    assert_eq!(
+        platform_services::services(app.world_mut())
+            .backend
+            .backend(),
+        "null"
+    );
+    let text = lines.0.lock().unwrap().clone();
+    String::from_utf8(text).unwrap()
+}
+
+/// Phase 44b: a game with a Steam app id whose Steam is not there runs on the null backend,
+/// and its log says why. With no `ackee_steam` beside the game, that is what it says; with the
+/// shim this test's build made beside it but not Valve's library (Windows), the shim's own
+/// answer: built without the SDK, or `steam_api64.dll` missing. Steam itself is never started.
+#[test]
+fn a_game_without_steam_runs_on_the_null_backend_and_logs_why() {
+    let dir = assets("no_steam");
+    let config = platform_services::ServicesConfig {
+        steam_app_id: Some(480),
+        shim_dir: Some(dir.clone()),
+    };
+    let log = install_logged(platform_services::load_backend(&config));
+    assert!(log.contains("no platform services"), "{log}");
+    assert!(
+        log.contains("ackee_steam") && log.contains("beside the game"),
+        "{log}"
+    );
+
+    let shim = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .and_then(Path::parent)
+        .map(|profile| profile.join(platform_services::steam_library_name()));
+    let Some(shim) = shim.filter(|shim| cfg!(windows) && shim.is_file()) else {
+        eprintln!("skipped in part: no ackee_steam beside this test's build to load");
+        return;
+    };
+    std::fs::copy(&shim, dir.join(shim.file_name().unwrap())).unwrap();
+    let log = install_logged(platform_services::load_backend(&config));
+    assert!(log.contains("no platform services"), "{log}");
+    assert!(
+        log.contains("built without the Steamworks SDK")
+            || log.contains("steam_api64.dll is not beside ackee_steam.dll"),
+        "{log}"
+    );
+}

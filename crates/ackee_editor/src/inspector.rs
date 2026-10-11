@@ -3176,7 +3176,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 45] = [
+        let engine: [(&str, bool, AddComponent); 46] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),

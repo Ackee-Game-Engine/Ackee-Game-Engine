@@ -49,6 +49,17 @@ struct AtmosphereParams {
     // x: which of the two cloud targets this frame's march wrote, y: 1 when there is a deck to
     // composite over the sky, z: how bright the stars are, w: the seconds they twinkle at
     cloud_view: vec4<f32>,
+    // x: how much of an image sky drawn under the background shows through it (Phase 50d)
+    image: vec4<f32>,
+    // The night (Phase 50e): x 1 when a catalogue's stars replace the hashed field, y how bright
+    // the Milky Way is, z 1 when the moon is drawn lit for its phase, w how bright earthshine is
+    night: vec4<f32>,
+    // The rows of the turn from the world to the night sky's equatorial frame.
+    night_x: vec4<f32>,
+    night_y: vec4<f32>,
+    night_z: vec4<f32>,
+    // xyz: the direction the moon is lit from, for the date's phase; w: how much of it is lit
+    moon_phase: vec4<f32>,
 };
 
 #include "common/clouds.wgsl"
@@ -70,6 +81,9 @@ struct AtmosphereParams {
 // `air.cloud_view.x` says which one this frame wrote, which saves a bind group a frame.
 @group(0) @binding(6) var cloud_layer_a: texture_2d<f32>;
 @group(0) @binding(7) var cloud_layer_b: texture_2d<f32>;
+// The night sky's map (Phase 50e): a catalogue's stars in rgb and the Milky Way in alpha, in
+// the equatorial frame. 1x1 black where the scene asks for neither.
+@group(0) @binding(8) var night_sky: texture_cube<f32>;
 #endif
 
 const PI: f32 = 3.14159265;
@@ -535,8 +549,73 @@ fn star_field(direction: vec3<f32>, seconds: f32) -> f32 {
     return falloff * falloff * magnitude * twinkle;
 }
 
-@fragment
-fn fs_background(in: FullscreenOut) -> @location(0) vec4<f32> {
+// A world direction in the night sky's own frame: equatorial, x towards the vernal equinox and
+// z towards the north celestial pole, turned by the latitude and the sidereal time the engine
+// works out from the weather's clock (Phase 50e).
+fn equatorial(view: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(air.night_x.xyz, view), dot(air.night_y.xyz, view), dot(air.night_z.xyz, view));
+}
+
+// A cheap value noise of a 2D point, for the moon's face: the same finalizer as the stars.
+fn moon_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = star_hash(vec3<f32>(cell, 7.0)).x;
+    let b = star_hash(vec3<f32>(cell + vec2<f32>(1.0, 0.0), 7.0)).x;
+    let c = star_hash(vec3<f32>(cell + vec2<f32>(0.0, 1.0), 7.0)).x;
+    let d = star_hash(vec3<f32>(cell + vec2<f32>(1.0, 1.0), 7.0)).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// The moon's albedo across its face, about 1 on average: bright highlands and the darker
+// maria, from a few octaves of noise on the face's own coordinates. The moon keeps one face to
+// the Earth, so a point of the disc is always the same point of the moon.
+fn moon_albedo(p: vec2<f32>) -> f32 {
+    var total = 0.0;
+    var scale = 2.2;
+    var weight = 0.55;
+    for (var i = 0; i < 4; i++) {
+        total += moon_noise(p * scale + vec2<f32>(f32(i) * 3.1, f32(i) * 1.7)) * weight;
+        scale *= 2.3;
+        weight *= 0.5;
+    }
+    // The large dark seas, then the small-scale grain over everything.
+    let maria = smoothstep(0.52, 0.62, total);
+    return 1.15 - 0.45 * maria + 0.12 * (total - 0.5);
+}
+
+// What the moon's surface does with the light at a point of its disc (Phase 50e): lit from the
+// direction the engine gives for the date's phase, as a sphere, with earthshine on its dark
+// side, and textured. The disc's average at full is the flat disc's, so the moonlight it
+// stands for is unchanged.
+fn moon_surface(view: vec3<f32>) -> f32 {
+    let m = air.moon.xyz;
+    let radius = max(sin(air.moon.w * 0.5), 1e-6);
+    var helper = vec3<f32>(0.0, 1.0, 0.0);
+    if abs(m.y) > 0.99 {
+        helper = vec3<f32>(1.0, 0.0, 0.0);
+    }
+    let right = normalize(cross(helper, m));
+    let up = cross(m, right);
+    let x = dot(view, right) / radius;
+    let y = dot(view, up) / radius;
+    let z = sqrt(max(1.0 - x * x - y * y, 0.0));
+    // The face we see points back at us.
+    let normal = x * right + y * up - z * m;
+    let sunlit = max(dot(normal, air.moon_phase.xyz), 0.0);
+    let earthshine = air.night.w * (1.0 - air.moon_phase.w);
+    return moon_albedo(vec2<f32>(x, y)) * (1.5 * sunlit + earthshine);
+}
+
+// The sky, the stars and the discs, then the cloud deck and the fog over them.
+//
+// `image` is how much of an image sky drawn under this pass shows through it (Phase 50d): the
+// colour is the computed sky's share of the composite with the deck and the fog laid over, and
+// the alpha what is left of what was drawn under it, which the pipeline that draws over an
+// image multiplies it by. At 0 it is the computed sky alone, exactly as before images could
+// be under it.
+fn background(in: FullscreenOut, image: f32) -> vec4<f32> {
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let far = air.inverse_view_proj * vec4<f32>(ndc, 1.0, 1.0);
     let view = normalize(far.xyz / far.w - air.camera.xyz);
@@ -546,8 +625,20 @@ fn fs_background(in: FullscreenOut) -> @location(0) vec4<f32> {
     // brightness is faded out by the sun's own elevation on the way in, so this is zero for
     // most of the day and the branch is skipped.
     if air.cloud_view.z > 0.0 && view.y > -0.05 {
-        let star = star_field(view, air.cloud_view.w);
-        colour += vec3<f32>(0.82, 0.88, 1.0) * star * air.cloud_view.z;
+        if air.night.x > 0.0 || air.night.y > 0.0 {
+            // A catalogue's stars and the Milky Way, from the night sky's map in its own
+            // frame. The stars twinkle by the same hash the field's do, region by region.
+            let e = equatorial(view);
+            let night = textureSampleLevel(night_sky, lut_sampler, e, 0.0);
+            let h = star_hash(floor(e * STAR_CELLS));
+            let twinkle = 0.75 + 0.25 * sin(air.cloud_view.w * (1.5 + h.x * 6.0) + h.y * 6.28318531);
+            colour += night.rgb * air.night.x * twinkle * air.cloud_view.z;
+            colour += vec3<f32>(0.78, 0.8, 0.95) * night.a * air.night.y * air.cloud_view.z;
+        }
+        if air.night.x <= 0.0 {
+            let star = star_field(view, air.cloud_view.w);
+            colour += vec3<f32>(0.82, 0.88, 1.0) * star * air.cloud_view.z;
+        }
     }
 
     let r = planet_radius() + max(air.planet.z, 0.0);
@@ -565,7 +656,16 @@ fn fs_background(in: FullscreenOut) -> @location(0) vec4<f32> {
     if moon_disc > 0.0 {
         let through = sample_transmittance(r, max(air.moon.xyz.y, 0.0));
         let solid_angle = max(2.0 * PI * (1.0 - cos(air.moon.w * 0.5)), 1e-9);
-        colour += air.moon_colour.rgb * through * moon_disc / solid_angle;
+        if air.night.z > 0.0 {
+            colour += air.moon_colour.rgb * through * moon_disc / solid_angle * moon_surface(view);
+        } else {
+            colour += air.moon_colour.rgb * through * moon_disc / solid_angle;
+        }
+    }
+    // An image under the computed sky shows through by its weight.
+    var keep = image;
+    if image > 0.0 {
+        colour *= 1.0 - image;
     }
     // The cloud deck over the sky, the stars and both discs.
     //
@@ -579,14 +679,28 @@ fn fs_background(in: FullscreenOut) -> @location(0) vec4<f32> {
             deck = textureSampleLevel(cloud_layer_b, lut_sampler, in.uv, 0.0);
         }
         colour = colour * deck.a + deck.rgb;
+        keep *= deck.a;
     }
     // And the fog in front of all of it, which is where a shaft of light is seen.
     if air.fog.z > 0.0 {
         let screen = in.position.xy * air.fog.xy;
         let fog = textureSampleLevel(fog_volume, lut_sampler, vec3<f32>(screen, 1.0), 0.0);
         colour = colour * fog.a + fog.rgb;
+        keep *= fog.a;
     }
-    return vec4<f32>(colour, 1.0);
+    return vec4<f32>(colour, keep);
+}
+
+@fragment
+fn fs_background(in: FullscreenOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(background(in, 0.0).rgb, 1.0);
+}
+
+// The same over an image sky the sky pass drew first (Phase 50d): blended as the colour plus
+// what was drawn times the alpha, so the image shows by its weight under the deck and the fog.
+@fragment
+fn fs_background_over(in: FullscreenOut) -> @location(0) vec4<f32> {
+    return background(in, air.image.x);
 }
 
 // A box filter down one mip of the sky-view table. Its high mips are the blurred sky, which is

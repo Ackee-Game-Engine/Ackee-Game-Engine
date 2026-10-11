@@ -238,3 +238,163 @@ fn a_world_with_nothing_reactive_behaves_as_before() {
     world.apply_commands();
     assert!(world.despawn(entity));
 }
+
+#[test]
+fn a_changed_observer_does_not_trigger_itself() {
+    let mut world = World::new();
+    let runs = Log::default();
+    let body = world.register_component::<Body>();
+    {
+        let runs = runs.clone();
+        // Clamps the body it watches: a write to the component it observes.
+        world.observe(
+            Trigger::Changed(body),
+            Arc::new(move |world: &mut World, entity: Entity| {
+                let value = world.get::<Body>(entity).unwrap().0;
+                runs.push(format!("saw {value}"));
+                world.get_mut::<Body>(entity).unwrap().0 = value.min(10);
+            }),
+        );
+    }
+    let entity = world.spawn_bundle(Body(1));
+    world.apply_commands();
+    world.get_mut::<Body>(entity).unwrap().0 = 50;
+    world.apply_commands();
+    assert_eq!(
+        runs.lines(),
+        ["saw 50"],
+        "its own write is not a change to it"
+    );
+    assert_eq!(world.get::<Body>(entity), Some(&Body(10)));
+    world.apply_commands();
+    assert_eq!(runs.lines().len(), 1, "nor at the next flush");
+
+    // A write queued as a command is its own too.
+    let queued = Log::default();
+    let mass = world.register_component::<Mass>();
+    {
+        let queued = queued.clone();
+        world.observe(
+            Trigger::Changed(mass),
+            Arc::new(move |world: &mut World, entity: Entity| {
+                queued.push("mass");
+                world.commands().insert(entity, Mass(0.5));
+            }),
+        );
+    }
+    world.insert(entity, Mass(1.0)).unwrap();
+    world.apply_commands();
+    world.get_mut::<Mass>(entity).unwrap().0 = 2.0;
+    world.apply_commands();
+    world.apply_commands();
+    assert_eq!(queued.lines(), ["mass"]);
+    assert_eq!(world.get::<Mass>(entity), Some(&Mass(0.5)));
+}
+
+#[test]
+fn a_changed_observer_sees_what_other_observers_wrote() {
+    let mut world = World::new();
+    let log = Log::default();
+    let body = world.register_component::<Body>();
+    let mass = world.register_component::<Mass>();
+    // The body's observer writes the mass; the mass's observer, registered later, sees it in
+    // the same flush, and the body's observer does not see its own write.
+    {
+        let log = log.clone();
+        world.observe(
+            Trigger::Changed(body),
+            Arc::new(move |world: &mut World, entity: Entity| {
+                let value = world.get::<Body>(entity).unwrap().0;
+                log.push(format!("body {value}"));
+                world.get_mut::<Mass>(entity).unwrap().0 = value as f32 * 2.0;
+            }),
+        );
+    }
+    {
+        let log = log.clone();
+        world.observe(
+            Trigger::Changed(mass),
+            Arc::new(move |world: &mut World, entity: Entity| {
+                log.push(format!("mass {}", world.get::<Mass>(entity).unwrap().0));
+            }),
+        );
+    }
+    let entity = world.spawn_bundle((Body(1), Mass(0.0)));
+    world.apply_commands();
+    world.get_mut::<Body>(entity).unwrap().0 = 3;
+    world.apply_commands();
+    assert_eq!(log.lines(), ["body 3", "mass 6"]);
+    world.apply_commands();
+    assert_eq!(log.lines().len(), 2);
+}
+
+#[test]
+fn a_changed_observer_looks_only_at_what_changed() {
+    let mut world = World::new();
+    let log = Log::default();
+    let body = world.register_component::<Body>();
+    {
+        let log = log.clone();
+        world.observe(
+            Trigger::Changed(body),
+            Arc::new(move |world: &mut World, entity: Entity| {
+                log.push(format!("{}", world.get::<Body>(entity).unwrap().0));
+            }),
+        );
+    }
+    // Spread over two archetypes, changed out of entity order.
+    let entities: Vec<Entity> = (0..6)
+        .map(|i| {
+            if i % 2 == 0 {
+                world.spawn_bundle(Body(i))
+            } else {
+                world.spawn_bundle((Body(i), Tag))
+            }
+        })
+        .collect();
+    world.apply_commands();
+    for &i in &[5usize, 0, 3] {
+        world.get_mut::<Body>(entities[i]).unwrap().0 += 100;
+    }
+    world.apply_commands();
+    assert_eq!(log.lines(), ["100", "103", "105"], "in entity order");
+}
+
+#[test]
+fn a_despawn_announced_but_never_made_is_forgotten_at_the_flush() {
+    let mut world = World::new();
+    let log = Log::default();
+    let body = world.register_component::<Body>();
+    {
+        let log = log.clone();
+        world.observe(
+            Trigger::Removed(body),
+            Arc::new(move |_: &mut World, _: Entity| log.push("body going")),
+        );
+    }
+    let entity = world.spawn_bundle(Body(1));
+    world.notify_despawn(entity);
+    assert_eq!(log.lines().len(), 1);
+    // The despawn does not come; after the flush the entity is an ordinary one again.
+    world.apply_commands();
+    world.remove::<Body>(entity);
+    assert_eq!(log.lines().len(), 2, "the removal is observed");
+    world.insert(entity, Body(2)).unwrap();
+    world.despawn(entity);
+    assert_eq!(log.lines().len(), 3, "and so is the despawn");
+}
+
+#[test]
+fn a_requirement_can_be_ended() {
+    let mut world = World::new();
+    world.require_default::<Body, Mass>();
+    let (body, mass) = (
+        world.register_component::<Body>(),
+        world.register_component::<Mass>(),
+    );
+    assert!(world.unrequire(body, mass));
+    assert!(!world.unrequire(body, mass), "only once");
+    assert!(world.requirements(body).is_empty());
+    let entity = world.spawn_bundle(Body(1));
+    assert!(!world.has::<Mass>(entity));
+}

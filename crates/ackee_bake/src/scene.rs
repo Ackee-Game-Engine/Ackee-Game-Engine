@@ -303,15 +303,24 @@ pub fn gather_at(
             }
         }
         (Some(skybox), None) => {
-            let loaded = ackee_asset::load_environment(asset_root.join(skybox))
-                .map_err(|e| e.to_string())?;
+            let sky = ackee_asset::load_sky(asset_root.join(skybox)).map_err(|e| e.to_string())?;
+            let tint = sky.tint;
+            let loaded = sky.environment;
             // A blurred mip: probes keep only low frequencies, and it needs fewer samples.
             let mip = loaded.specular.len().saturating_sub(1).min(2);
-            let cube = loaded
+            let mut cube = loaded
                 .specular
                 .into_iter()
                 .nth(mip)
                 .unwrap_or(loaded.skybox);
+            // A sky asset's tint is the renderer's (Phase 50a), so the bake applies it too.
+            if tint != [1.0; 3] {
+                for texel in &mut cube.texels {
+                    for (c, t) in texel.iter_mut().zip(tint) {
+                        *c *= t;
+                    }
+                }
+            }
             Sky::Environment(cube, environment.sky_intensity)
         }
         // The main light gives the ambient light.

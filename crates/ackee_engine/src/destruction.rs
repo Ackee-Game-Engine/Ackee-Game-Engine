@@ -16,9 +16,14 @@
 //! - every other island gets a body of its own, with the old body's velocity: fixed for
 //!   another anchored island, dynamic for the rest.
 //!
-//! **Debris** (every body but the original) fades after `debris_seconds`. Past the budget
+//! **Debris** (every body but the original) fades after `debris_seconds`: its pieces shrink over
+//! the next second and it goes, despawned rather than pooled. Past the budget
 //! ([`DestructionSettings::debris_budget`]) the oldest goes at once. A static body that loses
 //! pieces asks the navigation mesh to rebuild under it.
+//!
+//! **Rollback.** [`snapshot_destruction`] and [`restore_destruction`] carry which connections
+//! hold and which body each piece is on beside a physics snapshot
+//! ([`crate::rollback::SimulationSnapshot`]), so a rollback puts broken pieces back.
 //!
 //! **Networking.** The server breaks; clients do not take damage of their own. A server's
 //! breaks go out as `wire::FRACTURE` messages, and a joining client is sent each collection's
@@ -443,6 +448,12 @@ pub fn activate_destructibles(world: &mut World) {
         for piece in 0..count {
             d.piece_entity[piece] = Some(spawn_piece(world, entity, &d, piece, entity));
         }
+        // A static collection is made of its pieces now, not of the collider the scene gave
+        // it, which the navigation mesh was baked from (or never saw): the mesh under it is
+        // rebuilt from the pieces, so a wall blocks the way until it breaks.
+        if body.kind == BodyKind::Fixed {
+            rebuild_navigation(world, entity, &d);
+        }
         let _ = world.insert(entity, d);
     }
 }
@@ -783,6 +794,100 @@ fn age_debris(world: &mut World, dt: f32) {
             }
         }
         despawn_entity(world, entity);
+    }
+}
+
+/// Every collection's fracture state at one moment (Phase 62b), for a rollback to put back:
+/// what the simulation snapshot carries beside the physics. The bodies' poses and velocities
+/// are the physics snapshot's; this is which connections hold, and which body each piece is on.
+#[derive(Debug, Clone, Default)]
+pub struct DestructionSnapshot {
+    collections: Vec<CollectionSnapshot>,
+    /// Each debris body's age, by entity.
+    debris: Vec<(Entity, Debris)>,
+}
+
+#[derive(Debug, Clone)]
+struct CollectionSnapshot {
+    root: Entity,
+    state: FractureState,
+    body_of: Vec<Option<Entity>>,
+    dirty: bool,
+    blows: Vec<(Vec3, f32, f32)>,
+}
+
+/// Copies every collection's fracture state, in entity order.
+pub fn snapshot_destruction(world: &World) -> DestructionSnapshot {
+    let mut collections: Vec<CollectionSnapshot> = world
+        .query_ref::<(Entity, &Destructible)>()
+        .map(|(root, d)| CollectionSnapshot {
+            root,
+            state: d.state.clone(),
+            body_of: d.body_of.clone(),
+            dirty: d.dirty,
+            blows: d.blows.clone(),
+        })
+        .collect();
+    collections.sort_by_key(|c| c.root.to_bits());
+    let mut debris: Vec<(Entity, Debris)> = world
+        .query_ref::<(Entity, &Debris)>()
+        .map(|(entity, debris)| (entity, *debris))
+        .collect();
+    debris.sort_by_key(|(entity, _)| entity.to_bits());
+    DestructionSnapshot {
+        collections,
+        debris,
+    }
+}
+
+/// Puts the collections back as a snapshot had them, after the physics snapshot taken with it
+/// has been restored: the connections that held hold again, each piece goes back on the body
+/// it was on (onto the original body for one whose debris body has gone since), and a debris
+/// body made since that holds no piece any more goes. Debris that was there keeps its age.
+pub fn restore_destruction(world: &mut World, snapshot: &DestructionSnapshot) {
+    let mut emptied: Vec<Entity> = Vec::new();
+    for saved in &snapshot.collections {
+        let Some(mut d) = world.remove::<Destructible>(saved.root) else {
+            continue;
+        };
+        if d.body_of.len() == saved.body_of.len() {
+            d.state = saved.state.clone();
+            d.dirty = saved.dirty;
+            d.blows = saved.blows.clone();
+            for piece in 0..d.body_of.len() {
+                let then = saved.body_of[piece]
+                    .filter(|body| world.is_alive(*body))
+                    .or(saved.body_of[piece].map(|_| saved.root));
+                if d.body_of[piece] == then {
+                    continue;
+                }
+                if let Some(now) = d.body_of[piece]
+                    && now != saved.root
+                    && !emptied.contains(&now)
+                {
+                    emptied.push(now);
+                }
+                if let Some(entity) = d.piece_entity[piece].take() {
+                    despawn_entity(world, entity);
+                }
+                if let Some(body) = then {
+                    d.piece_entity[piece] = Some(spawn_piece(world, saved.root, &d, piece, body));
+                }
+                d.body_of[piece] = then;
+            }
+            for body in emptied.iter() {
+                if !d.body_of.contains(&Some(*body)) && world.get::<Debris>(*body).is_some() {
+                    despawn_entity(world, *body);
+                }
+            }
+            emptied.retain(|body| world.is_alive(*body));
+        }
+        let _ = world.insert(saved.root, d);
+    }
+    for (entity, debris) in &snapshot.debris {
+        if let Some(now) = world.get_mut::<Debris>(*entity) {
+            *now = *debris;
+        }
     }
 }
 

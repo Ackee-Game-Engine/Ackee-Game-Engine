@@ -12,7 +12,7 @@ use ackee_platform::{Input, InputMap};
 use ackee_scene::gameplay;
 use ackee_script_api::*;
 
-use crate::api::{with_host, with_host_own_entity};
+use crate::api::{HostState, with_host, with_host_own_entity};
 use crate::api_characters::write_text;
 use crate::api_gameplay::{abi_vec3, text};
 use crate::{from_abi_entity, to_abi_entity};
@@ -177,6 +177,17 @@ pub(crate) unsafe extern "C" fn effect_settle(
 /// The three strings a table reference names.
 ///
 /// # Safety
+/// Checks a table's `row_type` against the struct the loaded modules reflect, the first time
+/// gameplay reads it (Phase 54c); see [`gameplay::check_table_row_type`].
+fn check_row_type(state: &HostState, world: &mut ackee_ecs::World, path: &str) {
+    // SAFETY: the host outlives the callbacks it runs, and only reads its types here.
+    let Some(host) = (unsafe { state.script_host.as_ref() }) else {
+        return;
+    };
+    let fields = |row_type: &str| host.table_row_fields(row_type);
+    let _ = gameplay::check_table_row_type(world, path, &fields);
+}
+
 /// `cell` must be null or point to a reference whose strings are valid.
 unsafe fn table_ref<'a>(cell: *const AckeeTableRef) -> Option<(&'a str, &'a str, &'a str)> {
     // SAFETY: caller contract.
@@ -198,7 +209,8 @@ pub(crate) unsafe extern "C" fn table_get(
 ) -> bool {
     // SAFETY: the module passes a valid reference.
     let found = unsafe { table_ref(cell) }.and_then(|(path, key, column)| {
-        with_host(host, None, |_, world| {
+        with_host(host, None, |host, world| {
+            check_row_type(host, world, path);
             gameplay::table_cell(world, path, key, column)
         })
     });
@@ -242,7 +254,8 @@ pub(crate) unsafe extern "C" fn table_text(
 ) -> u32 {
     // SAFETY: the module passes a valid reference.
     let Some(Cell::Text(value)) = unsafe { table_ref(cell) }.and_then(|(path, key, column)| {
-        with_host(host, None, |_, world| {
+        with_host(host, None, |host, world| {
+            check_row_type(host, world, path);
             gameplay::table_cell(world, path, key, column)
         })
     }) else {
@@ -261,7 +274,8 @@ pub(crate) unsafe extern "C" fn table_rows(
     let Some(path) = (unsafe { text(path, length) }) else {
         return 0;
     };
-    with_host(host, 0, |_, world| {
+    with_host(host, 0, |host, world| {
+        check_row_type(host, world, path);
         gameplay::table_keys(world, path).len() as u32
     })
 }

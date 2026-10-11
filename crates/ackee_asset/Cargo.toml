@@ -22,6 +22,8 @@ pollster.workspace = true
 glam.workspace = true
 gltf.workspace = true
 image.workspace = true
+# Cube-map skies from KTX2 (Phase 50a). Pure Rust, so the web build still links.
+ktx2 = "0.5"
 ron.workspace = true
 serde.workspace = true
 # The glTF exporter writes its JSON chunk with it.

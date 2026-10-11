@@ -536,6 +536,6 @@
         (prefab: Some("prefabs/lantern_warm.ron"), transform: (translation: (3.75, 3.474, 28.75)), components: [(type: "Flicker", properties: { "seed": 478 })]),
         (prefab: Some("prefabs/lantern_teal.ron"), transform: (translation: (4.25, 3.58, 28.75)), components: [(type: "Flicker", properties: { "seed": 479 })]),
         (prefab: Some("prefabs/lantern_warm.ron"), transform: (translation: (4.75, 3.7, 28.75)), components: [(type: "Flicker", properties: { "seed": 480 })]),
-        (name: Some("Market crowd"), vat_crowd: Some((vat: "robots.vat.ron", walk: Some((agents: 5000, spawn: ((-38.0, -38.0), (38.0, 38.0)), area: Some(((-40.0, -40.0), (40.0, 40.0))), blocked: [((-7.7, -29.9), (-4.3, 29.9)), ((4.3, -29.9), (7.7, 29.9))], goals: [(0.0, -34.0), (0.0, 34.0), (-30.0, 0.0), (30.0, 0.0)], seed: 7))))), components: [(type: "Shoppers", properties: { "interval": 2.0 })]),
+        (name: Some("Market crowd"), vat_crowd: Some((vat: "robots.vat.ron", walk: Some((agents: 5000, spawn: ((-38.0, -38.0), (38.0, 38.0)), area: Some(((-40.0, -40.0), (40.0, 40.0))), blocked: [((-7.7, -29.9), (-4.3, 29.9)), ((4.3, -29.9), (7.7, 29.9))], goals: [(0.0, -34.0), (0.0, 34.0), (-30.0, 0.0), (30.0, 0.0)], seed: 7)))), components: [(type: "Shoppers", properties: { "interval": 2.0 })]),
     ],
 )

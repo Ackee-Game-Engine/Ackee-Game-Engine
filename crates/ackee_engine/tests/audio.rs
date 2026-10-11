@@ -276,7 +276,11 @@ sfx = { volume = 0.5, low_pass = 600 }
             // Every one-shot as reports have always listed it, then which bus it went to.
             "sounds/thunder.wav",
             "sound dialogue sounds/thunder.wav 1",
-            "snapshot underwater 1 1"
+            "snapshot underwater 1 1",
+            // Dialogue ducks the music (the default 12 dB, from -40 dBFS): the record follows
+            // it from the frame the line is heard to the frame it ends, a second later.
+            "duck music -12 frame 1",
+            "duck music 0 frame 60"
         ]
     );
 }
@@ -450,4 +454,49 @@ fn music_requests_reach_the_report() {
         ],
         "a track that does not load plays nothing"
     );
+}
+
+/// Phase 39b through a cook: a sound marked to stream goes into the pack with its side-car and
+/// is stored as it is, so a packaged game streams it from the pack a piece at a time rather than
+/// decoding it whole; an unmarked sound in the same pack does not stream.
+#[test]
+fn a_marked_sound_streams_from_the_pack() {
+    use ackee_engine::cook::{CookOptions, cook_to_file};
+    use ackee_engine::vfs;
+    let dir = assets("stream_cook");
+    std::fs::write(dir.join("sounds/rain.wav.stream"), "").unwrap();
+    let pack_path = dir.with_extension("ackpak");
+    cook_to_file(
+        &CookOptions {
+            root: dir.clone(),
+            cache: None,
+            ..Default::default()
+        },
+        &pack_path,
+    )
+    .unwrap();
+    let pack = vfs::Pack::open(&pack_path).unwrap();
+    assert!(
+        pack.contains("sounds/rain.wav.stream"),
+        "the side-car is packed"
+    );
+    assert!(
+        !pack.entry("sounds/rain.wav").unwrap().is_compressed(),
+        "a sound that streams is stored as it is"
+    );
+
+    let root = dir.with_file_name("stream_cook_mounted");
+    vfs::mount(&root, pack);
+    let rain = root.join("sounds/rain.wav");
+    let wind = root.join("sounds/wind.wav");
+    let size = vfs::size(&rain).unwrap();
+    assert!(size > 80_000, "a second of 16-bit audio: {size}");
+    assert!(ackee_engine::audio::wants_stream(&rain, size, None));
+    assert!(!ackee_engine::audio::wants_stream(&wind, size, None));
+    assert!(
+        !vfs::open(&rain).unwrap().is_in_memory(),
+        "read from the pack in pieces"
+    );
+    ackee_engine::audio::open_streaming(&rain).expect("it decodes from the pack");
+    vfs::unmount(&root);
 }

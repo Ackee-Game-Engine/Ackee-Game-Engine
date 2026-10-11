@@ -166,3 +166,25 @@ pub fn check_reactivity(host: &mut ScriptHost, world: &mut World, type_name: &st
     );
     host.set_reactivity_api(None);
 }
+
+/// Unloads the modules after [`check_reactivity`]: what their gameplay declared a component
+/// requires ends with them, an engine component's requirement as well as the one that made a
+/// module component.
+pub fn check_requirements_end_with_modules(host: &mut ScriptHost, world: &mut World) {
+    let (ward, shield) = (
+        world.register_component::<Ward>(),
+        world.register_component::<Shield>(),
+    );
+    assert_eq!(world.requirements(ward), vec![shield], "declared by play");
+    assert_eq!(
+        world.requirements(shield).len(),
+        1,
+        "the module's component"
+    );
+    host.unload_all(world);
+    assert!(world.requirements(ward).is_empty());
+    assert!(world.requirements(shield).is_empty());
+    let entity = world.spawn_bundle((Transform::default(),));
+    world.insert(entity, Ward).unwrap();
+    assert!(!world.has::<Shield>(entity), "nothing is required any more");
+}

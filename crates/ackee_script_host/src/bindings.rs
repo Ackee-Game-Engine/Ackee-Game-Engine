@@ -213,7 +213,10 @@ impl ScriptHost {
         crate::api_reactivity::drop_observers(world, |o| {
             o.observer == entity && o.component == qualified
         });
-        world.remove_by_id(entity, id)
+        let removed = world.remove_by_id(entity, id);
+        // And what a graph component was waiting on.
+        self.cancel_orphaned_waits(world);
+        removed
     }
 
     /// The entities holding a script component, oldest first.

@@ -7,6 +7,11 @@
 //! returns at once and leaves the signal untouched, so a bus or a voice with no filter costs
 //! nothing.
 //!
+//! The same bytes on every platform, too: the sines, cosines, logarithms and powers here are
+//! `libm`'s, written from the four operations IEEE 754 rounds the same way everywhere, rather
+//! than the platform's maths library, which rounds its own way (a synth's offline render is
+//! hashed for the report, Phase 64).
+//!
 //! # Filters
 //!
 //! The filters are RBJ's cookbook biquads in transposed direct form II: a 12 dB-an-octave
@@ -150,8 +155,8 @@ impl FilterSettings {
             return self;
         }
         let log = |a: f32, b: f32| {
-            let (a, b) = (a.max(1.0).ln(), b.max(1.0).ln());
-            (a + (b - a) * t).exp()
+            let (a, b) = (libm::logf(a.max(1.0)), libm::logf(b.max(1.0)));
+            libm::expf(a + (b - a) * t)
         };
         let lin = |a: f32, b: f32| a + (b - a) * t;
         let high = |hz: f32| hz.max(HIGH_PASS_OFF);
@@ -207,7 +212,7 @@ impl Biquad {
         let freq = f64::from(freq).clamp(1.0, nyquist * 0.99);
         let q = f64::from(q).max(0.05);
         let w = 2.0 * PI * freq / sample_rate;
-        let (sin, cos) = w.sin_cos();
+        let (sin, cos) = (libm::sin(w), libm::cos(w));
         let alpha = sin / (2.0 * q);
         let (b0, b1, b2, a0, a1, a2) = match kind {
             Kind::LowPass => {
@@ -226,7 +231,7 @@ impl Biquad {
                 )
             }
             Kind::Peak(gain_db) => {
-                let a = 10f64.powf(gain_db / 40.0);
+                let a = libm::pow(10.0, gain_db / 40.0);
                 (
                     1.0 + alpha * a,
                     -2.0 * cos,
@@ -237,7 +242,7 @@ impl Biquad {
                 )
             }
             Kind::LowShelf(gain_db) => {
-                let a = 10f64.powf(gain_db / 40.0);
+                let a = libm::pow(10.0, gain_db / 40.0);
                 let s = 2.0 * a.sqrt() * alpha;
                 (
                     a * ((a + 1.0) - (a - 1.0) * cos + s),
@@ -249,7 +254,7 @@ impl Biquad {
                 )
             }
             Kind::HighShelf(gain_db) => {
-                let a = 10f64.powf(gain_db / 40.0);
+                let a = libm::pow(10.0, gain_db / 40.0);
                 let s = 2.0 * a.sqrt() * alpha;
                 (
                     a * ((a + 1.0) + (a - 1.0) * cos + s),
@@ -469,13 +474,13 @@ pub fn to_db(gain: f32) -> f32 {
     if gain <= 1.0e-10 {
         -200.0
     } else {
-        20.0 * gain.log10()
+        20.0 * libm::log10f(gain)
     }
 }
 
 /// A linear gain from decibels.
 pub fn from_db(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
+    libm::powf(10.0, db / 20.0)
 }
 
 /// The one-pole coefficient that gets 63% of the way in `seconds`.
@@ -483,7 +488,7 @@ fn coefficient(seconds: f32, sample_rate: f64) -> f32 {
     if seconds <= 0.0 {
         0.0
     } else {
-        (-1.0 / (f64::from(seconds) * sample_rate)).exp() as f32
+        libm::exp(-1.0 / (f64::from(seconds) * sample_rate)) as f32
     }
 }
 
@@ -525,7 +530,8 @@ impl CompressorSettings {
         let out = if 2.0 * over < -knee {
             level_db
         } else if knee > 0.0 && 2.0 * over.abs() <= knee {
-            level_db + (1.0 / ratio - 1.0) * (over + knee / 2.0).powi(2) / (2.0 * knee)
+            let into = over + knee / 2.0;
+            level_db + (1.0 / ratio - 1.0) * (into * into) / (2.0 * knee)
         } else {
             self.threshold_db + over / ratio
         };

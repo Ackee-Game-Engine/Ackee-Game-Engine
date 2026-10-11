@@ -14,12 +14,14 @@
 //!   order their triggers happened, and each trigger's observers in the order they were
 //!   registered. That is the schedule's serial order (ADR 0034): an observer chain gives the same
 //!   world at one thread or many. A Changed observer sees each entity whose component changed
-//!   since the last flush, in entity order, after the queued triggers.
+//!   since it last looked, in entity order, after the queued triggers, but never its own
+//!   writes: one that writes the component it watches does not trigger itself.
 //! - **Removed** observers run at once, before the component goes, so they can still read it: on
 //!   [`World::remove`], and for every component of an entity that is despawned. A despawn that
 //!   frees what the engine holds (Phase 30a's cleanup) asks [`World::notify_despawn`] first, so
 //!   the observers run while everything is still there, and the despawn itself does not run
-//!   them again.
+//!   them again. The despawn has to follow before the next flush: one that never comes is
+//!   forgotten there, and a later removal from the entity runs its observers as usual.
 //!
 //! Whatever observers do (insert, remove, spawn, trigger) is itself observed; a flush runs until
 //! nothing is pending, at most [`MAX_OBSERVER_ROUNDS`] rounds, and leaves the rest for the next.
@@ -121,6 +123,20 @@ impl World {
         });
     }
 
+    /// Ends the requirement that `component` brings `required`. False if there was none.
+    pub fn unrequire(&mut self, component: ComponentId, required: ComponentId) -> bool {
+        let Some(list) = self.reactivity.requires.get_mut(&component) else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|r| r.component != required);
+        let removed = list.len() != before;
+        if list.is_empty() {
+            self.reactivity.requires.remove(&component);
+        }
+        removed
+    }
+
     /// [`World::require`] for two Rust types, the required one made by its `Default`.
     pub fn require_default<A: Component, B: Component + Default>(&mut self) {
         let a = self.register_component::<A>();
@@ -174,7 +190,7 @@ impl World {
     }
 
     /// Runs the Removed observers of every component `entity` has, now, before anything of it
-    /// is freed; its despawn will not run them again.
+    /// is freed; its despawn will not run them again, if it comes before the next flush.
     pub fn notify_despawn(&mut self, entity: Entity) {
         if !self.is_alive(entity) || self.reactivity.notified.contains(&entity) {
             return;
@@ -185,13 +201,19 @@ impl World {
 
     /// Runs what was triggered since the last flush, and what that triggers, until nothing is
     /// pending or [`MAX_OBSERVER_ROUNDS`] rounds have run. [`World::apply_commands`] calls it.
+    ///
+    /// A round runs the queued triggers' observers, then each Changed observer in the order it
+    /// was registered on what changed since it last looked. A Changed observer's own writes,
+    /// and the commands it queued, are applied and stamped before it looks again, so it never
+    /// sees them: one that writes its own component does not trigger itself. It does see what
+    /// other observers wrote, in the same round if they ran before it, else in the next.
     pub fn flush_observers(&mut self) {
+        // A despawn announced with `notify_despawn` comes before the flush that follows it;
+        // one that never came leaves the entity's Removed observers to run again later.
+        self.reactivity.notified.clear();
         for _ in 0..MAX_OBSERVER_ROUNDS {
             let pending = std::mem::take(&mut self.reactivity.pending);
-            let changed = self.changed_since_seen();
-            if pending.is_empty() && changed.is_empty() {
-                return;
-            }
+            let mut ran = !pending.is_empty();
             for (trigger, entity) in pending {
                 for run in self.reactivity.observers_of(&trigger) {
                     if self.is_alive(entity) {
@@ -199,25 +221,35 @@ impl World {
                     }
                 }
             }
-            for (run, entity) in changed {
-                if self.is_alive(entity) {
-                    run(self, entity);
-                }
-            }
-            // What the observers did is applied before the next round looks.
-            while !self.commands().is_empty() {
-                let mut queue = std::mem::take(self.commands());
-                queue.apply(self);
+            // What the observers did is applied before anything looks.
+            self.apply_queued();
+            ran |= self.run_changed_observers();
+            if !ran {
+                return;
             }
         }
     }
 
-    /// Each Changed observer's entities whose component changed since it last looked, then
-    /// marks them seen.
-    fn changed_since_seen(&mut self) -> Vec<(ObserverFn, Entity)> {
-        let now = self.change_tick();
-        let mut out = Vec::new();
-        let ids: Vec<ObserverId> = self.reactivity.observers.keys().copied().collect();
+    /// Applies the world's command queue, including what it queues in turn, without a flush.
+    fn apply_queued(&mut self) {
+        while !self.commands().is_empty() {
+            let mut queue = std::mem::take(self.commands());
+            queue.apply(self);
+        }
+    }
+
+    /// Runs each Changed observer, in the order they were registered, on the entities whose
+    /// component changed since it last looked, then marks what it did itself as seen. Whether
+    /// any ran.
+    fn run_changed_observers(&mut self) -> bool {
+        let ids: Vec<ObserverId> = self
+            .reactivity
+            .observers
+            .iter()
+            .filter(|(_, o)| matches!(o.trigger, Trigger::Changed(_)))
+            .map(|(&id, _)| id)
+            .collect();
+        let mut ran = false;
         for id in ids {
             let Some(observer) = self.reactivity.observers.get(&id) else {
                 continue;
@@ -225,32 +257,22 @@ impl World {
             let Trigger::Changed(component) = observer.trigger else {
                 continue;
             };
-            let seen = observer.seen;
             let run = observer.run.clone();
-            let mut entities = self.entities_with(component);
-            entities.sort_unstable_by_key(|e| e.to_bits());
-            for entity in entities {
-                if let Some(ticks) = self.ticks_by_id(entity, component)
-                    && ticks.changed > seen
-                    && ticks.added <= seen
-                {
-                    out.push((run.clone(), entity));
+            for entity in self.changed_since(component, observer.seen) {
+                if self.is_alive(entity) {
+                    run(self, entity);
+                    ran = true;
                 }
             }
+            self.apply_queued();
+            // Everything stamped so far, its own writes among them, is seen; whatever comes
+            // after is stamped later.
+            let now = self.increment_change_tick();
             if let Some(observer) = self.reactivity.observers.get_mut(&id) {
                 observer.seen = now;
             }
         }
-        if self
-            .reactivity
-            .observers
-            .values()
-            .any(|o| matches!(o.trigger, Trigger::Changed(_)))
-        {
-            // Stamp later changes after this look, so the next flush sees only those.
-            self.increment_change_tick();
-        }
-        out
+        ran
     }
 
     /// Called once `component` has been added to `entity` (not replaced).

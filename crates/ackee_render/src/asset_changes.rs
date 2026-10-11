@@ -39,6 +39,19 @@ pub(crate) enum AssetChange {
     /// The environment was uploaded again, or taken away: the sky and the frame bind group
     /// bind the new cube maps.
     Environment(crate::environment::EnvironmentTextures),
+    /// A sky blend began (Phase 50d): the sky it is going to, uploaded once, beside the one
+    /// drawn now.
+    EnvironmentIncoming(crate::environment::EnvironmentTextures),
+    /// A sky blend ended: whether the sky it was going to stays.
+    EnvironmentBlendEnd(bool),
+    /// The night sky's map was uploaded, or taken away (Phase 50e): the sky's background
+    /// binds it, and whether it is a map rather than the black cube.
+    NightSky(wgpu::TextureView, bool),
+    /// A reflection probe's captured cube was uploaded, or taken away (Phase 50f).
+    CapturedProbe(
+        ackee_ecs::Entity,
+        Option<crate::environment::EnvironmentTextures>,
+    ),
     /// The baked light probe volume was uploaded again, or taken away: the frame bind group
     /// binds the new texture.
     LightProbes(crate::probes::LightProbesGpu),

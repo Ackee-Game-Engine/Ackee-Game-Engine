@@ -156,6 +156,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ),
     ("debug_lines.wgsl", include_str!("shaders/debug_lines.wgsl")),
     ("sky.wgsl", include_str!("shaders/sky.wgsl")),
+    ("sky_compose.wgsl", include_str!("shaders/sky_compose.wgsl")),
     ("particles.wgsl", include_str!("shaders/particles.wgsl")),
     (
         "lit_particles.wgsl",

@@ -114,6 +114,10 @@ pub trait PlatformServices: Send + Sync + Debug {
     fn cloud_read(&self, name: &str) -> Option<Vec<u8>>;
     /// The files in it.
     fn cloud_files(&self) -> Vec<String>;
+    /// Deletes a file from it. Whether it was there and is gone.
+    fn cloud_delete(&mut self, _name: &str) -> bool {
+        false
+    }
 
     // ----- The overlay ----------------------------------------------------------------------
     /// Whether the store's overlay is over the game (a game pauses for it).
@@ -142,6 +146,12 @@ pub trait PlatformServices: Send + Sync + Debug {
     }
     /// Sets a value of the lobby's data, as its owner. Whether it could.
     fn set_lobby_data(&mut self, _key: &str, _value: &str) -> bool {
+        false
+    }
+    /// Hands the lobby to the member with this relay id, as its owner (Phase 61): after a host
+    /// migration the store may have given the lobby to a player who is not the new host, and
+    /// that player passes it on so the host owns it again. Whether the store did.
+    fn hand_lobby_to(&mut self, _relay_id: u64) -> bool {
         false
     }
     /// Invites a friend to the lobby (opens the store's invite page without a name).
@@ -363,6 +373,10 @@ impl PlatformServices for RecordingServices {
     fn cloud_files(&self) -> Vec<String> {
         self.cloud.keys().cloned().collect()
     }
+    fn cloud_delete(&mut self, name: &str) -> bool {
+        self.calls.push(format!("cloud delete {name}"));
+        self.cloud.remove(name).is_some()
+    }
     fn overlay_active(&self) -> bool {
         self.overlay
     }
@@ -545,7 +559,7 @@ pub enum RelayRequest {
 pub struct ServicesConfig {
     /// The game's Steam app id; Steam is tried only with one.
     pub steam_app_id: Option<u32>,
-    /// Where to look for `ackee_steam` first (beside the executable otherwise).
+    /// Where to look for `ackee_steam`, and only there; without one, beside the executable.
     pub shim_dir: Option<std::path::PathBuf>,
 }
 

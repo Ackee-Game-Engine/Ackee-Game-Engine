@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <cstdint>
 #include <limits>
@@ -600,6 +601,17 @@ public:
     ACKEE_PROPERTY(std::int32_t, spheres) = 0;
     ACKEE_PROPERTY(std::int32_t, boxes) = 0;
     ACKEE_PROPERTY(std::int32_t, capsules) = 0;
+    // What each query found first and second, and what the sensor `sensor` names (set by the
+    // test) overlaps, so the results are compared by entity and in order.
+    ACKEE_PROPERTY(ackee::Entity, sphere_first);
+    ACKEE_PROPERTY(ackee::Entity, sphere_second);
+    ACKEE_PROPERTY(ackee::Entity, box_first);
+    ACKEE_PROPERTY(ackee::Entity, box_second);
+    ACKEE_PROPERTY(ackee::Entity, capsule_first);
+    ACKEE_PROPERTY(ackee::Entity, capsule_second);
+    ACKEE_PROPERTY(ackee::Entity, sensor);
+    ACKEE_PROPERTY(ackee::Entity, sensor_first);
+    ACKEE_PROPERTY(ackee::Entity, sensor_second);
     ACKEE_PROPERTY(bool, resize_ok) = false;
 
     void volume(std::int32_t bus, float value) {
@@ -610,9 +622,24 @@ public:
 
     void overlaps(float x, float y, float z, float size) {
         const ackee::Vec3 at{x, y, z};
-        spheres = static_cast<std::int32_t>(overlap_sphere(at, size).size());
-        boxes = static_cast<std::int32_t>(overlap_box(at, ackee::Vec3{size, size, size}, ackee::Quat::identity()).size());
-        capsules = static_cast<std::int32_t>(overlap_capsule(at, size, size * 0.5f, ackee::Quat::identity()).size());
+        const auto nth = [](const std::vector<ackee::Entity>& found, std::size_t n) {
+            return n < found.size() ? found[n] : ackee::Entity{};
+        };
+        const auto found_spheres = overlap_sphere(at, size);
+        spheres = static_cast<std::int32_t>(found_spheres.size());
+        sphere_first = nth(found_spheres, 0);
+        sphere_second = nth(found_spheres, 1);
+        const auto found_boxes = overlap_box(at, ackee::Vec3{size, size, size}, ackee::Quat::identity());
+        boxes = static_cast<std::int32_t>(found_boxes.size());
+        box_first = nth(found_boxes, 0);
+        box_second = nth(found_boxes, 1);
+        const auto found_capsules = overlap_capsule(at, size, size * 0.5f, ackee::Quat::identity());
+        capsules = static_cast<std::int32_t>(found_capsules.size());
+        capsule_first = nth(found_capsules, 0);
+        capsule_second = nth(found_capsules, 1);
+        const auto sensed = overlaps_of(sensor, ackee::LayerMask::all());
+        sensor_first = nth(sensed, 0);
+        sensor_second = nth(sensed, 1);
     }
 
     void resize(float half_height) { resize_ok = resize_character(half_height); }
@@ -763,6 +790,22 @@ public:
     ACKEE_PROPERTY(float, best_x) = 0.0f;
     ACKEE_PROPERTY(float, best_score) = 0.0f;
     ACKEE_PROPERTY(bool, no_query) = false;
+    // What `survey` found (Phase 45d), like `Agent` in the Rust probe.
+    ACKEE_PROPERTY(std::int32_t, grid_count) = -1;
+    ACKEE_PROPERTY(std::int64_t, grid_hash) = 0;
+    ACKEE_PROPERTY(std::int32_t, cover_count) = -1;
+    ACKEE_PROPERTY(std::int64_t, cover_hash) = 0;
+
+    // Runs `ai/grid.query.ron` and `ai/cover.query.ron` against the engine's own agents.
+    void survey() {
+        const ackee::Entity me = entity();
+        const auto grid = env_query(me, "ai/grid.query.ron").value_or(std::vector<ackee::QueryItem>{});
+        grid_count = static_cast<std::int32_t>(grid.size());
+        grid_hash = query_hash(grid);
+        const auto cover = env_query(me, "ai/cover.query.ron").value_or(std::vector<ackee::QueryItem>{});
+        cover_count = static_cast<std::int32_t>(cover.size());
+        cover_hash = query_hash(cover);
+    }
 
     void think() {
         const ackee::Entity me = entity();
@@ -796,7 +839,24 @@ public:
         no_query = !env_query(me, "ai/missing.query.ron").has_value();
     }
 
-    ACKEE_FUNCTIONS(ACKEE_FUNCTION(think))
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(think), ACKEE_FUNCTION(survey))
+
+private:
+    // FNV-1a over each item's position and score, by their bits, in order, as the Rust
+    // probe's `query_hash`.
+    static std::int64_t query_hash(const std::vector<ackee::QueryItem>& items) {
+        std::uint64_t hash = 0xcbf29ce484222325ull;
+        for (const ackee::QueryItem& item : items) {
+            for (const float value : {item.position.x, item.position.y, item.position.z, item.score}) {
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &value, sizeof bits);
+                for (int byte = 0; byte < 4; ++byte) {
+                    hash = (hash ^ ((bits >> (8 * byte)) & 0xffu)) * 0x100000001b3ull;
+                }
+            }
+        }
+        return static_cast<std::int64_t>(hash);
+    }
 };
 ACKEE_REGISTER(CppAgent);
 
@@ -807,9 +867,15 @@ class CppAlarmWriter : public ackee::Component {
 public:
     ACKEE_PROPERTY(std::int32_t, ticks) = 0;
 
+    // Raises `alarm` on even ticks and clears it on odd ones, so a decorator that checks it
+    // lets its task in every other step and blocks it in between.
     void on_fixed_tick(float) override {
         ++ticks;
-        set_blackboard_int(entity(), "alarm", ticks);
+        if (ticks % 2 == 0) {
+            set_blackboard_int(entity(), "alarm", ticks);
+        } else {
+            clear_blackboard_key(entity(), "alarm");
+        }
     }
 };
 ACKEE_REGISTER(CppAlarmWriter);

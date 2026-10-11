@@ -332,3 +332,80 @@ fn contact_force_events_report_hard_hits() {
     }
     assert!(resting_events > 0);
 }
+
+/// Phase 45: a wall made since the last step isn't in the world rays search, but is among the
+/// pending colliders and blocks a segment through it, whether a sync has already built it (a
+/// character's move syncs) or not; a height field not built yet blocks by its bounds. The step
+/// takes them in and the list empties.
+#[test]
+fn colliders_made_since_the_last_step_are_pending_until_it() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    physics.step(&mut world, FRAME);
+    assert!(physics.pending_colliders(&world).is_empty());
+    let (from, to) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -10.0));
+    let through = |physics: &Physics, world: &World, mask: LayerMask| {
+        let rays = physics.raycast_layers(from, to - from, 10.0, None, mask);
+        let pending = physics.pending_colliders(world);
+        (rays.is_some(), pending.blocks(from, to, mask, &[]))
+    };
+
+    // Not synced yet.
+    let wall = fixed(
+        &mut world,
+        Vec3::new(0.0, 1.0, -5.0),
+        collider(ShapeDesc::Cuboid {
+            half_extents: [1.0, 1.0, 0.25],
+        }),
+    );
+    assert_eq!(through(&physics, &world, LayerMask::ALL), (false, true));
+    assert!(
+        !physics
+            .pending_colliders(&world)
+            .blocks(from, to, LayerMask::ALL, &[wall])
+    );
+    assert!(
+        !physics.pending_colliders(&world).blocks(
+            from,
+            Vec3::new(5.0, 1.0, -10.0),
+            LayerMask::ALL,
+            &[]
+        ),
+        "a segment that misses it"
+    );
+    // Synced (built into the sets) by a sync outside a step, still not in the broad phase.
+    physics.sync(&mut world);
+    assert_eq!(through(&physics, &world, LayerMask::ALL), (false, true));
+    assert_eq!(through(&physics, &world, LayerMask::NONE), (false, false));
+    // The step takes it in: rays find it and nothing is pending.
+    physics.step(&mut world, FRAME);
+    assert_eq!(through(&physics, &world, LayerMask::ALL), (true, false));
+
+    // A height field not built yet: its bounds.
+    world.despawn(wall);
+    physics.step(&mut world, FRAME);
+    let mound = fixed(
+        &mut world,
+        Vec3::new(0.0, 0.0, -5.0),
+        collider(ShapeDesc::HeightField {
+            size: [4.0, 2.0, 4.0],
+            rows: 2,
+            columns: 2,
+            heights: vec![0.0, 1.0, 1.0, 0.0],
+        }),
+    );
+    assert_eq!(through(&physics, &world, LayerMask::ALL), (false, true));
+    assert!(
+        !physics.pending_colliders(&world).blocks(
+            Vec3::new(0.0, 3.0, 0.0),
+            Vec3::new(0.0, 3.0, -10.0),
+            LayerMask::ALL,
+            &[]
+        ),
+        "over it"
+    );
+    physics.step(&mut world, FRAME);
+    assert!(physics.pending_colliders(&world).is_empty());
+    let _ = mound;
+}

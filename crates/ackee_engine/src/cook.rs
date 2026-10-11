@@ -640,19 +640,28 @@ fn cook_one(
             (CookKind::Data, bytes, true)
         }
         "ron" if name.ends_with(".sky.ron") => {
-            // A sky asset (Phase 50): cooked to its lighting here, under its own name, so a
-            // scene that names it loads the cooked environment from the pack.
+            // A sky asset (Phase 50): cooked here, under its own name, to its lighting and
+            // its backdrop -- BC6H where the cook compresses textures, a face at a time, up
+            // to 4096 a face -- so a scene that names it loads the cooked sky from the pack.
             let text = utf8(name, &bytes)?;
             let asset =
                 ackee_asset::sky::SkyAsset::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
             let source = ackee_asset::sky::load_source(&asset, path)
                 .map_err(|e| format!("`{name}`: {e}"))?;
-            let sky = ackee_asset::sky::cook(&asset, &source);
+            let sky =
+                ackee_asset::sky::cook_with(&asset, &source, context.options.compress_textures);
             (
                 CookKind::Environment,
-                ackee_asset::cooked::encode_environment(&sky.environment),
+                ackee_asset::cooked::encode_sky(&sky),
                 true,
             )
+        }
+        "reflection" => {
+            // A reflection probe's captured cube (Phase 50f), already a cooked environment:
+            // checked, and packed as it is.
+            ackee_asset::cooked::decode_environment(&bytes)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Environment, bytes, true)
         }
         "hdr" => {
             let image = ackee_asset::environment::HdrImage::decode(&bytes)
@@ -687,7 +696,14 @@ fn cook_one(
             ackee_terrain::TileData::decode(&bytes).map_err(|e| format!("`{name}`: {e}"))?;
             (CookKind::TerrainTile, bytes, true)
         }
-        "wav" => (CookKind::Sound, bytes, true),
+        // A sound marked to stream (`<sound>.stream`, Phase 39b) is stored as it is, so the
+        // player reads it from the pack a piece at a time; a compressed entry could only be
+        // read whole. The formats that compress themselves gain nothing from LZ4 anyway.
+        "wav" => (
+            CookKind::Sound,
+            bytes,
+            !ackee_audio::stream_marker(path).is_file(),
+        ),
         "ogg" | "flac" | "mp3" => (CookKind::Sound, bytes, false),
         "ttf" | "otf" => (CookKind::Font, bytes, true),
         "ron" if Some(name) == context.scene_name.as_deref() => {
@@ -1862,11 +1878,13 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
     Ok(report)
 }
 
-/// File types that go into a pack; anything else is skipped.
+/// File types that go into a pack; anything else is skipped. `stream` is the empty side-car
+/// that marks a sound to stream (Phase 39b): without it a packaged game would decode the sound
+/// whole.
 const PACKED_EXTENSIONS: &[&str] = &[
     "gltf", "glb", "png", "jpg", "jpeg", "exr", "tga", "tif", "tiff", "webp", "dds", "hdr", "cube",
-    "probes", "tile", "wav", "ogg", "flac", "mp3", "ttf", "otf", "ron", "txt", "json", "toml",
-    "csv", "ies", "ackhair", "biome",
+    "probes", "tile", "wav", "ogg", "flac", "mp3", "stream", "ttf", "otf", "ron", "txt", "json",
+    "toml", "csv", "ies", "ackhair", "biome",
 ];
 
 fn collect(

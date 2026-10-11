@@ -215,6 +215,22 @@ pub enum AudioRequest {
         filter: FilterRequest,
         seconds: f32,
     },
+    /// Send one of a bus's three EQ bands (0 the low shelf, 1 the peak, 2 the high shelf)
+    /// towards a frequency, a gain in decibels and a Q over a time, leaving its cutoffs and its
+    /// other bands as they are (Phase 40a).
+    BusEq {
+        bus: u8,
+        band: u8,
+        eq: [f32; 3],
+        seconds: f32,
+    },
+    /// The same for a loop's or a positional sound's own filters.
+    VoiceEq {
+        handle: u32,
+        band: u8,
+        eq: [f32; 3],
+        seconds: f32,
+    },
     /// Send a snapshot of the project's towards a weight over a time.
     Snapshot {
         name: String,

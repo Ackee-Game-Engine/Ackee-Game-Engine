@@ -1,0 +1,10 @@
+// The arena's ambience bed (Phase 40): a low hum, looped on the ambience bus, which the
+// gunfire on the effects bus ducks. Started by `ArenaCamera` on each machine that watches.
+(
+    variations: [(path: "sounds/arena_hum.flac")],
+    bus: "ambience",
+    volume: (0.6, 0.6),
+    voice_limit: 1,
+    priority: 220,
+    looping: true,
+)

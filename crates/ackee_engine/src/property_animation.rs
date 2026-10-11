@@ -53,6 +53,17 @@ impl PropertyAnimator {
         }
     }
 
+    /// The tracks skipped with a warning so far, by index: those naming an entity, component
+    /// or field that is not there, or keyed with values that do not fit it.
+    pub fn skipped(&self) -> Vec<usize> {
+        self.warned
+            .iter()
+            .enumerate()
+            .filter(|(_, warned)| **warned)
+            .map(|(track, _)| track)
+            .collect()
+    }
+
     /// Moves the clock on by `delta` seconds: looping clips wrap, the rest stop at the end.
     pub fn advance(&mut self, delta: f32) {
         if !self.playing {

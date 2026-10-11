@@ -695,6 +695,44 @@ pub fn resume(
     }
 }
 
+/// The latent engine calls the instance's suspended runs are waiting on, in the order they
+/// suspended: each one's engine function and the arguments its poll and its cancel take (the
+/// handle its start answered, then the node's arguments again; see
+/// [`crate::latent_cancel_name`]).
+///
+/// A host that drops an instance -- its entity despawned, its component removed, its module
+/// reloaded -- cancels these, so work that outlives its polls (a path being walked, a montage
+/// playing) ends with the graph that asked for it rather than being left to nobody.
+pub fn waiting_natives(program: &Program, instance: &Instance) -> Vec<(String, Vec<Value>)> {
+    instance
+        .suspended
+        .iter()
+        .filter_map(|waiting| {
+            let frame = &waiting.frame;
+            let body = program.graph.bodies.get(usize::from(frame.body))?;
+            // A latent node resumes at its poll, the instruction after its wait.
+            let Instr::CallNative { name, args, .. } = body.code.get(frame.pc as usize)? else {
+                return None;
+            };
+            let poll = program.graph.names.get(name.0 as usize)?;
+            let native = poll.strip_suffix(&crate::registry::latent_poll_name(""))?;
+            // A suspended event graph's registers are back in the instance.
+            let registers = match frame.holding {
+                true => &frame.locals,
+                false => instance.ubergraphs.get(usize::from(frame.body))?,
+            };
+            let values = args
+                .iter()
+                .map(|op| match op {
+                    Operand::Const(c) => program.constants.get(c.0 as usize).cloned(),
+                    Operand::Reg(r) => registers.get(usize::from(r.0)).cloned(),
+                })
+                .collect::<Option<Vec<Value>>>()?;
+            Some((native.to_owned(), values))
+        })
+        .collect()
+}
+
 /// Where the instance's paused run is: its call stack, innermost frame first.
 pub fn paused_stack(program: &Program, instance: &Instance) -> Option<Vec<StackEntry>> {
     let debug = instance.debug.as_deref()?;

@@ -19,7 +19,7 @@ use ackee_ecs::{Component, Entity, World};
 use ackee_gameplay::attributes::Attributes;
 use ackee_gameplay::effects::{EffectDesc, Effects};
 use ackee_gameplay::smart_objects::{SmartObject, SmartObjectDesc};
-use ackee_gameplay::tables::DataTable;
+use ackee_gameplay::tables::{ColumnType, DataTable};
 use ackee_gameplay::tags::{TagQuery, TagRegistry, TagSet};
 
 pub use ackee_gameplay as rules;
@@ -87,6 +87,8 @@ impl EffectLibrary {
 pub struct TableLibrary {
     root: PathBuf,
     loaded: BTreeMap<String, Result<DataTable, String>>,
+    /// Each table's `row_type` checked against its reflected struct, by path, once.
+    row_types: BTreeMap<String, Result<(), String>>,
 }
 
 impl TableLibrary {
@@ -94,6 +96,7 @@ impl TableLibrary {
         Self {
             root: root.to_owned(),
             loaded: BTreeMap::new(),
+            row_types: BTreeMap::new(),
         }
     }
 
@@ -254,6 +257,13 @@ pub fn set_attribute_base(world: &mut World, entity: Entity, name: &str, value: 
         .is_some_and(|state| state.attributes.set_base(name, value))
 }
 
+/// The fixed tick a client is predicting (Phase 54b): a networked client's session sets it
+/// each tick and while it plays ticks again, so a predicted effect knows the tick it was made
+/// at and the engine can settle it when the server's state for that tick arrives. Without it
+/// a predicted effect waits for gameplay's own `settle_effect`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PredictionTick(pub u64);
+
 /// Applies the effect at `path` to an entity; its id. `predicted` marks a client's guess the
 /// server confirms or rejects. `None` for an entity without attributes or an effect that will
 /// not load.
@@ -264,12 +274,16 @@ pub fn apply_effect(world: &mut World, entity: Entity, path: &str, predicted: bo
         desc.tags.iter().map(String::as_str),
         "an effect's tags",
     );
+    let tick = world.resource::<PredictionTick>().map(|t| t.0);
     let state = world.get_mut::<GameplayAttributes>(entity)?;
     let GameplayAttributes {
         attributes,
         effects,
     } = state;
-    Some(effects.apply(attributes, path, &desc, predicted))
+    Some(match (predicted, tick) {
+        (true, Some(tick)) => effects.apply_predicted_at(attributes, path, &desc, tick),
+        _ => effects.apply(attributes, path, &desc, predicted),
+    })
 }
 
 pub fn remove_effect(world: &mut World, entity: Entity, id: u64) -> bool {
@@ -374,6 +388,35 @@ pub fn table_cell(
         .get(path)?
         .get(key, column)
         .cloned()
+}
+
+/// The fields of a reflected struct by name, each with the column type that holds it: what
+/// [`check_table_row_type`] checks a table against. The script host answers it from the
+/// loaded modules.
+pub type RowFields<'a> = &'a dyn Fn(&str) -> Option<Vec<(String, Option<ColumnType>)>>;
+
+/// Checks a table's `row_type` against the reflected struct it names (Phase 54c), the first
+/// time the table is read with modules to ask: the columns must be the struct's fields, of
+/// their types. A mismatch is an error, logged once so the editor's Problems panel lists it;
+/// the table is still read by its columns. `None` for a table that does not load, names no row
+/// type, or names one no module has.
+pub fn check_table_row_type(
+    world: &mut World,
+    path: &str,
+    fields: RowFields<'_>,
+) -> Option<Result<(), String>> {
+    let library = world.resource_mut::<TableLibrary>()?;
+    if let Some(done) = library.row_types.get(path) {
+        return Some(done.clone());
+    }
+    let table = library.get(path)?;
+    let row_type = table.row_type.clone()?;
+    let result = table.check_row_type(&fields(&row_type)?);
+    if let Err(error) = &result {
+        ackee_core::log::error!(%path, %row_type, %error, "a table's columns do not match its row type");
+    }
+    library.row_types.insert(path.to_owned(), result.clone());
+    Some(result)
 }
 
 /// A table's row keys, in order.

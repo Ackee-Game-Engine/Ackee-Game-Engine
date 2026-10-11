@@ -327,7 +327,9 @@ pub const TOOLS: &[ToolDesc] = &[
             ParamType::Text,
             "The slot; `quick` by default",
         )],
-        result: "the slot and how many entities were spawned.",
+        result: "the slot, how many entities were spawned, the save version it was written \
+                 with, and `fell_back`: why the slot itself could not be used when its backup \
+                 loaded instead (`null` otherwise).",
         read_only: false,
         long_running: false,
     },
@@ -1080,15 +1082,22 @@ fn load(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
             .ok_or_else(|| ToolError::new("the running game has no save directory"))?;
         (assets.save_path(&slot), assets.root.clone())
     };
-    let scene = ackee_engine::scene::save_slot::load(&path)
-        .map_err(|error| ToolError::new(error.to_string()))?
-        .scene;
+    let loaded = ackee_engine::scene::save_slot::load(&path)
+        .map_err(|error| ToolError::new(error.to_string()))?;
+    if let Some(why) = &loaded.fell_back {
+        // As the game's own load says it, so the editor's Problems panel lists it too.
+        ackee_engine::core::log::error!(slot = %slot, %why, "the save slot was damaged; loaded its backup");
+    }
     let world = session.editor_mut().world_mut();
     ackee_engine::game::clear_scene(world);
-    let spawned = ackee_engine::game::spawn_scene(world, &scene, &root).map_err(ToolError::new)?;
+    let spawned =
+        ackee_engine::game::spawn_scene(world, &loaded.scene, &root).map_err(ToolError::new)?;
     Ok(ToolOutput::json(json!({
         "slot": slot,
         "entities": spawned.len(),
+        "version": loaded.version,
+        // Why the slot itself couldn't be used, when what loaded was its backup.
+        "fell_back": loaded.fell_back,
     })))
 }
 

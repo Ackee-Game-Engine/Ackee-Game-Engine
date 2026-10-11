@@ -22,6 +22,9 @@
 //!   nvngx_dlssg.dll        Frame Generation's when they are there too, and
 //!   DLSS-LICENSE.txt       the DLSS SDK's licence, and
 //!   DLSS-NOTICES.txt       the notices NVIDIA's libraries carry (see [`dlss`])
+//!   ackee_steam.dll        only for a game with `[platform] steam_app_id`, when this
+//!   steam_api64.dll        installation has them: the Steam shim and Valve's library (on
+//!                          Linux libackee_steam.so and libsteam_api.so; see [`steam`])
 //! ```
 //!
 //! **In layers** (Phase 44a). With `--chunk` the cooked content is split by the project's
@@ -131,6 +134,10 @@ pub struct Packaged {
     pub dxc: Vec<PathBuf>,
     /// The DLSS libraries copied in beside the player, if any (see [`dlss`]).
     pub dlss: Vec<PathBuf>,
+    /// The Steam shim and Valve's library copied in beside the player, if any (see [`steam`]).
+    pub steam: Vec<PathBuf>,
+    /// Why a game with a Steam app id was packaged without them.
+    pub steam_missing: Option<String>,
     /// The Agility SDK's runtime and licence copied into `D3D12\`, if any (see [`agility`]).
     pub agility: Vec<PathBuf>,
     /// Where this build's debug symbols were kept, outside the package (see [`keep_symbols`]).
@@ -260,6 +267,7 @@ pub fn package_layered(
     let dxc = dxc(out)?;
     let agility = agility(out)?;
     let dlss = dlss(out)?;
+    let (steam, steam_missing) = steam(project, out)?;
     let graphs = copy_graph_modules(project, out)?;
     let notices = out.join(NOTICES_FILE);
     std::fs::write(&notices, NOTICES)
@@ -337,6 +345,8 @@ pub fn package_layered(
         report,
         dxc,
         dlss,
+        steam,
+        steam_missing,
         agility,
         symbols,
         chunks,
@@ -660,6 +670,46 @@ pub fn dlss_summary(copied: &[PathBuf]) -> String {
         })
         .collect();
     names.join(", ")
+}
+
+/// Copies the Steam shim and Valve's library into the package of a game with `[platform]
+/// steam_app_id` (Phase 44b), so the player finds Steam beside itself; a game without an app id
+/// gets neither, whatever this installation has. Returns what was copied, or for a game with an
+/// app id why nothing was (see [`crate::paths::steam_libraries`]): such a game still runs, on
+/// the null backend, and its log says why.
+///
+/// Valve's library is the only file of the Steamworks SDK a game carries, from its
+/// `redistributable_bin`, which the Steamworks SDK Access Agreement lets a developer
+/// distribute with their game; it asks for no notice beside it. No `steam_appid.txt` is
+/// written: the shim names the app to Steamworks itself, and Valve asks that the file not ship.
+fn steam(project: &Project, out: &Path) -> Result<(Vec<PathBuf>, Option<String>), String> {
+    if project.manifest.platform.steam_app_id.is_none() {
+        return Ok((Vec::new(), None));
+    }
+    let libraries = match crate::paths::steam_libraries() {
+        Ok(libraries) => libraries,
+        Err(reason) => return Ok((Vec::new(), Some(reason))),
+    };
+    let mut copied = Vec::new();
+    for library in &libraries {
+        let name = library
+            .file_name()
+            .ok_or("the Steam library path has no file name")?;
+        let to = out.join(name);
+        copy(library, &to)?;
+        copied.push(to);
+    }
+    Ok((copied, None))
+}
+
+/// The file names [`steam`] copied, for `ackee package` to say.
+pub fn steam_summary(copied: &[PathBuf]) -> String {
+    copied
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Adds the dedicated server to a package: `server` renamed after the game, and `server.toml`

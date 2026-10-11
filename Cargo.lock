@@ -72,6 +72,7 @@ dependencies = [
  "glam 0.33.7",
  "gltf",
  "image",
+ "ktx2",
  "pollster",
  "ron",
  "serde",
@@ -86,6 +87,8 @@ dependencies = [
  "ackee_core",
  "ackee_vfs",
  "kira",
+ "libm",
+ "symphonia-core",
 ]
 
 [[package]]
@@ -261,6 +264,8 @@ dependencies = [
  "ron",
  "serde",
  "toml 1.1.6+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
  "windows",
  "winit",
 ]
@@ -603,6 +608,7 @@ dependencies = [
  "ackee_audio",
  "ackee_graph",
  "kira",
+ "libm",
 ]
 
 [[package]]
@@ -4131,6 +4137,10 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_23"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_24"
 version = "0.1.0"
 
 [[package]]

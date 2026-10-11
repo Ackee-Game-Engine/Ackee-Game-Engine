@@ -33,19 +33,34 @@ pub fn sine(phase: f32) -> f32 {
 
 /// The music's tempo and where it is, for clocks that follow it: `(beats a minute, beats
 /// since the music started)` at the moment a block starts, or `None` with no music playing.
+///
+/// `sample` is how many samples the voice asking has played, at `rate` a second: what a source
+/// that keeps no time of its own (an offline render's) works the beat out from. A source that
+/// follows a clock elsewhere (the live music's) can ignore it.
 pub trait TempoSource: Send + Sync {
-    fn now(&self) -> Option<(f64, f64)>;
+    fn now(&self, sample: u64, rate: u32) -> Option<(f64, f64)>;
 }
 
-/// A tempo that never changes, starting at beat 0: what an offline render follows.
+/// A tempo that never changes, at beat `start` when the voice starts and counting on from
+/// there: music that was already playing, for an offline render.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FixedTempo {
     pub bpm: f64,
+    /// The music's beat at the voice's first sample.
+    pub start: f64,
+}
+
+impl FixedTempo {
+    /// `bpm`, from beat 0 as the voice starts.
+    pub fn new(bpm: f64) -> Self {
+        Self { bpm, start: 0.0 }
+    }
 }
 
 impl TempoSource for FixedTempo {
-    fn now(&self) -> Option<(f64, f64)> {
-        Some((self.bpm, 0.0))
+    fn now(&self, sample: u64, rate: u32) -> Option<(f64, f64)> {
+        let seconds = sample as f64 / f64::from(rate.max(1));
+        Some((self.bpm, self.start + seconds * self.bpm / 60.0))
     }
 }
 
@@ -685,8 +700,10 @@ impl State {
                 }
             }
             (Kind::Semitones, _) => {
+                // `libm`'s power of two rather than the platform's, so it is the same bits
+                // everywhere (see the crate's determinism notes).
                 for i in 0..BLOCK {
-                    out[i] = (inputs[0][i] / 12.0).exp2();
+                    out[i] = libm::exp2f(inputs[0][i] / 12.0);
                 }
             }
             _ => out[..BLOCK].fill(0.0),

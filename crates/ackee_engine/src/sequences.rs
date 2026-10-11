@@ -13,7 +13,7 @@
 //! `Keep` leaves everything as it last set it, `Restore` puts back every field and camera it
 //! touched as they were before it started.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -56,13 +56,25 @@ pub struct PlayingSequence {
     warned: HashSet<String>,
 }
 
-/// The sequences playing in a world, and the handles of those that have stopped.
+/// The sequences playing in a world, and the handles of those that ended on the last tick.
 #[derive(Debug, Clone, Default)]
 pub struct Sequences {
     next: u32,
+    /// The sequences playing, in the order they started. While [`play_sequences`] moves one,
+    /// that one is out of this list and in `moving`.
     pub playing: Vec<PlayingSequence>,
-    /// Handles of sequences that ran to their end, for a latent node to see.
+    /// Handles of the sequences that ran to their end on the last tick; each tick replaces
+    /// them, so the list never grows.
     pub finished: Vec<u32>,
+    /// The sequence [`play_sequences`] is moving now, by handle, with the time the tick is
+    /// moving it to, so its own events can ask after it.
+    moving: Option<(u32, f32)>,
+    /// Whether [`play_sequences`] is under way: a stop asked for meanwhile, from a sequence's
+    /// event, waits in `stopping` for the tick's end, when gameplay code is not running and
+    /// fields can be put back through it.
+    ticking: bool,
+    /// Sequences asked to stop while [`play_sequences`] was under way.
+    stopping: Vec<u32>,
 }
 
 /// Starts the sequence in `path` (relative to the asset directory, or absolute), returning its
@@ -102,26 +114,101 @@ pub fn play_desc(world: &mut World, mut desc: SequenceDesc, path: &Path) -> u32 
 }
 
 /// Stops a sequence, leaving what its `stop` setting says. Whether it was playing.
+///
+/// Asked from a sequence's event (while [`play_sequences`] runs), the stop takes effect at
+/// once -- [`time`] answers `None` from then on, and a sequence stopping itself fires nothing
+/// more -- and what it leaves is settled at the end of that tick, once gameplay code has
+/// returned.
 pub fn stop(world: &mut World, handle: u32) -> bool {
     let Some(sequences) = world.resource_mut::<Sequences>() else {
         return false;
     };
-    let Some(index) = sequences.playing.iter().position(|s| s.handle == handle) else {
+    let playing = sequences.playing.iter().any(|s| s.handle == handle)
+        || sequences.moving.is_some_and(|(moving, _)| moving == handle);
+    if !playing || sequences.stopping.contains(&handle) {
         return false;
-    };
+    }
+    if sequences.ticking {
+        sequences.stopping.push(handle);
+        return true;
+    }
+    let index = sequences
+        .playing
+        .iter()
+        .position(|s| s.handle == handle)
+        .expect("checked above");
     let sequence = sequences.playing.remove(index);
     finish(world, sequence);
     true
 }
 
-/// Seconds into a playing sequence; `None` once it has stopped.
+/// Seconds into a playing sequence; `None` once it has stopped. Asked from a sequence's own
+/// event, it is the time this tick moves the sequence to.
 pub fn time(world: &World, handle: u32) -> Option<f32> {
-    world
-        .resource::<Sequences>()?
+    let sequences = world.resource::<Sequences>()?;
+    if sequences.stopping.contains(&handle) {
+        return None;
+    }
+    if let Some((moving, time)) = sequences.moving
+        && moving == handle
+    {
+        return Some(time);
+    }
+    sequences
         .playing
         .iter()
         .find(|s| s.handle == handle)
         .map(|s| s.time)
+}
+
+/// Whether the sequence `handle` has been asked to stop during this tick.
+fn stopping(world: &World, handle: u32) -> bool {
+    world
+        .resource::<Sequences>()
+        .is_some_and(|s| s.stopping.contains(&handle))
+}
+
+/// What the playing sequences hold now, for the game report: each one's time, and each number
+/// its property tracks key, as `"<file> time"` and `"<file> <target> <component>.<field>"`,
+/// the file relative to `root`. Vectors, rotations and the rest are left out: a sequence-driven
+/// number (a light's intensity, a door's angle) is what makes a frame caught mid-sequence
+/// comparable without a picture. Empty while none plays, so a run's report outside a sequence
+/// is what it always was.
+pub fn report(world: &World, root: &Path) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    let Some(sequences) = world.resource::<Sequences>() else {
+        return out;
+    };
+    let host = world.resource::<ScriptHost>();
+    for sequence in &sequences.playing {
+        let file = sequence
+            .path
+            .strip_prefix(root)
+            .unwrap_or(&sequence.path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        out.insert(format!("{file} time"), f64::from(sequence.time));
+        for track in &sequence.desc.properties {
+            let Some(entity) = find_path(world, &track.target) else {
+                continue;
+            };
+            let number = match read_field(world, host, entity, &track.component, &track.field) {
+                Some(PropertyValue::F32(v)) => f64::from(v),
+                Some(PropertyValue::F64(v)) => v,
+                Some(PropertyValue::I32(v)) => f64::from(v),
+                Some(PropertyValue::U32(v)) => f64::from(v),
+                _ => continue,
+            };
+            out.insert(
+                format!(
+                    "{file} {} {}.{}",
+                    track.target, track.component, track.field
+                ),
+                number,
+            );
+        }
+    }
+    out
 }
 
 /// The entity a sequence's path names: a top-level entity by name, then children by name.
@@ -143,6 +230,11 @@ pub fn find_path(world: &World, path: &str) -> Option<Entity> {
 pub struct StartSequence(pub String);
 
 /// Fixed update: moves every playing sequence on by the fixed step.
+///
+/// The sequences move in the order they started, each taken out of the list only while it
+/// moves, so an event can stop or ask after its own sequence or any other. Stops asked for
+/// during the tick are settled at its end, in the order they were asked, then the sequences
+/// that reached their end.
 pub fn play_sequences(world: &mut World) {
     if let Some(StartSequence(path)) = world.remove_resource::<StartSequence>()
         && let Err(error) = play(world, &path)
@@ -152,32 +244,49 @@ pub fn play_sequences(world: &mut World) {
     let Some(sequences) = world.resource_mut::<Sequences>() else {
         return;
     };
+    sequences.finished.clear();
     if sequences.playing.is_empty() {
         return;
     }
-    let playing = std::mem::take(&mut sequences.playing);
+    // Sequences started by this tick's events are not moved until the next.
+    let handles: Vec<u32> = sequences.playing.iter().map(|s| s.handle).collect();
+    sequences.ticking = true;
     let step = world
         .resource::<ackee_core::FixedTime>()
         .map_or(0.0, ackee_core::FixedTime::step_secs);
     let mut host = world.remove_resource::<ScriptHost>();
-    let mut still = Vec::new();
     let mut ended = Vec::new();
-    for mut sequence in playing {
+    for handle in handles {
+        let sequences = world.resource_mut::<Sequences>().expect("checked above");
+        if sequences.stopping.contains(&handle) {
+            continue;
+        }
+        let Some(index) = sequences.playing.iter().position(|s| s.handle == handle) else {
+            continue;
+        };
+        let mut sequence = sequences.playing.remove(index);
+        let to = (sequence.time + step).min(sequence.desc.duration());
+        sequences.moving = Some((handle, to));
         let done = advance(world, host.as_mut(), &mut sequence, step);
-        if done {
+        let sequences = world.resource_mut::<Sequences>().expect("checked above");
+        sequences.moving = None;
+        if done && !sequences.stopping.contains(&handle) {
             ended.push(sequence);
         } else {
-            still.push(sequence);
+            // Still playing, or stopped by an event and waiting for the tick's end in place.
+            let index = index.min(sequences.playing.len());
+            sequences.playing.insert(index, sequence);
         }
     }
     if let Some(host) = host {
         world.insert_resource(host);
     }
     let sequences = world.resource_mut::<Sequences>().expect("checked above");
-    // Sequences started by this tick's events go after the ones already playing.
-    let started = std::mem::take(&mut sequences.playing);
-    sequences.playing = still;
-    sequences.playing.extend(started);
+    sequences.ticking = false;
+    let stopping = std::mem::take(&mut sequences.stopping);
+    for handle in stopping {
+        stop(world, handle);
+    }
     for sequence in ended {
         let handle = sequence.handle;
         finish(world, sequence);
@@ -286,6 +395,10 @@ fn advance(
         })();
         if let Err(reason) = result {
             said(sequence, reason);
+        }
+        if stopping(world, sequence.handle) {
+            // An event stopped its own sequence: nothing after it happens.
+            return true;
         }
     }
 

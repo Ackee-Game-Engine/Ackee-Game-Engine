@@ -260,7 +260,10 @@ pub fn feed_precipitation(world: &mut World) {
         .and_then(|weather| {
             let intensity = weather.precipitation_intensity();
             (intensity > 0.0).then(|| ackee_render::PrecipitationFrame {
-                kind: match weather.precipitation_kind {
+                // What falls where the camera is (Phase 53): the region's kind at the region's
+                // temperature, so walking up into a cold volume turns the rain to snow around
+                // the player. Sleet and hail draw as rain, dust and ash too, for now.
+                kind: match weather.falling_kind() {
                     crate::weather::PrecipitationKind::Snow => {
                         ackee_render::PrecipitationKind::Snow
                     }

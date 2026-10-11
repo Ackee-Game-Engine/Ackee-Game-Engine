@@ -408,17 +408,21 @@ impl Game {
             self.sound(ctx, "shield", 0.7);
             self.shield_flash = 0.5;
         }
-        self.shield -= absorbed;
         let through = amount - absorbed;
         if through > 0.0 {
-            self.health -= through;
             self.hurt = 0.6;
             self.sound(ctx, "hurt", 0.7);
         } else {
             self.shield_flash = self.shield_flash.max(0.2);
         }
-        // Damage lands on the attributes at once, not at the end of the frame.
-        self.push_vitals(ctx);
+        // The hit is a gameplay effect (Phase 54b): what the shield takes and what gets through
+        // are its magnitudes, handed over in the player's `incoming_shield` and
+        // `incoming_health`, and it lands on the attributes at once.
+        let me = ctx.entity();
+        ctx.set_attribute_base(me, "incoming_shield", absorbed);
+        ctx.set_attribute_base(me, "incoming_health", through);
+        ctx.apply_effect(me, HIT_EFFECT, false);
+        self.pull_vitals(ctx);
         let to = from - ctx.transform().translation;
         let bearing = to.x.atan2(-to.z);
         self.damage_from.push((wrap(bearing + self.yaw), 1.2));

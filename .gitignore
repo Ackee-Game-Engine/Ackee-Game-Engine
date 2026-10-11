@@ -37,3 +37,11 @@ samples/highlands_assets/terrain/highlands.expo
 
 # Python bytecode from running the Blender add-on's tests.
 __pycache__/
+
+# Valve's Steamworks files never go in the repository (ADR 0082): `ackee package` and the
+# shim's tests copy steam_api64.dll / libsteam_api.so from the SDK `STEAMWORKS_SDK` names, and
+# steam_appid.txt is a developer's own file that Valve asks games not to ship.
+steam_api64.dll
+steam_api.dll
+libsteam_api.so
+steam_appid.txt

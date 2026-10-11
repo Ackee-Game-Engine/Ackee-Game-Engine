@@ -14,6 +14,10 @@
 //! leaves them out: across languages they agree to within a few units in the last place, not
 //! bit for bit.
 //!
+//! The graph's `FindLookAt` is not here at all: it is the VM's own look-at rotation (glam's,
+//! with +Y up), the rotation the SDKs build from `look_at`-style helpers of their own, so it
+//! too is outside the fingerprint and agrees with them to rounding, not to the bit.
+//!
 //! The operations are written one at a time, in the order the SDKs write them, so that no
 //! compiler is tempted to fuse a multiply and an add. Vectors and rotations are arrays
 //! (`[x, y, z]`, `[x, y, z, w]`), as the graph VM holds them.

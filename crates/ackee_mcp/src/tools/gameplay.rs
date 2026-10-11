@@ -38,7 +38,8 @@ pub const TOOLS: &[ToolDesc] = &[
             ),
             Param::optional("csv", ParamType::Bool, "Answer CSV instead of rows"),
         ],
-        result: "columns and rows, or csv.",
+        result: "columns and rows, or csv; and `row_type`: the struct the rows are, whether a \
+                 loaded module reflects it, and how the columns differ from its fields.",
         read_only: true,
         long_running: false,
     },
@@ -154,9 +155,32 @@ fn table(session: &Session, args: &Args) -> Result<ToolOutput, ToolError> {
             json!({ "key": key, "cells": cells })
         })
         .collect();
-    Ok(ToolOutput::json(
-        json!({ "columns": columns, "rows": rows }),
-    ))
+    Ok(ToolOutput::json(json!({
+        "columns": columns,
+        "rows": rows,
+        "row_type": row_type(session, &table),
+    })))
+}
+
+/// What the table says its rows are, and whether its columns are that struct's fields (Phase
+/// 54c), as far as the loaded modules know it: `null` without a `row_type`.
+fn row_type(session: &Session, table: &DataTable) -> serde_json::Value {
+    let Some(name) = &table.row_type else {
+        return serde_json::Value::Null;
+    };
+    let fields = session
+        .editor()
+        .world()
+        .resource::<ackee_engine::script_host::ScriptHost>()
+        .and_then(|host| host.table_row_fields(name));
+    match fields {
+        None => json!({ "name": name, "known": false, "problems": null }),
+        Some(fields) => json!({
+            "name": name,
+            "known": true,
+            "problems": table.check_row_type(&fields).err(),
+        }),
+    }
 }
 
 fn table_import(session: &Session, args: &Args) -> Result<ToolOutput, ToolError> {

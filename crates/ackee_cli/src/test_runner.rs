@@ -43,16 +43,19 @@ pub fn setup(project: &Project, module: Option<PathBuf>) -> Result<TestSetup, St
     })
 }
 
-/// The JSON a child prints for its result.
+/// The JSON a child prints for its result, on one line: whatever a failing test's message
+/// holds (quotes, back slashes, control characters, any Unicode) is escaped as JSON escapes it.
 pub fn result_json(result: &TestResult) -> String {
     let failure = match &result.failure {
-        None => "null".to_owned(),
-        Some((frame, message)) => format!("{{\"frame\": {frame}, \"message\": {message:?}}}"),
+        None => serde_json::Value::Null,
+        Some((frame, message)) => serde_json::json!({ "frame": frame, "message": message }),
     };
-    format!(
-        "{{\"name\": {:?}, \"frames\": {}, \"failure\": {failure}}}",
-        result.name, result.frames
-    )
+    serde_json::json!({
+        "name": result.name,
+        "frames": result.frames,
+        "failure": failure,
+    })
+    .to_string()
 }
 
 /// Reads a child's result line back.
@@ -180,7 +183,14 @@ mod tests {
 
     #[test]
     fn a_result_line_round_trips() {
-        for failure in [None, Some((42, "the door is \"shut\"".to_owned()))] {
+        // Rust's `{:?}` escapes control characters as JSON cannot read (`\u{1b}`): the message
+        // of a failing test must come back whole whatever it holds.
+        let awkward = "the door is \"shut\"\\ it's\nnot \u{1b}[31mopen\u{1b}[0m \u{7f} \u{2028} caf\u{e9} \u{1f6aa}\t";
+        for failure in [
+            None,
+            Some((42, "the door is \"shut\"".to_owned())),
+            Some((7, awkward.to_owned())),
+        ] {
             let result = TestResult {
                 name: "opens_the_door".into(),
                 frames: 42,
@@ -188,6 +198,7 @@ mod tests {
                 report: String::new(),
             };
             let line = format!("{MARKER}{}", result_json(&result));
+            assert_eq!(line.lines().count(), 1, "one line: {line}");
             let back = parse_result(&line).unwrap();
             assert_eq!(back.name, result.name);
             assert_eq!(back.frames, 42);

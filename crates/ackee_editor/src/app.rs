@@ -424,6 +424,8 @@ pub struct UiState {
     pub asset: crate::asset::AssetPanel,
     /// The Library tab's searches, results and downloads.
     pub library: crate::library::LibraryPanel,
+    /// The Sky card's draft of the scene's sky asset, and the presets' thumbnails.
+    pub sky: crate::sky::SkyPanel,
     pub hierarchy_filter: String,
     /// The primary selection the hierarchy last scrolled to: when the selection changes
     /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
@@ -671,6 +673,7 @@ impl EditorApp {
                 asset_selection: None,
                 asset: Default::default(),
                 library: Default::default(),
+                sky: Default::default(),
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
                 hierarchy_scroll: None,
@@ -2232,6 +2235,21 @@ impl EditorApp {
                 .clicked()
             {
                 self.bake_lighting();
+            }
+            if ui
+                .button("Capture Reflections")
+                .on_hover_text(
+                    "Draw the scene from each reflection probe that names a captured file into \
+                     its cube: what the Downlevel tier lights a room inside the probe's box from",
+                )
+                .clicked()
+                && let Some(lines) = self.ui.report(self.editor.capture_reflections())
+            {
+                for line in &lines {
+                    self.ui.log.push(format!("[capture] {line}"));
+                }
+                self.ui
+                    .notify(format!("Captured {} reflection probes", lines.len()));
             }
             ui.add_enabled(
                 !baking,

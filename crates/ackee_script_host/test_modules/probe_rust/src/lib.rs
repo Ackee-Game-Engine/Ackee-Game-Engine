@@ -1680,8 +1680,9 @@ fn bus_of(bus: i32) -> Option<ackee::Bus> {
 
 impl Behaviour for Mixer {}
 
-/// Every ABI 1.26 call from gameplay code: a bus's volume, the three overlap queries and a
-/// character's resize. `CppShipper` in the C++ probe does exactly the same.
+/// Every ABI 1.26 call from gameplay code: a bus's volume, the three overlap queries (with what
+/// they found, in order, beside a sensor's overlaps) and a character's resize. `CppShipper` in
+/// the C++ probe does exactly the same.
 #[derive(Component, Debug, Default)]
 pub struct Shipper {
     #[property]
@@ -1694,6 +1695,26 @@ pub struct Shipper {
     boxes: i32,
     #[property]
     capsules: i32,
+    /// What each query found first and second, and what the sensor `sensor` names (set by
+    /// the test) overlaps, so the results are compared by entity and in order.
+    #[property]
+    sphere_first: Entity,
+    #[property]
+    sphere_second: Entity,
+    #[property]
+    box_first: Entity,
+    #[property]
+    box_second: Entity,
+    #[property]
+    capsule_first: Entity,
+    #[property]
+    capsule_second: Entity,
+    #[property]
+    sensor: Entity,
+    #[property]
+    sensor_first: Entity,
+    #[property]
+    sensor_second: Entity,
     #[property]
     resize_ok: bool,
 }
@@ -1710,13 +1731,18 @@ impl Shipper {
     fn overlaps(&mut self, ctx: &mut Context<'_>, x: f32, y: f32, z: f32, size: f32) {
         let at = ackee::Vec3::new(x, y, z);
         let all = ackee::LayerMask::ALL;
-        self.spheres = ctx.overlap_sphere(at, size, all).len() as i32;
-        self.boxes = ctx
-            .overlap_box(at, ackee::Vec3::splat(size), ackee::Quat::IDENTITY, all)
-            .len() as i32;
-        self.capsules = ctx
-            .overlap_capsule(at, size, size * 0.5, ackee::Quat::IDENTITY, all)
-            .len() as i32;
+        let nth = |found: &[Entity], n: usize| found.get(n).copied().unwrap_or_default();
+        let spheres = ctx.overlap_sphere(at, size, all);
+        self.spheres = spheres.len() as i32;
+        (self.sphere_first, self.sphere_second) = (nth(&spheres, 0), nth(&spheres, 1));
+        let boxes = ctx.overlap_box(at, ackee::Vec3::splat(size), ackee::Quat::IDENTITY, all);
+        self.boxes = boxes.len() as i32;
+        (self.box_first, self.box_second) = (nth(&boxes, 0), nth(&boxes, 1));
+        let capsules = ctx.overlap_capsule(at, size, size * 0.5, ackee::Quat::IDENTITY, all);
+        self.capsules = capsules.len() as i32;
+        (self.capsule_first, self.capsule_second) = (nth(&capsules, 0), nth(&capsules, 1));
+        let sensed = ctx.overlaps_of(self.sensor, all);
+        (self.sensor_first, self.sensor_second) = (nth(&sensed, 0), nth(&sensed, 1));
     }
 
     #[function]
@@ -2360,6 +2386,31 @@ pub struct Agent {
     best_score: f32,
     #[property]
     no_query: bool,
+    /// What `survey` found (Phase 45d): how many points each of two real queries answered,
+    /// and a fingerprint of every point and score in their order, ties included.
+    #[property]
+    grid_count: i32,
+    #[property]
+    grid_hash: i64,
+    #[property]
+    cover_count: i32,
+    #[property]
+    cover_hash: i64,
+}
+
+/// FNV-1a over each item's position and score, by their bits, in order: equal only for the
+/// same points, scores and ranking. `CppAgent` computes the same.
+fn query_hash(items: &[ackee::QueryItem]) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for item in items {
+        let p = item.position;
+        for value in [p.x, p.y, p.z, item.score] {
+            for byte in value.to_bits().to_le_bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    hash as i64
 }
 
 #[ackee::functions]
@@ -2406,12 +2457,26 @@ impl Agent {
         self.best_score = items.first().map_or(0.0, |i| i.score);
         self.no_query = ctx.env_query(me, "ai/missing.query.ron").is_none();
     }
+
+    /// Runs `ai/grid.query.ron` and `ai/cover.query.ron` against the engine's own agents
+    /// (Phase 45d), for a test to compare with C++ and with the engine.
+    #[function]
+    fn survey(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        let grid = ctx.env_query(me, "ai/grid.query.ron").unwrap_or_default();
+        self.grid_count = grid.len() as i32;
+        self.grid_hash = query_hash(&grid);
+        let cover = ctx.env_query(me, "ai/cover.query.ron").unwrap_or_default();
+        self.cover_count = cover.len() as i32;
+        self.cover_hash = query_hash(&cover);
+    }
 }
 
 impl Behaviour for Agent {}
 
-/// Reads its entity's `alarm` key every fixed step (Phase 45b): `CppAlarmWriter` in the C++
-/// probe writes it, earlier in the same step, and a behaviour graph copies it later in it.
+/// Reads its entity's `alarm` key every fixed step (Phase 45b), -1 while it is unset:
+/// `CppAlarmWriter` in the C++ probe writes it on even steps and clears it on odd ones, earlier
+/// in the same step, and a behaviour graph copies it later in it.
 #[derive(Component, Debug, Default)]
 pub struct AlarmReader {
     #[property]
@@ -2421,7 +2486,12 @@ pub struct AlarmReader {
 impl Behaviour for AlarmReader {
     fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, _step: f32) {
         let me = ctx.entity();
-        self.seen = ctx.blackboard_int(me, "alarm").unwrap_or(-1);
+        // A cleared key holds its type's zero; whether it is set is what says it was cleared.
+        self.seen = if ctx.blackboard_is_set(me, "alarm") {
+            ctx.blackboard_int(me, "alarm").unwrap_or(-1)
+        } else {
+            -1
+        };
     }
 }
 

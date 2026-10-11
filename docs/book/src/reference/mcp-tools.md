@@ -646,6 +646,82 @@ Permission: `edit`
 
 Returns: the globals as they now stand.
 
+## `sky`
+
+### `sky.create`
+
+Writes a *.sky.ron beside an HDRI: calibrated, with its sun found, and by default makes it the scene's sky with the sun light matched.
+
+The sky asset is `<image>.sky.ron` beside the image. By default it is calibrated to 20,000 lux with its sun extracted; give `lux` or `ev`, `sun`, `rotation`, `tint`, `backdrop_size` or a `ground` to say otherwise. With `use` (the default) it becomes the scene's sky and the scene's sun light (the directional light flagged `sun`, made if there is none) is turned and lit to match its sun. The file, the sky and the light are one undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `image` | path | required | The HDRI under the asset directory: an equirectangular .hdr or .exr, or a cube map in a .ktx2 or .dds |
+| `use` | bool | optional | Make it the scene's sky and match the scene's sun light to it (default true) |
+| `rotation` | number | optional | Degrees around +Y, turning the image towards +X from -Z |
+| `tint` | array<number> | optional | Multiplies the image, [r, g, b] |
+| `saturation` | number | optional | 0 is grey, 1 the image, above 1 more vivid |
+| `lux` | number | optional | Calibrate to this illuminance on an upward surface, sun included |
+| `ev` | number | optional | Or expose in stops over the image's own values |
+| `backdrop_size` | int | optional | The backdrop's face size in texels, up to 4096 |
+| `sun` | extract \| none \| manual | optional | Find the sun in the image, have none, or give it |
+| `sun_direction` | array<number> | optional | A given sun's direction towards it, [x, y, z] |
+| `sun_color` | array<number> | optional | A given sun's colour |
+| `sun_lux` | number | optional | A given sun's illuminance, lux |
+| `ground` | none \| dome \| cylinder | optional | Project the image's ground under the scene onto a dome or a wall, or not |
+| `ground_radius` | number | optional | How far the projected ground reaches, metres |
+| `capture_height` | number | optional | How high the photograph was taken, metres |
+
+Returns: the sky asset's path, its settings, and the sun it found or was given.
+
+### `sky.set`
+
+Makes a sky asset or image the scene's sky, or changes a sky asset's rotation, tint, exposure, sun or ground.
+
+With only `sky`, it becomes the scene's sky (a sky asset's sun matched by the scene's sun light). With settings, the sky asset (`sky`, or the scene's own) is changed and written; when it is the scene's sky its sun light is matched again in the same step. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `sky` | path | optional | The sky asset (or image) to change or make the scene's sky; the scene's own sky when left out |
+| `rotation` | number | optional | Degrees around +Y, turning the image towards +X from -Z |
+| `tint` | array<number> | optional | Multiplies the image, [r, g, b] |
+| `saturation` | number | optional | 0 is grey, 1 the image, above 1 more vivid |
+| `lux` | number | optional | Calibrate to this illuminance on an upward surface, sun included |
+| `ev` | number | optional | Or expose in stops over the image's own values |
+| `backdrop_size` | int | optional | The backdrop's face size in texels, up to 4096 |
+| `sun` | extract \| none \| manual | optional | Find the sun in the image, have none, or give it |
+| `sun_direction` | array<number> | optional | A given sun's direction towards it, [x, y, z] |
+| `sun_color` | array<number> | optional | A given sun's colour |
+| `sun_lux` | number | optional | A given sun's illuminance, lux |
+| `ground` | none \| dome \| cylinder | optional | Project the image's ground under the scene onto a dome or a wall, or not |
+| `ground_radius` | number | optional | How far the projected ground reaches, metres |
+| `capture_height` | number | optional | How high the photograph was taken, metres |
+
+Returns: the sky in force, its settings, and its sun.
+
+### `sky.preview`
+
+A 360° picture of a sky, or a view into it: the scene's sky or any sky asset or image.
+
+Cooks the sky as a loose load does and draws it on the CPU: the whole sky as an equirectangular picture `width` wide, or, with `yaw`, `pitch` and `fov`, the view a camera at its centre would have. `ev` exposes it. Also reports the backdrop's size, the exposure scale, the sun and the ground.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `sky` | path | optional | The sky asset or image; the scene's sky when left out |
+| `width` | int | optional | The picture's width (default 512) |
+| `ev` | number | optional | Stops to expose it by (default 0) |
+| `yaw` | number | optional | Look this many degrees round from -Z towards +X |
+| `pitch` | number | optional | And this many degrees up |
+| `fov` | number | optional | Through a lens this many degrees high (default 70) |
+
+Returns: the sky's facts, and a PNG of it.
+
 ## `terrain`
 
 ### `terrain.list`
@@ -1002,7 +1078,7 @@ Permission: `read`
 | `path` | string | required | The table, e.g. tables/weapons.table.ron |
 | `csv` | bool | optional | Answer CSV instead of rows |
 
-Returns: columns and rows, or csv.
+Returns: columns and rows, or csv; and `row_type`: the struct the rows are, whether a loaded module reflects it, and how the columns differ from its fields.
 
 ### `gameplay.table_import`
 
@@ -2494,7 +2570,7 @@ Permission: `live`
 |---|---|---|---|
 | `slot` | string | optional | The slot; `quick` by default |
 
-Returns: the slot and how many entities were spawned.
+Returns: the slot, how many entities were spawned, the save version it was written with, and `fell_back`: why the slot itself could not be used when its backup loaded instead (`null` otherwise).
 
 ## `graph`
 

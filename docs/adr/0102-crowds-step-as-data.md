@@ -58,13 +58,34 @@ spread evenly across ticks, and every run takes the same turns.
 
 ORCA's half-planes and linear programs use multiplication, division and square root, which are
 exact in IEEE 754, and no trigonometry. The only `atan2` is the members' facing, which is drawn
-and hashed but never fed back into the step.
+but never fed back into the step, and not hashed: a maths library may round `atan2`'s last bit
+differently, and the velocity it comes from is in the agents' hash (amended 2026-10-10; this
+said the facing was hashed, which it never was).
+
+### Steering takes its whole share where a neighbour does not steer
+
+ORCA assumes both agents of a pair take half the way out. A neighbour in the mid or far band
+only pushes away from close neighbours, so a near agent meeting one takes the whole way. Agents
+slow down over the last metre before their goal's circle (the slowing first written divided by
+the circle's own radius and never slowed anything), and whether an agent has arrived is decided
+after the pushes, so one shoved off its goal is not counted there (2026-10-10).
+
+### The engine steps the sim in place
+
+`step_crowds` and gameplay's calls change the `CrowdSim` where it is; taking it off the entity
+and putting it back each tick told observers (Phase 66) it was removed and added and moved the
+entity between archetypes (2026-10-10). A removed agent's member stops and stands, the idle clip
+at its own pace, until its slot is used again; the last member of a crowd is freed outright,
+which moves no other member's index. Both hashes are in the game report: the members'
+(`crowds`) and the agents' (`crowd_sims`).
 
 ## Consequences
 
-- Five thousand agents in a debug build step in tens of milliseconds. A release build and the
-  bands keep the night market inside the frame, and `docs/perf.md` has no number for it from
-  this container.
+- Five thousand agents in a debug build step in tens of milliseconds, and in a release build
+  still most of a frame: the night market measured on the reference machine (`docs/perf.md`,
+  2026-10-10, provisional) spends 18 to 20 ms of its CPU frame in the crowd's step, so it is
+  not inside a 60 fps frame yet. The drawing is not what holds it back.
+- Agents walk on the plane of their crowd's entity: there is no ground following.
 - Far agents are drawn as impostors where the crowd asks for it (a `lod` section, amended into
   ADR 0098 on 2026-10-10): the members' animation moves on every second or fourth baked frame
   by distance band, past a distance they are an octahedral impostor of the mesh in one pose,

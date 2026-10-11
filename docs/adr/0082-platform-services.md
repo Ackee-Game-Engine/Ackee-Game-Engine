@@ -72,3 +72,76 @@ has.
   trait has `scores` for when they are.
 - Consoles need their vendors' agreements; Epic Online Services can follow as a second backend.
 - Graph modules declare no tests: `test_fail` and `test_pass` have no node.
+
+## Amendment (2026-10-10, the audit of Phases 36-67)
+
+- **A child's result line is JSON made by `serde_json`.** It was written with Rust's `{:?}`,
+  which escapes control characters as `\u{1b}`, a form JSON cannot read, so a failing test whose
+  message held one came back as "reported nothing". The line is now `serde_json`'s, and the
+  round trip is tested with a message of quotes, back slashes, escape codes and Unicode.
+- **The runner is tested end to end.** `ackee test` on a project with two tests that save into a
+  slot of the same name and a failing one runs them in processes of their own, two at a time;
+  each saver finds its own marker in a save directory of its own, the failure's message comes
+  back whole, `--filter` runs only what it names, and MCP's `test.game` gives the same answers
+  with a filter each way.
+- **Breachline ships as a base pack and a patch pack**, tested: the sample packaged with its
+  sounds in a chunk of their own, a patch written over an older release whose level differs,
+  holding the level alone, and the old packs with the patch showing exactly the new release.
+  Where the player is built, the patched release runs, and a mod named in the player's
+  `<data directory>/<game>/mods/load_order.txt` is mounted over it.
+
+## Amendment (2026-10-10, Steam against the real SDK)
+
+The shim had been written where Valve's SDK was not, and its C++ half had never been compiled.
+With Steamworks SDK 1.65 installed on Windows it was built, loaded and run against a signed-in
+Steam client for the first time.
+
+- **What did not compile.** An `extern "C"` block was left open around the Steam Input
+  helpers' anonymous namespace; `ackee_steam_impl_input_capabilities` was called before it was
+  declared; and SDK 1.65 removed `ISteamUtils::IsSteamRunningOnSteamDeck`, so "on a Deck" is
+  now `IsRunningOnSteamHardware() == k_ESteamHardwareTypeSteamDeck`. The shim is C++20 and
+  builds clean at `/W4`, with the SDK's headers included as external headers, warnings off.
+- **Interface 2.** `ackee_steam_cloud_delete` and `ackee_steam_lobby_set_owner` are new, and the
+  engine takes only a shim that speaks 2. `steam_api64.dll` is delay-loaded, so the shim loads
+  without it; init loads it from beside the shim (then by the usual search) after naming the
+  app in `SteamAppId`, and says when it is missing. Init's reasons are the shim's own --
+  "Steam is not running", "the Steam client is older than the Steamworks SDK ackee_steam was
+  built with", "Steam would not start app N" -- with Steamworks' message after them. Every
+  entry point is resolved before Steam is started.
+- **Stats before they arrive.** Steam has a player's stats ready when it starts the game, but a
+  game started outside it hears them a moment after init: the first live run asked for
+  Spacewar's `ACH_WIN_ONE_GAME` straight after init and got nothing. Unlocks and stat changes
+  made before then are kept by the shim and applied, and stored, when `UserStatsReceived_t`
+  arrives; a kept unlock reads as unlocked meanwhile.
+- **Where the shim is looked for.** Only in the directory the game names (the player names its
+  own); the search beside the executable and in `target/<profile>` is for callers that name
+  none. A test can no longer pick up another build's shim and start Steam by accident.
+- **Packaging.** `ackee package` puts the shim and Valve's library beside the player for a game
+  with `[platform] steam_app_id`, and never for one without: the shim from `ACKEE_STEAM_DIR` or
+  beside `ackee`, Valve's library beside the shim or from `$STEAMWORKS_SDK/redistributable_bin`.
+  A game with an app id whose files are missing is packaged without them, with a note saying
+  why. No `steam_appid.txt` is written, as Valve asks; the shim names the app itself.
+- **Valve's terms and the notices.** Valve's library is the one file of the SDK a game carries,
+  from `redistributable_bin`, which the Steamworks SDK Access Agreement lets a developer ship
+  with their game; as we read it, it asks for no notice beside it, so none is written
+  (to be confirmed with the licence review of Phase 89). `THIRD-PARTY-NOTICES.txt` is unchanged:
+  the shim is no Rust dependency of the player and has none of its own. No Valve file is in the
+  repository, and `.gitignore` keeps `steam_api64.dll`, `libsteam_api.so` and
+  `steam_appid.txt` out. The shim needs the Visual C++ runtime's `msvcp140.dll` and
+  `vcruntime140_1.dll`, from the same redistributable the player's own `vcruntime140.dll` comes
+  from.
+- **The relay and host migration (Phase 61).** A host accepts relay sessions from lobby members
+  and from players it has talked to before in the run: a client that loses Steam drops out of
+  the lobby, and must still reach its host to take its seat back, which its rejoin token
+  guards. When a host leaves, Steam picks the lobby's new owner itself and need not pick the
+  successor; a client that finds itself the owner while another player hosts names the host in
+  the lobby's data and hands it the lobby (`PlatformServices::hand_lobby_to`), so the host owns
+  its lobby again and players who join later find it.
+- **Live.** Against a signed-in Steam client with Spacewar (480): Spacewar's achievement and
+  stat answered and a made-up one did not, a stat was stored, a file went to Steam Cloud and
+  came back and was deleted; a packaged graph game logged the Steam backend and the player's
+  name, uploaded its save slot and fetched it back once deleted locally, and had an achievement
+  Spacewar lacks refused -- which gameplay's own calls now log, as the engine's did.
+- **Not done.** `SteamAPI_RestartAppIfNecessary` (a release build started outside Steam carries
+  on without it rather than restarting through Steam); downloading leaderboard entries; Steam
+  Input against a real controller (compiled, not run); the Linux build of the shim.

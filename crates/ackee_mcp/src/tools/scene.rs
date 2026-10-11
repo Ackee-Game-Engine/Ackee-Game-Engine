@@ -1593,6 +1593,8 @@ fn environment_fields() -> Vec<String> {
     let probe = EnvironmentDesc {
         skybox: Some("probe".into()),
         sky_intensity: 2.0,
+        image_sky_weight: 0.5,
+        star_catalogue: Some("probe".into()),
         exposure: 2.0,
         exposure_mode: Some(ExposureModeDesc::Physical),
         bloom_threshold: 2.0,

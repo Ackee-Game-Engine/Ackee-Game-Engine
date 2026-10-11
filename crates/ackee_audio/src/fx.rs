@@ -223,3 +223,92 @@ impl Effect for FxEffect {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsp::EqBand;
+    use kira::info::MockInfoBuilder;
+
+    const RATE: u32 = 48_000;
+    const BLOCK: usize = 512;
+
+    /// The level in decibels of the last half of `frames`, as a sine's peak.
+    fn level_db(frames: &[Frame]) -> f32 {
+        let tail = &frames[frames.len() / 2..];
+        let rms = (tail.iter().map(|f| f.left * f.left).sum::<f32>() / tail.len() as f32).sqrt();
+        to_db(rms * std::f32::consts::SQRT_2)
+    }
+
+    fn tone(freq: f32, amplitude: f32, from: usize, n: usize) -> Vec<Frame> {
+        (from..from + n)
+            .map(|i| {
+                let x = (std::f32::consts::TAU * freq * i as f32 / RATE as f32).sin() * amplitude;
+                Frame::new(x, x)
+            })
+            .collect()
+    }
+
+    /// Phase 40a, the mixer's half: a bus's effect applies the EQ it is sent, and ducks under
+    /// the bus whose meter is its key, through the shared meters, a buffer at a time as kira
+    /// runs them.
+    #[test]
+    fn a_bus_effect_applies_its_eq_and_ducks_under_its_key() {
+        let levels = Levels::new();
+        let (mut key, _) = FxBuilder {
+            bus: Some(2),
+            levels: levels.clone(),
+        }
+        .build();
+        let (mut bus, mut control) = FxBuilder {
+            bus: Some(1),
+            levels: levels.clone(),
+        }
+        .build();
+        key.init(RATE, BLOCK);
+        bus.init(RATE, BLOCK);
+        let mut peak = FilterSettings::OFF;
+        peak.eq[1] = EqBand {
+            freq: 1_000.0,
+            gain_db: 6.0,
+            q: 1.0,
+        };
+        control.set_filter(peak, 0.0);
+        control.set_duck(
+            Some(2),
+            DuckSettings {
+                amount_db: -12.0,
+                threshold_db: -30.0,
+                attack: 0.01,
+                release: 0.1,
+            },
+        );
+        let info = MockInfoBuilder::new().build();
+        let dt = 1.0 / f64::from(RATE);
+        // Half a second at a time: the key silent, then loud.
+        let mut run = |key_amplitude: f32, from: usize| -> Vec<Frame> {
+            let n = RATE as usize / 2;
+            let mut out = Vec::with_capacity(n);
+            let mut keyed = tone(440.0, key_amplitude, from, n);
+            let mut ducked = tone(1_000.0, 0.25, from, n);
+            for (k, b) in keyed.chunks_mut(BLOCK).zip(ducked.chunks_mut(BLOCK)) {
+                key.on_start_processing();
+                key.process(k, dt, &info);
+                bus.on_start_processing();
+                bus.process(b, dt, &info);
+                out.extend_from_slice(b);
+            }
+            out
+        };
+        let quiet = level_db(&run(0.0, 0));
+        assert!(
+            (quiet - (to_db(0.25) + 6.0)).abs() < 0.2,
+            "the peak band: {quiet}"
+        );
+        let ducked = level_db(&run(0.5, RATE as usize / 2));
+        assert!(
+            (ducked - (quiet - 12.0)).abs() < 0.2,
+            "ducked by 12 dB under a key at -6 dBFS: {ducked} against {quiet}"
+        );
+    }
+}

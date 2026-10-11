@@ -3130,6 +3130,28 @@ struct Move {
     last_time: f64,
 }
 
+/// How many `move_to` walks are under way.
+pub(crate) fn walks(world: &ackee_ecs::World) -> usize {
+    world
+        .resource::<Moves>()
+        .map_or(0, |moves| moves.moves.len())
+}
+
+/// Moves every latent `move_to`'s path by `-delta` with the rest of the world (a floating
+/// origin's rebase, Phase 55c), so a walk under way goes on to the same places.
+pub fn shift_latent_moves(world: &mut ackee_ecs::World, delta: ackee_core::math::Vec3) {
+    let Some(moves) = world.resource_mut::<Moves>() else {
+        return;
+    };
+    for walk in moves.moves.values_mut() {
+        for point in &mut walk.path {
+            point.x -= delta.x;
+            point.y -= delta.y;
+            point.z -= delta.z;
+        }
+    }
+}
+
 /// `move_to`'s start: finds a path from the entity to the goal and remembers it.
 unsafe fn move_to_start(host: *mut c_void, me: Entity, args: &[PropertyValue]) -> Answer {
     let who = target(me, &args[0]);

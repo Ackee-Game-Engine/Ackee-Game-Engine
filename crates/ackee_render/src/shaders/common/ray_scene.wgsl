@@ -587,7 +587,7 @@ fn shade_hit(surface: RaySurface, direction: vec3<f32>) -> vec3<f32> {
         let prefiltered = textureSampleLevel(
             environment_specular, environment_sampler,
             env_dir(reflect(-v, n)), surface.roughness * frame.environment.y,
-        ).rgb;
+        ).rgb * frame.environment_tint.rgb;
         let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, surface.roughness), 0.0).rg;
         specular = prefiltered * (f0 * brdf.x + brdf.y) * frame.environment.x;
     }

@@ -759,6 +759,28 @@ pub struct AudioSnapshotBus {
     pub low_pass: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub high_pass: Option<f32>,
+    /// The bus's three EQ bands (a low shelf, a peak and a high shelf), each blended in by the
+    /// snapshot's weight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_shelf: Option<AudioEqBand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak: Option<AudioEqBand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_shelf: Option<AudioEqBand>,
+}
+
+/// One band of EQ in a snapshot: `{ freq = 250, gain_db = -6 }`, with a Q of 0.707 when left
+/// out.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AudioEqBand {
+    pub freq: f32,
+    pub gain_db: f32,
+    #[serde(default = "eq_q")]
+    pub q: f32,
+}
+
+fn eq_q() -> f32 {
+    std::f32::consts::FRAC_1_SQRT_2
 }
 
 /// `[audio.master]`.
@@ -1394,7 +1416,7 @@ amount_db = -9
 
 [audio.snapshots.underwater]
 sfx = { volume = 0.6, low_pass = 600 }
-ambience = { low_pass = 400 }
+ambience = { low_pass = 400, low_shelf = { freq = 150, gain_db = 4 }, peak = { freq = 2500, gain_db = -6, q = 2 } }
 
 [audio.master]
 limiter_db = -1
@@ -1409,6 +1431,17 @@ compressor = { ratio = 3 }
         assert_eq!(audio.ducks[0].amount_db, -9.0);
         assert_eq!(audio.ducks[0].release, 0.6, "a default");
         assert_eq!(audio.snapshots["underwater"]["sfx"].low_pass, Some(600.0));
+        let ambience = audio.snapshots["underwater"]["ambience"];
+        assert_eq!(
+            ambience.low_shelf,
+            Some(AudioEqBand {
+                freq: 150.0,
+                gain_db: 4.0,
+                q: std::f32::consts::FRAC_1_SQRT_2
+            })
+        );
+        assert_eq!(ambience.peak.map(|band| band.q), Some(2.0));
+        assert_eq!(ambience.high_shelf, None);
         assert_eq!(audio.master.limiter_db, Some(-1.0));
         assert_eq!(audio.master.compressor.unwrap().ratio, 3.0);
         assert_eq!(audio.master.compressor.unwrap().threshold_db, -18.0);

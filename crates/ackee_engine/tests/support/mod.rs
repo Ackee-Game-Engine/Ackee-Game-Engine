@@ -50,6 +50,33 @@ pub fn rust_module(package: &str) -> PathBuf {
         .clone()
 }
 
+/// Builds a test module that takes a variant (`ACKEE_PROBE_VARIANT`, as
+/// `ackee_script_host`'s probes do) into `target/ackee-test-modules/<variant>`, the directory
+/// the script host's own tests build it in, once per test process.
+pub fn rust_module_variant(package: &str, variant: &str) -> PathBuf {
+    static BUILT: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+    let mut built = BUILT.get_or_init(Default::default).lock().unwrap();
+    built
+        .entry(format!("{package}/{variant}"))
+        .or_insert_with(|| {
+            let target = root().join("target/ackee-test-modules").join(variant);
+            let status = Command::new(env!("CARGO"))
+                .args(["build", "-p", package, "--target-dir"])
+                .arg(&target)
+                .env("ACKEE_PROBE_VARIANT", variant)
+                .current_dir(root())
+                .status()
+                .unwrap();
+            assert!(status.success(), "building {package} ({variant}) failed");
+            target.join("debug").join(format!(
+                "{}{package}{}",
+                std::env::consts::DLL_PREFIX,
+                std::env::consts::DLL_SUFFIX
+            ))
+        })
+        .clone()
+}
+
 /// Builds a C++ sample module from `samples/<name>` once per test process.
 pub fn cpp_module(name: &str) -> Option<PathBuf> {
     cpp_module_from(&root().join("samples").join(name), name, name)
@@ -180,6 +207,7 @@ pub fn simulate_scene_with_layers(
         input_map,
         physics_layers,
         &Default::default(),
+        &Default::default(),
         recording,
         frames,
         save_dir,
@@ -206,6 +234,7 @@ pub fn simulate_watching(
         Some(&assets.join("input.ron")),
         Default::default(),
         &Default::default(),
+        &Default::default(),
         recording,
         frames,
         save_dir,
@@ -215,7 +244,9 @@ pub fn simulate_watching(
 
 /// [`simulate_scene_with_layers`] with graphics settings by name in force from the first
 /// frame, as a parity row's `graphics` are: gameplay's overrides, set before it runs. Without
-/// a GPU there is no renderer for `render_scale` to reach, so it is left out.
+/// a GPU there is no renderer for `render_scale` to reach, so it is left out. The project's
+/// `[audio]` mix is set up as the player sets it up (Phase 40: impact sounds, occlusion,
+/// ducking), so its report has the sound lines a player's run has.
 #[allow(clippy::too_many_arguments)]
 pub fn simulate_scene_with_graphics(
     module: Option<&Path>,
@@ -224,6 +255,7 @@ pub fn simulate_scene_with_graphics(
     input_map: Option<&Path>,
     physics_layers: ackee_engine::physics::CollisionLayers,
     graphics: &std::collections::BTreeMap<String, f32>,
+    audio: &ackee_project::AudioSection,
     recording: InputRecording,
     frames: u64,
     save_dir: &Path,
@@ -235,6 +267,7 @@ pub fn simulate_scene_with_graphics(
         input_map,
         physics_layers,
         graphics,
+        audio,
         recording,
         frames,
         save_dir,
@@ -250,6 +283,7 @@ fn simulate_full(
     input_map: Option<&Path>,
     physics_layers: ackee_engine::physics::CollisionLayers,
     graphics: &std::collections::BTreeMap<String, f32>,
+    audio: &ackee_project::AudioSection,
     recording: InputRecording,
     frames: u64,
     save_dir: &Path,
@@ -284,6 +318,11 @@ fn simulate_full(
         physics_layers,
         net: Default::default(),
     });
+    // After the plugin, which made the physics and the audio, and before the first frame:
+    // where the player does it.
+    ackee_engine::audio::set_stream_over_kb(app.world_mut(), audio.stream_over_kb);
+    ackee_engine::audio::configure_mix(app.world_mut(), audio)
+        .unwrap_or_else(|error| panic!("the project's [audio]: {error}"));
     app.world_mut().insert_resource(InputReplay(recording));
     let world = app.run_simulation(frames).unwrap();
     GameReport::capture(&world)

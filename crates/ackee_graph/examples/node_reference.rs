@@ -13,7 +13,8 @@ fn main() -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, ackee_graph::registry::node_reference())?;
+    let reference = ackee_graph::registry::node_reference().map_err(std::io::Error::other)?;
+    std::fs::write(&path, reference)?;
     println!("wrote {}", path.display());
     Ok(())
 }

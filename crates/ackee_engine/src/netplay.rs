@@ -55,7 +55,6 @@ use ackee_net::{
     ClientClock, InputAck, InputBuffer, InputCommand, InputSchema, InputSender, LocalView,
 };
 use ackee_net::{Predict, wire::OWNER};
-use ackee_physics::PhysicsSnapshot;
 use ackee_physics::{Physics, RigidBody};
 use ackee_platform::{Input, InputMap};
 use ackee_reflect::{FieldFlags, PropertyValue};
@@ -66,6 +65,7 @@ use ackee_scene::{PrefabSource, Transform};
 use ackee_script_host::{EntityInputSource, ScriptHost};
 
 use crate::game::{GameAssets, attach_entity_tree, despawn_entity, finish_entity_refs};
+use crate::rollback::SimulationSnapshot;
 
 /// An entity spawned after the level loaded, and what a joining client needs to make it.
 #[derive(Debug, Clone)]
@@ -484,9 +484,10 @@ pub struct InterpolationStats {
     pub teleports: u64,
 }
 
-/// Physics snapshots by tick, for `predict_world`.
+/// Simulation snapshots by tick, for `predict_world`: the physics, and the destruction and
+/// soft bodies beside it (Phase 62).
 #[derive(Default)]
-struct PhysicsHistory(Vec<(u64, PhysicsSnapshot)>);
+struct PhysicsHistory(Vec<(u64, SimulationSnapshot)>);
 
 impl std::fmt::Debug for PhysicsHistory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -497,7 +498,7 @@ impl std::fmt::Debug for PhysicsHistory {
 }
 
 impl PhysicsHistory {
-    fn record(&mut self, tick: u64, snapshot: PhysicsSnapshot) {
+    fn record(&mut self, tick: u64, snapshot: SimulationSnapshot) {
         self.0.retain(|(t, _)| *t != tick);
         self.0.push((tick, snapshot));
         while self.0.len() > ackee_net::prediction::HISTORY_TICKS {
@@ -505,7 +506,7 @@ impl PhysicsHistory {
         }
     }
 
-    fn at(&self, tick: u64) -> Option<&PhysicsSnapshot> {
+    fn at(&self, tick: u64) -> Option<&SimulationSnapshot> {
         self.0.iter().find(|(t, _)| *t == tick).map(|(_, s)| s)
     }
 }
@@ -705,6 +706,8 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
     let rpcs = rpc::rpc_schema(world);
     let terrain_hash = crate::terrain_streaming::terrain_hash(world);
     let hello_hash = schema_hash ^ schema.hash() ^ rpcs.hash();
+    // The tick effects predicted here are made at, which `net_input` moves on (Phase 54b).
+    world.insert_resource(crate::gameplay::PredictionTick(0));
     world.insert_resource(ClientSession {
         session: NetClient::new(transport, hello_hash).with_terrain_hash(terrain_hash),
         snapshots: SnapshotClient::new(),
@@ -897,6 +900,10 @@ pub fn net_input(world: &mut impl WorldView) {
         {
             let tick = clock.advance();
             apply_tick_replay(world, tick);
+            // Effects gameplay predicts this tick are made at it (Phase 54b).
+            if let Some(at) = world.resource_mut::<crate::gameplay::PredictionTick>() {
+                at.0 = tick;
+            }
             let mut command = InputCommand::empty(tick, &session.schema);
             if let (Some(map), Some(input)) =
                 (world.resource::<InputMap>(), world.resource::<Input>())
@@ -935,6 +942,7 @@ pub fn net_input_access() -> SystemAccess {
         .resource_mut::<ClientSession>()
         .resource_mut::<TickInputReplay>()
         .resource_mut::<Input>()
+        .resource_mut::<crate::gameplay::PredictionTick>()
         .resource::<InputMap>()
         .resource::<LocalView>()
 }
@@ -1902,6 +1910,7 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
         .into_iter()
         .partition(|c| Some(c.component) == transform_index && interpolated_ids.contains(&c.id));
     apply_changes(world, registry, &direct);
+    settle_superseded_effects(world, registry, &predicted_ids, tick);
     if let (Some(transform_index), Some(session)) =
         (transform_index, world.resource_mut::<ClientSession>())
     {
@@ -1965,7 +1974,26 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
         session.prediction_stats.checks += 1;
     }
     if !mismatch && !missing {
+        // The server's state agrees with what was predicted for `tick`: so do the effects
+        // predicted up to it (Phase 54b).
+        for (entity, _) in &predicted {
+            if let Some(state) = world.get_mut::<crate::gameplay::GameplayAttributes>(*entity) {
+                state.effects.confirm_through(tick);
+            }
+        }
         return;
+    }
+    // It does not: like the movement below, every effect predicted on these entities is taken
+    // away and undone, the server's state taken, and the ticks since played again, which
+    // predicts the later ones again.
+    for (entity, _) in &predicted {
+        if let Some(state) = world.get_mut::<crate::gameplay::GameplayAttributes>(*entity) {
+            let crate::gameplay::GameplayAttributes {
+                attributes,
+                effects,
+            } = state;
+            effects.reject_predictions(attributes);
+        }
     }
 
     // Remember what is on screen, then take the server's state at `tick`.
@@ -1992,7 +2020,7 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
             .resource::<ClientSession>()
             .and_then(|s| s.physics_history.at(tick).cloned());
         if let Some(snapshot) = snapshot {
-            world.resource_scope::<Physics, _>(|world, physics| physics.restore(world, &snapshot));
+            crate::rollback::restore_simulation(world, &snapshot);
         }
     }
     let server_states: Vec<(Entity, EntityValues)> = {
@@ -2043,6 +2071,9 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
             if let Some(session) = world.resource_mut::<ClientSession>() {
                 session.replaying = session.sender.command(t).cloned();
             }
+            if let Some(at) = world.resource_mut::<crate::gameplay::PredictionTick>() {
+                at.0 = t;
+            }
             world.resource_scope::<ScriptHost, _>(|world, host| {
                 host.fixed_update_entities(world, step, &entities);
             });
@@ -2088,6 +2119,58 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
     }
 }
 
+/// Entities the client does not predict that carry effects it predicted (Phase 54b): once the
+/// server's state for a tick at or after a prediction is in, that state answers it, whether
+/// the server applied the effect or not. The server's attributes as of `tick` are laid over
+/// the entity's (the snapshot holds them even when nothing changed, so a prediction the
+/// server never applied is answered too), the predictions up to `tick` go, and the instant
+/// ones predicted since are done again over it, so a predicted hit stays shown until the
+/// server's word on it arrives.
+fn settle_superseded_effects(
+    world: &mut World,
+    registry: &ReplicationRegistry,
+    predicted: &HashSet<NetId>,
+    tick: u64,
+) {
+    let Some(component) = registry.index_of("GameplayAttributes") else {
+        return;
+    };
+    let mut waiting: Vec<(Entity, NetId)> = world
+        .query_ref::<(Entity, &NetId, &crate::gameplay::GameplayAttributes)>()
+        .filter(|(_, id, state)| {
+            !predicted.contains(id)
+                && state
+                    .effects
+                    .predictions()
+                    .iter()
+                    .any(|(_, at)| *at <= tick)
+        })
+        .map(|(entity, id, _)| (entity, *id))
+        .collect();
+    waiting.sort_by_key(|(_, id)| *id);
+    for (entity, id) in waiting {
+        let fields: Option<Vec<PropertyValue>> = world
+            .resource::<ClientSession>()
+            .and_then(|session| session.snapshots.values(id))
+            .and_then(|values| values.iter().find(|(c, _)| *c == component))
+            .map(|(_, fields)| fields.clone());
+        let Some(fields) = fields else {
+            continue;
+        };
+        for (field, value) in fields.iter().enumerate() {
+            let _ = registry.write(world, entity, component, field, value);
+        }
+        if let Some(state) = world.get_mut::<crate::gameplay::GameplayAttributes>(entity) {
+            let crate::gameplay::GameplayAttributes {
+                attributes,
+                effects,
+            } = state;
+            effects.supersede_through(attributes, tick);
+            effects.replay_after(attributes, tick);
+        }
+    }
+}
+
 /// Records the predicted entities' values (and, with `predict_world`, the physics world)
 /// after `tick`.
 fn record_prediction(world: &mut World, registry: &ReplicationRegistry, tick: u64) {
@@ -2102,7 +2185,7 @@ fn record_prediction(world: &mut World, registry: &ReplicationRegistry, tick: u6
     let snapshot = world
         .resource::<ClientSession>()
         .is_some_and(|s| s.predict_world)
-        .then(|| world.resource::<Physics>().map(|p| p.snapshot(world)))
+        .then(|| crate::rollback::snapshot_simulation(world))
         .flatten();
     if let Some(session) = world.resource_mut::<ClientSession>() {
         session.prediction.record(tick, states);

@@ -619,6 +619,11 @@ direct diffuse light that the probes, shadows and ambient terms should reproduce
 that is darker in the rendered view than here is light the renderer is missing. The view needs a
 GPU of the Full tier.
 
+It is exposed as the viewport is: by the scene's exposure multiplier, by the physical camera's
+settings, or, where the scene meters, by metering the traced image as the auto-exposure would
+once settled (the value is in the corner). Changing only the exposure re-exposes the samples
+already taken instead of starting over.
+
 ## Prefabs
 
 Right-click a prefab in the Content panel for two commands:
@@ -648,7 +653,9 @@ are missing:
 There are two configurations. **Edit** starts the editor on the project with its module
 loaded: press Play and your components run under the debugger. **Play** starts the player on
 the startup scene. Both use the debug build that `ackee build` makes (VS Code builds it first),
-so breakpoints in your code bind. The debugger is Visual Studio's on Windows, and on Linux it
+so breakpoints in your code bind. The module's path is where Cargo puts it: the workspace's
+target directory, or `CARGO_TARGET_DIR` when it is set, and the library's own name from the
+manifest. The debugger is Visual Studio's on Windows, and on Linux it
 is CodeLLDB for Rust or GDB for C++. Files you have changed are never overwritten.
 
 ## Undo, saving and building

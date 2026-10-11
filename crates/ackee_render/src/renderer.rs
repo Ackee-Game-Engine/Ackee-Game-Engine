@@ -4843,6 +4843,11 @@ impl Renderer {
         let started = std::time::Instant::now();
         let adapter_info = adapter.get_info();
         let adapter_backend = adapter_info.backend;
+        // wgpu-hal's GL backend makes its context current under a lock with a deadline, and
+        // pipelines compiled side by side on the worker pool wait on it past that deadline
+        // ("Could not lock adapter context"): on GL the renderer builds its pipelines on this
+        // thread, one after another.
+        let _serial = (adapter_backend == wgpu::Backend::Gl).then(SerialPipelines::begin);
         let mut caps = RenderCaps::detect(&adapter);
         // The adapter says what it could do; the device says what was asked for. A renderer
         // sharing another's device (the editor's client viewports) inherits that answer.
@@ -16837,6 +16842,8 @@ impl RenderFrame {
             vat_draws: vat_frame.forward_draws(),
             impostor_instances: impostor_frame.instances,
             impostor_shadow_instances: impostor_frame.shadow_instances,
+            // Set once the flares are laid out, below.
+            flares_from_pyramid: false,
             visible: forward.len() as u32,
             culled,
             skinned_draws,
@@ -17021,6 +17028,7 @@ impl RenderFrame {
             flare_pyramid,
         );
         let flares_drawn = self.flares.active();
+        self.stats.flares_from_pyramid = flares_drawn && flare_pyramid;
         // A game's post effects (Phase 63c): pipelines for new ones, parameters, scratch.
         let post_effect_list = self.post_effect_list.clone();
         self.post_effect_seconds += self.frame_delta;
@@ -18278,6 +18286,8 @@ impl RenderFrame {
             });
         // The traced reflections' target, which Ray Reconstruction's guides read too.
         let mut traced_target = None;
+        // The depth pyramid's node, where the pre-pass builds one: the lens flares read it too.
+        let mut depth_pyramid = None;
         graph.begin_group(RecordingGroup::pool("record pre-pass"));
         if let Some((scene_depth, velocity, normals, scatter)) = motion_targets {
             let motion_batches = &forward_batches;
@@ -18632,6 +18642,7 @@ impl RenderFrame {
             // a frame to appear.
             if let Some(meshlets) = meshlets.filter(|_| occlusion) {
                 let pyramid = graph.declare("depth pyramid");
+                depth_pyramid = Some(pyramid);
                 graph.add_pass("depth pyramid", &[scene_depth], &[pyramid], move |ctx| {
                     meshlets.record_pyramid(ctx.encoder);
                 });
@@ -19155,7 +19166,11 @@ impl RenderFrame {
                 .filter(|_| flare_pyramid)
                 .map(|m| m.pyramid_or_empty());
             let metered = &post.exposure.result_view;
-            graph.add_pass("lens flares", &[hdr, depth], &[hdr], move |ctx| {
+            // The pyramid, where they read it, is an input like the depth: the pass comes after
+            // the one that builds it this frame.
+            let mut reads = vec![hdr, depth];
+            reads.extend(depth_pyramid.filter(|_| pyramid.is_some()));
+            graph.add_pass("lens flares", &reads, &[hdr], move |ctx| {
                 flares.draw(
                     device,
                     ctx.encoder,

@@ -76,6 +76,27 @@ will measure that against the reference GPU.
   renderer at all; their placement is still worked out, so one coming back into view moves
   from where it was. A crowd without a `lod` section is drawn as before, every member every
   frame.
+- *Flares and the depth pyramid.* The flare pass reads the pyramid only where a frame built
+  it, and is now declared to read it in the render graph, so it is ordered after the pass that
+  builds it rather than after it by the order the passes happened to be added in. The tests
+  draw several frames on one renderer, so the pyramid is built and read rather than the depth
+  target every time, and a cloud deck is drawn so the fade through it is tested.
+- *Flares on GL.* The flare shader loaded from the depth target as a depth texture, which wgpu's
+  GL backend cannot do (and it cannot sample one without a comparison either), so on GL the
+  renderer could not be made at all: the first run on a GPU found it. The depth target is bound
+  as an unfilterable float texture now, which every backend reads with a plain load, and the
+  pyramid's level is a signed number, which GLSL's texture queries want. The same texels on
+  every backend, so no frame changed. On GL the renderer also builds its pipelines on one
+  thread: wgpu-hal's GL context lock has a deadline that pipelines compiled side by side on the
+  worker pool wait past.
+- *VATs and post effects on GL.* The Downlevel VAT pipeline binds 18 textures: the frame's and
+  the material's 16 for the fragment stage and the VAT's 2 for the vertex stage. wgpu checks
+  each stage against 16, but wgpu-hal's GL backend numbered every texture of a pipeline in one
+  table of 16 and panicked on the 17th. The vendored copy keeps 32 across the stages and 16 a
+  stage, which GLES 3.0 guarantees (`third_party/PATCHES.md`, 7), rather than splitting the
+  material or the frame for one pipeline. A post effect's depth is bound as a float texture for
+  the reason the flares' is; `post_depth_at` reads the same value.
+
 ### Post effects: one interface, validated when added, frame settings carry them
 
 An effect is a function `effect(input: PostInput) -> vec4<f32>`. The engine puts the

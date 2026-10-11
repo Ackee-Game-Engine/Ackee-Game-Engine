@@ -15,7 +15,9 @@ struct Flares {
 };
 
 @group(0) @binding(0) var<uniform> flares: Flares;
-@group(0) @binding(1) var scene_depth: texture_depth_2d;
+// The depth target, bound as an unfilterable float texture rather than a depth texture: wgpu's
+// GL backend can neither load from a depth texture nor sample one without a comparison.
+@group(0) @binding(1) var scene_depth: texture_2d<f32>;
 // Each level the furthest depth of its cells (hzb.wgsl).
 @group(0) @binding(2) var depth_pyramid: texture_2d<f32>;
 // 1 x 1: red is log2 of the metered exposure.
@@ -76,7 +78,8 @@ fn flare_visibility(source: vec4<f32>) -> f32 {
     let reach = max(size.y * 0.01, 2.0);
     let use_pyramid = flares.params.y > 0.5;
     let levels = textureNumLevels(depth_pyramid);
-    let level = u32(clamp(floor(log2(reach / 1.5)), 0.0, f32(levels - 1u)));
+    // Signed, which GLSL's texture queries want.
+    let level = i32(clamp(floor(log2(reach / 1.5)), 0.0, f32(levels - 1u)));
     let pyramid_size = vec2<f32>(textureDimensions(depth_pyramid, 0));
     // A directional light is at the far plane, which only sky reaches.
     let needed = select(source.z, 1.0, source.z >= 1.0) - 1.0e-6;
@@ -87,11 +90,11 @@ fn flare_visibility(source: vec4<f32>) -> f32 {
             let p = clamp(centre + offset, vec2<f32>(0.0), size - 1.0);
             var depth: f32;
             if use_pyramid {
-                let q = vec2<i32>(p / size * pyramid_size) >> vec2<u32>(level);
+                let q = vec2<i32>(p / size * pyramid_size) >> vec2<u32>(u32(level));
                 let cells = vec2<i32>(textureDimensions(depth_pyramid, level)) - 1;
                 depth = textureLoad(depth_pyramid, clamp(q, vec2<i32>(0), cells), level).r;
             } else {
-                depth = textureLoad(scene_depth, vec2<i32>(p), 0);
+                depth = textureLoad(scene_depth, vec2<i32>(p), 0).r;
             }
             seen += select(0.0, 1.0, depth >= needed);
         }

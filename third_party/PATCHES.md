@@ -194,6 +194,32 @@ moves to, and drops a change only when a release does the same thing. In either 
   drop this. FXC (`D3DCompile`) is a function rather than an object and needs nothing.
 - **Drop when:** a wgpu release compiles with DXC safely from several threads at once.
 
+### 7. GL pipelines hold 32 textures across their stages (the engine's own, 63b)
+
+- **Files:** `src/gles/mod.rs` (`MAX_TEXTURE_SLOTS` 16 to 32, and a new
+  `MAX_TEXTURE_SLOTS_PER_STAGE` of 16); `src/gles/adapter.rs` (`max_sampled_textures_per_shader_stage`
+  reports `MAX_TEXTURE_SLOTS_PER_STAGE`, so the limit wgpu validates against stays 16).
+- **Reason:** wgpu-hal's GL backend gives every texture in a pipeline layout a texture unit of
+  its own, counting across all the bind groups and both stages, and keeps them in a table of 16;
+  the 17th texture indexes past the table and panics in `CommandEncoder::set_bind_group`
+  (`command.rs`, "index out of bounds"). wgpu validates each stage against 16, which is GL's
+  per-stage minimum, so a layout that passes validation can still overflow the table: the
+  Downlevel VAT pipeline has 16 textures for its fragment stage (the frame's 9 and the material's
+  7) and 2 for its vertex stage (the VAT's positions and normals), 18 units in all. GLES 3.0
+  guarantees 32 combined texture units (`GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS`), and desktop GL 3.3
+  48, so 32 is what every GL device the engine runs on has. The dirty masks in `command.rs` are
+  `u32` (`1 << slot`), which 32 slots fill exactly; the sampler table (`MAX_SAMPLERS`) is
+  unchanged.
+- **Test:** `crates/ackee_render/tests/vat.rs` with `WGPU_BACKEND=gl` (`a_vat_frame_matches_the_skinned_pose`,
+  `ten_thousand_instances_are_one_draw`, `far_crowd_members_cross_to_an_impostor_without_a_gap`),
+  which panicked in `set_bind_group` before this change.
+- **Rebase notes:** look for `MAX_TEXTURE_SLOTS` in `gles/mod.rs` and its uses in `command.rs`
+  (`texture_slots`, the `dirty_textures` masks), `device.rs` (`sampler_map`, the slot numbering in
+  `create_pipeline_layout`) and `adapter.rs`. If upstream sizes the table from the context's
+  combined unit count, or widens the masks, take that and drop this.
+- **Drop when:** a wgpu release lets a GL pipeline use more than 16 texture units across its
+  stages.
+
 ## naga 30.0.1
 
 - **Source:** the crates.io package `naga` 30.0.1 (upstream commit

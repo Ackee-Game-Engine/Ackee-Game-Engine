@@ -184,7 +184,7 @@ pub fn write(slot: &Path, scene: &SceneFile, version: u32) -> Result<(), SceneEr
     write_until(slot, scene, version, None)
 }
 
-/// Writes a slot's text as it is, header and all, the same way [`write`] writes a scene: a
+/// Writes a slot's text as it is, header and all, the same way [`write()`] writes a scene: a
 /// slot fetched from cloud storage is put in place like this.
 pub fn write_text(slot: &Path, text: &str) -> Result<(), SceneError> {
     write_text_until(slot, text, None)

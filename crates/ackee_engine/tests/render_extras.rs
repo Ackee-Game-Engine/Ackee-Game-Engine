@@ -64,10 +64,6 @@ const TINT_WGSL: &str = "fn effect(input: PostInput) -> vec4<f32> {
     return vec4<f32>(mix(input.color.rgb, input.color.rgb * params.values[0].rgb, params.values[1].x), input.color.a);
 }";
 
-fn assets() -> PathBuf {
-    assets_in("scene")
-}
-
 /// The scene's files in a scratch directory of its own, so tests running at once do not
 /// rewrite each other's.
 fn assets_in(name: &str) -> PathBuf {
@@ -134,7 +130,7 @@ fn the_playground_crowd_cheers_without_a_renderer() {
 /// grid; its members play on by the step, the same for the same steps.
 #[test]
 fn a_crowd_bakes_and_plays_on_by_the_step() {
-    let dir = assets();
+    let dir = assets_in("a_crowd_bakes_and_plays_on_by_the_step");
     let mut world = World::new();
     load(&mut world, &dir);
     activate_vat_crowds(&mut world);
@@ -183,7 +179,7 @@ fn crowds_flares_and_effects_reach_the_renderer() {
     let Some(renderer) = headless_renderer() else {
         return;
     };
-    let dir = assets();
+    let dir = assets_in("crowds_flares_and_effects_reach_the_renderer");
     let mut world = World::new();
     ackee_engine::render::insert_renderer(&mut world, renderer);
     load(&mut world, &dir);
@@ -269,7 +265,7 @@ fn spawn_own(world: &mut World, dir: &Path, entities: &str) {
 /// a warning, and the light is still there.
 #[test]
 fn a_flare_section_loads_its_flare_file() {
-    let dir = assets();
+    let dir = assets_in("a_flare_section_loads_its_flare_file");
     std::fs::write(
         dir.join("sun.flare.ron"),
         "(intensity: 0.8, ghosts: [(offset: 0.4, size: 0.02), (offset: 1.4), (offset: 1.9)], \
@@ -330,7 +326,7 @@ fn a_member_without_its_clip_leaves_the_others_their_motion() {
     let Some(renderer) = headless_renderer() else {
         return;
     };
-    let dir = assets();
+    let dir = assets_in("a_member_without_its_clip_leaves_the_others_their_motion");
     let mut world = World::new();
     ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_own(
@@ -397,7 +393,7 @@ fn a_crowd_is_drawn_by_distance_bands() {
     let Some(renderer) = headless_renderer() else {
         return;
     };
-    let dir = assets();
+    let dir = assets_in("a_crowd_is_drawn_by_distance_bands");
     let mut world = World::new();
     ackee_engine::render::insert_renderer(&mut world, renderer);
     // A 9 x 30 grid three metres apart, centred 45 m ahead: from 0 to 90 m away, some behind.
@@ -507,7 +503,7 @@ fn models_with_an_impostor_section_share_one_bake() {
     let Some(renderer) = headless_renderer() else {
         return;
     };
-    let dir = assets();
+    let dir = assets_in("models_with_an_impostor_section_share_one_bake");
     let mut world = World::new();
     ackee_engine::render::insert_renderer(&mut world, renderer);
     spawn_own(
@@ -584,7 +580,7 @@ fn scattered_props_take_their_impostor_from_the_prefab_or_the_layer() {
     let Some(renderer) = headless_renderer() else {
         return;
     };
-    let dir = assets();
+    let dir = assets_in("scattered_props_take_their_impostor_from_the_prefab_or_the_layer");
     std::fs::create_dir_all(dir.join("prefabs")).unwrap();
     std::fs::write(
         dir.join("prefabs/rock.ron"),

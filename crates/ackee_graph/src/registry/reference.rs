@@ -72,8 +72,9 @@ fn by_pattern(key: &str) -> bool {
     .any(|prefix| key.starts_with(prefix))
 }
 
-/// The list as the book has it.
-pub fn node_reference() -> String {
+/// The list as the book has it. An error names every node the palette offers that does not
+/// resolve as it offers it, rather than leaving it out of the list.
+pub fn node_reference() -> Result<String, String> {
     let registry = NodeRegistry::with_builtins();
     let asset = context_asset();
     let section = Section::EventGraph("EventGraph".to_owned());
@@ -88,11 +89,16 @@ pub fn node_reference() -> String {
 
     let mut out = String::from(HEADER);
     let mut category = String::new();
+    let mut unresolved = Vec::new();
     for entry in entries {
         let mut node = Node::new(NodeId(0), entry.key.clone(), [0.0, 0.0]);
         node.settings = entry.settings.clone();
-        let Ok(def) = registry.resolve(&node, &ctx) else {
-            continue;
+        let def = match registry.resolve(&node, &ctx) {
+            Ok(def) => def,
+            Err(error) => {
+                unresolved.push(format!("`{}`: {error:?}", entry.key));
+                continue;
+            }
         };
         if def.category != category {
             category.clone_from(&def.category);
@@ -138,7 +144,13 @@ pub fn node_reference() -> String {
             pins(PinDir::Out)
         );
     }
-    out
+    match unresolved.is_empty() {
+        true => Ok(out),
+        false => Err(format!(
+            "nodes the palette offers that do not resolve:\n{}",
+            unresolved.join("\n")
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -151,8 +163,9 @@ mod tests {
         let on_disk = std::fs::read_to_string(&path)
             .unwrap_or_default()
             .replace('\r', "");
+        let written = node_reference().unwrap_or_else(|e| panic!("{e}"));
         assert!(
-            on_disk == node_reference(),
+            on_disk == written,
             "`{}` is out of date: run `cargo run -p ackee_graph --example node_reference`",
             path.display()
         );

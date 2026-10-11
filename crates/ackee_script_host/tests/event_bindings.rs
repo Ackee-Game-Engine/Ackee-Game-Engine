@@ -491,3 +491,106 @@ fn components_are_found_added_and_removed_by_type_in_both_languages() {
         );
     }
 }
+
+/// A graph that finds, adds and removes components by type on another entity, and hears a
+/// client leave.
+const COMPONENTRY: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "found", type: "entity"),
+        (name: "missing", type: "entity"),
+        (name: "left", type: "i32"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.Custom", settings: {"name": "Probe", "params": [{"name": "other", "type": "entity"}]}),
+                (id: 2, key: "native.get_component", pins: {"component": "Bell"}),
+                (id: 3, key: "self.set.found"),
+                (id: 4, key: "native.get_component", pins: {"component": "graphs.Chime"}),
+                (id: 5, key: "self.set.missing"),
+                (id: 10, key: "event.Custom", settings: {"name": "Give", "params": [{"name": "other", "type": "entity"}]}),
+                (id: 11, key: "native.add_component", pins: {"component": "graphs.Chime"}),
+                (id: 20, key: "event.Custom", settings: {"name": "Take", "params": [{"name": "other", "type": "entity"}]}),
+                (id: 21, key: "native.remove_component", pins: {"component": "Chime"}),
+                (id: 30, key: "event.ClientDisconnected"),
+                (id: 31, key: "self.set.left"),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (1, "other"), to: (2, "entity")),
+                (from: (2, "Result"), to: (3, "Value")),
+                (from: (3, "then"), to: (5, "exec")),
+                (from: (1, "other"), to: (4, "entity")),
+                (from: (4, "Result"), to: (5, "Value")),
+                (from: (10, "then"), to: (11, "exec")),
+                (from: (10, "other"), to: (11, "entity")),
+                (from: (20, "then"), to: (21, "exec")),
+                (from: (20, "other"), to: (21, "entity")),
+                (from: (30, "then"), to: (31, "exec")),
+                (from: (30, "Client"), to: (31, "Value")),
+            ],
+        ),
+    ],
+)
+"#;
+
+const CHIME: &str = r#"(version: 1, kind: Component)"#;
+
+/// Phase 37f's component nodes and `ClientDisconnected` from a graph: `get_component` gives
+/// the entity back only where the component is, `add_component` and `remove_component` change
+/// the entity when the call returns (and fail on an entity that already has the component, or
+/// hasn't got it), and a server's departing client reaches the graph.
+#[test]
+fn a_graph_gets_adds_and_removes_components_and_hears_a_client_leave() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, common::probe_rust("a"))
+        .unwrap();
+    let dir = graph_dir();
+    std::fs::write(dir.join("Componentry.graph.ron"), COMPONENTRY).unwrap();
+    std::fs::write(dir.join("Chime.graph.ron"), CHIME).unwrap();
+    host.load_graph_module(&mut world, "graphs", &dir)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let bell = spawn(&mut host, &mut world, "graphs.Bell");
+    let keeper = spawn(&mut host, &mut world, "graphs.Componentry");
+    host.update(&mut world, 0.1);
+    let ty = "graphs.Componentry";
+
+    call(&mut host, &mut world, keeper, ty, "Probe", &[bits(bell)]);
+    assert_eq!(get(&host, &world, keeper, ty, "found"), bits(bell));
+    assert_eq!(
+        get(&host, &world, keeper, ty, "missing"),
+        PropertyValue::Entity(0),
+        "none where the component is not"
+    );
+
+    call(&mut host, &mut world, keeper, ty, "Give", &[bits(bell)]);
+    assert!(host.has_script(&world, bell, "graphs.Chime"), "added");
+    call(&mut host, &mut world, keeper, ty, "Probe", &[bits(bell)]);
+    assert_eq!(get(&host, &world, keeper, ty, "missing"), bits(bell));
+    assert!(
+        host.call_function(&mut world, keeper, ty, "Give", &[bits(bell)])
+            .is_err()
+            || host.has_script(&world, bell, "graphs.Chime"),
+        "a second addition changes nothing"
+    );
+
+    call(&mut host, &mut world, keeper, ty, "Take", &[bits(bell)]);
+    assert!(!host.has_script(&world, bell, "graphs.Chime"), "removed");
+    let again = host.call_function(&mut world, keeper, ty, "Take", &[bits(bell)]);
+    assert!(
+        again.is_err(),
+        "removing what is not there is an error on the node: {again:?}"
+    );
+
+    host.client_disconnected(&mut world, 9);
+    host.update(&mut world, 0.1);
+    assert_eq!(
+        get(&host, &world, keeper, ty, "left"),
+        PropertyValue::I32(9)
+    );
+    host.unload_all(&mut world);
+}

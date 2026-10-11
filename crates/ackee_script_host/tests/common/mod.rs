@@ -193,6 +193,28 @@ pub fn probe_abi_1_23() -> PathBuf {
     .clone()
 }
 
+/// Builds the frozen ABI 1.24 probe module and returns its path.
+pub fn probe_abi_1_24() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_24");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_24", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_24 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_24"))
+    })
+    .clone()
+}
+
 /// Builds the frozen ABI 1.25 probe module and returns its path.
 pub fn probe_abi_1_25() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();

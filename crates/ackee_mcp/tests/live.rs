@@ -529,3 +529,33 @@ fn live_tools_need_the_live_permission() {
         "{result}"
     );
 }
+
+/// Phase 39a: `game.load` of a damaged slot loads its backup and says why, as the game's own
+/// load does, rather than dropping the reason.
+#[test]
+fn loading_a_damaged_slot_says_it_fell_back_to_the_backup() {
+    let (_dir, _session, mut harness) =
+        harness_with("live_fell_back", vec![support::demo_module()]);
+    harness.call("editor.play", json!({}));
+    harness.call("editor.step", json!({ "frames": 1 }));
+    let result = harness.call("game.save", json!({ "slot": "fb" }));
+    let path = ok(&result)["path"].as_str().expect("the file").to_owned();
+    // A clean load says nothing fell back.
+    let result = harness.call("game.load", json!({ "slot": "fb" }));
+    let loaded = ok(&result);
+    assert!(loaded["fell_back"].is_null(), "{loaded}");
+    assert!(loaded["entities"].as_u64().unwrap() > 0, "{loaded}");
+
+    // A second save keeps the first as the backup; then a byte of the slot flips.
+    harness.call("game.save", json!({ "slot": "fb" }));
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0x20;
+    std::fs::write(&path, &bytes).unwrap();
+    let result = harness.call("game.load", json!({ "slot": "fb" }));
+    let loaded = ok(&result);
+    let why = loaded["fell_back"].as_str().unwrap_or_default();
+    assert!(why.contains("damaged"), "{loaded}");
+    assert!(loaded["entities"].as_u64().unwrap() > 0, "{loaded}");
+    harness.call("editor.stop", json!({}));
+}

@@ -71,6 +71,32 @@ fn samples_simulate_identically_in_every_language() {
             std::fs::write(dir.join("report.json"), report.to_json()).unwrap();
             reports.push((name, report.to_json()));
         }
+        if sample.name == "reach"
+            && let Some((name, report)) = reports.first()
+        {
+            // The hit is compared by its entity and its position as well as its distance, and a
+            // velocity taken while the crate slides is in the report, so a zero cannot pass.
+            for global in ["ray_on_crate", "ray_x", "ray_y", "ray_z", "crate_vz_moving"] {
+                assert!(
+                    report.contains(&format!("\"{global}\"")),
+                    "{name}: {report}"
+                );
+            }
+            assert!(
+                !report.contains("\"crate_vz_moving\": 0,"),
+                "{name}: the sliding crate's velocity is not zero: {report}"
+            );
+        }
+        if sample.name == "demo_opening"
+            && let Some((name, report)) = reports.first()
+        {
+            // Caught inside the opening: its time and the sun it dims are in the report.
+            assert!(
+                report
+                    .contains("\"cutscenes/opening.sequence.ron Sun DirectionalLight.intensity\""),
+                "{name}: {report}"
+            );
+        }
         if let [(first, first_report), others @ ..] = reports.as_slice()
             && !others.is_empty()
         {

@@ -108,10 +108,34 @@ in every replay.
 ### Prediction
 
 A client may apply an effect it expects the server to apply — its own shot's damage — as
-**predicted**. When the server's word arrives, `settle_effect(target, id, accepted)` keeps it as
-it is, or rolls it back: the effect is taken away and what it did to bases is undone, so the
-attribute is where it would have been had the effect never landed. It is the same correction
-movement gets.
+**predicted**. In networked play the engine settles it as it corrects movement: the effect
+remembers the tick it was predicted at, and when the server's state for that tick arrives it is
+confirmed if the state agrees, or taken away with what it did to bases undone (and the ticks
+since played again) if it does not. On an entity the client does not predict, the server's
+attributes for that tick answer it, and hits predicted since are shown over them until their
+own answer comes. `settle_effect(target, id, accepted)` is still there for a game that settles
+its own predictions.
+
+### Amounts worked out by the game
+
+An effect's numbers are in its asset, but a modifier may take its amount from an attribute of the
+target, read as the effect lands (`magnitude`). A game sets a meta attribute and applies one
+effect for every hit:
+
+```ron
+// effects/hit.effect.ron
+(
+    duration: Instant,
+    modifiers: [(attribute: "health", value: -1.0, magnitude: Some("incoming_damage"))],
+)
+```
+
+```rust
+ctx.set_attribute_base(target, "incoming_damage", damage_after_armour);
+ctx.apply_effect(target, "effects/hit.effect.ron", false);
+```
+
+Breachline's hits and medkits are effects like these.
 
 ## Data tables
 
@@ -140,6 +164,12 @@ losing anything: floats are written in their shortest round-tripping form and te
 where it must be. The cook checks every table — columns named once, keys unique, a cell of the
 right type for every column, asset cells that exist — and an error names the line and the
 column, counting a CSV's header as line 1.
+
+`row_type` names the reflected struct a row is (a component type, or a struct one of the
+module's components holds). The cook cannot see modules, so the first time gameplay reads a
+table the engine checks its columns against that struct's fields: a column that is not a field,
+a field without a column, or a type that differs is an error in the Problems panel, once. The
+table is still read by its columns. MCP's `gameplay.table` reports the same.
 
 ```rust
 let damage = ctx.table_cell("tables/weapons.table.ron", "rifle", "damage")

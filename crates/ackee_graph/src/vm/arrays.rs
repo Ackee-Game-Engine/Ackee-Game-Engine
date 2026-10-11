@@ -5,6 +5,8 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+use ackee_core::mathf::Stream;
+
 use super::value::Value;
 use crate::registry::MathFn;
 
@@ -123,26 +125,30 @@ fn with(
     Ok(Value::Array(items))
 }
 
-/// SplitMix64, the engine's seeded stream (as ADR 0045 draws from it).
-fn split_mix(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// Fisher-Yates from the last element down, each swap partner drawn from the stream.
+/// Fisher-Yates from the last element down, each swap partner drawn from a SplitMix64
+/// [`Stream`] seeded with `seed`: the stream `ackee_core::mathf` holds and both SDKs carry as
+/// `ackee::mathf::Stream`, so gameplay code in either language can reproduce a graph's shuffle
+/// with the same loop.
 fn shuffle(items: &mut [Value], seed: u64) {
-    let mut state = seed;
+    let mut stream = Stream::new(seed);
     for i in (1..items.len()).rev() {
-        let j = (split_mix(&mut state) % (i as u64 + 1)) as usize;
+        let j = (stream.next_u64() % (i as u64 + 1)) as usize;
         items.swap(i, j);
     }
 }
 
+/// Sorts `items` by `order`, keeping items it calls equal in the order they came: Rust's
+/// `sort_by`, which is stable.
+fn stable_sort(items: &mut [Value], order: impl Fn(&Value, &Value) -> Ordering) {
+    items.sort_by(order);
+}
+
 /// A stable sort of numbers of one kind (floats in IEEE total order, so a NaN has a place) or
 /// of strings by their bytes.
+///
+/// The node compares whole values, and under a total order two values that compare equal are
+/// the same value, so a graph cannot see the sort's stability; it is [`stable_sort`]'s, which
+/// the tests drive with an order on part of each value.
 fn sort(items: &mut Vec<Value>) -> Result<(), String> {
     fn order(a: &Value, b: &Value) -> Option<Ordering> {
         Some(match (a, b) {
@@ -169,7 +175,7 @@ fn sort(items: &mut Vec<Value>) -> Result<(), String> {
     {
         return Err(format!("a {} can't be sorted", only.kind_name()));
     }
-    items.sort_by(|a, b| order(a, b).unwrap_or(Ordering::Equal));
+    stable_sort(items, |a, b| order(a, b).unwrap_or(Ordering::Equal));
     Ok(())
 }
 
@@ -232,6 +238,61 @@ mod tests {
     }
 
     #[test]
+    fn the_rest_of_the_nodes_change_as_vec_does() {
+        let mut expected = vec![4, 8, 4, 15];
+        let array = ints(&expected);
+        expected[1] = 16;
+        let set = run(
+            MathFn::ArraySet,
+            &[array.clone(), Value::I32(1), Value::I32(16)],
+        )
+        .unwrap();
+        assert_eq!(set, ints(&expected));
+        assert_eq!(array, ints(&[4, 8, 4, 15]), "the original is unchanged");
+        assert!(
+            run(
+                MathFn::ArraySet,
+                &[array.clone(), Value::I32(4), Value::I32(0)]
+            )
+            .is_err()
+        );
+        assert_eq!(
+            run(MathFn::ArrayIsEmpty, std::slice::from_ref(&set)),
+            Ok(Value::Bool(expected.is_empty()))
+        );
+        assert_eq!(
+            run(MathFn::ArrayIsEmpty, &[ints(&[])]),
+            Ok(Value::Bool(Vec::<i32>::new().is_empty()))
+        );
+        assert_eq!(
+            run(MathFn::ArrayLast, std::slice::from_ref(&set)),
+            Ok(Value::I32(*expected.last().unwrap()))
+        );
+        for item in [4, 16, 99] {
+            assert_eq!(
+                run(MathFn::ArrayContains, &[set.clone(), Value::I32(item)]),
+                Ok(Value::Bool(expected.contains(&item))),
+                "{item}"
+            );
+        }
+        // RemoveItem removes every copy, as `retain` does, and leaves the others in order.
+        expected.retain(|&v| v != 4);
+        let removed = run(MathFn::ArrayRemoveItem, &[set.clone(), Value::I32(4)]).unwrap();
+        assert_eq!(removed, ints(&expected));
+        assert_eq!(
+            run(MathFn::ArrayRemoveItem, &[removed.clone(), Value::I32(99)]),
+            Ok(removed.clone()),
+            "an item that is not there"
+        );
+        expected.clear();
+        assert_eq!(run(MathFn::ArrayClear, &[removed]), Ok(ints(&expected)));
+        assert_eq!(
+            run(MathFn::ArrayContains, &[ints(&expected), Value::I32(4)]),
+            Ok(Value::Bool(false))
+        );
+    }
+
+    #[test]
     fn a_shuffle_follows_its_seed_and_a_sort_keeps_equal_keys_in_order() {
         let array = ints(&(0..20).collect::<Vec<_>>());
         let once = run(MathFn::ArrayShuffle, &[array.clone(), Value::U64(7)]).unwrap();
@@ -240,13 +301,34 @@ mod tests {
         assert_eq!(once, again);
         assert_ne!(once, other);
         assert_ne!(once, array);
-        // Pinned: the order is part of every replay of a graph that shuffles.
+        // Pinned: the order is part of every replay of a graph that shuffles, and what either
+        // SDK's `mathf::Stream` gives with the same Fisher-Yates loop.
         let Value::Array(items) = &once else { panic!() };
         let order: Vec<i32> = items.iter().map(|v| v.as_i32().unwrap()).collect();
-        assert_eq!(order.len(), 20);
-        let mut sorted = order.clone();
-        sorted.sort();
-        assert_eq!(sorted, (0..20).collect::<Vec<_>>());
+        let mut by_hand: Vec<i32> = (0..20).collect();
+        let mut stream = Stream::new(7);
+        for i in (1..by_hand.len()).rev() {
+            let j = (stream.next_u64() % (i as u64 + 1)) as usize;
+            by_hand.swap(i, j);
+        }
+        assert_eq!(order, by_hand);
+        assert_eq!(order, SHUFFLED_BY_7);
+
+        // Stability: items whose keys are equal keep the order they came in. A graph's sort
+        // compares whole values, so here the order is on part of each value: the tens.
+        let mut keyed: Vec<Value> = [31, 12, 35, 17, 30, 14]
+            .iter()
+            .map(|&v| Value::I32(v))
+            .collect();
+        stable_sort(&mut keyed, |a, b| {
+            (a.as_i32().unwrap() / 10).cmp(&(b.as_i32().unwrap() / 10))
+        });
+        let keyed: Vec<i32> = keyed.iter().map(|v| v.as_i32().unwrap()).collect();
+        assert_eq!(
+            keyed,
+            [12, 17, 14, 31, 35, 30],
+            "equal keys keep their order"
+        );
 
         let words = Value::Array(Arc::new(
             ["b", "a", "b", "a"]
@@ -266,4 +348,9 @@ mod tests {
         let mixed = Value::Array(Arc::new(vec![Value::I32(1), Value::Bool(true)]));
         assert!(run(MathFn::ArraySort, &[mixed]).is_err());
     }
+
+    /// `0..20` shuffled with the seed 7.
+    const SHUFFLED_BY_7: [i32; 20] = [
+        4, 1, 2, 15, 16, 18, 9, 6, 13, 3, 8, 5, 19, 12, 17, 10, 11, 0, 14, 7,
+    ];
 }

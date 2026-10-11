@@ -7164,10 +7164,17 @@ pub struct GameReport {
     /// A hash of every named crowd's members: their clips, times and places (Phase 63b). Left
     /// out of the JSON when there are none.
     pub crowds: std::collections::BTreeMap<String, u64>,
+    /// A hash of every named crowd that walks (Phase 67): its agents' places and velocities, to
+    /// the bit, as the step left them. Left out of the JSON when there are none.
+    pub crowd_sims: std::collections::BTreeMap<String, u64>,
     /// Each synth gameplay started, rendered offline from its start to the run's end and
     /// hashed (Phase 64): `"<handle> <path>"` to the hash. Left out of the JSON when there are
     /// none.
     pub synths: std::collections::BTreeMap<String, u64>,
+    /// Each playing sequence's time and the numbers its property tracks key, as they stand
+    /// (Phase 42, [`crate::sequences::report`]), so a frame caught mid-sequence compares by
+    /// its values. Left out of the JSON while no sequence plays.
+    pub sequences: std::collections::BTreeMap<String, f64>,
 }
 
 impl GameReport {
@@ -7264,7 +7271,9 @@ impl GameReport {
             destruction: crate::destruction::destruction_hashes(world),
             soft_bodies: crate::soft_bodies::soft_body_hashes(world),
             crowds: crate::render_extras::crowd_hashes(world),
+            crowd_sims: crate::crowds::crowd_sim_hashes(world),
             synths: crate::synths::synth_hashes(world),
+            sequences: crate::sequences::report(world, &root),
         }
     }
 
@@ -7358,10 +7367,19 @@ impl GameReport {
         let soft_bodies = hashes("soft_bodies", &self.soft_bodies);
         // And crowds (Phase 63b).
         let crowds = hashes("crowds", &self.crowds);
+        let crowd_sims = hashes("crowd_sims", &self.crowd_sims);
         // And synths (Phase 64).
         let synths = hashes("synths", &self.synths);
+        // And the sequences playing (Phase 42), on the same terms.
+        let sequences = numbers(
+            "sequences",
+            self.sequences
+                .iter()
+                .map(|(k, v)| format!("    {k:?}: {v}"))
+                .collect(),
+        );
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7383,7 +7401,9 @@ impl GameReport {
             destruction,
             soft_bodies,
             crowds,
-            synths
+            crowd_sims,
+            synths,
+            sequences
         )
     }
 }

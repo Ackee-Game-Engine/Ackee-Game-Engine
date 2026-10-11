@@ -5,7 +5,9 @@
 use ackee::prelude::*;
 
 /// Spawns and parents a child, pushes the crate on the tenth tick, and from then on writes a
-/// ray's hit, the crate's velocity and position and its own children into globals.
+/// ray's hit (whether it hit, the entity, where and how far), the crate's velocity and position
+/// and its own children into globals; the crate's velocity on the twelfth tick, while it is
+/// sliding, is kept apart, so the report holds one that is not zero.
 #[derive(Component, Debug, Default)]
 pub struct Prober {
     ticks: i32,
@@ -43,8 +45,17 @@ impl Behaviour for Prober {
         ctx.set_global("ray_distance", f64::from(hit.map_or(0.0, |h| h.distance)));
         ctx.set_global("ray_normal_y", f64::from(hit.map_or(0.0, |h| h.normal.y)));
         ctx.set_global("ray_hit", if hit.is_some() { 1.0 } else { 0.0 });
+        let point = hit.map_or(Vec3::ZERO, |h| h.point);
+        ctx.set_global("ray_x", f64::from(point.x));
+        ctx.set_global("ray_y", f64::from(point.y));
+        ctx.set_global("ray_z", f64::from(point.z));
+        let on_crate = hit.is_some_and(|h| h.entity == crate_);
+        ctx.set_global("ray_on_crate", if on_crate { 1.0 } else { 0.0 });
         let velocity = ctx.velocity(crate_).unwrap_or(Vec3::ZERO);
         ctx.set_global("crate_vz", f64::from(velocity.z));
+        if self.ticks == 12 {
+            ctx.set_global("crate_vz_moving", f64::from(velocity.z));
+        }
         let at = ctx.transform_of(crate_).map_or(0.0, |t| t.translation.x);
         ctx.set_global("crate_x", f64::from(at));
         let children = ctx.children_of(me).len() as i32;

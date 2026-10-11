@@ -4,7 +4,8 @@
 //! pinned (`Reach` in `samples/character_rust`). Its skeleton names a humanoid but the scene gives
 //! it no rig, so the first effector gameplay sets attaches one. While the reach is all the way
 //! in, the hand is on the point and the feet stay on their pins; and two runs report the same
-//! poses to the bit.
+//! poses to the bit. The rig debugger is asked to record the figure before it has a rig (Phase
+//! 65c), and the solve is written down from the tick the rig arrives.
 
 mod support;
 
@@ -32,6 +33,10 @@ struct Observed {
     hand_worst: f32,
     feet_moved: f32,
     rigged: bool,
+    /// Ticks whose full-body solve the rig debugger had written down.
+    recorded: u32,
+    /// The worst a recorded effector ended from where it was going, metres.
+    recorded_miss: f32,
     report: String,
 }
 
@@ -64,6 +69,13 @@ fn run() -> Observed {
     let replay = InputRecording::load(&assets.join("replays/studio.ron")).unwrap();
     app.world_mut().insert_resource(InputReplay(replay));
     let mut game = app.into_simulation().unwrap();
+    // The editor's rig debugger, switched on before gameplay has given the figure a rig.
+    let figure = support::named(game.world(), "Character");
+    assert!(!game.world().has::<CharacterRig>(figure), "no rig yet");
+    assert!(
+        ackee_engine::rigs::record_rig(game.world_mut(), figure, true),
+        "a humanoid can be recorded before its rig exists"
+    );
 
     let mut out = Observed::default();
     for _ in 0..FRAMES {
@@ -73,6 +85,19 @@ fn run() -> Observed {
         let reach = global(world, "reach");
         out.peak = out.peak.max(reach);
         out.rigged |= world.has::<CharacterRig>(figure);
+        if let Some(step) = world
+            .get::<CharacterRig>(figure)
+            .and_then(CharacterRig::last_solve)
+        {
+            assert_eq!(step.kind, "Full Body IK");
+            assert_eq!(step.before.len(), step.after.len());
+            out.recorded += 1;
+            if reach >= 1.0 {
+                for &(at, going) in &step.effectors {
+                    out.recorded_miss = out.recorded_miss.max(at.distance(going));
+                }
+            }
+        }
         if reach >= 1.0 {
             let here = world.get::<Transform>(figure).copied().unwrap_or_default();
             let target = here.translation + REACH_OFFSET;
@@ -96,6 +121,15 @@ fn run() -> Observed {
 fn the_figure_reaches_the_point_with_its_feet_on_their_pins() {
     let first = run();
     assert!(first.rigged, "the first effector attached a rig");
+    assert!(
+        first.recorded > 0,
+        "the debugger recorded the solve from the rig's first tick"
+    );
+    assert!(
+        first.recorded_miss < 0.01,
+        "and each effector ended where the record says it was going: {} m",
+        first.recorded_miss
+    );
     assert_eq!(first.peak, 1.0, "the reach eased all the way in");
     assert!(
         first.hand_worst < 0.01,

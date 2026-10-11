@@ -282,6 +282,39 @@ fn frozen_abi_1_23_module_still_loads() {
 
 /// A module built against ABI 1.25 (Phase 37f's bindings and component calls) loads on a
 /// newer host and finds `component_has` where 1.25 put it (Phase 39e).
+/// A module built against ABI 1.24 (Phase 35's foot features) loads on a newer host and finds
+/// `foot_features_set` and `foot_state` where 1.24 put them (Phase 37f, which took 1.25).
+#[test]
+fn frozen_abi_1_24_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_24())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_24");
+    let ty = "probe_abi_1_24.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("height"), Some(PropertyValue::F32(5.0)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("table_holds_1_24"), Some(PropertyValue::Bool(true)));
+    // No rig on the entity: both calls fail, from where 1.24 put them, and write nothing.
+    assert_eq!(get("features_refused"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("state_refused"), Some(PropertyValue::Bool(true)));
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn frozen_abi_1_25_module_still_loads() {
     let mut world = World::new();
@@ -1506,7 +1539,7 @@ fn reactivity_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_reactivity(&mut host, &mut world, "probe_rust.Observer");
-    host.unload_all(&mut world);
+    common::check_requirements_end_with_modules(&mut host, &mut world);
 }
 
 /// ABI 1.48: a walking crowd's agents from Rust gameplay code. The C++ half is
@@ -1875,6 +1908,73 @@ fn frozen_abi_1_38_module_still_loads() {
         get("floating"),
         Some(PropertyValue::Bool(false)),
         "an origin that never moved"
+    );
+    host.unload_all(&mut world);
+}
+
+/// Phase 54c: a data table's `row_type` is checked against the struct a module reflects, the
+/// first time it is read: `probe_rust.Stats` (health, level, title and a mood enum) against a
+/// table whose columns are its fields and one whose columns are not.
+#[test]
+fn a_tables_row_type_is_checked_against_the_reflected_struct() {
+    use ackee_gameplay::tables::ColumnType;
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    let fields = host
+        .table_row_fields("probe_rust.Stats")
+        .expect("reflected");
+    assert_eq!(
+        fields,
+        [
+            ("health".to_owned(), Some(ColumnType::Float)),
+            ("level".to_owned(), Some(ColumnType::Int)),
+            ("title".to_owned(), Some(ColumnType::Text)),
+            ("mood".to_owned(), Some(ColumnType::Int)),
+        ]
+    );
+    assert!(host.table_row_fields("probe_rust.Nothing").is_none());
+    assert!(host.table_row_fields("elsewhere.Stats").is_none());
+
+    let root = std::env::temp_dir().join(format!("ackee_row_types_{}", std::process::id()));
+    std::fs::create_dir_all(root.join("tables")).unwrap();
+    std::fs::write(
+        root.join("tables/good.table.ron"),
+        r#"(row_type: Some("probe_rust.Stats"),
+            columns: [(name: "health", type: Float), (name: "level", type: Int),
+                      (name: "title", type: Text), (name: "mood", type: Int)],
+            rows: [("rookie", [Float(100.0), Int(1), Text("Rookie"), Int(0)])])"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tables/bad.table.ron"),
+        r#"(row_type: Some("probe_rust.Stats"),
+            columns: [(name: "health", type: Int), (name: "level", type: Int), (name: "speed", type: Float)],
+            rows: [("rookie", [Int(100), Int(1), Float(2.0)])])"#,
+    )
+    .unwrap();
+    ackee_scene::gameplay::install(&mut world, &root);
+    let check = |world: &mut World, table: &str| {
+        let fields = |row_type: &str| host.table_row_fields(row_type);
+        ackee_scene::gameplay::check_table_row_type(world, table, &fields)
+    };
+    assert_eq!(check(&mut world, "tables/good.table.ron"), Some(Ok(())));
+    let error = check(&mut world, "tables/bad.table.ron")
+        .expect("checked")
+        .unwrap_err();
+    for part in [
+        "the column `health` is Int, and the field of `probe_rust.Stats` is Float",
+        "the column `speed` is not a field",
+        "the field `title` of `probe_rust.Stats` has no column",
+        "the field `mood` of `probe_rust.Stats` has no column",
+    ] {
+        assert!(error.contains(part), "{part} in {error}");
+    }
+    // The table is still read by its columns.
+    assert_eq!(
+        ackee_scene::gameplay::table_cell(&mut world, "tables/bad.table.ron", "rookie", "speed"),
+        Some(ackee_gameplay::tables::Cell::Float(2.0))
     );
     host.unload_all(&mut world);
 }

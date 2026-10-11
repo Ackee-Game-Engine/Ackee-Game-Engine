@@ -29,7 +29,9 @@ the entity.
 - A requirement the entity already meets is left alone, keeping that component's value.
 
 Each requirement is therefore inserted once, in a fixed order, whatever shape the requirements
-take. A component cannot require itself.
+take. A component cannot require itself. Requirements last until the modules are unloaded, which
+ends every requirement gameplay declared; a module declares them again when it loads, as it does
+its observers.
 
 In engine code, the same thing is `World::require` (with a constructor) or
 `World::require_default::<A, B>()`.
@@ -59,7 +61,7 @@ by itself.
 | Trigger | When it runs |
 |---|---|
 | `Added` | The component was added to an entity that did not have it. |
-| `Changed` | The component's value changed on an entity that already had it, since the last flush. |
+| `Changed` | The component's value changed on an entity that already had it, since that observer last looked. Its own writes do not count. |
 | `Removed` | The component is about to be removed, or its entity despawned. |
 | `Event` | `trigger_event` fired the event on an entity. |
 
@@ -80,9 +82,18 @@ them for every component of the entity before the engine frees what it held for 
 materials, terrain, groom and place in the scene's id map). In engine code, `World::notify_despawn`
 does this, and the despawn that follows does not tell them again.
 
+A Changed observer looks at what changed since it last looked, in entity order, after the
+queued triggers. What it writes itself, directly or through commands, is applied and marked as
+seen before it looks again, so an observer that clamps or normalises the component it watches
+does not call itself. It does see what other observers wrote: in the same round if they ran
+before it, in the next if after.
+
 Gameplay observers (the functions above) are called on the main thread, in the same order, from
-a queue the script host drains. A Removed observer in gameplay code is called after the removal,
-with the entity it happened to.
+a queue the script host drains at the start of its next update or fixed update. So a gameplay
+observer of a removal runs **after** the removal: the component, or the whole entity if it was
+despawned, is gone by then, and the observer is called with the entity's id only. To read a
+component as it leaves, observe it from engine code, or keep what you need in the observer's own
+component.
 
 ## What it is not
 

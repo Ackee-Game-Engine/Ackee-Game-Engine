@@ -22,10 +22,37 @@ steam_app_id = 480
 **Steam** goes through `ackee_steam`, a small C shim loaded at run time, as DLSS goes through
 `ackee_ngx` ([ADR 0082](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0082-platform-services.md)).
 Nothing of Valve's is in the engine or its repository: the shim is built where `STEAMWORKS_SDK`
-names the Steamworks SDK (`cargo build -p ackee_steam`), and Valve's `steam_api64.dll`
-(`libsteam_api.so`) goes beside the game from the SDK, under Valve's terms. A game without the
-shim, without Valve's library, or started while Steam is not running runs on the null backend,
-and the log says which of those it was.
+names the Steamworks SDK (1.65 or later; `cargo build --release -p ackee_steam`), and Valve's
+`steam_api64.dll` (`libsteam_api.so`) goes beside the game from the SDK, under Valve's terms. A
+game without the shim, without Valve's library, or started while Steam is not running runs on
+the null backend, and the log says which of those it was:
+
+```text
+INFO ackee_engine::platform_services: no platform services services=NullServices { reason: Some("Steam did not start: Steam is not running (Steamworks: ...)") }
+```
+
+### Shipping on Steam
+
+`ackee package` puts the shim and Valve's library beside the game when `ackee.toml` has a
+`steam_app_id`, and never otherwise; it says so:
+
+```text
+  with Steam (ackee_steam.dll, steam_api64.dll)
+```
+
+The shim comes from beside `ackee` (or `ACKEE_STEAM_DIR`), Valve's library from beside the shim
+or from `$STEAMWORKS_SDK/redistributable_bin`. When either is missing the game is packaged
+without them, and `ackee package` says why. Valve's library is the only file of the SDK a game
+carries; Valve's terms let it ship with your game, and as we read them ask for no notice
+beside it.
+
+No `steam_appid.txt` is written: Valve asks that it not ship, and the shim tells Steamworks the
+app id itself, so a packaged game started from its folder on a developer's machine finds Steam
+too. Steam must be running and signed in. Valve's public test app, Spacewar (`480`), works for
+trying a game before it has an app id of its own.
+
+The shim needs the Visual C++ runtime (`msvcp140.dll`, `vcruntime140_1.dll`) from the same
+redistributable the player itself needs; list it among the game's Steam redistributables.
 
 ## The run's record
 
@@ -78,3 +105,10 @@ others call `join_over_relay` and connect to it. Underneath, the session is the 
 
 An invite accepted in the store's overlay while the game runs arrives through
 `take_lobby_invite`: join that lobby, then `join_over_relay`.
+
+With `[net] rejoin_grace` (on by default) a client that loses the host reconnects to it over the
+relay and takes its seat back; with `[net] host_migration = true` as well, when the host quits,
+the client with the lowest id takes over on its own relay id and the others follow it
+([Networking](networking.md) describes both). Steam picks the lobby's new owner itself, and
+need not pick the new host: a client Steam made the owner points the lobby at the new host and
+hands it the lobby, so players who join later find the game.

@@ -84,6 +84,8 @@ pub(super) fn gameplay(func: MathFn, args: &[Value]) -> Option<Result<Value, Str
         (Forward, [V::Quat(q)]) => V::Vec3(mathf::forward(*q)),
         (Right, [V::Quat(q)]) => V::Vec3(mathf::right(*q)),
         (Up, [V::Quat(q)]) => V::Vec3(mathf::up(*q)),
+        // Not an `ackee_core::mathf` function, and so outside its fingerprint: the VM's look-at
+        // rotation with +Y up, which agrees with the SDKs' look-at helpers to rounding.
         (FindLookAt, [from @ V::Vec3(_), to @ V::Vec3(_)]) => {
             return Some(super::math::math(
                 LookAt,

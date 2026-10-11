@@ -573,6 +573,26 @@ impl World {
             .collect()
     }
 
+    /// The entities whose component `id` changed after `seen` and was not added after it, in
+    /// entity order. Reads only the change ticks, archetype by archetype, so a Changed
+    /// observer's look costs one pass over the ticks and a sort of only what changed.
+    pub(crate) fn changed_since(&self, id: ComponentId, seen: u64) -> Vec<Entity> {
+        let mut out = Vec::new();
+        for archetype in &self.archetypes {
+            let Some(column) = archetype.column(id) else {
+                continue;
+            };
+            for (row, &entity) in archetype.entities.iter().enumerate() {
+                let ticks = column.ticks(row);
+                if ticks.changed > seen && ticks.added <= seen {
+                    out.push(entity);
+                }
+            }
+        }
+        out.sort_unstable_by_key(|e| e.to_bits());
+        out
+    }
+
     // ----- Queries -----------------------------------------------------------------------
 
     /// Iterates over all entities matching `Q`, e.g. `world.query::<(&mut A, &B)>()`.

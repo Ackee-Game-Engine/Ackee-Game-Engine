@@ -276,6 +276,43 @@ impl CharacterRig {
 
 // ----- Full-body IK (Phase 65a) ---------------------------------------------------------
 
+/// The rig debugger asked to record an entity that has no rig yet (Phase 65c): a skinned
+/// humanoid whose full-body rig gameplay attaches with its first effector. That rig records
+/// from the moment it is made, so the solve that attached it is already written down.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RecordRig;
+
+impl Component for RecordRig {}
+
+/// Switches the rig debugger's recording (Phase 65c) on or off for an entity: its animation
+/// graph's rig nodes and its gameplay full-body solve. A skinned humanoid with neither yet --
+/// the character studio's figure before its first reach -- is remembered, and records from
+/// the moment gameplay gives it a rig. False for an entity with no graph, no rig and no
+/// humanoid skeleton.
+pub fn record_rig(world: &mut World, entity: Entity, record: bool) -> bool {
+    let mut found = false;
+    if let Some(graph) = world.get_mut::<crate::animation_graph::AnimationGraph>(entity) {
+        graph.set_record_rig(record);
+        found = true;
+    }
+    if let Some(rig) = world.get_mut::<CharacterRig>(entity) {
+        rig.record = record;
+        found = true;
+    }
+    let humanoid = world
+        .get::<Animator>(entity)
+        .is_some_and(|animator| FullBodyRig::detect(animator.skeleton()).is_some());
+    match record {
+        true if humanoid && !world.has::<CharacterRig>(entity) => {
+            found = world.insert(entity, RecordRig).is_ok() || found;
+        }
+        _ => {
+            world.remove::<RecordRig>(entity);
+        }
+    }
+    found
+}
+
 /// The entity's rig with a full body to solve. A skinned humanoid that was given no rig (a mesh
 /// with an animator and no character file) gets one the first time gameplay asks for an
 /// effector: its full body and nothing else, so its limbs and feet are left as they were.
@@ -285,6 +322,8 @@ fn full_body_rig(world: &mut World, entity: Entity) -> Option<&mut CharacterRig>
         let full_body = FullBodyRig::detect(&skeleton)?;
         let mut rig = CharacterRig::new(Rig::new(&RigAsset::default(), &skeleton).ok()?);
         rig.full_body = Some(full_body);
+        // Recording asked for before the rig existed starts with it.
+        rig.record = world.remove::<RecordRig>(entity).is_some();
         world.insert(entity, rig).ok()?;
         // As for a character that names a rig: the animator samples on the fixed step, before
         // the rigs correct it, and never at the frame rate, which would drop the correction.

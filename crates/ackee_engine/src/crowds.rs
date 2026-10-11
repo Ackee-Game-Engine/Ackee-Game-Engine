@@ -9,14 +9,19 @@
 //! it walks, and the walk clip at its pace or the idle clip when it stands.
 //!
 //! Gameplay adds and removes agents and sends them places through ABI 1.48; the members follow.
-//! Everything is in agent order and stepped by the fixed step alone, and the members' hash is
-//! in the report, so a run is the same from C++ and Rust.
+//! A removed agent's member stands where it stopped (the last member is freed). Everything is
+//! in agent order and stepped by the fixed step alone, and both the members' hash and the
+//! agents' own (`crowd_sims`) are in the report, so a run is the same from C++ and Rust.
+//!
+//! Agents walk on the ground plane of the crowd's entity: a member's height is the entity's,
+//! whatever the ground under it does. A crowd that walks over hills needs one entity a level, or
+//! ground following, which is not built.
 
 use std::collections::BTreeMap;
 
 use ackee_core::FixedTime;
 use ackee_core::math::{Vec2, Vec3};
-use ackee_crowd::{AgentId, Band, Crowd, CrowdSettings, Walkable};
+use ackee_crowd::{Agent, AgentId, Band, Crowd, CrowdSettings, Walkable};
 use ackee_ecs::{Component, Entity, World};
 use ackee_scene::Transform;
 use ackee_scene::render_extras::CrowdWalkDesc;
@@ -186,34 +191,41 @@ pub fn step_crowds(world: &mut World) {
             .get::<Transform>(entity)
             .map_or(Vec3::ZERO, |t| t.translation);
         let watching = observers(world, origin);
-        let Some(mut sim) = world.remove::<CrowdSim>(entity) else {
+        // Stepped where it is, not taken out and put back: that would tell observers the sim
+        // was removed and added every tick (Phase 66) and move the entity between archetypes.
+        let Some(sim) = world.get_mut::<CrowdSim>(entity) else {
             continue;
         };
         sim.crowd.step(step, &watching);
-        if let Some(vat) = world.get_mut::<VatCrowd>(entity) {
-            for (id, agent) in sim.crowd.agents() {
-                let Some(member) = sim.members.get(&id).and_then(|&i| vat.members.get_mut(i))
-                else {
-                    continue;
-                };
-                member.position = Vec3::new(agent.position.x, member.position.y, agent.position.y);
-                if agent.band == Band::Far && agent.velocity == Vec2::ZERO {
-                    continue;
-                }
-                if let Some(yaw) = yaw_of(agent.velocity) {
-                    member.yaw = yaw;
-                }
-                let pace = agent.velocity.length();
-                if pace > 0.1 {
-                    member.clip = sim.walk_clip;
-                    member.speed = pace / sim.pace.max(0.01);
-                } else {
-                    member.clip = sim.idle_clip;
-                    member.speed = 1.0;
-                }
+        let (walk_clip, idle_clip, pace) = (sim.walk_clip, sim.idle_clip, sim.pace);
+        let moved: Vec<(usize, Agent)> = sim
+            .crowd
+            .agents()
+            .filter_map(|(id, agent)| Some((*sim.members.get(&id)?, *agent)))
+            .collect();
+        let Some(vat) = world.get_mut::<VatCrowd>(entity) else {
+            continue;
+        };
+        for (index, agent) in moved {
+            let Some(member) = vat.members.get_mut(index) else {
+                continue;
+            };
+            member.position = Vec3::new(agent.position.x, member.position.y, agent.position.y);
+            if agent.band == Band::Far && agent.velocity == Vec2::ZERO {
+                continue;
+            }
+            if let Some(yaw) = yaw_of(agent.velocity) {
+                member.yaw = yaw;
+            }
+            let walking = agent.velocity.length();
+            if walking > 0.1 {
+                member.clip = walk_clip;
+                member.speed = walking / pace.max(0.01);
+            } else {
+                member.clip = idle_clip;
+                member.speed = 1.0;
             }
         }
-        let _ = world.insert(entity, sim);
     }
 }
 
@@ -250,37 +262,71 @@ pub fn crowd_arrived_count(world: &World, entity: Entity) -> u32 {
 /// Adds an agent at `position` walking to `goal`, drawn as a new member. Its id, or
 /// [`NO_AGENT`].
 pub fn crowd_agent_add(world: &mut World, entity: Entity, position: Vec2, goal: Vec2) -> u32 {
-    let Some(mut sim) = world.remove::<CrowdSim>(entity) else {
+    let Some(sim) = world.get_mut::<CrowdSim>(entity) else {
         return NO_AGENT;
     };
     let id = sim.crowd.add(position, goal);
-    if let Some(vat) = world.get_mut::<VatCrowd>(entity) {
-        let member = VatMember {
-            position: Vec3::new(position.x, 0.0, position.y),
-            yaw: 0.0,
-            scale: 1.0,
-            clip: sim.idle_clip,
-            time: 0.0,
-            speed: 1.0,
-        };
-        // A reused slot keeps its member; a new one gets the next.
-        match sim.members.get(&id) {
-            Some(&index) if index < vat.members.len() => vat.members[index] = member,
-            _ => {
-                sim.members.insert(id, vat.members.len());
-                vat.members.push(member);
-            }
+    let (index, idle_clip) = (sim.members.get(&id).copied(), sim.idle_clip);
+    let Some(vat) = world.get_mut::<VatCrowd>(entity) else {
+        return id;
+    };
+    let member = VatMember {
+        position: Vec3::new(position.x, 0.0, position.y),
+        yaw: 0.0,
+        scale: 1.0,
+        clip: idle_clip,
+        time: 0.0,
+        speed: 1.0,
+    };
+    // A reused slot keeps its member; a new one gets the next.
+    let pushed = match index {
+        Some(index) if index < vat.members.len() => {
+            vat.members[index] = member;
+            None
         }
+        _ => {
+            vat.members.push(member);
+            Some(vat.members.len() - 1)
+        }
+    };
+    if let (Some(index), Some(sim)) = (pushed, world.get_mut::<CrowdSim>(entity)) {
+        sim.members.insert(id, index);
     }
-    let _ = world.insert(entity, sim);
     id
 }
 
-/// Removes an agent; its member stays where it stood, standing.
+/// Removes an agent. Its member stops where it stood and stands there (the idle clip at its own
+/// pace) until the slot is used again; the last member of a crowd is freed outright, as
+/// removing it moves no other member's index.
 pub fn crowd_agent_remove(world: &mut World, entity: Entity, agent: u32) -> bool {
-    world
-        .get_mut::<CrowdSim>(entity)
-        .is_some_and(|sim| sim.crowd.remove(agent))
+    let Some(sim) = world.get_mut::<CrowdSim>(entity) else {
+        return false;
+    };
+    if !sim.crowd.remove(agent) {
+        return false;
+    }
+    let (index, idle_clip) = (sim.members.get(&agent).copied(), sim.idle_clip);
+    let Some(index) = index else {
+        return true;
+    };
+    let last = world
+        .get::<VatCrowd>(entity)
+        .is_some_and(|vat| index + 1 == vat.members.len());
+    if last {
+        if let Some(sim) = world.get_mut::<CrowdSim>(entity) {
+            sim.members.remove(&agent);
+        }
+        if let Some(vat) = world.get_mut::<VatCrowd>(entity) {
+            vat.members.pop();
+        }
+    } else if let Some(member) = world
+        .get_mut::<VatCrowd>(entity)
+        .and_then(|vat| vat.members.get_mut(index))
+    {
+        member.clip = idle_clip;
+        member.speed = 1.0;
+    }
+    true
 }
 
 /// Sends an agent somewhere else.

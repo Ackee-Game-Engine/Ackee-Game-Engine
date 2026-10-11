@@ -323,17 +323,35 @@ pub fn update_perception(world: &mut World) {
             // rays search, so a wall would be seen through and the sighting remembered: nothing
             // is seen until they are.
             Some(physics) if !physics.has_stepped() => vec![false; rays.len()],
-            Some(physics) => ackee_core::tasks::par_map(rays, |(from, to, me, them, mask)| {
-                let offset = to - from;
-                let distance = offset.length();
-                if distance <= LOOK_SLACK {
-                    return true;
-                }
-                match physics.raycast_layers(from, offset, distance - LOOK_SLACK, Some(me), mask) {
-                    None => true,
-                    Some(hit) => hit.entity == them,
-                }
-            }),
+            Some(physics) => {
+                // Perception runs before this tick's physics step, so a wall spawned or
+                // streamed in since the last one isn't in the world the rays search either:
+                // those are asked separately, and block as the walls they are.
+                let pending = if rays.is_empty() {
+                    ackee_physics::PendingColliders::default()
+                } else {
+                    physics.pending_colliders(world)
+                };
+                ackee_core::tasks::par_map(rays, |(from, to, me, them, mask)| {
+                    let offset = to - from;
+                    let distance = offset.length();
+                    if distance <= LOOK_SLACK {
+                        return true;
+                    }
+                    let clear = match physics.raycast_layers(
+                        from,
+                        offset,
+                        distance - LOOK_SLACK,
+                        Some(me),
+                        mask,
+                    ) {
+                        None => true,
+                        Some(hit) => hit.entity == them,
+                    };
+                    let short = from + offset * ((distance - LOOK_SLACK) / distance);
+                    clear && (pending.is_empty() || !pending.blocks(from, short, mask, &[me, them]))
+                })
+            }
             None => vec![true; rays.len()],
         }
     };

@@ -475,6 +475,7 @@ impl ReplicationSource for AttributesSource {
                                 op: ackee_gameplay::attributes::ModOp::Override,
                                 value,
                                 priority: i32::MAX,
+                                magnitude: None,
                             }],
                         );
                     }
@@ -1069,6 +1070,7 @@ mod tests {
                 op: ModOp::Multiply,
                 value: 1.5,
                 priority: 0,
+                magnitude: None,
             }],
         );
         let from = server.spawn_bundle((

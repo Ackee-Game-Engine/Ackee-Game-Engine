@@ -11,7 +11,12 @@
 //! **Where the difference comes from.** Three inputs decide a cell: the baked sky exposure
 //! under it (a cell that cannot see the sky is never rained on), the ground's slope (snow does
 //! not sit on a cliff) and the weather. Exposure and slope are properties of the world and are
-//! sampled from the terrain and the cooked `.expo` map; the weather is the same everywhere.
+//! sampled from the terrain and the cooked `.expo` map. The weather is the same everywhere
+//! unless the weather map varies (Phase 53): then each cell has its own, sampled from the field
+//! at the ground's height under it, so a hill under a cold volume gathers snow while the shore
+//! below it is rained on, and a storm wets the ground it crosses and not the ground it hasn't
+//! reached. A cell's weather is sampled again with its band of rows (below), so it follows the
+//! field a few ticks behind.
 //!
 //! **The window.** [`WINDOW_CELLS`] squared cells of [`CELL_SIZE`] metres, so 512 m around the
 //! active camera, shifted by whole cells as the camera moves so the overlap keeps its state
@@ -186,6 +191,9 @@ pub struct Ground {
     /// soaked and snow does not settle; between 0 and 1 on a shore the waves reach, wetted the
     /// more the lower it lies; 0 away from water.
     pub water: f32,
+    /// The ground's world height, where a regional weather is sampled for the cell (Phase 53);
+    /// `None` with no terrain under it, which samples at the camera's height.
+    pub height: Option<f32>,
 }
 
 impl Default for Ground {
@@ -195,6 +203,87 @@ impl Default for Ground {
             sky: 1.0,
             puddle: 0.0,
             water: 0.0,
+            height: None,
+        }
+    }
+}
+
+/// The weather one cell has where the weather map varies (Phase 53): what falls on it and how
+/// warm and windy it is there, as [`Precipitation`] has them for the camera.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CellWeather {
+    /// Rain intensity, 0 to 1.
+    pub rain: f32,
+    /// Snowfall intensity, 0 to 1.
+    pub snow: f32,
+    /// Degrees Celsius.
+    pub temperature: f32,
+    /// Wind speed in metres a second.
+    pub wind: f32,
+}
+
+impl CellWeather {
+    /// What the field's sample at a cell makes of it, read the way [`Precipitation`] reads
+    /// the weather at the camera: the intensity (with the pulse a bolt adds, which is the
+    /// whole sky's) in whichever slot the kind at that temperature says.
+    pub fn from_sample(sample: &crate::weather_map::WeatherSample, pulse: f32) -> Self {
+        let intensity = (sample.precipitation + pulse).clamp(0.0, 1.0);
+        let (wet, settle) = sample
+            .kind
+            .at_temperature(sample.temperature)
+            .wet_and_settle();
+        Self {
+            rain: intensity * wet,
+            snow: intensity * settle,
+            temperature: sample.temperature,
+            wind: sample.wind_speed,
+        }
+    }
+}
+
+/// What one cell's weather does to it per second, worked out once a tick for the whole grid
+/// or once a cell where the weather map varies.
+#[derive(Debug, Clone, Copy)]
+struct Rates {
+    drying: f32,
+    wetting: f32,
+    snowfall: f32,
+    melt: f32,
+    refill: f32,
+    puddle_fill: f32,
+    evaporation: f32,
+}
+
+impl Rates {
+    fn new(s: &SurfaceSettings, rain: f32, snow: f32, temperature: f32, wind: f32) -> Self {
+        let warmth = temperature.max(0.0);
+        let drying = s.drying_rate
+            * (1.0 + warmth * s.drying_per_degree + wind.max(0.0) * s.drying_per_wind);
+        let wetting = s.wetting_rate * rain.clamp(0.0, 1.0);
+        let falling = snow.clamp(0.0, 1.0);
+        let snowfall = s.snowfall_rate * falling;
+        let melt = if temperature > 0.0 {
+            MAX_SNOW_DEPTH / s.melt_seconds.max(1e-3)
+                * (temperature / s.melt_reference_temperature.max(1e-3))
+        } else {
+            0.0
+        };
+        let refill = if falling > 0.0 {
+            falling / s.track_refill_seconds.max(1e-3)
+        } else {
+            0.0
+        };
+        let puddle_fill = s.puddle_fill_rate * rain.clamp(0.0, 1.0);
+        let evaporation = s.puddle_evaporation
+            * (1.0 + warmth * s.drying_per_degree + wind.max(0.0) * s.drying_per_wind);
+        Self {
+            drying,
+            wetting,
+            snowfall,
+            melt,
+            refill,
+            puddle_fill,
+            evaporation,
         }
     }
 }
@@ -235,6 +324,11 @@ pub struct SurfaceGrid {
     water: Vec<f32>,
     /// How full each cell's puddle is, 0 to 1, where puddles fill on their own (Phase 53f).
     fill: Vec<f32>,
+    /// The ground's world height under each cell, NaN where there is no terrain (Phase 53).
+    height: Vec<f32>,
+    /// Each cell's own weather where the weather map varies (Phase 53); empty where it does
+    /// not, and the whole grid has the camera's.
+    regional: Vec<CellWeather>,
     /// Whether puddles have filled on their own here: the fill is in the hash only then, so a
     /// grid that never had a climate hashes as it always did.
     dynamic: bool,
@@ -286,6 +380,8 @@ impl SurfaceGrid {
             up: vec![1.0; count],
             water: vec![0.0; count],
             fill: vec![0.0; count],
+            height: vec![f32::NAN; count],
+            regional: Vec::new(),
             dynamic: false,
             band: 0,
             warmed: false,
@@ -337,14 +433,86 @@ impl SurfaceGrid {
         camera: Vec3,
         ground: &impl Fn(f32, f32) -> Ground,
     ) {
-        self.shift_to(camera, weather, ground);
-        if self.warmed {
-            self.refresh_band(ground);
-        } else {
-            self.refresh_rows(0, self.cells, ground);
+        self.advance_inner(weather, step, camera, ground, None);
+    }
+
+    /// [`SurfaceGrid::advance`] where the weather differs from place to place (Phase 53):
+    /// `field` answers a cell's weather at a world point, the ground's height under the cell
+    /// (or the camera's where there is no terrain). Each cell is sampled when it enters the
+    /// window and again with its band of rows; `weather` is still what new cells start at.
+    pub fn advance_regional(
+        &mut self,
+        weather: &Precipitation,
+        step: f32,
+        camera: Vec3,
+        ground: &impl Fn(f32, f32) -> Ground,
+        field: &impl Fn(Vec3) -> CellWeather,
+    ) {
+        self.advance_inner(weather, step, camera, ground, Some(field));
+    }
+
+    fn advance_inner(
+        &mut self,
+        weather: &Precipitation,
+        step: f32,
+        camera: Vec3,
+        ground: &impl Fn(f32, f32) -> Ground,
+        field: Option<&dyn Fn(Vec3) -> CellWeather>,
+    ) {
+        let count = (self.cells * self.cells) as usize;
+        let mut whole = !self.warmed;
+        match field {
+            Some(_) if self.regional.len() != count => {
+                // The field began to vary: every cell is sampled at once, not band by band.
+                self.regional = vec![CellWeather::default(); count];
+                whole = true;
+            }
+            None if !self.regional.is_empty() => self.regional = Vec::new(),
+            _ => {}
+        }
+        self.shift_to(camera, weather, ground, field);
+        if whole {
+            self.refresh_rows(0, self.cells, ground, field, camera.y);
             self.warmed = true;
+        } else {
+            self.refresh_band(ground, field, camera.y);
         }
         self.integrate(weather, step.max(0.0));
+    }
+
+    /// The ground's world height under the cell at a point, as the grid last read it; `None`
+    /// where there is no terrain or outside the window.
+    pub fn ground_height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let [origin_x, origin_z] = self.origin();
+        let cx = ((x - origin_x) / self.cell_size).floor() as i32;
+        let cz = ((z - origin_z) / self.cell_size).floor() as i32;
+        let cells = self.cells as i32;
+        if !(0..cells).contains(&cx) || !(0..cells).contains(&cz) {
+            return None;
+        }
+        let height = self.height[(cz * cells + cx) as usize];
+        (!height.is_nan()).then_some(height)
+    }
+
+    /// The weather a cell has where the weather map varies (Phase 53): `None` where it does
+    /// not, and every cell has the camera's.
+    pub fn cell_weather_at(&self, x: f32, z: f32) -> Option<CellWeather> {
+        if self.regional.is_empty() {
+            return None;
+        }
+        let [origin_x, origin_z] = self.origin();
+        let cx = ((x - origin_x) / self.cell_size).floor() as i32;
+        let cz = ((z - origin_z) / self.cell_size).floor() as i32;
+        let last = self.cells as i32 - 1;
+        let index = (cz.clamp(0, last) * self.cells as i32 + cx.clamp(0, last)) as usize;
+        Some(self.regional[index])
+    }
+
+    /// The point a cell's weather is sampled at: its centre, at the ground's height or the
+    /// camera's where there is no ground.
+    fn weather_point(&self, index: usize, x: f32, z: f32, camera_y: f32) -> Vec3 {
+        let height = self.height[index];
+        Vec3::new(x, if height.is_nan() { camera_y } else { height }, z)
     }
 
     /// Moves the window so the camera is in the middle of it, keeping the overlap.
@@ -353,6 +521,7 @@ impl SurfaceGrid {
         camera: Vec3,
         weather: &Precipitation,
         ground: &impl Fn(f32, f32) -> Ground,
+        field: Option<&dyn Fn(Vec3) -> CellWeather>,
     ) {
         let half = self.cells as i32 / 2;
         let wanted = [
@@ -375,6 +544,8 @@ impl SurfaceGrid {
         let mut up = vec![1.0; count];
         let mut water = vec![0.0; count];
         let mut fill = vec![0.0; count];
+        let mut height = vec![f32::NAN; count];
+        let mut regional = vec![CellWeather::default(); self.regional.len()];
         for z in 0..cells {
             for x in 0..cells {
                 let index = (z * cells + x) as usize;
@@ -389,6 +560,10 @@ impl SurfaceGrid {
                     up[index] = self.up[old];
                     water[index] = self.water[old];
                     fill[index] = self.fill[old];
+                    height[index] = self.height[old];
+                    if !regional.is_empty() {
+                        regional[index] = self.regional[old];
+                    }
                 } else {
                     // Newly entered: the global state, and its ground read at once rather than
                     // waiting for its band to come round.
@@ -401,10 +576,19 @@ impl SurfaceGrid {
                     puddle[index] = read.puddle;
                     up[index] = read.up;
                     water[index] = read.water;
+                    height[index] = read.height.unwrap_or(f32::NAN);
+                    if let Some(field) = field
+                        && !regional.is_empty()
+                    {
+                        let y = read.height.unwrap_or(camera.y);
+                        regional[index] = field(Vec3::new(px, y, pz));
+                    }
                 }
             }
         }
         self.base = wanted;
+        self.height = height;
+        self.regional = regional;
         self.wetness = wetness;
         self.snow = snow;
         self.track = track;
@@ -417,14 +601,28 @@ impl SurfaceGrid {
 
     /// Re-reads one band of rows from the world, so tiles that streamed in and maps that
     /// loaded reach the grid without a sweep of the whole window every tick.
-    fn refresh_band(&mut self, ground: &impl Fn(f32, f32) -> Ground) {
+    fn refresh_band(
+        &mut self,
+        ground: &impl Fn(f32, f32) -> Ground,
+        field: Option<&dyn Fn(Vec3) -> CellWeather>,
+        camera_y: f32,
+    ) {
         let rows = self.cells.div_ceil(REFRESH_BANDS).max(1);
         let first = self.band * rows;
         self.band = (self.band + 1) % REFRESH_BANDS;
-        self.refresh_rows(first, rows, ground);
+        self.refresh_rows(first, rows, ground, field, camera_y);
     }
 
-    fn refresh_rows(&mut self, first: u32, rows: u32, ground: &impl Fn(f32, f32) -> Ground) {
+    /// Re-reads rows of ground, and where the weather map varies samples their weather again
+    /// at the height just read.
+    fn refresh_rows(
+        &mut self,
+        first: u32,
+        rows: u32,
+        ground: &impl Fn(f32, f32) -> Ground,
+        field: Option<&dyn Fn(Vec3) -> CellWeather>,
+        camera_y: f32,
+    ) {
         for z in first..(first + rows).min(self.cells) {
             for x in 0..self.cells {
                 let index = (z * self.cells + x) as usize;
@@ -434,61 +632,63 @@ impl SurfaceGrid {
                 self.puddle[index] = read.puddle;
                 self.up[index] = read.up;
                 self.water[index] = read.water;
+                self.height[index] = read.height.unwrap_or(f32::NAN);
+                if let Some(field) = field
+                    && !self.regional.is_empty()
+                {
+                    let point = self.weather_point(index, px, pz, camera_y);
+                    self.regional[index] = field(point);
+                }
             }
         }
     }
 
     /// The rules, per cell. See the module docs and [`SurfaceSettings`].
     fn integrate(&mut self, weather: &Precipitation, step: f32) {
-        let s = &self.settings;
-        let warmth = weather.temperature.max(0.0);
-        let drying = s.drying_rate
-            * (1.0 + warmth * s.drying_per_degree + weather.wind.max(0.0) * s.drying_per_wind);
-        let wetting = s.wetting_rate * weather.rain.clamp(0.0, 1.0);
-        let falling = weather.snow.clamp(0.0, 1.0);
-        let snowfall = s.snowfall_rate * falling;
-        let melt = if weather.temperature > 0.0 {
-            MAX_SNOW_DEPTH / s.melt_seconds.max(1e-3)
-                * (weather.temperature / s.melt_reference_temperature.max(1e-3))
-        } else {
-            0.0
-        };
-        let refill = if falling > 0.0 {
-            falling / s.track_refill_seconds.max(1e-3)
-        } else {
-            0.0
-        };
+        let s = self.settings;
+        let global = Rates::new(
+            &s,
+            weather.rain,
+            weather.snow,
+            weather.temperature,
+            weather.wind,
+        );
         let steep = s.settle_slope_degrees.to_radians().cos();
         let gentle = (s.settle_slope_degrees - s.settle_fade_degrees.max(0.0))
             .max(0.0)
             .to_radians()
             .cos();
         self.dynamic |= weather.dynamic;
-        let puddle_fill = s.puddle_fill_rate * weather.rain.clamp(0.0, 1.0);
-        let evaporation = s.puddle_evaporation
-            * (1.0 + warmth * s.drying_per_degree + weather.wind.max(0.0) * s.drying_per_wind);
+        let regional = !self.regional.is_empty();
         for index in 0..self.wetness.len() {
+            // Where the weather map varies the cell's own weather, else the camera's.
+            let r = if regional {
+                let w = self.regional[index];
+                Rates::new(&s, w.rain, w.snow, w.temperature, w.wind)
+            } else {
+                global
+            };
             let sky = self.sky[index];
             if weather.dynamic && self.puddle[index] > 0.0 {
                 // Rain fills a hollow where it reaches; the sun, warmth and wind take it away,
                 // slower in the shade.
                 let sun = s.shade_drying + (1.0 - s.shade_drying) * sky * weather.sun.max(0.25);
-                let next = self.fill[index] + (puddle_fill * sky - evaporation * sun) * step;
+                let next = self.fill[index] + (r.puddle_fill * sky - r.evaporation * sun) * step;
                 self.fill[index] = next.clamp(0.0, 1.0);
             }
             let wet = self.wetness[index];
             // Rain only reaches ground that can see the sky; drying is slower in the shade.
-            let dry = drying * (s.shade_drying + (1.0 - s.shade_drying) * sky);
+            let dry = r.drying * (s.shade_drying + (1.0 - s.shade_drying) * sky);
             self.wetness[index] =
-                (wet + ((1.0 - wet) * wetting * sky - wet * dry) * step).clamp(0.0, 1.0);
+                (wet + ((1.0 - wet) * r.wetting * sky - wet * dry) * step).clamp(0.0, 1.0);
 
             // Snow settles on ground flat enough to hold it and melts above freezing.
             let settle = ((self.up[index] - steep) / (gentle - steep).max(1e-4)).clamp(0.0, 1.0);
-            let depth = self.snow[index] + (snowfall * sky * settle - melt) * step;
+            let depth = self.snow[index] + (r.snowfall * sky * settle - r.melt) * step;
             self.snow[index] = depth.max(0.0);
 
             // Snowfall fills tracks back in; nothing else does.
-            self.track[index] = (self.track[index] - refill * step).max(0.0);
+            self.track[index] = (self.track[index] - r.refill * step).max(0.0);
 
             // Under water the ground is soaked and holds no snow; the swash wets a shore.
             let water = self.water[index];
@@ -759,6 +959,7 @@ pub fn surface_access() -> SystemAccess {
         .reads::<TerrainStream>()
         .resource::<FixedTime>()
         .resource::<Weather>()
+        .resource::<crate::weather_map::WeatherMap>()
         .resource::<ackee_physics::Physics>()
         .resource_mut::<SurfaceGrid>()
 }
@@ -826,17 +1027,32 @@ pub fn update_surface(view: &mut (impl WorldView + Hierarchy)) {
                 let query = TerrainQuery::new(*stream.0.layout(), &stream.0);
                 if let Some(normal) = query.normal_at(x - origin.x, z - origin.z) {
                     ground.up = normal.y;
-                    if let (Some(water), Some(height)) =
-                        (&water, query.height_at(x - origin.x, z - origin.z))
-                    {
-                        ground.water = crate::water::ground_water(water, x, z, origin.y + height);
+                    let height = query
+                        .height_at(x - origin.x, z - origin.z)
+                        .map(|height| origin.y + height);
+                    ground.height = height;
+                    if let (Some(water), Some(height)) = (&water, height) {
+                        ground.water = crate::water::ground_water(water, x, z, height);
                     }
                     break;
                 }
             }
             ground
         };
-        grid.advance(&weather, step, camera, &probe);
+        // Where the weather map varies, each cell has its own weather (Phase 53).
+        let regional = view
+            .resource::<crate::weather_map::WeatherMap>()
+            .filter(|map| map.varies())
+            .zip(view.resource::<Weather>());
+        match regional {
+            Some((map, global)) => {
+                let sampler = map.sampler(global);
+                let pulse = global.rain_pulse();
+                let field = |point: Vec3| CellWeather::from_sample(&sampler.at(point), pulse);
+                grid.advance_regional(&weather, step, camera, &probe, &field);
+            }
+            None => grid.advance(&weather, step, camera, &probe),
+        }
         grid.maps = maps;
     });
 }

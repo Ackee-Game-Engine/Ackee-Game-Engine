@@ -127,6 +127,67 @@ pub fn dlss_libraries() -> Option<Vec<PathBuf>> {
     Some(libraries)
 }
 
+/// The two libraries a packaged game needs for Steam (Phase 44b), from this installation: the
+/// shim, `ackee_steam.dll` (`libackee_steam.so`), from `ACKEE_STEAM_DIR` or beside this
+/// executable, and Valve's `steam_api64.dll` (`libsteam_api.so`) beside the shim or, failing
+/// that, in the Steamworks SDK `STEAMWORKS_SDK` names (`redistributable_bin/win64`,
+/// `redistributable_bin/linux64`). Both or neither: the reason when either is missing.
+///
+/// The shim is built from `crates/ackee_steam` with `STEAMWORKS_SDK` set; Valve's library is a
+/// redistributable of the SDK, which its access agreement lets a developer ship with their
+/// game. Neither is ever in this repository.
+pub fn steam_libraries() -> Result<[PathBuf; 2], String> {
+    let valve = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "steam_api64.dll",
+        ("linux", "x86_64") => "libsteam_api.so",
+        (os, arch) => {
+            return Err(format!(
+                "Steam's libraries are packaged for 64-bit Windows and Linux, not {arch} {os}"
+            ));
+        }
+    };
+    let dir = match std::env::var_os("ACKEE_STEAM_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .parent()
+            .ok_or("this executable has no directory")?
+            .to_path_buf(),
+    };
+    let shim = dir.join(ackee_engine::platform_services::steam_library_name());
+    if !shim.is_file() {
+        return Err(format!(
+            "there is no {} (build it with STEAMWORKS_SDK set: `cargo build -p ackee_steam`)",
+            shim.display()
+        ));
+    }
+    let beside = dir.join(valve);
+    if beside.is_file() {
+        return Ok([shim, beside]);
+    }
+    let platform = if valve.ends_with(".dll") {
+        "win64"
+    } else {
+        "linux64"
+    };
+    let sdk = std::env::var_os("STEAMWORKS_SDK")
+        .filter(|sdk| !sdk.is_empty())
+        .map(|sdk| {
+            PathBuf::from(sdk)
+                .join("redistributable_bin")
+                .join(platform)
+                .join(valve)
+        });
+    match sdk {
+        Some(library) if library.is_file() => Ok([shim, library]),
+        Some(library) => Err(format!("there is no {}", library.display())),
+        None => Err(format!(
+            "there is no {valve} beside {} and STEAMWORKS_SDK is not set",
+            shim.display()
+        )),
+    }
+}
+
 pub use ackee_project::normalize;
 
 /// Path with forward slashes, for embedding in TOML and CMake files.

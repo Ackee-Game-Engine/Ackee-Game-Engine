@@ -69,6 +69,41 @@ pub(crate) fn vec(value: &PropertyValue) -> [f32; 4] {
     }
 }
 
+/// A vector argument's first three parts.
+fn point3(value: &PropertyValue) -> crate::debug_shapes::V3 {
+    let [x, y, z, _] = vec(value);
+    [x, y, z]
+}
+
+/// Draws `lines` this frame through `debug_line`, in `color`, over the scene with `on_top`.
+///
+/// # Safety
+/// `host` must be a live callback context's host pointer.
+unsafe fn draw_lines(
+    host: *mut c_void,
+    lines: &[(crate::debug_shapes::V3, crate::debug_shapes::V3)],
+    color: &PropertyValue,
+    on_top: &PropertyValue,
+) {
+    let [r, g, b, a] = vec(color);
+    let color = AckeeColor { r, g, b, a };
+    let on_top = matches!(on_top, PropertyValue::Bool(true));
+    for &(from, to) in lines {
+        let from = AckeeVec3 {
+            x: from[0],
+            y: from[1],
+            z: from[2],
+        };
+        let to = AckeeVec3 {
+            x: to[0],
+            y: to[1],
+            z: to[2],
+        };
+        // SAFETY: caller contract; the three values are readable.
+        unsafe { (HOST_API.debug_line)(host, &from, &to, &color, on_top) };
+    }
+}
+
 /// The entity an argument names: 0 is the caller's.
 pub(crate) fn target(entity: Entity, value: &PropertyValue) -> AckeeEntity {
     match value {
@@ -1335,6 +1370,112 @@ pub(crate) fn natives() -> Vec<Native> {
                 let on_top = matches!(args[3], PropertyValue::Bool(true));
                 // SAFETY: context function contract; the three values are readable.
                 unsafe { (HOST_API.debug_line)(host, &from, &to, &color, on_top) };
+                Ok(None)
+            },
+        )
+        .at("Debug", &["debug_line"]),
+        // The SDKs' debug shapes (Phase 36d), drawn here as the SDKs draw them: out of
+        // `debug_line` calls, with the same arithmetic (`crate::debug_shapes`).
+        context(
+            "debug_box",
+            impure,
+            &[
+                ("center", TypeDesc::Vec3),
+                ("half_extents", TypeDesc::Vec3),
+                ("rotation", TypeDesc::Quat),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let lines =
+                    crate::debug_shapes::boxed(point3(&args[0]), point3(&args[1]), vec(&args[2]));
+                // SAFETY: context function contract.
+                unsafe { draw_lines(host, &lines, &args[3], &args[4]) };
+                Ok(None)
+            },
+        )
+        .at("Debug", &["debug_line"]),
+        context(
+            "debug_sphere",
+            impure,
+            &[
+                ("center", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let lines = crate::debug_shapes::sphere(point3(&args[0]), float(&args[1]));
+                // SAFETY: context function contract.
+                unsafe { draw_lines(host, &lines, &args[2], &args[3]) };
+                Ok(None)
+            },
+        )
+        .at("Debug", &["debug_line"]),
+        context(
+            "debug_capsule",
+            impure,
+            &[
+                ("a", TypeDesc::Vec3),
+                ("b", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let lines = crate::debug_shapes::capsule(
+                    point3(&args[0]),
+                    point3(&args[1]),
+                    float(&args[2]),
+                );
+                // SAFETY: context function contract.
+                unsafe { draw_lines(host, &lines, &args[3], &args[4]) };
+                Ok(None)
+            },
+        )
+        .at("Debug", &["debug_line"]),
+        context(
+            "debug_circle",
+            impure,
+            &[
+                ("center", TypeDesc::Vec3),
+                ("u", TypeDesc::Vec3),
+                ("v", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let lines = crate::debug_shapes::circle(
+                    point3(&args[0]),
+                    point3(&args[1]),
+                    point3(&args[2]),
+                    float(&args[3]),
+                );
+                // SAFETY: context function contract.
+                unsafe { draw_lines(host, &lines, &args[4], &args[5]) };
+                Ok(None)
+            },
+        )
+        .at("Debug", &["debug_line"]),
+        context(
+            "debug_arrow",
+            impure,
+            &[
+                ("from", TypeDesc::Vec3),
+                ("to", TypeDesc::Vec3),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let lines = crate::debug_shapes::arrow(point3(&args[0]), point3(&args[1]));
+                // SAFETY: context function contract.
+                unsafe { draw_lines(host, &lines, &args[2], &args[3]) };
                 Ok(None)
             },
         )

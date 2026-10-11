@@ -173,3 +173,26 @@ impl Context<'_> {
         self.has_staying_connected() && unsafe { (self.api().net_reconnecting)(self.raw.host) }
     }
 }
+
+impl Context<'_> {
+    /// Whether the engine switches host migration from gameplay (ABI 1.49).
+    pub fn has_host_migration(&self) -> bool {
+        self.api().abi_minor >= ACKEE_HOST_MIGRATION_MINOR
+    }
+
+    /// Switches host migration (`[net] host_migration`) for the relay sessions joined from now
+    /// on, and for the running relay client session where it can come back (joined with a
+    /// rejoin grace). The setting is kept either way; whether a running session took it. False
+    /// on an older engine, which keeps the project's setting.
+    pub fn net_set_host_migration(&mut self, on: bool) -> bool {
+        // SAFETY: a plain call.
+        self.has_host_migration()
+            && unsafe { (self.api().net_set_host_migration)(self.raw.host, on) }
+    }
+
+    /// Whether host migration is on for relay sessions; false on an older engine.
+    pub fn net_host_migration(&self) -> bool {
+        // SAFETY: a plain call.
+        self.has_host_migration() && unsafe { (self.api().net_host_migration)(self.raw.host) }
+    }
+}

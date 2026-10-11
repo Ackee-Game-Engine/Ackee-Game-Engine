@@ -26,6 +26,7 @@ use ackee_script_api::{
     ACKEE_PAD_CAP_ADAPTIVE_TRIGGERS, ACKEE_PAD_CAP_HD_HAPTICS, ACKEE_PAD_CAP_MOTION,
     AckeePadMotion, AckeePlayerInfo, AckeeTriggerEffect,
 };
+use ackee_script_api::{AckeeBinding, AckeeCrowdBands, AckeeImpostor};
 use ackee_script_api::{AckeeSmartSlot, AckeeTableCell, AckeeTableRef, AckeeWorldOrigin};
 
 use crate::api::HOST_API;
@@ -247,6 +248,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(full_body());
     natives.extend(reactivity());
     natives.extend(crowd_agents());
+    natives.extend(follow_ups());
     natives
 }
 
@@ -7765,5 +7767,439 @@ fn destruction() -> Vec<Native> {
             },
         )
         .at("Physics|Soft Bodies", &["soft_body_set_compliance"]),
+    ]
+}
+
+/// An array pin's items as `i32`s.
+fn ints(value: &PropertyValue) -> Vec<i32> {
+    match value {
+        PropertyValue::Array(items) => items.iter().map(int).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// An array pin's items as `f32`s.
+fn floats(value: &PropertyValue) -> Vec<f32> {
+    match value {
+        PropertyValue::Array(items) => items.iter().map(float).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// An equaliser node's inputs after its first (the bus or the sound): the band, the
+/// frequency, the gain, the Q and the seconds.
+fn eq_inputs(first: (&'static str, TypeDesc)) -> Vec<(&'static str, TypeDesc)> {
+    vec![
+        first,
+        ("band", TypeDesc::I32),
+        ("frequency", TypeDesc::F32),
+        ("gain_db", TypeDesc::F32),
+        ("q", TypeDesc::F32),
+        ("seconds", TypeDesc::F32),
+    ]
+}
+
+/// ABI 1.49: what the phases since 1.44 left for a call -- host migration, the store's reason,
+/// deleting a save, the sky's image and night, the equalisers, the lens drops, an action's
+/// bindings, widgets for a screen reader, a world canvas's depth test, crowds' bands,
+/// impostors and an entity's particles.
+fn follow_ups() -> Vec<Native> {
+    let context_action = || [("context", TypeDesc::String), ("action", TypeDesc::String)];
+    let int_array = || TypeDesc::Array(Box::new(TypeDesc::I32));
+    let float_array = || TypeDesc::Array(Box::new(TypeDesc::F32));
+    let mut set_bindings = context_action().to_vec();
+    set_bindings.extend([
+        ("kinds", int_array()),
+        ("codes", int_array()),
+        ("directions", int_array()),
+        ("thresholds", float_array()),
+    ]);
+    vec![
+        context(
+            "set_host_migration",
+            IMPURE,
+            &[("on", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let took = unsafe { (HOST_API.net_set_host_migration)(host, boolean(&args[0])) };
+                Ok(Some(PropertyValue::Bool(took)))
+            },
+        )
+        .at("Networking", &["net_set_host_migration"]),
+        context(
+            "host_migration",
+            PURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                let on = unsafe { (HOST_API.net_host_migration)(host) };
+                Ok(Some(PropertyValue::Bool(on)))
+            },
+        )
+        .at("Networking", &["net_host_migration"]),
+        context(
+            "platform_services_reason",
+            PURE,
+            &[],
+            Some(TypeDesc::String),
+            |host, _, _| {
+                let reason = read_text(|out, capacity| {
+                    // SAFETY: `out` has room for `capacity` bytes.
+                    unsafe { (HOST_API.platform_services_reason)(host, out, capacity) }
+                });
+                Ok(Some(PropertyValue::String(reason)))
+            },
+        )
+        .at("Game|Platform", &["platform_services_reason"]),
+        context(
+            "delete_save",
+            IMPURE,
+            &[("slot", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let deleted = unsafe { by_name(host, text(&args[0]), HOST_API.save_delete) };
+                Ok(Some(PropertyValue::Bool(deleted)))
+            },
+        )
+        .at("Game|Saves", &["save_delete"]),
+        context(
+            "sky_image_weight",
+            IMPURE,
+            &[("weight", TypeDesc::F32)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.sky_image_weight)(host, float(&args[0])) };
+                Ok(None)
+            },
+        )
+        .at("Rendering|Sky", &["sky_image_weight"]),
+        context(
+            "sky_night",
+            IMPURE,
+            &[("milky_way", TypeDesc::F32), ("moon_phase", TypeDesc::Bool)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.sky_night_set)(host, float(&args[0]), boolean(&args[1])) };
+                Ok(None)
+            },
+        )
+        .at("Rendering|Sky", &["sky_night_set"]),
+        context(
+            "set_bus_eq",
+            IMPURE,
+            &eq_inputs(("bus", TypeDesc::I32)),
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let status = unsafe {
+                    (HOST_API.audio_bus_eq_set)(
+                        host,
+                        unsigned(&args[0]),
+                        unsigned(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                        float(&args[4]),
+                        float(&args[5]),
+                    )
+                };
+                done(status, || {
+                    "no such bus or band, or a value that is not finite".into()
+                })
+            },
+        )
+        .at("Audio|Buses", &["audio_bus_eq_set"]),
+        context(
+            "set_sound_eq",
+            IMPURE,
+            &eq_inputs(("sound", TypeDesc::U32)),
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let status = unsafe {
+                    (HOST_API.sound_eq_set)(
+                        host,
+                        unsigned(&args[0]),
+                        unsigned(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                        float(&args[4]),
+                        float(&args[5]),
+                    )
+                };
+                done(status, || {
+                    "no such sound or band, or a value that is not finite".into()
+                })
+            },
+        )
+        .at("Audio|Loops", &["sound_eq_set"]),
+        context(
+            "set_lens_drops",
+            IMPURE,
+            &[("enabled", TypeDesc::Bool)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.weather_lens_drops_set)(host, boolean(&args[0])) };
+                Ok(None)
+            },
+        )
+        .at("Weather", &["weather_lens_drops_set"]),
+        context(
+            "lens_drops",
+            PURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                let on = unsafe { (HOST_API.weather_lens_drops_get)(host) };
+                Ok(Some(PropertyValue::Bool(on)))
+            },
+        )
+        .at("Weather", &["weather_lens_drops_get"]),
+        context(
+            "input_bindings",
+            PURE,
+            &context_action(),
+            Some(crate::natives::outputs_struct(
+                "input_bindings",
+                &[
+                    ("count", TypeDesc::I32),
+                    ("kinds", int_array()),
+                    ("codes", int_array()),
+                    ("directions", int_array()),
+                    ("thresholds", float_array()),
+                ],
+            )),
+            |host, _, args| {
+                let (context, action) = (text(&args[0]), text(&args[1]));
+                let call = |out: *mut AckeeBinding, capacity: u32| {
+                    // SAFETY: both names are readable and `out` has room for `capacity`.
+                    unsafe {
+                        (HOST_API.input_bindings_get)(
+                            host,
+                            context.as_ptr().cast(),
+                            context.len(),
+                            action.as_ptr().cast(),
+                            action.len(),
+                            out,
+                            capacity,
+                        )
+                    }
+                };
+                let count = call(std::ptr::null_mut(), 0);
+                let mut bindings = vec![AckeeBinding::default(); count as usize];
+                let written = call(bindings.as_mut_ptr(), count).min(count);
+                bindings.truncate(written as usize);
+                let column = |f: fn(&AckeeBinding) -> PropertyValue| {
+                    PropertyValue::Array(bindings.iter().map(f).collect())
+                };
+                Ok(Some(results(vec![
+                    ("count", PropertyValue::I32(bindings.len() as i32)),
+                    ("kinds", column(|b| PropertyValue::I32(b.kind as i32))),
+                    ("codes", column(|b| PropertyValue::I32(b.code as i32))),
+                    (
+                        "directions",
+                        column(|b| PropertyValue::I32(b.direction as i32)),
+                    ),
+                    ("thresholds", column(|b| PropertyValue::F32(b.threshold))),
+                ])))
+            },
+        )
+        .at("Input|Contexts", &["input_bindings_get"]),
+        context(
+            "set_input_bindings",
+            IMPURE,
+            &set_bindings,
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (context, action) = (text(&args[0]), text(&args[1]));
+                let (kinds, codes) = (ints(&args[2]), ints(&args[3]));
+                let (directions, thresholds) = (ints(&args[4]), floats(&args[5]));
+                let at = |items: &[i32], i: usize| items.get(i).map_or(0, |&v| v.max(0) as u32);
+                let bindings: Vec<AckeeBinding> = (0..kinds.len())
+                    .map(|i| AckeeBinding {
+                        kind: at(&kinds, i),
+                        code: at(&codes, i),
+                        direction: at(&directions, i),
+                        threshold: thresholds.get(i).copied().unwrap_or(0.0),
+                    })
+                    .collect();
+                // SAFETY: both names and the bindings are readable for the call.
+                let set = unsafe {
+                    (HOST_API.input_bindings_set)(
+                        host,
+                        context.as_ptr().cast(),
+                        context.len(),
+                        action.as_ptr().cast(),
+                        action.len(),
+                        bindings.as_ptr(),
+                        bindings.len() as u32,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Input|Contexts", &["input_bindings_set"]),
+        context(
+            "ui_accessible",
+            IMPURE,
+            &[
+                ("role", TypeDesc::I32),
+                ("label", TypeDesc::String),
+                ("focused", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let label = text(&args[1]);
+                // SAFETY: the label is readable for the call.
+                unsafe {
+                    (HOST_API.ui_accessible)(
+                        host,
+                        unsigned(&args[0]),
+                        label.as_ptr().cast(),
+                        label.len(),
+                        boolean(&args[2]),
+                    );
+                }
+                Ok(None)
+            },
+        )
+        .at("Accessibility|Screen Readers", &["ui_accessible"]),
+        context(
+            "set_world_canvas_depth_test",
+            IMPURE,
+            &[entity(), ("depth_test", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let set = unsafe {
+                    (HOST_API.ui_world_canvas_depth_test)(
+                        host,
+                        target(me, &args[0]),
+                        boolean(&args[1]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("UI|World", &["ui_world_canvas_depth_test"]),
+        context(
+            "set_crowd_bands",
+            IMPURE,
+            &[
+                entity(),
+                ("near_distance", TypeDesc::F32),
+                ("mid_distance", TypeDesc::F32),
+                ("cull_distance", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let bands = AckeeCrowdBands {
+                    near_distance: float(&args[1]),
+                    mid_distance: float(&args[2]),
+                    cull_distance: float(&args[3]),
+                };
+                // SAFETY: the bands are readable for the call.
+                let set = unsafe { (HOST_API.crowd_bands_set)(host, target(me, &args[0]), &bands) };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Rendering|Crowds", &["crowd_bands_set"]),
+        context(
+            "crowd_bands",
+            PURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "crowd_bands",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("near_distance", TypeDesc::F32),
+                    ("mid_distance", TypeDesc::F32),
+                    ("cull_distance", TypeDesc::F32),
+                ],
+            )),
+            |host, me, args| {
+                let mut out = AckeeCrowdBands::default();
+                // SAFETY: `out` is writable.
+                let found =
+                    unsafe { (HOST_API.crowd_bands_get)(host, target(me, &args[0]), &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("near_distance", PropertyValue::F32(out.near_distance)),
+                    ("mid_distance", PropertyValue::F32(out.mid_distance)),
+                    ("cull_distance", PropertyValue::F32(out.cull_distance)),
+                ])))
+            },
+        )
+        .at("Rendering|Crowds", &["crowd_bands_get"]),
+        context(
+            "set_impostor",
+            IMPURE,
+            &[
+                entity(),
+                ("distance", TypeDesc::F32),
+                ("fade", TypeDesc::F32),
+                ("frames", TypeDesc::I32),
+                ("resolution", TypeDesc::I32),
+                ("hemisphere", TypeDesc::Bool),
+                ("shadows", TypeDesc::Bool),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let impostor = AckeeImpostor {
+                    distance: float(&args[1]),
+                    fade: float(&args[2]),
+                    frames: unsigned(&args[3]),
+                    resolution: unsigned(&args[4]),
+                    hemisphere: u32::from(boolean(&args[5])),
+                    shadows: u32::from(boolean(&args[6])),
+                };
+                // SAFETY: the impostor is readable for the call.
+                let set = unsafe { (HOST_API.impostor_set)(host, target(me, &args[0]), &impostor) };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Rendering|Impostors", &["impostor_set"]),
+        context(
+            "clear_impostor",
+            IMPURE,
+            &[entity()],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let cleared = unsafe { (HOST_API.impostor_clear)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::Bool(cleared)))
+            },
+        )
+        .at("Rendering|Impostors", &["impostor_clear"]),
+        context(
+            "particle_count",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.particle_count)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Particles", &["particle_count"]),
+        context(
+            "particle_state_hash",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::U64),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let hash = unsafe { (HOST_API.particle_state_hash)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::U64(hash)))
+            },
+        )
+        .at("Particles", &["particle_state_hash"]),
     ]
 }

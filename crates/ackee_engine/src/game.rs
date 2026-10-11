@@ -56,17 +56,7 @@ pub struct GameAssets {
 
 impl GameAssets {
     pub fn save_path(&self, slot: &str) -> PathBuf {
-        let slot: String = slot
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        self.save_dir.join(format!("{slot}.ron"))
+        ackee_scene::save_slot::slot_path(&self.save_dir, slot)
     }
 }
 
@@ -1318,6 +1308,8 @@ impl GamePlugin {
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
         world.insert_resource(save_peeker(self.assets.clone()));
+        // Where ABI 1.49's `save_delete` finds the slots it deletes.
+        world.insert_resource(ackee_scene::SaveDir(self.assets.save_dir.clone()));
         let settings = load_player_settings(&self.assets);
         apply_privacy(&settings);
         world.insert_resource(settings);
@@ -1739,6 +1731,7 @@ pub fn end_ui_frame(world: &mut World) {
     }
     if let Some(canvas) = world.resource_mut::<UiCanvas>() {
         canvas.commands.clear();
+        canvas.accessible.clear();
         if let Some((width, height)) = size {
             let height_units = ackee_scene::ui::UI_HEIGHT / canvas.scale();
             canvas.size = [
@@ -1903,6 +1896,17 @@ pub fn process_requests(world: &mut World) {
             }
             ackee_scene::SkyRequest::Exposure(ev) => {
                 crate::sky::sky_exposure(world, ev);
+                Ok(())
+            }
+            ackee_scene::SkyRequest::ImageWeight(weight) => {
+                crate::sky::sky_image_weight(world, weight);
+                Ok(())
+            }
+            ackee_scene::SkyRequest::Night {
+                milky_way,
+                moon_phase,
+            } => {
+                crate::sky::sky_night(world, milky_way, moon_phase);
                 Ok(())
             }
         };
@@ -7233,31 +7237,49 @@ pub fn particle_states(world: &World) -> std::collections::BTreeMap<String, (u32
     emitters.sort_by_key(|(entity, ..)| *entity);
     let mut out: std::collections::BTreeMap<String, (u32, u64)> = Default::default();
     for (_, name, root) in emitters {
-        let (count, hash) = out.entry(name).or_insert((0, 0xcbf2_9ce4_8422_2325u64));
-        for emitter in root.with_children() {
-            for p in &emitter.particles {
-                let at = emitter.position_of(p);
-                let velocity = emitter.velocity_of(p);
-                let words = [
-                    p.id,
-                    p.age.to_bits(),
-                    at.x.to_bits(),
-                    at.y.to_bits(),
-                    at.z.to_bits(),
-                    velocity.x.to_bits(),
-                    velocity.y.to_bits(),
-                    velocity.z.to_bits(),
-                    u32::from(p.stuck),
-                ];
-                for word in words {
-                    *hash = (*hash ^ u64::from(word)).wrapping_mul(0x0100_0000_01b3);
-                }
-                *count += 1;
-            }
-        }
+        let (count, hash) = out.entry(name).or_insert((0, PARTICLE_HASH_SEED));
+        fold_particles(root, count, hash);
     }
     out.retain(|_, (count, _)| *count > 0);
     out
+}
+
+/// Where a particle hash starts: 64-bit FNV-1a's offset basis.
+const PARTICLE_HASH_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// One emitter's live particles and their hash, its sub-emitters' with them, as
+/// [`particle_states`] counts and hashes a named emitter (ABI 1.49's `particle_count` and
+/// `particle_state_hash`).
+pub fn particle_state(root: &ParticleEmitter) -> (u32, u64) {
+    let (mut count, mut hash) = (0, PARTICLE_HASH_SEED);
+    fold_particles(root, &mut count, &mut hash);
+    (count, hash)
+}
+
+/// Adds an emitter's particles, and its sub-emitters', to a count and a hash: each one's
+/// number, age, place and velocity to the bit, and whether it stuck.
+fn fold_particles(root: &ParticleEmitter, count: &mut u32, hash: &mut u64) {
+    for emitter in root.with_children() {
+        for p in &emitter.particles {
+            let at = emitter.position_of(p);
+            let velocity = emitter.velocity_of(p);
+            let words = [
+                p.id,
+                p.age.to_bits(),
+                at.x.to_bits(),
+                at.y.to_bits(),
+                at.z.to_bits(),
+                velocity.x.to_bits(),
+                velocity.y.to_bits(),
+                velocity.z.to_bits(),
+                u32::from(p.stuck),
+            ];
+            for word in words {
+                *hash = (*hash ^ u64::from(word)).wrapping_mul(0x0100_0000_01b3);
+            }
+            *count += 1;
+        }
+    }
 }
 
 impl GameReport {

@@ -78,6 +78,64 @@ pub(crate) unsafe extern "C" fn audio_bus_filter_set(
     post(host, request)
 }
 
+/// An equaliser band from the ABI's numbers (ABI 1.49): its index and `[freq, gain_db, q]`,
+/// clamped as the mixer clamps them; `None` for a band there isn't or a value that is not
+/// finite.
+fn eq_band(band: u32, freq_hz: f32, gain_db: f32, q: f32) -> Option<(u8, [f32; 3])> {
+    if band > ACKEE_EQ_HIGH_SHELF || ![freq_hz, gain_db, q].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    Some((
+        band as u8,
+        [
+            freq_hz.clamp(20.0, 20_000.0),
+            gain_db.clamp(-24.0, 24.0),
+            q.clamp(0.1, 10.0),
+        ],
+    ))
+}
+
+pub(crate) unsafe extern "C" fn audio_bus_eq_set(
+    host: *mut c_void,
+    bus_index: u32,
+    band: u32,
+    freq_hz: f32,
+    gain_db: f32,
+    q: f32,
+    time: f32,
+) -> AckeeStatus {
+    let request =
+        bus(bus_index)
+            .zip(eq_band(band, freq_hz, gain_db, q))
+            .map(|(bus, (band, eq))| AudioRequest::BusEq {
+                bus,
+                band,
+                eq,
+                seconds: seconds(time),
+            });
+    post(host, request)
+}
+
+pub(crate) unsafe extern "C" fn sound_eq_set(
+    host: *mut c_void,
+    sound: u32,
+    band: u32,
+    freq_hz: f32,
+    gain_db: f32,
+    q: f32,
+    time: f32,
+) -> AckeeStatus {
+    let request = eq_band(band, freq_hz, gain_db, q)
+        .filter(|_| sound != 0)
+        .map(|(band, eq)| AudioRequest::VoiceEq {
+            handle: sound,
+            band,
+            eq,
+            seconds: seconds(time),
+        });
+    post(host, request)
+}
+
 pub(crate) unsafe extern "C" fn audio_snapshot_blend(
     host: *mut c_void,
     name: *const c_char,

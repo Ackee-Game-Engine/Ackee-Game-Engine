@@ -190,3 +190,101 @@ pub(crate) unsafe extern "C" fn post_effect_enable(
         api.post_enable(world, effect, enabled)
     })
 }
+
+// ----- ABI 1.49 (Phases 41, 51g and 67c) ---------------------------------------------------------
+
+pub(crate) unsafe extern "C" fn crowd_bands_set(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    bands: *const AckeeCrowdBands,
+) -> bool {
+    // SAFETY: the module passes null or a readable `AckeeCrowdBands`.
+    let Some(bands) = (unsafe { bands.as_ref() }) else {
+        return false;
+    };
+    let values = [bands.near_distance, bands.mid_distance, bands.cull_distance];
+    let ordered = values.iter().all(|v| v.is_finite() && *v >= 0.0)
+        && bands.mid_distance >= bands.near_distance;
+    if !ordered {
+        return false;
+    }
+    with_extras(host, false, |api, world| {
+        api.set_crowd_bands(world, from_abi_entity(entity), values)
+    })
+}
+
+pub(crate) unsafe extern "C" fn crowd_bands_get(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    out: *mut AckeeCrowdBands,
+) -> bool {
+    let Some([near_distance, mid_distance, cull_distance]) =
+        with_extras(host, None, |api, world| {
+            api.crowd_bands(world, from_abi_entity(entity))
+        })
+    else {
+        return false;
+    };
+    if !out.is_null() {
+        // SAFETY: the module passes a writable `AckeeCrowdBands`.
+        unsafe {
+            out.write(AckeeCrowdBands {
+                near_distance,
+                mid_distance,
+                cull_distance,
+            });
+        }
+    }
+    true
+}
+
+pub(crate) unsafe extern "C" fn impostor_set(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    impostor: *const AckeeImpostor,
+) -> bool {
+    // SAFETY: the module passes null or a readable `AckeeImpostor`.
+    let Some(raw) = (unsafe { impostor.as_ref() }) else {
+        return false;
+    };
+    let usable = raw.distance.is_finite()
+        && raw.distance >= 0.0
+        && raw.fade.is_finite()
+        && raw.fade >= 0.0
+        && raw.frames > 0
+        && raw.resolution > 0;
+    if !usable {
+        return false;
+    }
+    let desc = ackee_scene::render_extras::ImpostorDesc {
+        distance: raw.distance,
+        fade: raw.fade,
+        frames: raw.frames,
+        resolution: raw.resolution,
+        hemisphere: raw.hemisphere != 0,
+        shadows: raw.shadows != 0,
+    };
+    with_extras(host, false, |api, world| {
+        api.set_impostor(world, from_abi_entity(entity), desc)
+    })
+}
+
+pub(crate) unsafe extern "C" fn impostor_clear(host: *mut c_void, entity: AckeeEntity) -> bool {
+    with_extras(host, false, |api, world| {
+        api.clear_impostor(world, from_abi_entity(entity))
+    })
+}
+
+pub(crate) unsafe extern "C" fn particle_count(host: *mut c_void, entity: AckeeEntity) -> u32 {
+    with_extras(host, None, |api, world| {
+        api.particles(world, from_abi_entity(entity))
+    })
+    .map_or(0, |(count, _)| count)
+}
+
+pub(crate) unsafe extern "C" fn particle_state_hash(host: *mut c_void, entity: AckeeEntity) -> u64 {
+    with_extras(host, None, |api, world| {
+        api.particles(world, from_abi_entity(entity))
+    })
+    .map_or(0, |(_, hash)| hash)
+}

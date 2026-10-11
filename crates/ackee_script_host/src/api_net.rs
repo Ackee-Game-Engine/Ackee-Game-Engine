@@ -163,3 +163,40 @@ pub(crate) unsafe extern "C" fn net_spawn(
         ACKEE_OK
     })
 }
+
+// ----- ABI 1.49 (Phase 61): host migration switched from gameplay ----------------------------
+
+/// Keeps host migration's setting in the world's `NetConfig`, the one the next relay session
+/// is joined with, inserting the default configuration where there is none.
+pub(crate) fn store_host_migration(world: &mut World, on: bool) {
+    match world.resource_mut::<ackee_net::NetConfig>() {
+        Some(config) => config.host_migration = on,
+        None => {
+            world.insert_resource(ackee_net::NetConfig {
+                host_migration: on,
+                ..Default::default()
+            });
+        }
+    }
+}
+
+pub(crate) unsafe extern "C" fn net_set_host_migration(host: *mut c_void, on: bool) -> bool {
+    with_host(host, false, |state, world| {
+        // SAFETY: the host outlives the callbacks it runs (see `HostState::script_host`).
+        match unsafe { state.script_host.as_ref() }.and_then(crate::ScriptHost::connection_api) {
+            Some(api) => api.set_host_migration(world, on),
+            None => {
+                store_host_migration(world, on);
+                false
+            }
+        }
+    })
+}
+
+pub(crate) unsafe extern "C" fn net_host_migration(host: *mut c_void) -> bool {
+    crate::api::with_host_parallel_safe(host, false, |_, world| {
+        world
+            .resource::<ackee_net::NetConfig>()
+            .is_some_and(|config| config.host_migration)
+    })
+}

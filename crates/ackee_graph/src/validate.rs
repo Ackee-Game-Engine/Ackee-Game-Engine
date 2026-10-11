@@ -273,6 +273,21 @@ impl GraphAsset {
                 "only a component graph declares events",
             ));
         }
+        if !self.requires.is_empty() && self.kind != GraphKind::Component {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a component graph declares the components it requires",
+            ));
+        }
+        let mut required = std::collections::BTreeSet::new();
+        for name in &self.requires {
+            if name.trim().is_empty() || !required.insert(name.as_str()) {
+                out.push(Diagnostic::error(
+                    asset(),
+                    format!("the required component `{name}` is empty or named twice"),
+                ));
+            }
+        }
         let mut events = std::collections::BTreeSet::new();
         for event in &self.events {
             if !is_identifier(&event.name) || !events.insert(event.name.as_str()) {

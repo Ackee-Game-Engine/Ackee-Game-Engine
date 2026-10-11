@@ -8,7 +8,7 @@
 
 use ackee_script_api::*;
 
-use crate::{Context, Entity, Vec2, Vec3};
+use crate::{Context, Entity, Key, MouseButton, PadAxis, PadButton, Vec2, Vec3};
 
 /// A data-table cell (see [`Context::table_cell`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -365,5 +365,203 @@ impl Context<'_> {
                     action.len(),
                 )
             }
+    }
+}
+
+/// Which way the mouse wheel turned, for a binding (ABI 1.49).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Wheel {
+    /// Away from the player.
+    Up,
+    Down,
+    /// A tilting wheel's or a touchpad's sideways scroll.
+    Left,
+    Right,
+}
+
+/// One binding of an input action (ABI 1.49).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum InputBinding {
+    Key(Key),
+    /// A key the input map binds that the ABI has no code for: read back, never set.
+    OtherKey,
+    Mouse(MouseButton),
+    Wheel(Wheel),
+    PadButton(PadButton),
+    /// A pad axis pushed past `threshold` (0 to 1) one way: towards -1 when `negative`.
+    PadAxis {
+        axis: PadAxis,
+        negative: bool,
+        threshold: f32,
+    },
+}
+
+const PAD_BUTTONS: [PadButton; 16] = [
+    PadButton::South,
+    PadButton::East,
+    PadButton::West,
+    PadButton::North,
+    PadButton::LeftBumper,
+    PadButton::RightBumper,
+    PadButton::LeftTrigger,
+    PadButton::RightTrigger,
+    PadButton::Select,
+    PadButton::Start,
+    PadButton::LeftStick,
+    PadButton::RightStick,
+    PadButton::DPadUp,
+    PadButton::DPadDown,
+    PadButton::DPadLeft,
+    PadButton::DPadRight,
+];
+
+const PAD_AXES: [PadAxis; 6] = [
+    PadAxis::LeftX,
+    PadAxis::LeftY,
+    PadAxis::RightX,
+    PadAxis::RightY,
+    PadAxis::LeftTrigger,
+    PadAxis::RightTrigger,
+];
+
+impl InputBinding {
+    /// As the ABI carries it.
+    pub fn raw(self) -> AckeeBinding {
+        let simple = |kind, code| AckeeBinding {
+            kind,
+            code,
+            ..AckeeBinding::default()
+        };
+        match self {
+            Self::Key(key) => simple(ACKEE_BINDING_KEY, key as u32),
+            Self::OtherKey => simple(ACKEE_BINDING_KEY, ACKEE_KEY_UNKNOWN),
+            Self::Mouse(button) => simple(
+                ACKEE_BINDING_MOUSE,
+                match button {
+                    MouseButton::Left => ACKEE_MOUSE_LEFT,
+                    MouseButton::Right => ACKEE_MOUSE_RIGHT,
+                    MouseButton::Middle => ACKEE_MOUSE_MIDDLE,
+                },
+            ),
+            Self::Wheel(wheel) => simple(
+                ACKEE_BINDING_WHEEL,
+                match wheel {
+                    Wheel::Up => ACKEE_WHEEL_UP,
+                    Wheel::Down => ACKEE_WHEEL_DOWN,
+                    Wheel::Left => ACKEE_WHEEL_LEFT,
+                    Wheel::Right => ACKEE_WHEEL_RIGHT,
+                },
+            ),
+            Self::PadButton(button) => simple(ACKEE_BINDING_PAD_BUTTON, button as u32),
+            Self::PadAxis {
+                axis,
+                negative,
+                threshold,
+            } => AckeeBinding {
+                kind: ACKEE_BINDING_PAD_AXIS,
+                code: axis as u32,
+                direction: if negative {
+                    ACKEE_AXIS_NEGATIVE
+                } else {
+                    ACKEE_AXIS_POSITIVE
+                },
+                threshold,
+            },
+        }
+    }
+
+    /// From the ABI's; `None` for one this SDK does not know.
+    pub fn from_raw(raw: AckeeBinding) -> Option<Self> {
+        Some(match raw.kind {
+            ACKEE_BINDING_KEY => match Key::from_raw(raw.code) {
+                Some(key) => Self::Key(key),
+                None => Self::OtherKey,
+            },
+            ACKEE_BINDING_MOUSE => Self::Mouse(match raw.code {
+                ACKEE_MOUSE_LEFT => MouseButton::Left,
+                ACKEE_MOUSE_RIGHT => MouseButton::Right,
+                ACKEE_MOUSE_MIDDLE => MouseButton::Middle,
+                _ => return None,
+            }),
+            ACKEE_BINDING_WHEEL => Self::Wheel(match raw.code {
+                ACKEE_WHEEL_UP => Wheel::Up,
+                ACKEE_WHEEL_DOWN => Wheel::Down,
+                ACKEE_WHEEL_LEFT => Wheel::Left,
+                ACKEE_WHEEL_RIGHT => Wheel::Right,
+                _ => return None,
+            }),
+            ACKEE_BINDING_PAD_BUTTON => {
+                Self::PadButton(*PAD_BUTTONS.iter().find(|b| **b as u32 == raw.code)?)
+            }
+            ACKEE_BINDING_PAD_AXIS => Self::PadAxis {
+                axis: *PAD_AXES.iter().find(|a| **a as u32 == raw.code)?,
+                negative: raw.direction == ACKEE_AXIS_NEGATIVE,
+                threshold: raw.threshold,
+            },
+            _ => return None,
+        })
+    }
+}
+
+impl Context<'_> {
+    /// Whether the engine reads and sets an action's bindings (ABI 1.49).
+    pub fn has_input_bindings(&self) -> bool {
+        self.api().abi_minor >= ACKEE_BINDINGS_MINOR
+    }
+
+    /// An action's bindings as the player has them -- their own, or the input map's -- in a
+    /// context (`""` for the map's own actions). Empty for an action there isn't, and on an
+    /// older engine.
+    pub fn input_bindings(&self, context: &str, action: &str) -> Vec<InputBinding> {
+        if !self.has_input_bindings() {
+            return Vec::new();
+        }
+        let call = |out: *mut AckeeBinding, capacity: u32| {
+            // SAFETY: both strings are valid for their lengths, and `out` has room for
+            // `capacity` bindings.
+            unsafe {
+                (self.api().input_bindings_get)(
+                    self.raw.host,
+                    context.as_ptr().cast(),
+                    context.len(),
+                    action.as_ptr().cast(),
+                    action.len(),
+                    out,
+                    capacity,
+                )
+            }
+        };
+        let count = call(std::ptr::null_mut(), 0);
+        let mut raw = vec![AckeeBinding::default(); count as usize];
+        let written = call(raw.as_mut_ptr(), count).min(count);
+        raw.truncate(written as usize);
+        raw.into_iter().filter_map(InputBinding::from_raw).collect()
+    }
+
+    /// Gives an action the player's own bindings, saved with their others for their next run
+    /// (none unbinds it). False for an empty action, a binding the engine refuses (an
+    /// [`InputBinding::OtherKey`], a threshold not between 0 and 1), and on an older engine.
+    pub fn set_input_bindings(
+        &mut self,
+        context: &str,
+        action: &str,
+        bindings: &[InputBinding],
+    ) -> bool {
+        if !self.has_input_bindings() {
+            return false;
+        }
+        let raw: Vec<AckeeBinding> = bindings.iter().map(|b| b.raw()).collect();
+        // SAFETY: both strings are valid for their lengths, and `raw` for its length.
+        unsafe {
+            (self.api().input_bindings_set)(
+                self.raw.host,
+                context.as_ptr().cast(),
+                context.len(),
+                action.as_ptr().cast(),
+                action.len(),
+                raw.as_ptr(),
+                raw.len() as u32,
+            )
+        }
     }
 }

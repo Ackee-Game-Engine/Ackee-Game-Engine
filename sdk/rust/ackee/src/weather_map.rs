@@ -244,3 +244,25 @@ impl Context<'_> {
         })
     }
 }
+
+impl Context<'_> {
+    /// Whether the engine switches the lens drops from gameplay (ABI 1.49).
+    pub fn has_lens_drops(&self) -> bool {
+        self.api().abi_minor >= ACKEE_LENS_DROPS_MINOR
+    }
+
+    /// Lets the weather's drops run down the camera's lens, or stops them (they are on until
+    /// this says otherwise, where the scene's sky events ask for them).
+    pub fn set_lens_drops(&mut self, enabled: bool) {
+        if self.has_lens_drops() {
+            // SAFETY: a plain call.
+            unsafe { (self.api().weather_lens_drops_set)(self.raw.host, enabled) };
+        }
+    }
+
+    /// Whether the lens drops are on; false without weather and on an older engine.
+    pub fn lens_drops(&self) -> bool {
+        // SAFETY: a plain call.
+        self.has_lens_drops() && unsafe { (self.api().weather_lens_drops_get)(self.raw.host) }
+    }
+}

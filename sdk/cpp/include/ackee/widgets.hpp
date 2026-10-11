@@ -11,6 +11,9 @@
 // Left and Right step a cycler, a slider or a toggle; Q and E or the bumpers switch tabs. While
 // a text field has the focus, letters are text and only the arrows, Tab and Enter move.
 //
+// Each widget also tells a screen reader what it is (ABI 1.49's `ui_accessible`): its role, its
+// label with its value (`Volume: 80%`, `Invert Y: on`) and whether it has the focus.
+//
 //     bool back = ui.begin(*this, false);
 //     if (ui.button(*this, {40.0f, 100.0f, 300.0f, 36.0f}, "Play", true)) { /* start */ }
 //
@@ -24,6 +27,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <span>
 #include <string>
@@ -187,6 +191,7 @@ public:
     bool button(Component& c, Rect rect, std::string_view label, bool enabled) {
         const auto [index, lit, over] = next(rect, enabled);
         (void)index;
+        c.ui_accessible(AccessRole::Button, label, lit);
         frame(c, rect, lit, enabled);
         const Color colour = enabled ? theme.text : theme.dim;
         const float size = std::fmin(rect.height * 0.5f, 20.0f);
@@ -203,6 +208,7 @@ public:
     std::optional<bool> toggle(Component& c, Rect rect, std::string_view label, bool value) {
         const auto [index, lit, over] = next(rect, true);
         (void)index;
+        c.ui_accessible(AccessRole::Toggle, std::format("{}: {}", label, value ? "on" : "off"), lit);
         frame(c, rect, lit, true);
         draw_label(c, rect, label, true);
         const float side = 18.0f;
@@ -223,6 +229,7 @@ public:
     int cycle(Component& c, Rect rect, std::string_view label, std::string_view value, bool enabled) {
         const auto [index, lit, over] = next(rect, enabled);
         (void)index;
+        c.ui_accessible(AccessRole::Cycle, std::format("{}: {}", label, value), lit);
         frame(c, rect, lit, enabled);
         const float y = draw_label(c, rect, label, enabled);
         const float size = theme.text_size;
@@ -252,6 +259,7 @@ public:
     /// A slider over 0 to 1, with `text` at its right. The new value while it is being changed.
     std::optional<float> slider(Component& c, Rect rect, std::string_view label, float value, std::string_view text) {
         const auto [index, lit, over] = next(rect, true);
+        c.ui_accessible(AccessRole::Slider, std::format("{}: {}", label, text), lit);
         frame(c, rect, lit, true);
         const float y = draw_label(c, rect, label, true);
         const Rect track{rect.x + rect.width * 0.5f + 10.0f, rect.y + rect.height / 2.0f - 3.0f,
@@ -310,6 +318,7 @@ public:
                                        : Rect{rect.x, rect.y, 0.0f, 0.0f};
             const auto [index, lit, over] = next(place, true);
             (void)index;
+            c.ui_accessible(AccessRole::ListItem, items[i], lit);
             if (visible) {
                 frame(c, place, lit, true);
                 const Color colour = i == selected ? theme.accent : theme.text;
@@ -339,6 +348,9 @@ public:
         std::optional<std::size_t> chosen;
         for (std::size_t i = 0; i < labels.size(); ++i) {
             const Rect tab{rect.x + static_cast<float>(i) * width, rect.y, width, rect.height};
+            // Not focusable: a screen reader hears which is selected from its label.
+            c.ui_accessible(AccessRole::Tab, std::format("{}: {}", labels[i], i == selected ? "selected" : "not selected"),
+                            false);
             c.ui_rect(tab, i == selected ? theme.lit : theme.idle);
             if (i == selected) {
                 c.ui_rect(Rect{tab.x, tab.y + tab.height - 3.0f, tab.width, 3.0f}, theme.accent);
@@ -370,6 +382,7 @@ public:
     bool text_field(Component& c, Rect rect, std::string_view label, std::string& text, std::size_t max_chars) {
         const auto [index, lit, over] = next(rect, true);
         (void)over;
+        c.ui_accessible(AccessRole::TextField, std::format("{}: {}", label, text), lit);
         text_fields_.push_back(index);
         frame(c, rect, lit, true);
         const float y = draw_label(c, rect, label, true);
@@ -408,9 +421,10 @@ public:
     bool rebind(Component& c, Rect rect, std::string_view action, std::string_view binding, bool waiting) {
         const auto [index, lit, over] = next(rect, true);
         (void)index;
+        const std::string_view shown = waiting ? std::string_view{"Press a key..."} : binding;
+        c.ui_accessible(AccessRole::Button, std::format("{}: {}", action, shown), lit);
         frame(c, rect, lit || waiting, true);
         const float y = draw_label(c, rect, action, true);
-        const std::string_view shown = waiting ? std::string_view{"Press a key..."} : binding;
         c.ui_text(Vec2{rect.x + rect.width - 14.0f, y}, theme.text_size, shown, theme.accent, Align::Right);
         const bool used = !waiting && ((over && input_.click) || (lit && input_.accept));
         if (used) {

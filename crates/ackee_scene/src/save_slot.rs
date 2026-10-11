@@ -51,6 +51,38 @@ pub fn checksum(bytes: &[u8]) -> u64 {
     })
 }
 
+/// Where the save slot `slot` is in the save directory `dir`: `<dir>/<slot>.ron`, with every
+/// character of the name that is not an ASCII letter, digit or `_` written as `_`.
+pub fn slot_path(dir: &Path, slot: &str) -> PathBuf {
+    let slot: String = slot
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    dir.join(format!("{slot}.ron"))
+}
+
+/// The name a slot's file has in the store's cloud storage: `saves/<file name>`.
+pub fn cloud_name(slot: &Path) -> Option<String> {
+    Some(format!("saves/{}", slot.file_name()?.to_string_lossy()))
+}
+
+/// Deletes a slot, its backup and any temporary file a crashed write left (ABI 1.49's
+/// `save_delete`). Whether the slot or its backup was there.
+pub fn delete(slot: &Path) -> bool {
+    let mut deleted = false;
+    for path in [slot.to_path_buf(), backup_path(slot)] {
+        deleted |= std::fs::remove_file(path).is_ok();
+    }
+    let _ = std::fs::remove_file(temp_path(slot));
+    deleted
+}
+
 /// `<slot>.bak`.
 pub fn backup_path(slot: &Path) -> PathBuf {
     with_suffix(slot, "bak")

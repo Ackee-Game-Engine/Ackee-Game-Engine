@@ -12,6 +12,13 @@
 //! arrives. They last until the modules are unloaded ([`ScriptHost::unload_all`]), which ends
 //! every requirement gameplay declared, engine components' among them.
 //!
+//! **Declared requirements** (ABI 1.49, Phase 66a) are a module's own: each component's
+//! extension entry lists the components it requires (a graph component's asset, `requires`).
+//! They are resolved once a load has registered its module's components, the declaring
+//! module's own short name first; a name nothing has yet stays pending and is tried again after
+//! every later load and reload. They end when their module is unloaded, and a hot reload ends
+//! its module's and reads them again.
+//!
 //! **Observers.** The ECS runs an observer's closure with the world borrowed — at a stage's
 //! command flush, or at once for a removal, perhaps while the host itself is running a
 //! callback — so a script observer's closure never calls into the host. It queues an
@@ -235,9 +242,30 @@ impl ScriptHost {
         else {
             return false;
         };
-        let (component, required_id) = (self.named_id(component), self.named_id(named));
-        if component == required_id {
+        let component = self.named_id(component);
+        let Some(required_id) = self.require_named(world, component, named, required) else {
             return false;
+        };
+        let made = requirements_mut(world);
+        if !made.0.contains(&(component, required_id)) {
+            made.0.push((component, required_id));
+        }
+        true
+    }
+
+    /// Makes `component` require what `named` names (`required` as it was written), through the
+    /// ECS; the required component's id, or `None` for a component requiring itself or an
+    /// engine component the bridge cannot add with its defaults.
+    fn require_named(
+        &self,
+        world: &mut World,
+        component: ComponentId,
+        named: Named,
+        required: &str,
+    ) -> Option<ComponentId> {
+        let required_id = self.named_id(named);
+        if component == required_id {
+            return None;
         }
         let insert: RequireFn = match named {
             Named::Script(index) => {
@@ -252,20 +280,94 @@ impl ScriptHost {
                     }
                 })
             }
-            Named::Engine(_) => {
-                let Some(insert) = self.reactivity_api().and_then(|api| api.inserter(required))
-                else {
-                    return false;
-                };
-                insert
-            }
+            Named::Engine(_) => self.reactivity_api()?.inserter(required)?,
         };
         world.require(component, required_id, insert);
-        let made = requirements_mut(world);
-        if !made.0.contains(&(component, required_id)) {
-            made.0.push((component, required_id));
+        Some(required_id)
+    }
+
+    /// Records what `module`'s components declare they require (ABI 1.49), still to be met.
+    pub(crate) fn declare_requirements(
+        &mut self,
+        module: usize,
+        module_name: &str,
+        components: &[crate::module::ComponentDef],
+    ) {
+        for component in components {
+            for required in &component.requires {
+                self.declared.push(Declared {
+                    module,
+                    module_name: module_name.to_owned(),
+                    component: format!("{module_name}.{}", component.name),
+                    required: required.clone(),
+                    made: None,
+                });
+            }
         }
-        true
+    }
+
+    /// Meets every declared requirement whose names now resolve, in the order they were
+    /// declared; the rest stay pending.
+    pub(crate) fn resolve_declared(&mut self, world: &mut World) {
+        for index in 0..self.declared.len() {
+            let declared = &self.declared[index];
+            if declared.made.is_some() {
+                continue;
+            }
+            let Some(component) = self.script_index(&declared.component) else {
+                continue;
+            };
+            let own = format!("{}.{}", declared.module_name, declared.required);
+            let named = match self.script_index(&own) {
+                Some(index) => Some(Named::Script(index)),
+                None => self.named(world, &declared.required),
+            };
+            let Some(named) = named else {
+                continue;
+            };
+            let component = self.ty(component).component_id;
+            let required = declared.required.clone();
+            match self.require_named(world, component, named, &required) {
+                Some(required_id) => self.declared[index].made = Some((component, required_id)),
+                None => ackee_core::log::warn!(
+                    target: "script",
+                    component = %self.declared[index].component,
+                    required = %required,
+                    "a declared requirement cannot be met"
+                ),
+            }
+        }
+    }
+
+    /// Ends the declared requirements of the modules `which` picks, and forgets them. A pair
+    /// gameplay also declared at run time is left to `drop_requirements`.
+    pub(crate) fn end_declared(&mut self, world: &mut World, which: impl Fn(usize) -> bool) {
+        let runtime: Vec<(ComponentId, ComponentId)> = world
+            .resource::<ScriptRequirements>()
+            .map(|made| made.0.clone())
+            .unwrap_or_default();
+        let (ended, kept): (Vec<Declared>, Vec<Declared>) = std::mem::take(&mut self.declared)
+            .into_iter()
+            .partition(|declared| which(declared.module));
+        self.declared = kept;
+        for declared in ended {
+            if let Some(pair) = declared.made
+                && !runtime.contains(&pair)
+                && !self.declared.iter().any(|other| other.made == Some(pair))
+            {
+                world.unrequire(pair.0, pair.1);
+            }
+        }
+    }
+
+    /// The requirements modules declared (ABI 1.49): the declaring component's qualified name,
+    /// the required component's name as declared, and whether it is met (pending otherwise),
+    /// in the order they were declared.
+    pub fn declared_requirements(&self) -> Vec<(String, String, bool)> {
+        self.declared
+            .iter()
+            .map(|d| (d.component.clone(), d.required.clone(), d.made.is_some()))
+            .collect()
     }
 
     /// Calls the function `function` of the script component `component` on `observer` with
@@ -514,4 +616,18 @@ pub(crate) unsafe extern "C" fn event_trigger(
     with_host(host, false, |_, world| {
         ScriptHost::trigger_event(world, from_abi_entity(entity), event)
     })
+}
+
+/// A requirement a module's component declared in its extension table (ABI 1.49).
+#[derive(Debug, Clone)]
+pub(crate) struct Declared {
+    /// The declaring module's index.
+    module: usize,
+    module_name: String,
+    /// The declaring component's qualified name.
+    component: String,
+    /// The required component's name as declared.
+    required: String,
+    /// The (component, required) pair once met.
+    made: Option<(ComponentId, ComponentId)>,
 }

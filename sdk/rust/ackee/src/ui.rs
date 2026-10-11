@@ -274,3 +274,56 @@ impl Context<'_> {
         hit.then(|| Vec2::new(out.x, out.y))
     }
 }
+
+/// What a widget is to a screen reader (ABI 1.49).
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AccessRole {
+    /// Text that is read and not used.
+    Label = ACKEE_ROLE_LABEL,
+    Button = ACKEE_ROLE_BUTTON,
+    /// A switch, on or off (a check box).
+    Toggle = ACKEE_ROLE_TOGGLE,
+    Slider = ACKEE_ROLE_SLIDER,
+    ListItem = ACKEE_ROLE_LIST_ITEM,
+    Tab = ACKEE_ROLE_TAB,
+    TextField = ACKEE_ROLE_TEXT_FIELD,
+    /// A choice stepped through one option at a time (a combo box).
+    Cycle = ACKEE_ROLE_CYCLE,
+}
+
+impl Context<'_> {
+    /// Whether the engine hears about widgets for a screen reader and sets a world canvas's
+    /// depth test (ABI 1.49).
+    pub fn has_accessible(&self) -> bool {
+        self.api().abi_minor >= ACKEE_ACCESSIBLE_MINOR
+    }
+
+    /// Tells a screen reader about a widget drawn this frame: its role, the label it reads and
+    /// whether it has the focus. The widget kit does this for every widget it draws; nothing
+    /// on an older engine.
+    pub fn ui_accessible(&mut self, role: AccessRole, label: &str, focused: bool) {
+        if self.has_accessible() {
+            // SAFETY: `label` is valid for its length.
+            unsafe {
+                (self.api().ui_accessible)(
+                    self.raw.host,
+                    role as u32,
+                    label.as_ptr().cast(),
+                    label.len(),
+                    focused,
+                );
+            }
+        }
+    }
+
+    /// Whether an entity's world canvas is hidden by what is in front of it (`true`) or drawn
+    /// over the scene. False for an entity without one, and on an older engine.
+    pub fn set_world_canvas_depth_test(&mut self, canvas: Entity, depth_test: bool) -> bool {
+        // SAFETY: plain values.
+        self.has_accessible()
+            && unsafe {
+                (self.api().ui_world_canvas_depth_test)(self.raw.host, canvas.0, depth_test)
+            }
+    }
+}

@@ -372,3 +372,49 @@ pub(crate) unsafe extern "C" fn ui_world_hit(
     }
     true
 }
+
+// ----- ABI 1.49 (Phase 59): widgets for a screen reader, and a canvas's depth test -------------
+
+pub(crate) unsafe extern "C" fn ui_accessible(
+    host: *mut c_void,
+    role: u32,
+    label: *const c_char,
+    label_length: usize,
+    focused: bool,
+) {
+    // SAFETY: the module passes a valid string.
+    let Some(label) = (unsafe { text(label, label_length) }) else {
+        return;
+    };
+    if role > ACKEE_ROLE_CYCLE {
+        return;
+    }
+    with_host(host, (), |_, world| {
+        if world.resource::<ackee_scene::ui::UiCanvas>().is_none() {
+            world.insert_resource(ackee_scene::ui::UiCanvas::default());
+        }
+        let canvas = world
+            .resource_mut::<ackee_scene::ui::UiCanvas>()
+            .expect("inserted above");
+        canvas.accessible.push(ackee_scene::ui::AccessibleWidget {
+            role,
+            label: label.to_owned(),
+            focused,
+        });
+    });
+}
+
+pub(crate) unsafe extern "C" fn ui_world_canvas_depth_test(
+    host: *mut c_void,
+    entity: AckeeEntity,
+    depth_test: bool,
+) -> bool {
+    let entity = from_abi_entity(entity);
+    with_host(host, false, |_, world| {
+        let Some(canvas) = world.get_mut::<WorldCanvas>(entity) else {
+            return false;
+        };
+        canvas.depth_test = depth_test;
+        true
+    })
+}

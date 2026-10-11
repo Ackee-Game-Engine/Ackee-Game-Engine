@@ -161,6 +161,19 @@ pub struct UiCanvas {
     /// The world canvases this frame draws (Phase 59c), placed by the renderer: drawn before
     /// the screen's own commands, so the screen's UI is on top.
     pub world: Vec<WorldDraw>,
+    /// The widgets gameplay described to a screen reader this frame (ABI 1.49's
+    /// `ui_accessible`), in the order they were drawn. Cleared with the commands.
+    pub accessible: Vec<AccessibleWidget>,
+}
+
+/// A widget as a screen reader is told of it (Phase 59e, ABI 1.49).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessibleWidget {
+    /// The ABI's `ACKEE_ROLE_*`.
+    pub role: u32,
+    pub label: String,
+    /// Whether it has the keyboard's focus.
+    pub focused: bool,
 }
 
 /// A canvas on a quad in the scene (Phase 59c): nameplates, health bars, terminals.

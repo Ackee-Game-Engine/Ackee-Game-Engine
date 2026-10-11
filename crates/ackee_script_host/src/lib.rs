@@ -184,6 +184,8 @@ pub struct ScriptHost {
     action_api: Option<Box<dyn ActionApi>>,
     agent_api: Option<Box<dyn AgentApi>>,
     connection_api: Option<Box<dyn ConnectionApi>>,
+    /// The requirements modules' components declare (ABI 1.49), met or pending.
+    declared: Vec<api_reactivity::Declared>,
     destruction_api: Option<Box<dyn DestructionApi>>,
     render_extras_api: Option<Box<dyn RenderExtrasApi>>,
     synth_api: Option<Box<dyn SynthApi>>,
@@ -542,6 +544,15 @@ pub trait ConnectionApi: Send + Sync + std::fmt::Debug {
     /// This frame's connection events, as (`ACKEE_CONNECTION_*`, client, new client).
     fn connection_events(&self, world: &World) -> Vec<(u32, u32, u32)>;
     fn reconnecting(&self, world: &World) -> bool;
+
+    // ----- ABI 1.49 (Phase 61) --------------------------------------------------------------
+    /// Switches host migration for later relay sessions, and for the running relay client
+    /// session where it can come back; whether a running session took it. The default keeps
+    /// the setting in the world's `NetConfig` only, as for a game with no session running.
+    fn set_host_migration(&self, world: &mut World, on: bool) -> bool {
+        crate::api_net::store_host_migration(world, on);
+        false
+    }
 }
 
 /// What the engine answers the ABI 1.43 calls with (Phase 62): destruction and soft bodies,
@@ -707,6 +718,34 @@ pub trait RenderExtrasApi: Send + Sync + std::fmt::Debug {
     fn post_set(&self, world: &mut World, effect: &str, parameter: &str, value: [f32; 4]) -> bool;
     fn post_get(&self, world: &World, effect: &str, parameter: &str) -> Option<[f32; 4]>;
     fn post_enable(&self, world: &mut World, effect: &str, enabled: bool) -> bool;
+
+    // ----- ABI 1.49 (Phases 41, 51g and 67c). Defaults answer as for an entity that is not a
+    // crowd, has no model and no emitter.
+    /// A crowd's distance bands: near, mid and the cull distance.
+    fn crowd_bands(&self, _world: &World, _entity: Entity) -> Option<[f32; 3]> {
+        None
+    }
+    /// Sets a crowd's distance bands (already checked: finite, in order, none negative).
+    fn set_crowd_bands(&self, _world: &mut World, _entity: Entity, _bands: [f32; 3]) -> bool {
+        false
+    }
+    /// Gives an entity an impostor, replacing one it had.
+    fn set_impostor(
+        &self,
+        _world: &mut World,
+        _entity: Entity,
+        _impostor: ackee_scene::render_extras::ImpostorDesc,
+    ) -> bool {
+        false
+    }
+    /// Takes an entity's impostor away; whether it had one.
+    fn clear_impostor(&self, _world: &mut World, _entity: Entity) -> bool {
+        false
+    }
+    /// An entity's live particles and their hash, as the game report counts and hashes them.
+    fn particles(&self, _world: &World, _entity: Entity) -> Option<(u32, u64)> {
+        None
+    }
 }
 
 /// What the engine answers the ABI 1.31 calls with (Phase 45): blackboards, behaviour trees,
@@ -832,6 +871,15 @@ pub trait WeatherApi: Send + Sync + std::fmt::Debug {
     /// The season. `None` without weather.
     fn season(&self, _world: &World) -> Option<SeasonValues> {
         None
+    }
+
+    // ----- ABI 1.49 (Phase 53): the drops on the lens, which are the camera's and not the
+    // simulation's, so any machine may switch them.
+    /// Lets the weather's drops run down the lens, or stops them.
+    fn set_lens_drops(&self, _world: &mut World, _enabled: bool) {}
+    /// Whether the lens drops are on.
+    fn lens_drops(&self, _world: &World) -> bool {
+        false
     }
 }
 
@@ -963,6 +1011,7 @@ impl ScriptHost {
             action_api: None,
             agent_api: None,
             connection_api: None,
+            declared: Vec::new(),
             destruction_api: None,
             render_extras_api: None,
             synth_api: None,
@@ -1479,6 +1528,9 @@ impl ScriptHost {
             types = def.components.len(),
             "loaded gameplay module"
         );
+        // What its components require (ABI 1.49), met now that its types are registered, with
+        // any earlier module's that were waiting for them.
+        self.declare_requirements(module_index, &def.info.name.clone(), &def.components);
         self.modules.push(Module {
             info: def.info,
             source_path,
@@ -1489,6 +1541,7 @@ impl ScriptHost {
             types: type_indices,
             pending_change: None,
         });
+        self.resolve_declared(world);
         Ok(ModuleId(module_index))
     }
 
@@ -2956,6 +3009,7 @@ impl ScriptHost {
                         (*ty_ptr).events = component.events.clone();
                         (*ty_ptr).vtable = Some(component.vtable);
                         (*ty_ptr).graph = component.graph.clone();
+                        (*ty_ptr).parallel = component.parallel;
                     }
                     new_types.push(type_index);
                 }
@@ -2982,6 +3036,11 @@ impl ScriptHost {
             }
         }
         self.modules[module_index].types = new_types;
+        // What its components require (ABI 1.49), read again: the old declarations end, and
+        // the new ones are met from now on with whatever else was waiting.
+        self.end_declared(world, |module| module == module_index);
+        self.declare_requirements(module_index, &old_name, &def.components);
+        self.resolve_declared(world);
 
         // 4. Recreate objects and restore properties.
         for mut item in captured {
@@ -3041,6 +3100,7 @@ impl ScriptHost {
         self.cancel_orphaned_waits(world);
         // No component is left to observe with (ABI 1.47), and no module to declare what a
         // component requires or to make a required module component.
+        self.end_declared(world, |_| true);
         api_reactivity::drop_observers(world, |_| true);
         api_reactivity::drop_requirements(world);
         if let Some(pending) = world.resource_mut::<PendingObserverCalls>() {

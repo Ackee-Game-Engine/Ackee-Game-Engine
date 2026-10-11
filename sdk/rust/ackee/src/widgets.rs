@@ -13,6 +13,10 @@
 //! cycler, a slider or a toggle; Q and E or the bumpers switch tabs. While a text field has
 //! the focus, letters are text and only the arrows, Tab and Enter move.
 //!
+//! Each widget also tells a screen reader what it is (ABI 1.49's `ui_accessible`): its role,
+//! its label with its value (`Volume: 80%`, `Invert Y: on`) and whether it has the focus, so
+//! a player who cannot see the menu hears it as they move.
+//!
 //! ```no_run
 //! # use ackee::prelude::*;
 //! # use ackee::widgets::Widgets;
@@ -30,7 +34,9 @@
 //! [`Widgets::begin_with`] takes the input from the caller instead of the engine: for a
 //! scripted run, a replay, or a menu driven by something else.
 
-use crate::{Align, Color, Context, Key, MouseButton, Pad, PadButton, Rect, Vec2, text_width};
+use crate::{
+    AccessRole, Align, Color, Context, Key, MouseButton, Pad, PadButton, Rect, Vec2, text_width,
+};
 
 /// The kit's colours and sizes; [`Theme::default`] is Breachline's.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -357,6 +363,7 @@ impl Widgets {
         enabled: bool,
     ) -> bool {
         let (_, lit, over) = self.next(rect, enabled);
+        ctx.ui_accessible(AccessRole::Button, label, lit);
         self.frame(ctx, rect, lit, enabled);
         let colour = if enabled {
             self.theme.text
@@ -391,6 +398,8 @@ impl Widgets {
         value: bool,
     ) -> Option<bool> {
         let (_, lit, over) = self.next(rect, true);
+        let state = if value { "on" } else { "off" };
+        ctx.ui_accessible(AccessRole::Toggle, &format!("{label}: {state}"), lit);
         self.frame(ctx, rect, lit, true);
         self.label(ctx, rect, label, true);
         let side = 18.0;
@@ -428,6 +437,7 @@ impl Widgets {
         enabled: bool,
     ) -> i32 {
         let (_, lit, over) = self.next(rect, enabled);
+        ctx.ui_accessible(AccessRole::Cycle, &format!("{label}: {value}"), lit);
         self.frame(ctx, rect, lit, enabled);
         let y = self.label(ctx, rect, label, enabled);
         let size = self.theme.text_size;
@@ -491,6 +501,7 @@ impl Widgets {
         text: &str,
     ) -> Option<f32> {
         let (index, lit, over) = self.next(rect, true);
+        ctx.ui_accessible(AccessRole::Slider, &format!("{label}: {text}"), lit);
         self.frame(ctx, rect, lit, true);
         let y = self.label(ctx, rect, label, true);
         let track = Rect::new(
@@ -576,6 +587,7 @@ impl Widgets {
                 false => Rect::new(rect.x, rect.y, 0.0, 0.0),
             };
             let (_, lit, over) = self.next(place, true);
+            ctx.ui_accessible(AccessRole::ListItem, item, lit);
             if visible {
                 self.frame(ctx, place, lit, true);
                 let colour = if i == selected {
@@ -629,6 +641,13 @@ impl Widgets {
         let mut chosen = None;
         for (i, label) in labels.iter().enumerate() {
             let tab = Rect::new(rect.x + i as f32 * width, rect.y, width, rect.height);
+            // Not focusable: a screen reader hears which is selected from its label.
+            let state = if i == selected {
+                "selected"
+            } else {
+                "not selected"
+            };
+            ctx.ui_accessible(AccessRole::Tab, &format!("{label}: {state}"), false);
             let fill = if i == selected {
                 self.theme.lit
             } else {
@@ -684,6 +703,7 @@ impl Widgets {
         max_chars: usize,
     ) -> bool {
         let (index, lit, _) = self.next(rect, true);
+        ctx.ui_accessible(AccessRole::TextField, &format!("{label}: {text}"), lit);
         self.text_fields.push(index);
         self.frame(ctx, rect, lit, true);
         let y = self.label(ctx, rect, label, true);
@@ -736,9 +756,10 @@ impl Widgets {
         waiting: bool,
     ) -> bool {
         let (_, lit, over) = self.next(rect, true);
+        let shown = if waiting { "Press a key..." } else { binding };
+        ctx.ui_accessible(AccessRole::Button, &format!("{action}: {shown}"), lit);
         self.frame(ctx, rect, lit || waiting, true);
         let y = self.label(ctx, rect, action, true);
-        let shown = if waiting { "Press a key..." } else { binding };
         ctx.ui_text(
             Vec2::new(rect.x + rect.width - 14.0, y),
             self.theme.text_size,

@@ -579,6 +579,7 @@ fn component_def(
         })),
         // Graph components stay serial: the VM keeps state the host does not own.
         parallel: false,
+        requires: asset.requires.clone(),
     }
 }
 

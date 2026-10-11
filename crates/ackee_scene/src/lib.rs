@@ -134,7 +134,20 @@ pub enum SkyRequest {
     Rotation(f32),
     /// Stops over the scene's `sky_intensity`.
     Exposure(f32),
+    /// How much of the scene's sky image is shown under the computed sky, 0 to 1 (ABI 1.49).
+    ImageWeight(f32),
+    /// The night over the computed sky (ABI 1.49): the Milky Way's brightness, 0 to 4, and
+    /// whether the moon is lit by its phase.
+    Night {
+        milky_way: f32,
+        moon_phase: bool,
+    },
 }
+
+/// The directory the game's save slots are in (`ackee_scene::save_slot::slot_path` names a
+/// slot's file there). The engine inserts it at startup; ABI 1.49's `save_delete` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveDir(pub std::path::PathBuf);
 
 /// A change to what is playing, asked for by gameplay and applied by the engine at the end of
 /// the frame (Phase 21).

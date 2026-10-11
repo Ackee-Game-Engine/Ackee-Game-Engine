@@ -95,6 +95,8 @@ pub(crate) struct ComponentDef {
     pub(crate) graph: Option<std::sync::Arc<crate::graph::GraphRuntime>>,
     /// ABI 1.9: the type's ticks may run on several threads at once, one entity per call.
     pub(crate) parallel: bool,
+    /// ABI 1.49: the components this one requires, by name as declared.
+    pub(crate) requires: Vec<String>,
 }
 
 pub(crate) struct ModuleDef {
@@ -277,6 +279,15 @@ unsafe fn read_component_exts(
         // and this makes that explicit rather than relying on the size it declared.
         if abi_minor < ACKEE_COMPONENT_FLAGS_MINOR {
             entry.flags = 0;
+        }
+        // Nor does one built before 1.49 have requirements: its entries end at 88 bytes, the
+        // last four padding where `requirement_count` is now, so they are not read at all.
+        let reaches = std::mem::offset_of!(AckeeComponentExt, requirements)
+            + size_of::<*const AckeeRequirementInfo>();
+        if abi_minor < ACKEE_REQUIREMENTS_MINOR || entry_size < reaches {
+            entry.requirement_count = 0;
+            entry.requirement_size = 0;
+            entry.requirements = std::ptr::null();
         }
     }
     Ok(out)
@@ -526,6 +537,8 @@ unsafe fn parse_component(
     // SAFETY: forwarded from the caller.
     let events = unsafe { types.events(ext.events, ext.event_count, ext.event_size) }
         .map_err(|e| format!("`{name}`: {e}"))?;
+    // SAFETY: forwarded from the caller.
+    let requires = unsafe { requirements(ext) }.map_err(|e| format!("`{name}`: {e}"))?;
 
     Ok(ComponentDef {
         name,
@@ -546,7 +559,40 @@ unsafe fn parse_component(
         },
         graph: None,
         parallel: ext.flags & ACKEE_COMPONENT_PARALLEL != 0,
+        requires,
     })
+}
+
+/// The names of the components a component requires (ABI 1.49), each entry read up to the
+/// size the module built it with.
+///
+/// # Safety
+/// `ext.requirements` must be null or point to `requirement_count` entries of
+/// `requirement_size` bytes, whose names are valid for their lengths.
+unsafe fn requirements(ext: &AckeeComponentExt) -> Result<Vec<String>, String> {
+    if ext.requirement_count == 0 || ext.requirements.is_null() {
+        return Ok(Vec::new());
+    }
+    let size = ext.requirement_size as usize;
+    if size == 0 {
+        return Err("the requirement table has a zero entry size".into());
+    }
+    (0..ext.requirement_count as usize)
+        .map(|index| {
+            // SAFETY: caller contract; each entry is read up to what both sides know.
+            let info: AckeeRequirementInfo =
+                unsafe { read_prefix(ext.requirements.cast::<u8>().add(index * size), size) };
+            let name = info.required;
+            if name.data.is_null() || name.length == 0 {
+                return Err(format!("requirement {index} has no name"));
+            }
+            // SAFETY: caller contract.
+            let bytes = unsafe { std::slice::from_raw_parts(name.data.cast::<u8>(), name.length) };
+            std::str::from_utf8(bytes)
+                .map(str::to_owned)
+                .map_err(|_| format!("requirement {index}'s name is not UTF-8"))
+        })
+        .collect()
 }
 
 fn is_identifier(s: &str) -> bool {

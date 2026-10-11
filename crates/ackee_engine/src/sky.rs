@@ -372,6 +372,26 @@ pub fn sky_exposure(world: &mut World, ev: f32) {
     world.remove_resource::<crate::render_volumes::ActiveRenderSettings>();
 }
 
+/// Shows `weight` (0 to 1) of the scene's sky image under the computed sky (ABI 1.49): the
+/// scene's `image_sky_weight`, which a render volume's profile may still override.
+pub fn sky_image_weight(world: &mut World, weight: f32) {
+    if let Some(environment) = world.resource_mut::<crate::game::SceneEnvironment>() {
+        environment.0.image_sky_weight = weight;
+    }
+    // The render volumes push the weight; make them push it again, as for the exposure.
+    world.remove_resource::<crate::render_volumes::ActiveRenderSettings>();
+}
+
+/// The night over the computed sky (ABI 1.49): the Milky Way's brightness and whether the moon
+/// is lit by its phase. [`update_night_sky`] reads both every frame (and builds the night's map
+/// again when the Milky Way comes or goes). Nothing for a scene without a computed sky.
+pub fn sky_night(world: &mut World, milky_way: f32, moon_phase: bool) {
+    if let Some(atmosphere) = world.resource_mut::<SceneAtmosphere>() {
+        atmosphere.0.milky_way = milky_way;
+        atmosphere.0.moon_phase = moon_phase;
+    }
+}
+
 /// Advances a blend by the frame's time, gives the renderer its weight and the sun light its
 /// mix, and ends it when it gets there. A system, after the render volumes (which may start
 /// one).

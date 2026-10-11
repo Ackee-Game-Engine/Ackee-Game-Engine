@@ -118,7 +118,7 @@ pub fn update_platform_services(world: &mut World) {
 
 /// The name a save slot's file has in cloud storage.
 fn cloud_name(file: &Path) -> Option<String> {
-    Some(format!("saves/{}", file.file_name()?.to_string_lossy()))
+    ackee_scene::save_slot::cloud_name(file)
 }
 
 /// After a save slot is written: the same bytes to cloud storage.

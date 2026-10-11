@@ -65,7 +65,13 @@ const TINT_WGSL: &str = "fn effect(input: PostInput) -> vec4<f32> {
 }";
 
 fn assets() -> PathBuf {
-    let dir = support::scratch("render_extras", "scene");
+    assets_in("scene")
+}
+
+/// The scene's files in a scratch directory of its own, so tests running at once do not
+/// rewrite each other's.
+fn assets_in(name: &str) -> PathBuf {
+    let dir = support::scratch("render_extras", name);
     let models = dir.join("models");
     std::fs::create_dir_all(&models).unwrap();
     std::fs::copy(
@@ -617,4 +623,58 @@ fn scattered_props_take_their_impostor_from_the_prefab_or_the_layer() {
     assert_eq!(impostor("Rock").map(|i| i.distance), Some(30.0));
     assert_eq!(impostor("Stump").map(|i| i.distance), Some(40.0));
     assert_eq!(impostor("Plain"), None);
+}
+
+/// ABI 1.49 through the engine's bridge: a crowd's distance bands read (none for a crowd whose
+/// scene gave none, which plays every frame at any distance) and set, without asking for an
+/// impostor; an entity's impostor set as a scene section waiting for its bake, replaced, and
+/// cleared.
+#[test]
+fn gameplay_sets_a_crowds_bands_and_an_entitys_impostor() {
+    use ackee_engine::impostors::PendingImpostor;
+    use ackee_engine::render_extras_api::EngineRenderExtras;
+    use ackee_script_host::RenderExtrasApi;
+    let dir = assets_in("abi_1_49");
+    let mut world = World::new();
+    load(&mut world, &dir);
+    activate_vat_crowds(&mut world);
+    let crowd = support::named(&world, "Crowd");
+    let camera = support::named(&world, "Camera");
+    let bridge = EngineRenderExtras;
+    assert_eq!(
+        bridge.crowd_bands(&world, crowd),
+        Some([f32::MAX, f32::MAX, 0.0])
+    );
+    assert_eq!(bridge.crowd_bands(&world, camera), None);
+    assert!(bridge.set_crowd_bands(&mut world, crowd, [10.0, 40.0, 200.0]));
+    assert!(!bridge.set_crowd_bands(&mut world, camera, [10.0, 40.0, 200.0]));
+    assert_eq!(bridge.crowd_bands(&world, crowd), Some([10.0, 40.0, 200.0]));
+    let lod = world.get::<VatCrowd>(crowd).unwrap().lod.clone().unwrap();
+    assert!(lod.impostor.is_none(), "bands alone bake no impostor");
+
+    let sun = support::named(&world, "Sun");
+    let desc = ackee_engine::scene::render_extras::ImpostorDesc {
+        distance: 30.0,
+        ..Default::default()
+    };
+    assert!(bridge.set_impostor(&mut world, sun, desc));
+    assert_eq!(
+        world.get::<PendingImpostor>(sun),
+        Some(&PendingImpostor(desc))
+    );
+    let replaced = ackee_engine::scene::render_extras::ImpostorDesc {
+        distance: 80.0,
+        hemisphere: false,
+        ..Default::default()
+    };
+    assert!(bridge.set_impostor(&mut world, sun, replaced));
+    assert_eq!(world.get::<PendingImpostor>(sun).unwrap().0, replaced);
+    assert!(bridge.clear_impostor(&mut world, sun));
+    assert!(world.get::<PendingImpostor>(sun).is_none());
+    assert!(!bridge.clear_impostor(&mut world, sun), "it has none now");
+    assert!(world.despawn(camera));
+    assert!(
+        !bridge.set_impostor(&mut world, camera, desc),
+        "a dead entity"
+    );
 }

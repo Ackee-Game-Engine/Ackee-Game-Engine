@@ -851,6 +851,140 @@ struct Spatial {
     friend bool operator==(const Spatial&, const Spatial&) = default;
 };
 
+/// One of the three bands of a bus's or a sound's equaliser (ABI 1.49).
+enum class EqBand : std::uint32_t {
+    LowShelf = ACKEE_EQ_LOW_SHELF,
+    Peak = ACKEE_EQ_PEAK,
+    HighShelf = ACKEE_EQ_HIGH_SHELF,
+};
+
+/// Which way the mouse wheel turned, for a binding (ABI 1.49).
+enum class Wheel : std::uint32_t {
+    /// Away from the player.
+    Up = ACKEE_WHEEL_UP,
+    Down = ACKEE_WHEEL_DOWN,
+    /// A tilting wheel's or a touchpad's sideways scroll.
+    Left = ACKEE_WHEEL_LEFT,
+    Right = ACKEE_WHEEL_RIGHT,
+};
+
+/// One binding of an input action (ABI 1.49), as the Rust SDK's `InputBinding`: made with
+/// `key`, `mouse`, `wheel`, `pad_button` or `pad_axis`. A key the input map binds that the ABI
+/// has no code for reads back as a key with `ACKEE_KEY_UNKNOWN` (`other_key()`), and cannot be
+/// set.
+struct InputBinding {
+    enum class Kind : std::uint32_t {
+        Key = ACKEE_BINDING_KEY,
+        Mouse = ACKEE_BINDING_MOUSE,
+        Wheel = ACKEE_BINDING_WHEEL,
+        PadButton = ACKEE_BINDING_PAD_BUTTON,
+        PadAxis = ACKEE_BINDING_PAD_AXIS,
+    };
+    Kind kind = Kind::Key;
+    /// The key's, button's, wheel's or axis's ABI code.
+    std::uint32_t code = ACKEE_KEY_UNKNOWN;
+    /// A pad axis pushed towards -1 rather than +1.
+    bool negative = false;
+    /// How far a pad axis is pushed, 0 to 1; 0 for the rest.
+    float threshold = 0.0f;
+
+    [[nodiscard]] static constexpr InputBinding key(Key key) { return {Kind::Key, static_cast<std::uint32_t>(key)}; }
+    [[nodiscard]] static constexpr InputBinding other_key() { return {Kind::Key, ACKEE_KEY_UNKNOWN}; }
+    [[nodiscard]] static constexpr InputBinding mouse(MouseButton button) {
+        return {Kind::Mouse, static_cast<std::uint32_t>(button)};
+    }
+    [[nodiscard]] static constexpr InputBinding wheel(Wheel wheel) {
+        return {Kind::Wheel, static_cast<std::uint32_t>(wheel)};
+    }
+    [[nodiscard]] static constexpr InputBinding pad_button(PadButton button) {
+        return {Kind::PadButton, static_cast<std::uint32_t>(button)};
+    }
+    [[nodiscard]] static constexpr InputBinding pad_axis(PadAxis axis, bool negative, float threshold) {
+        return {Kind::PadAxis, static_cast<std::uint32_t>(axis), negative, threshold};
+    }
+    /// As the ABI carries it.
+    [[nodiscard]] constexpr AckeeBinding raw() const {
+        const bool axis = kind == Kind::PadAxis;
+        const std::uint32_t direction = axis && negative ? ACKEE_AXIS_NEGATIVE : ACKEE_AXIS_POSITIVE;
+        return AckeeBinding{static_cast<std::uint32_t>(kind), code, direction, axis ? threshold : 0.0f};
+    }
+    /// From the ABI's; none for one this SDK does not know.
+    [[nodiscard]] static constexpr std::optional<InputBinding> from_raw(const AckeeBinding& raw) {
+        switch (raw.kind) {
+        case ACKEE_BINDING_KEY:
+            return InputBinding{Kind::Key,
+                                raw.code >= ACKEE_KEY_A && raw.code <= ACKEE_KEY_F1 ? raw.code : ACKEE_KEY_UNKNOWN};
+        case ACKEE_BINDING_MOUSE:
+            if (raw.code < ACKEE_MOUSE_LEFT || raw.code > ACKEE_MOUSE_MIDDLE) {
+                return std::nullopt;
+            }
+            return InputBinding{Kind::Mouse, raw.code};
+        case ACKEE_BINDING_WHEEL:
+            if (raw.code > ACKEE_WHEEL_RIGHT) {
+                return std::nullopt;
+            }
+            return InputBinding{Kind::Wheel, raw.code};
+        case ACKEE_BINDING_PAD_BUTTON:
+            if (raw.code > ACKEE_PAD_BUTTON_DPAD_RIGHT) {
+                return std::nullopt;
+            }
+            return InputBinding{Kind::PadButton, raw.code};
+        case ACKEE_BINDING_PAD_AXIS:
+            if (raw.code > ACKEE_PAD_AXIS_RIGHT_TRIGGER) {
+                return std::nullopt;
+            }
+            return InputBinding{Kind::PadAxis, raw.code, raw.direction == ACKEE_AXIS_NEGATIVE, raw.threshold};
+        default:
+            return std::nullopt;
+        }
+    }
+    friend bool operator==(const InputBinding&, const InputBinding&) = default;
+};
+
+/// What a widget is to a screen reader (ABI 1.49), for `Component::ui_accessible`.
+enum class AccessRole : std::uint32_t {
+    /// Text that is read and not used.
+    Label = ACKEE_ROLE_LABEL,
+    Button = ACKEE_ROLE_BUTTON,
+    /// A switch, on or off (a check box).
+    Toggle = ACKEE_ROLE_TOGGLE,
+    Slider = ACKEE_ROLE_SLIDER,
+    ListItem = ACKEE_ROLE_LIST_ITEM,
+    Tab = ACKEE_ROLE_TAB,
+    TextField = ACKEE_ROLE_TEXT_FIELD,
+    /// A choice stepped through one option at a time (a combo box).
+    Cycle = ACKEE_ROLE_CYCLE,
+};
+
+/// A crowd's distance bands (ABI 1.49), in metres from the camera.
+struct CrowdBands {
+    /// Within it members play every baked frame. (Not `near`, which Windows' headers take.)
+    float near_distance = 0.0f;
+    /// Within it every second frame, past it every fourth; at least `near_distance`.
+    float mid_distance = 0.0f;
+    /// Past it nobody is drawn; 0 for never.
+    float cull_distance = 0.0f;
+    friend bool operator==(const CrowdBands&, const CrowdBands&) = default;
+};
+
+/// An entity's impostor (ABI 1.49), as a scene's `impostor` section gives one; the defaults are
+/// the section's.
+struct Impostor {
+    /// Metres from the camera past which the impostor is drawn.
+    float distance = 60.0f;
+    /// Metres over which the model dithers out as the impostor dithers in.
+    float fade = 6.0f;
+    /// Views across the octahedron's side.
+    std::uint32_t frames = 8;
+    /// Texels across each view.
+    std::uint32_t resolution = 128;
+    /// Views from above only (things standing on the ground), or from every side.
+    bool hemisphere = true;
+    /// Whether the impostor casts shadows past its distance.
+    bool shadows = true;
+    friend bool operator==(const Impostor&, const Impostor&) = default;
+};
+
 /// One agent of a walking crowd (ABI 1.48), relative to the crowd's entity.
 struct CrowdAgent {
     Vec3 position{};
@@ -2315,6 +2449,200 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------
+    //
+    // Host migration switched from gameplay, why the store is off, deleting a save, the sky's
+    // image and night, the equalisers, the lens drops, an action's bindings, widgets for a screen
+    // reader, a world canvas's depth test, a crowd's bands, impostors and an entity's particles.
+    // Each answers false, none, empty or zero, and does nothing, on an older host: as the Rust SDK.
+
+    /// Whether the host switches host migration from gameplay.
+    [[nodiscard]] bool has_host_migration() const { return api().abi_minor >= ACKEE_HOST_MIGRATION_MINOR; }
+    /// Switches host migration for the relay sessions joined from now on, and for the running relay
+    /// client session where it can come back. The setting is kept either way; whether a running
+    /// session took it.
+    bool net_set_host_migration(bool on) {
+        return has_host_migration() && api().net_set_host_migration(context().host, on);
+    }
+    /// Whether host migration is on for relay sessions.
+    [[nodiscard]] bool net_host_migration() const {
+        return has_host_migration() && api().net_host_migration(context().host);
+    }
+
+    /// Whether the host says why the store is off.
+    [[nodiscard]] bool has_services_reason() const { return api().abi_minor >= ACKEE_SERVICES_REASON_MINOR; }
+    /// Why the store's services (Steam, or any other) are off, for a menu to show; none when they
+    /// are on.
+    [[nodiscard]] std::optional<std::string> platform_services_reason() const {
+        if (!has_services_reason()) {
+            return std::nullopt;
+        }
+        std::string out(64, '\0');
+        std::size_t length = api().platform_services_reason(context().host, out.data(), out.size());
+        if (length > out.size()) {
+            out.resize(length);
+            length = std::min(length, api().platform_services_reason(context().host, out.data(), out.size()));
+        }
+        out.resize(length);
+        if (out.empty()) {
+            return std::nullopt;
+        }
+        return out;
+    }
+
+    /// Whether the host deletes save slots.
+    [[nodiscard]] bool has_save_delete() const { return api().abi_minor >= ACKEE_SAVE_DELETE_MINOR; }
+    /// Deletes a save slot, its backup and its copy in the store's cloud storage, at once. Whether
+    /// there was anything to delete.
+    bool delete_save(std::string_view slot) {
+        return has_save_delete() && api().save_delete(context().host, slot.data(), slot.size());
+    }
+
+    /// Whether the host has the sky image's weight and the night.
+    [[nodiscard]] bool has_sky_night() const { return api().abi_minor >= ACKEE_SKY_NIGHT_MINOR; }
+    /// How much of the scene's sky image shows under the computed sky, 0 to 1, from the end of the
+    /// frame (a render volume may still override it).
+    void sky_image_weight(float weight) {
+        if (has_sky_night()) {
+            api().sky_image_weight(context().host, weight);
+        }
+    }
+    /// The night over the computed sky, from the end of the frame: the Milky Way's brightness (0 to
+    /// 4, 0 for none) and whether the moon is lit by its phase rather than drawn flat.
+    void sky_night(float milky_way, bool moon_phase) {
+        if (has_sky_night()) {
+            api().sky_night_set(context().host, milky_way, moon_phase);
+        }
+    }
+
+    /// Whether the host has the equalisers.
+    [[nodiscard]] bool has_eq() const { return api().abi_minor >= ACKEE_EQ_MINOR; }
+    /// Eases one band of `bus`'s equaliser to `freq_hz` (20 to 20,000), `gain_db` (-24 to 24) and
+    /// `q` (0.1 to 10) over `seconds`; the bus's filters stay as they are. False for a bus there
+    /// isn't and a value that is not finite.
+    bool set_bus_eq(Bus bus, EqBand band, float freq_hz, float gain_db, float q, float seconds = 0.0f) {
+        return has_eq() && api().audio_bus_eq_set(context().host, static_cast<std::uint32_t>(bus),
+                                                  static_cast<std::uint32_t>(band), freq_hz, gain_db, q,
+                                                  seconds) == ACKEE_OK;
+    }
+    /// The same for a loop's or a container's voice, under whatever occlusion does to it.
+    bool set_sound_eq(Sound sound, EqBand band, float freq_hz, float gain_db, float q, float seconds = 0.0f) {
+        return has_eq() && api().sound_eq_set(context().host, sound.handle, static_cast<std::uint32_t>(band),
+                                              freq_hz, gain_db, q, seconds) == ACKEE_OK;
+    }
+
+    /// Whether the host switches the lens drops from gameplay.
+    [[nodiscard]] bool has_lens_drops() const { return api().abi_minor >= ACKEE_LENS_DROPS_MINOR; }
+    /// Lets the weather's drops run down the camera's lens, or stops them.
+    void set_lens_drops(bool enabled) {
+        if (has_lens_drops()) {
+            api().weather_lens_drops_set(context().host, enabled);
+        }
+    }
+    /// Whether the lens drops are on.
+    [[nodiscard]] bool lens_drops() const { return has_lens_drops() && api().weather_lens_drops_get(context().host); }
+
+    /// Whether the host reads and sets an action's bindings.
+    [[nodiscard]] bool has_input_bindings() const { return api().abi_minor >= ACKEE_BINDINGS_MINOR; }
+    /// An action's bindings as the player has them -- their own, or the input map's -- in a context
+    /// (`""` for the map's own actions). Empty for an action there isn't.
+    [[nodiscard]] std::vector<InputBinding> input_bindings(std::string_view context_name,
+                                                           std::string_view action) const {
+        std::vector<InputBinding> out;
+        if (!has_input_bindings()) {
+            return out;
+        }
+        const auto call = [&](AckeeBinding* buffer, std::uint32_t capacity) {
+            return api().input_bindings_get(context().host, context_name.data(), context_name.size(),
+                                            action.data(), action.size(), buffer, capacity);
+        };
+        const std::uint32_t count = call(nullptr, 0);
+        std::vector<AckeeBinding> raw(count);
+        raw.resize(std::min(call(raw.data(), count), count));
+        for (const AckeeBinding& binding : raw) {
+            if (const std::optional<InputBinding> known = InputBinding::from_raw(binding)) {
+                out.push_back(*known);
+            }
+        }
+        return out;
+    }
+    /// Gives an action the player's own bindings, saved with their others for their next run (none
+    /// unbinds it). False for an empty action and a binding the host refuses (`other_key()`, a
+    /// threshold not between 0 and 1).
+    bool set_input_bindings(std::string_view context_name, std::string_view action,
+                            std::span<const InputBinding> bindings) {
+        if (!has_input_bindings()) {
+            return false;
+        }
+        std::vector<AckeeBinding> raw;
+        raw.reserve(bindings.size());
+        for (const InputBinding& binding : bindings) {
+            raw.push_back(binding.raw());
+        }
+        return api().input_bindings_set(context().host, context_name.data(), context_name.size(), action.data(),
+                                        action.size(), raw.data(), static_cast<std::uint32_t>(raw.size()));
+    }
+
+    /// Whether the host hears about widgets for a screen reader and sets a world canvas's depth test.
+    [[nodiscard]] bool has_accessible() const { return api().abi_minor >= ACKEE_ACCESSIBLE_MINOR; }
+    /// Tells a screen reader about a widget drawn this frame: its role, the label it reads and
+    /// whether it has the focus. The widget kit does this for every widget it draws.
+    void ui_accessible(AccessRole role, std::string_view label, bool focused) {
+        if (has_accessible()) {
+            api().ui_accessible(context().host, static_cast<std::uint32_t>(role), label.data(), label.size(),
+                                focused);
+        }
+    }
+    /// Whether an entity's world canvas is hidden by what is in front of it (`true`) or drawn over
+    /// the scene. False for an entity without one.
+    bool set_world_canvas_depth_test(Entity canvas, bool depth_test) {
+        return has_accessible() && api().ui_world_canvas_depth_test(context().host, canvas.raw(), depth_test);
+    }
+
+    /// Whether the host sets and reads a crowd's distance bands.
+    [[nodiscard]] bool has_crowd_bands() const { return api().abi_minor >= ACKEE_CROWD_BANDS_MINOR; }
+    /// A crowd's distance bands; a crowd whose scene gave none answers `FLT_MAX` for both (every
+    /// member plays every frame at any distance). None for an entity that is not a crowd.
+    [[nodiscard]] std::optional<CrowdBands> crowd_bands(Entity crowd) const {
+        AckeeCrowdBands out{};
+        if (!has_crowd_bands() || !api().crowd_bands_get(context().host, crowd.raw(), &out)) {
+            return std::nullopt;
+        }
+        return CrowdBands{out.near_distance, out.mid_distance, out.cull_distance};
+    }
+    /// Sets a crowd's distance bands. False for an entity that is not a crowd, and bands that are
+    /// not finite or not in order.
+    bool set_crowd_bands(Entity crowd, CrowdBands bands) {
+        const AckeeCrowdBands raw{bands.near_distance, bands.mid_distance, bands.cull_distance};
+        return has_crowd_bands() && api().crowd_bands_set(context().host, crowd.raw(), &raw);
+    }
+
+    /// Whether the host sets and clears impostors.
+    [[nodiscard]] bool has_impostors() const { return api().abi_minor >= ACKEE_IMPOSTOR_MINOR; }
+    /// Draws an entity's model as an impostor past a distance, baked from the model when the
+    /// renderer next can; one it had is replaced. False for a dead entity, and an impostor whose
+    /// numbers are not finite or whose frames or resolution are 0.
+    bool set_impostor(Entity entity, Impostor impostor) {
+        const AckeeImpostor raw{impostor.distance,   impostor.fade,
+                                impostor.frames,     impostor.resolution,
+                                impostor.hemisphere ? 1u : 0u, impostor.shadows ? 1u : 0u};
+        return has_impostors() && api().impostor_set(context().host, entity.raw(), &raw);
+    }
+    /// Draws an entity's model whole again at every distance. False when it had no impostor.
+    bool clear_impostor(Entity entity) { return has_impostors() && api().impostor_clear(context().host, entity.raw()); }
+
+    /// Whether the host counts and hashes an entity's particles.
+    [[nodiscard]] bool has_particle_state() const { return api().abi_minor >= ACKEE_PARTICLE_STATE_MINOR; }
+    /// How many particles an entity's emitter and its sub-emitters have alive.
+    [[nodiscard]] std::uint32_t particle_count(Entity entity) const {
+        return has_particle_state() ? api().particle_count(context().host, entity.raw()) : 0;
+    }
+    /// A hash of an entity's particles, as the game report hashes an emitter's, for comparing two
+    /// runs; 0 for an entity without an emitter.
+    [[nodiscard]] std::uint64_t particle_state_hash(Entity entity) const {
+        return has_particle_state() ? api().particle_state_hash(context().host, entity.raw()) : 0;
     }
 
     // ----- ABI 1.48: crowd agents --------------------------------------------------------------
@@ -5226,6 +5554,30 @@ struct ComponentEntry {
     AckeeStatus (*on_client_disconnected)(void*, const AckeeContext*, std::uint32_t);
     /// ABI 1.9: zero, or ACKEE_COMPONENT_PARALLEL when registered with `ackee::parallel`.
     std::uint32_t flags;
+    /// ABI 1.49: the components `ACKEE_REQUIRE` says it requires.
+    const std::vector<std::string>& (*requirements)();
+};
+
+/// The components `ACKEE_REQUIRE` says `T` requires (ABI 1.49), in the order given.
+template <class T>
+std::vector<std::string>& required_names() {
+    static std::vector<std::string> names;
+    return names;
+}
+
+template <class T>
+const std::vector<std::string>& requirements_of() {
+    return required_names<T>();
+}
+
+/// What `ACKEE_REQUIRE` leaves behind: names added to the type's requirements.
+template <class T>
+struct RequireRegistrar {
+    RequireRegistrar(std::initializer_list<const char*> names) {
+        for (const char* name : names) {
+            required_names<T>().emplace_back(name);
+        }
+    }
 };
 
 inline std::vector<ComponentEntry>& registry() {
@@ -5599,6 +5951,7 @@ struct Registrar {
             &Trampolines<T>::on_client_connected,
             &Trampolines<T>::on_client_disconnected,
             flags,
+            &requirements_of<T>,
         });
     }
 };
@@ -5660,6 +6013,7 @@ struct TestRegistrar {
         std::vector<AckeeFunctionInfo> function_infos;
         EventList events;
         std::vector<AckeeEventInfo> event_infos;
+        std::vector<AckeeRequirementInfo> requirements;
     };
     static std::deque<ComponentTables> tables;
     static TypeRegistry types;
@@ -5738,6 +6092,13 @@ struct TestRegistrar {
             component_ext.event_size = static_cast<std::uint32_t>(sizeof(AckeeEventInfo));
             component_ext.events = t.event_infos.data();
             component_ext.flags = e.flags;
+            // ABI 1.49: what it requires, named by the strings `ACKEE_REQUIRE` keeps.
+            for (const std::string& name : e.requirements()) {
+                t.requirements.push_back(AckeeRequirementInfo{AckeeStr{name.data(), name.size()}});
+            }
+            component_ext.requirement_count = static_cast<std::uint32_t>(t.requirements.size());
+            component_ext.requirement_size = static_cast<std::uint32_t>(sizeof(AckeeRequirementInfo));
+            component_ext.requirements = t.requirements.empty() ? nullptr : t.requirements.data();
             component_exts.push_back(component_ext);
         }
         ext.struct_size = static_cast<std::uint32_t>(sizeof(AckeeModuleExt));

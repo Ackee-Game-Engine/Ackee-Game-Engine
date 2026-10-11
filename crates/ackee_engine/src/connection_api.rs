@@ -112,4 +112,8 @@ impl ConnectionApi for EngineConnection {
             .and_then(|session| session.reconnect.as_ref())
             .is_some_and(crate::netplay::Reconnect::trying)
     }
+
+    fn set_host_migration(&self, world: &mut World, on: bool) -> bool {
+        crate::platform_services::set_host_migration(world, on)
+    }
 }

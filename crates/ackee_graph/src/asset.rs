@@ -129,6 +129,12 @@ pub struct GraphAsset {
     /// which C++, Rust and other graphs hear as they hear a module component's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<EventDecl>,
+    /// Component graphs (Phase 66a, ABI 1.49): the components this one requires, added with
+    /// their defaults whenever it is added to an entity without them. Named as gameplay names
+    /// components: `module.Type`, a short name only one module uses (this graph module's own
+    /// first), or an engine component's name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
     /// `Types` assets (Phase 37g): the structs they declare.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub structs: Vec<StructDecl>,
@@ -1009,6 +1015,7 @@ impl GraphAsset {
             w.body(def);
         });
         w.list("events", &asset.events);
+        w.inline_list("requires", &asset.requires);
         w.list("structs", &asset.structs);
         w.list("enums", &asset.enums);
         if let Some(tree) = &asset.tree {

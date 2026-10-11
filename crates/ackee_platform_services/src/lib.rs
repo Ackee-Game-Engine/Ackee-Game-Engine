@@ -79,6 +79,11 @@ pub trait PlatformServices: Send + Sync + Debug {
     }
     /// Once a frame: hears back from the store.
     fn update(&mut self) {}
+    /// Why there is no store, where this backend stands in for one that is off (ABI 1.49's
+    /// `platform_services_reason`); `None` for a store that is there.
+    fn unavailable_reason(&self) -> Option<&str> {
+        None
+    }
 
     // ----- Achievements and stats -----------------------------------------------------------
     /// Unlocks an achievement. Whether the store took it (an unlocked one stays unlocked).
@@ -197,6 +202,9 @@ pub struct NullServices {
 impl PlatformServices for NullServices {
     fn backend(&self) -> &str {
         "null"
+    }
+    fn unavailable_reason(&self) -> Option<&str> {
+        Some(self.reason.as_deref().unwrap_or("no store"))
     }
     fn unlock_achievement(&mut self, _: &str) -> bool {
         false

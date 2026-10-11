@@ -417,6 +417,26 @@ pub(crate) static HOST_API: AckeeApi = AckeeApi {
     crowd_agent_remove: crate::api_crowd_agents::crowd_agent_remove,
     crowd_agent_set_goal: crate::api_crowd_agents::crowd_agent_set_goal,
     crowd_agent: crate::api_crowd_agents::crowd_agent,
+    net_set_host_migration: crate::api_net::net_set_host_migration,
+    net_host_migration: crate::api_net::net_host_migration,
+    platform_services_reason: crate::api_storefront::platform_services_reason,
+    save_delete: crate::api_storefront::save_delete,
+    sky_image_weight: crate::api_sky::sky_image_weight,
+    sky_night_set: crate::api_sky::sky_night_set,
+    audio_bus_eq_set: crate::api_audio::audio_bus_eq_set,
+    sound_eq_set: crate::api_audio::sound_eq_set,
+    weather_lens_drops_set: crate::api_weather::weather_lens_drops_set,
+    weather_lens_drops_get: crate::api_weather::weather_lens_drops_get,
+    input_bindings_get: crate::api_frameworks::input_bindings_get,
+    input_bindings_set: crate::api_frameworks::input_bindings_set,
+    ui_accessible: crate::api_ui::ui_accessible,
+    ui_world_canvas_depth_test: crate::api_ui::ui_world_canvas_depth_test,
+    crowd_bands_set: crate::api_render_extras::crowd_bands_set,
+    crowd_bands_get: crate::api_render_extras::crowd_bands_get,
+    impostor_set: crate::api_render_extras::impostor_set,
+    impostor_clear: crate::api_render_extras::impostor_clear,
+    particle_count: crate::api_render_extras::particle_count,
+    particle_state_hash: crate::api_render_extras::particle_state_hash,
     body2d_velocity: crate::api_two_d::body2d_velocity,
     body2d_set_velocity: crate::api_two_d::body2d_set_velocity,
     body2d_impulse: crate::api_two_d::body2d_impulse,
@@ -852,6 +872,13 @@ pub(crate) fn from_abi_transform(t: &AckeeTransform) -> Transform {
         rotation: Quat::from_xyzw(t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w),
         scale: Vec3::new(t.scale.x, t.scale.y, t.scale.z),
     }
+}
+
+/// The ABI's code for a key (ABI 1.49's bindings): `ACKEE_KEY_UNKNOWN` for one it has none for.
+pub(crate) fn abi_key(key: KeyCode) -> u32 {
+    (ACKEE_KEY_A..=ACKEE_KEY_F1)
+        .find(|&code| key_code(code) == Some(key))
+        .unwrap_or(ACKEE_KEY_UNKNOWN)
 }
 
 pub(crate) fn key_code(key: u32) -> Option<KeyCode> {

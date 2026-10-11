@@ -8,6 +8,10 @@ use ackee_script_host::{CrowdMember, RenderExtrasApi, ScriptHost};
 
 use crate::render_extras::{VatCrowd, VatMember};
 
+/// What a crowd without a `lod` section answers for its bands: every member plays every
+/// frame at any distance (ABI 1.49).
+const NO_BANDS: [f32; 3] = [f32::MAX, f32::MAX, 0.0];
+
 /// Crowds and post effects, as the ABI reaches them.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct EngineRenderExtras;
@@ -108,5 +112,65 @@ impl RenderExtrasApi for EngineRenderExtras {
 
     fn post_enable(&self, world: &mut World, effect: &str, enabled: bool) -> bool {
         crate::render_extras::enable_post_effect(world, effect, enabled)
+    }
+
+    fn crowd_bands(&self, world: &World, entity: Entity) -> Option<[f32; 3]> {
+        let crowd = world.get::<VatCrowd>(entity)?;
+        Some(
+            crowd
+                .lod
+                .as_ref()
+                .map_or(NO_BANDS, |lod| [lod.near, lod.mid, lod.cull_distance]),
+        )
+    }
+
+    fn set_crowd_bands(&self, world: &mut World, entity: Entity, bands: [f32; 3]) -> bool {
+        let Some(crowd) = world.get_mut::<VatCrowd>(entity) else {
+            return false;
+        };
+        // A crowd that had no bands gets them without an impostor, which only its scene can
+        // ask to be baked.
+        let lod = crowd
+            .lod
+            .get_or_insert_with(|| ackee_scene::render_extras::CrowdLodDesc {
+                impostor: None,
+                ..Default::default()
+            });
+        [lod.near, lod.mid, lod.cull_distance] = bands;
+        true
+    }
+
+    fn set_impostor(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        impostor: ackee_scene::render_extras::ImpostorDesc,
+    ) -> bool {
+        if !world.is_alive(entity) {
+            return false;
+        }
+        // The one it had goes, and the new one is baked as a scene's section is.
+        crate::impostors::release(world, entity);
+        let _ = world.remove::<ackee_render::MeshImpostor>(entity);
+        world
+            .insert(entity, crate::impostors::PendingImpostor(impostor))
+            .is_ok()
+    }
+
+    fn clear_impostor(&self, world: &mut World, entity: Entity) -> bool {
+        let had = world
+            .get::<crate::impostors::PendingImpostor>(entity)
+            .is_some()
+            || world.get::<ackee_render::MeshImpostor>(entity).is_some();
+        crate::impostors::release(world, entity);
+        let _ = world.remove::<crate::impostors::PendingImpostor>(entity);
+        let _ = world.remove::<ackee_render::MeshImpostor>(entity);
+        had
+    }
+
+    fn particles(&self, world: &World, entity: Entity) -> Option<(u32, u64)> {
+        world
+            .get::<ackee_render::ParticleEmitter>(entity)
+            .map(crate::game::particle_state)
     }
 }

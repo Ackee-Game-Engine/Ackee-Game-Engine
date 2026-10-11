@@ -1,4 +1,4 @@
-//! ABI 1.33 engine functions (Phase 50): the sky.
+//! ABI 1.33 engine functions (Phase 50): the sky; and ABI 1.49's image weight and night.
 //!
 //! Each call files an `ackee_scene::SkyRequest`, which the engine applies at the end of the
 //! frame (`ackee_engine::sky`): the sky is the renderer's, which gameplay never touches.
@@ -65,5 +65,23 @@ pub(crate) unsafe extern "C" fn sky_rotation(host: *mut c_void, degrees: f32) {
 pub(crate) unsafe extern "C" fn sky_exposure(host: *mut c_void, ev: f32) {
     if ev.is_finite() {
         file(host, SkyRequest::Exposure(ev.clamp(-16.0, 16.0)));
+    }
+}
+
+pub(crate) unsafe extern "C" fn sky_image_weight(host: *mut c_void, weight: f32) {
+    if weight.is_finite() {
+        file(host, SkyRequest::ImageWeight(weight.clamp(0.0, 1.0)));
+    }
+}
+
+pub(crate) unsafe extern "C" fn sky_night_set(host: *mut c_void, milky_way: f32, moon_phase: bool) {
+    if milky_way.is_finite() {
+        file(
+            host,
+            SkyRequest::Night {
+                milky_way: milky_way.clamp(0.0, 4.0),
+                moon_phase,
+            },
+        );
     }
 }

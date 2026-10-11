@@ -1802,6 +1802,14 @@ impl ackee_script_host::WeatherApi for EngineWeather {
             warmth: crate::weather_map::season_warmth(weather.date, weather.latitude),
         })
     }
+
+    fn set_lens_drops(&self, world: &mut World, enabled: bool) {
+        crate::weather_map::set_lens_drops(world, enabled);
+    }
+
+    fn lens_drops(&self, world: &World) -> bool {
+        crate::weather_map::lens_drops_enabled(world)
+    }
 }
 
 /// The sun's own intensity and colour, kept for as long as a flash is overriding them.

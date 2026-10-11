@@ -203,6 +203,7 @@ public:
     }
 };
 ACKEE_REGISTER(Rigged);
+ACKEE_REQUIRE(Rigged, "Mover", "Transform");
 
 // Exercises reflection v2 and the ABI 1.4 function and event registry.
 enum class Level : std::int32_t { Low = 1, High = 5 };
@@ -2295,6 +2296,125 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.49: what the phases since 1.44 left for a call.
+struct FollowUpsProbe : ackee::Component {
+    using ackee::Component::clear_impostor;
+    using ackee::Component::crowd_bands;
+    using ackee::Component::delete_save;
+    using ackee::Component::has_accessible;
+    using ackee::Component::has_crowd_bands;
+    using ackee::Component::has_eq;
+    using ackee::Component::has_host_migration;
+    using ackee::Component::has_impostors;
+    using ackee::Component::has_input_bindings;
+    using ackee::Component::has_lens_drops;
+    using ackee::Component::has_particle_state;
+    using ackee::Component::has_save_delete;
+    using ackee::Component::has_services_reason;
+    using ackee::Component::has_sky_night;
+    using ackee::Component::input_bindings;
+    using ackee::Component::lens_drops;
+    using ackee::Component::net_host_migration;
+    using ackee::Component::net_set_host_migration;
+    using ackee::Component::particle_count;
+    using ackee::Component::particle_state_hash;
+    using ackee::Component::platform_services_reason;
+    using ackee::Component::set_bus_eq;
+    using ackee::Component::set_crowd_bands;
+    using ackee::Component::set_impostor;
+    using ackee::Component::set_input_bindings;
+    using ackee::Component::set_lens_drops;
+    using ackee::Component::set_sound_eq;
+    using ackee::Component::set_world_canvas_depth_test;
+    using ackee::Component::sky_image_weight;
+    using ackee::Component::sky_night;
+    using ackee::Component::ui_accessible;
+};
+
+std::string g_follow_up_calls;
+bool g_host_migration = false;
+bool g_lens_drops = true;
+std::vector<AckeeBinding> g_input_bindings{AckeeBinding{ACKEE_BINDING_KEY, ACKEE_KEY_W, 0, 0.0f},
+                                     AckeeBinding{ACKEE_BINDING_PAD_AXIS, ACKEE_PAD_AXIS_LEFT_Y, ACKEE_AXIS_POSITIVE, 0.5f}};
+bool fake_net_set_host_migration(void*, bool on) {
+    g_host_migration = on;
+    return on;
+}
+bool fake_net_host_migration(void*) { return g_host_migration; }
+std::size_t fake_platform_services_reason(void*, char* out, std::size_t capacity) {
+    const std::string_view reason = "the game has no Steam app id";
+    std::memcpy(out, reason.data(), std::min(capacity, reason.size()));
+    return reason.size();
+}
+bool fake_save_delete(void*, const char* slot, std::size_t length) {
+    g_follow_up_calls += std::format("delete {};", std::string_view(slot, length));
+    return std::string_view(slot, length) == "slot1";
+}
+void fake_sky_image_weight(void*, float weight) { g_follow_up_calls += std::format("image {};", weight); }
+void fake_sky_night_set(void*, float milky_way, bool moon_phase) {
+    g_follow_up_calls += std::format("night {} {};", milky_way, moon_phase);
+}
+AckeeStatus fake_audio_bus_eq_set(void*, std::uint32_t bus, std::uint32_t band, float freq, float gain, float q,
+                                  float seconds) {
+    g_follow_up_calls += std::format("bus eq {} {} {} {} {} {};", bus, band, freq, gain, q, seconds);
+    return band <= ACKEE_EQ_HIGH_SHELF ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_sound_eq_set(void*, std::uint32_t sound, std::uint32_t band, float freq, float gain, float q,
+                              float seconds) {
+    g_follow_up_calls += std::format("sound eq {} {} {} {} {} {};", sound, band, freq, gain, q, seconds);
+    return sound != 0 ? ACKEE_OK : ACKEE_ERROR;
+}
+void fake_weather_lens_drops_set(void*, bool enabled) { g_lens_drops = enabled; }
+bool fake_weather_lens_drops_get(void*) { return g_lens_drops; }
+std::uint32_t fake_input_bindings_get(void*, const char*, std::size_t, const char* action, std::size_t action_length,
+                                      AckeeBinding* out, std::uint32_t capacity) {
+    if (std::string_view(action, action_length) != "forward") {
+        return 0;
+    }
+    for (std::uint32_t i = 0; i < capacity && i < g_input_bindings.size(); ++i) {
+        out[i] = g_input_bindings[i];
+    }
+    return static_cast<std::uint32_t>(g_input_bindings.size());
+}
+bool fake_input_bindings_set(void*, const char* context, std::size_t context_length, const char* action,
+                             std::size_t action_length, const AckeeBinding* bindings, std::uint32_t count) {
+    g_follow_up_calls += std::format("bind {}/{}", std::string_view(context, context_length),
+                                     std::string_view(action, action_length));
+    for (std::uint32_t i = 0; i < count; ++i) {
+        g_follow_up_calls +=
+            std::format(" {}:{}:{}:{}", bindings[i].kind, bindings[i].code, bindings[i].direction, bindings[i].threshold);
+    }
+    g_follow_up_calls += ";";
+    return std::string_view(action, action_length) == "forward";
+}
+void fake_ui_accessible(void*, std::uint32_t role, const char* label, std::size_t length, bool focused) {
+    g_follow_up_calls += std::format("widget {} {} {};", role, std::string_view(label, length), focused);
+}
+bool fake_ui_world_canvas_depth_test(void*, AckeeEntity e, bool depth_test) {
+    g_follow_up_calls += std::format("depth {} {};", e.index, depth_test);
+    return e.index == 9;
+}
+bool fake_crowd_bands_set(void*, AckeeEntity e, const AckeeCrowdBands* bands) {
+    g_follow_up_calls +=
+        std::format("bands {} {} {} {};", e.index, bands->near_distance, bands->mid_distance, bands->cull_distance);
+    return e.index == 9;
+}
+bool fake_crowd_bands_get(void*, AckeeEntity e, AckeeCrowdBands* out) {
+    if (e.index != 9) {
+        return false;
+    }
+    *out = AckeeCrowdBands{20.0f, 50.0f, 300.0f};
+    return true;
+}
+bool fake_impostor_set(void*, AckeeEntity e, const AckeeImpostor* impostor) {
+    g_follow_up_calls += std::format("impostor {} {} {} {} {} {} {};", e.index, impostor->distance, impostor->fade,
+                                     impostor->frames, impostor->resolution, impostor->hemisphere, impostor->shadows);
+    return e.index == 9;
+}
+bool fake_impostor_clear(void*, AckeeEntity e) { return e.index == 9; }
+std::uint32_t fake_particle_count(void*, AckeeEntity e) { return e.index == 9 ? 42 : 0; }
+std::uint64_t fake_particle_state_hash(void*, AckeeEntity e) { return e.index == 9 ? 0x1234'5678'9abc'def0ull : 0; }
+
 // ABI 1.48: crowd agents.
 struct CrowdAgentsProbe : ackee::Component {
     using ackee::Component::add_crowd_agent;
@@ -3496,6 +3616,26 @@ const AckeeApi g_api{
     fake_crowd_agent_remove,
     fake_crowd_agent_set_goal,
     fake_crowd_agent,
+    fake_net_set_host_migration,
+    fake_net_host_migration,
+    fake_platform_services_reason,
+    fake_save_delete,
+    fake_sky_image_weight,
+    fake_sky_night_set,
+    fake_audio_bus_eq_set,
+    fake_sound_eq_set,
+    fake_weather_lens_drops_set,
+    fake_weather_lens_drops_get,
+    fake_input_bindings_get,
+    fake_input_bindings_set,
+    fake_ui_accessible,
+    fake_ui_world_canvas_depth_test,
+    fake_crowd_bands_set,
+    fake_crowd_bands_get,
+    fake_impostor_set,
+    fake_impostor_clear,
+    fake_particle_count,
+    fake_particle_state_hash,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3926,6 +4066,16 @@ int main() {
         const auto index = static_cast<std::size_t>(rigged - desc->components);
         const AckeeComponentExt& ext = desc->ext->component_ext[index];
         check(ext.on_fixed_tick != nullptr, "on_fixed_tick exported");
+        // ABI 1.49: what `ACKEE_REQUIRE` declared, in order.
+        check(ext.requirement_count == 2 && ext.requirement_size == sizeof(AckeeRequirementInfo) &&
+                  ext.requirements != nullptr &&
+                  std::string_view(ext.requirements[0].required.data, ext.requirements[0].required.length) ==
+                      "Mover" &&
+                  std::string_view(ext.requirements[1].required.data, ext.requirements[1].required.length) ==
+                      "Transform",
+              "Rigged's requirements");
+        const AckeeComponentExt& mover_ext = desc->ext->component_ext[static_cast<std::size_t>(mover - desc->components)];
+        check(mover_ext.requirement_count == 0 && mover_ext.requirements == nullptr, "Mover requires nothing");
         auto rigged_memory = allocate(*rigged);
         check(rigged->construct(rigged_memory.get()) == ACKEE_OK, "construct rigged");
         check(ext.on_fixed_tick(rigged_memory.get(), &ctx, 0.02f) == ACKEE_OK, "fixed tick");
@@ -4362,6 +4512,109 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.49: what the phases since 1.44 left for a call, here and on 1.48.
+    {
+        FollowUpsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_follow_up_calls.clear();
+        const ackee::Entity nine = ackee::Entity(AckeeEntity{9, 1});
+        const ackee::Entity other = ackee::Entity(AckeeEntity{3, 1});
+        check(probe.has_host_migration() && probe.net_set_host_migration(true) && probe.net_host_migration() &&
+                  !probe.net_set_host_migration(false) && !probe.net_host_migration(),
+              "host migration");
+        check(probe.has_services_reason() && probe.platform_services_reason() == "the game has no Steam app id",
+              "the store's reason");
+        check(probe.has_save_delete() && probe.delete_save("slot1") && !probe.delete_save("slot2"), "saves deleted");
+        check(probe.has_sky_night(), "the sky's night");
+        probe.sky_image_weight(0.25f);
+        probe.sky_night(2.0f, true);
+        check(probe.has_eq() && probe.set_bus_eq(ackee::Bus::Music, ackee::EqBand::Peak, 3000.0f, -6.0f, 1.4f, 0.5f) &&
+                  probe.set_sound_eq(ackee::Sound{7}, ackee::EqBand::HighShelf, 8000.0f, 3.0f, 0.7f) &&
+                  !probe.set_sound_eq(ackee::Sound{}, ackee::EqBand::LowShelf, 100.0f, 0.0f, 1.0f),
+              "equalisers");
+        check(probe.has_lens_drops() && probe.lens_drops(), "lens drops on");
+        probe.set_lens_drops(false);
+        check(!probe.lens_drops(), "lens drops off");
+        g_lens_drops = true;
+        const std::vector<ackee::InputBinding> bindings = probe.input_bindings("", "forward");
+        check(probe.has_input_bindings() && bindings.size() == 2 &&
+                  bindings[0] == ackee::InputBinding::key(ackee::Key::W) &&
+                  bindings[1] == ackee::InputBinding::pad_axis(ackee::PadAxis::LeftY, false, 0.5f) &&
+                  probe.input_bindings("", "jump").empty(),
+              "bindings read");
+        const std::vector<ackee::InputBinding> two{ackee::InputBinding::key(ackee::Key::Up),
+                                                   ackee::InputBinding::pad_axis(ackee::PadAxis::LeftY, true, 0.25f)};
+        check(probe.set_input_bindings("on_foot", "forward", two) &&
+                  !probe.set_input_bindings("", "jump", std::span<const ackee::InputBinding>{}),
+              "bindings set");
+        check(probe.has_accessible(), "widgets for a screen reader");
+        probe.ui_accessible(ackee::AccessRole::Slider, "Volume: 80%", true);
+        check(probe.set_world_canvas_depth_test(nine, true) && !probe.set_world_canvas_depth_test(other, false),
+              "a world canvas's depth test");
+        check(probe.has_crowd_bands() && probe.crowd_bands(nine) == ackee::CrowdBands{20.0f, 50.0f, 300.0f} &&
+                  !probe.crowd_bands(other) && probe.set_crowd_bands(nine, ackee::CrowdBands{10.0f, 40.0f, 0.0f}) &&
+                  !probe.set_crowd_bands(other, ackee::CrowdBands{}),
+              "a crowd's bands");
+        check(probe.has_impostors() && probe.set_impostor(nine, ackee::Impostor{}) &&
+                  !probe.set_impostor(other, ackee::Impostor{30.0f, 2.0f, 4, 64, false, false}) &&
+                  probe.clear_impostor(nine) && !probe.clear_impostor(other),
+              "impostors");
+        check(probe.has_particle_state() && probe.particle_count(nine) == 42 && probe.particle_count(other) == 0 &&
+                  probe.particle_state_hash(nine) == 0x1234'5678'9abc'def0ull && probe.particle_state_hash(other) == 0,
+              "particles");
+        check(g_follow_up_calls ==
+                  "delete slot1;delete slot2;image 0.25;night 2 true;bus eq 3 1 3000 -6 1.4 0.5;"
+                  "sound eq 7 2 8000 3 0.7 0;sound eq 0 0 100 0 1 0;bind on_foot/forward 0:44:0:0 4:1:1:0.25;"
+                  "bind /jump;widget 3 Volume: 80% true;depth 9 true;depth 3 false;bands 9 10 40 0;bands 3 0 0 0;"
+                  "impostor 9 60 6 8 128 1 1;impostor 3 30 2 4 64 0 0;",
+              std::format("the calls: {}", g_follow_up_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_REQUIREMENTS_MINOR - 1;
+        old_api.net_set_host_migration = nullptr;
+        old_api.net_host_migration = nullptr;
+        old_api.platform_services_reason = nullptr;
+        old_api.save_delete = nullptr;
+        old_api.sky_image_weight = nullptr;
+        old_api.sky_night_set = nullptr;
+        old_api.audio_bus_eq_set = nullptr;
+        old_api.sound_eq_set = nullptr;
+        old_api.weather_lens_drops_set = nullptr;
+        old_api.weather_lens_drops_get = nullptr;
+        old_api.input_bindings_get = nullptr;
+        old_api.input_bindings_set = nullptr;
+        old_api.ui_accessible = nullptr;
+        old_api.ui_world_canvas_depth_test = nullptr;
+        old_api.crowd_bands_set = nullptr;
+        old_api.crowd_bands_get = nullptr;
+        old_api.impostor_set = nullptr;
+        old_api.impostor_clear = nullptr;
+        old_api.particle_count = nullptr;
+        old_api.particle_state_hash = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        g_follow_up_calls.clear();
+        probe.sky_image_weight(0.5f);
+        probe.sky_night(1.0f, false);
+        probe.set_lens_drops(false);
+        probe.ui_accessible(ackee::AccessRole::Button, "Quit", false);
+        check(!probe.has_host_migration() && !probe.net_set_host_migration(true) && !probe.net_host_migration() &&
+                  !probe.has_services_reason() && !probe.platform_services_reason() && !probe.has_save_delete() &&
+                  !probe.delete_save("slot1") && !probe.has_sky_night() && !probe.has_eq() &&
+                  !probe.set_bus_eq(ackee::Bus::Music, ackee::EqBand::Peak, 3000.0f, -6.0f, 1.4f) &&
+                  !probe.set_sound_eq(ackee::Sound{7}, ackee::EqBand::Peak, 3000.0f, -6.0f, 1.4f) &&
+                  !probe.has_lens_drops() && !probe.lens_drops() && !probe.has_input_bindings() &&
+                  probe.input_bindings("", "forward").empty() && !probe.set_input_bindings("", "forward", two) &&
+                  !probe.has_accessible() && !probe.set_world_canvas_depth_test(nine, true) &&
+                  !probe.has_crowd_bands() && !probe.crowd_bands(nine) &&
+                  !probe.set_crowd_bands(nine, ackee::CrowdBands{}) && !probe.has_impostors() &&
+                  !probe.set_impostor(nine, ackee::Impostor{}) && !probe.clear_impostor(nine) &&
+                  !probe.has_particle_state() && probe.particle_count(nine) == 0 &&
+                  probe.particle_state_hash(nine) == 0 && g_follow_up_calls.empty() && g_lens_drops,
+              "an older host has none of the 1.49 calls");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

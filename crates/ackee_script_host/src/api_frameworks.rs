@@ -493,3 +493,147 @@ pub(crate) unsafe extern "C" fn input_rebind_reset(
             .is_some_and(|map| map.reset_binding(context, action))
     })
 }
+
+// ----- ABI 1.49 (Phase 54): an action's bindings, read and set ---------------------------------
+
+/// A binding as the ABI carries it.
+fn abi_binding(binding: &ackee_platform::Binding) -> AckeeBinding {
+    use ackee_platform::{AxisDirection, Binding, MouseButton, WheelDirection};
+    let simple = |kind, code| AckeeBinding {
+        kind,
+        code,
+        ..AckeeBinding::default()
+    };
+    match *binding {
+        Binding::Key(key) => simple(ACKEE_BINDING_KEY, crate::api::abi_key(key)),
+        Binding::Mouse(button) => simple(
+            ACKEE_BINDING_MOUSE,
+            match button {
+                MouseButton::Left => ACKEE_MOUSE_LEFT,
+                MouseButton::Right => ACKEE_MOUSE_RIGHT,
+                MouseButton::Middle => ACKEE_MOUSE_MIDDLE,
+                _ => 0,
+            },
+        ),
+        Binding::MouseWheel(direction) => simple(
+            ACKEE_BINDING_WHEEL,
+            match direction {
+                WheelDirection::Up => ACKEE_WHEEL_UP,
+                WheelDirection::Down => ACKEE_WHEEL_DOWN,
+                WheelDirection::Left => ACKEE_WHEEL_LEFT,
+                WheelDirection::Right => ACKEE_WHEEL_RIGHT,
+            },
+        ),
+        Binding::PadButton(button) => simple(ACKEE_BINDING_PAD_BUTTON, button.index()),
+        Binding::PadAxis {
+            axis,
+            direction,
+            threshold,
+        } => AckeeBinding {
+            kind: ACKEE_BINDING_PAD_AXIS,
+            code: axis.index(),
+            direction: match direction {
+                AxisDirection::Positive => ACKEE_AXIS_POSITIVE,
+                AxisDirection::Negative => ACKEE_AXIS_NEGATIVE,
+            },
+            threshold,
+        },
+    }
+}
+
+/// The binding an ABI binding names, or `None` for one there isn't.
+fn engine_binding(binding: &AckeeBinding) -> Option<ackee_platform::Binding> {
+    use ackee_platform::{AxisDirection, Binding, MouseButton, PadAxis, PadButton, WheelDirection};
+    Some(match binding.kind {
+        ACKEE_BINDING_KEY => Binding::Key(crate::api::key_code(binding.code)?),
+        ACKEE_BINDING_MOUSE => Binding::Mouse(match binding.code {
+            ACKEE_MOUSE_LEFT => MouseButton::Left,
+            ACKEE_MOUSE_RIGHT => MouseButton::Right,
+            ACKEE_MOUSE_MIDDLE => MouseButton::Middle,
+            _ => return None,
+        }),
+        ACKEE_BINDING_WHEEL => Binding::MouseWheel(match binding.code {
+            ACKEE_WHEEL_UP => WheelDirection::Up,
+            ACKEE_WHEEL_DOWN => WheelDirection::Down,
+            ACKEE_WHEEL_LEFT => WheelDirection::Left,
+            ACKEE_WHEEL_RIGHT => WheelDirection::Right,
+            _ => return None,
+        }),
+        ACKEE_BINDING_PAD_BUTTON => Binding::PadButton(PadButton::from_index(binding.code)?),
+        ACKEE_BINDING_PAD_AXIS => Binding::PadAxis {
+            axis: PadAxis::from_index(binding.code)?,
+            direction: match binding.direction {
+                ACKEE_AXIS_POSITIVE => AxisDirection::Positive,
+                ACKEE_AXIS_NEGATIVE => AxisDirection::Negative,
+                _ => return None,
+            },
+            threshold: Some(binding.threshold).filter(|t| (0.0..=1.0).contains(t))?,
+        },
+        _ => return None,
+    })
+}
+
+pub(crate) unsafe extern "C" fn input_bindings_get(
+    host: *mut c_void,
+    context: *const c_char,
+    context_length: usize,
+    action: *const c_char,
+    action_length: usize,
+    out: *mut AckeeBinding,
+    capacity: u32,
+) -> u32 {
+    // SAFETY: the module passes valid strings.
+    let Some((context, action)) =
+        (unsafe { context_and_action(context, context_length, action, action_length) })
+    else {
+        return 0;
+    };
+    let bindings = crate::api::with_host_parallel_safe(host, Vec::new(), |_, world| {
+        world
+            .resource::<InputMap>()
+            .map(|map| map.action_bindings(context, action))
+            .unwrap_or_default()
+    });
+    if !out.is_null() {
+        for (i, binding) in bindings.iter().take(capacity as usize).enumerate() {
+            // SAFETY: the module gives room for `capacity` bindings.
+            unsafe { out.add(i).write(abi_binding(binding)) };
+        }
+    }
+    bindings.len() as u32
+}
+
+pub(crate) unsafe extern "C" fn input_bindings_set(
+    host: *mut c_void,
+    context: *const c_char,
+    context_length: usize,
+    action: *const c_char,
+    action_length: usize,
+    bindings: *const AckeeBinding,
+    count: u32,
+) -> bool {
+    // SAFETY: the module passes valid strings.
+    let Some((context, action)) =
+        (unsafe { context_and_action(context, context_length, action, action_length) })
+    else {
+        return false;
+    };
+    let given: &[AckeeBinding] = if count == 0 {
+        &[]
+    } else if bindings.is_null() {
+        return false;
+    } else {
+        // SAFETY: the module passes `count` readable bindings.
+        unsafe { std::slice::from_raw_parts(bindings, count as usize) }
+    };
+    let Some(bindings) = given.iter().map(engine_binding).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    with_host(host, false, |_, world| {
+        let Some(map) = world.resource_mut::<InputMap>() else {
+            return false;
+        };
+        map.rebind_action(context, action, bindings);
+        true
+    })
+}

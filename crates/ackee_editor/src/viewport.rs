@@ -41,6 +41,10 @@ pub struct ShowFlags {
     pub game_view: bool,
     /// The baker's path tracer accumulating over the view, for checking lighting (Phase 48b).
     pub path_traced: bool,
+    /// The scene view as a colour-vision deficiency sees it (Phase 59e): 0 as it is, 1
+    /// protanopia, 2 deuteranopia, 3 tritanopia -- the game's own `accessibility.color_vision`
+    /// numbers, simulated at full strength, so a designer checks that what matters still reads.
+    pub color_vision: u8,
 }
 
 impl Default for ShowFlags {
@@ -55,6 +59,7 @@ impl Default for ShowFlags {
             axes: true,
             game_view: false,
             path_traced: false,
+            color_vision: 0,
         }
     }
 }
@@ -365,6 +370,21 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 "The light baker's path tracer, converging while nothing moves: ground truth \
                  to check the lighting against",
             );
+        ui.menu_button("Colour Vision", |ui| {
+            for (value, label) in [
+                (0, "As Is"),
+                (1, "Protanopia (simulated)"),
+                (2, "Deuteranopia (simulated)"),
+                (3, "Tritanopia (simulated)"),
+            ] {
+                ui.radio_value(&mut show.color_vision, value, label);
+            }
+        })
+        .response
+        .on_hover_text(
+            "See the scene and its UI as a player with a colour-vision deficiency does, by the \
+             same filter the game's accessibility settings use",
+        );
         ui.separator();
         ui.add_enabled_ui(!show.game_view, |ui| {
             ui.checkbox(&mut show.grid, "Grid");

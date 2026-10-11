@@ -1461,6 +1461,15 @@ impl EditorApp {
             Default::default()
         };
         let (rooms_overlay, room_culling) = (self.ui.rooms_overlay, self.ui.room_culling);
+        // The colour-vision preview (Phase 59e) wins over a game's own setting while it is on;
+        // off, editing shows the scene as it is and play shows what the game's setting asks.
+        let vision_preview = match self.ui.show.color_vision {
+            0 if editing => Some(ackee_engine::render::color_vision::ColorVision::Normal),
+            0 => None,
+            value => Some(
+                ackee_engine::render::color_vision::ColorVision::from_setting(f64::from(value)),
+            ),
+        };
         let world = self.editor.world_mut();
         let result = world.resource_scope::<Renderer, _>(|world, renderer| {
             if let Some([width, height]) = pixels {
@@ -1473,6 +1482,12 @@ impl EditorApp {
                 renderer.draw_debug_lines(ackee_engine::render::rooms::debug_lines(world, &report));
             }
             renderer.set_hidden(hidden);
+            if let Some(vision) = vision_preview {
+                renderer.set_color_vision(vision.matrix(
+                    ackee_engine::render::color_vision::VisionFilter::Simulate,
+                    1.0,
+                ));
+            }
             renderer.set_orthographic(if game_view { None } else { orthographic });
             renderer.set_debug_view(debug_view);
             if game_view {

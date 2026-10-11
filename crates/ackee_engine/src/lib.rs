@@ -80,6 +80,8 @@ pub mod rollback;
 mod runner;
 pub mod scene_change;
 pub mod schedule;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod screen_reader;
 mod scripting;
 pub mod sequences;
 pub mod simulation;

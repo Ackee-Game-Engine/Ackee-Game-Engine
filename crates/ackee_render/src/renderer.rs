@@ -13502,6 +13502,7 @@ impl Renderer {
                         * ackee_scene::ui::canvas_to_local(canvas.size, canvas.units))
                     .to_cols_array_2d(),
                     units: canvas.units,
+                    depth_test: canvas.depth_test,
                     commands: canvas.commands.clone(),
                 }
             })
@@ -17638,6 +17639,12 @@ impl RenderFrame {
             && self.caps.tier == Tier::Full
             && !fog_beams.is_empty()
             && matches!(self.debug_view, DebugView::None | DebugView::Fog);
+        // A world canvas hidden behind the scene reads its depth in the UI pass (Phase 59c).
+        let world_canvas_depth = content
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.world.iter().any(|draw| draw.depth_test));
+        let depth_size = (self.width, self.height);
         let depth_desc = TextureDesc {
             label: "ackee depth",
             width: self.width,
@@ -17647,6 +17654,7 @@ impl RenderFrame {
                 || !content.water.is_empty()
                 || flares_drawn
                 || post_effects_drawn
+                || world_canvas_depth
             {
                 true => {
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
@@ -19834,7 +19842,9 @@ impl RenderFrame {
                 let canvas = content.ui.as_ref();
                 let ui_images = &ui_images;
                 let ui_fonts = &ui_fonts;
-                graph.add_pass("ui", &[], &[layer], move |ctx| {
+                let ui_reads: Vec<_> = world_canvas_depth.then_some(depth).into_iter().collect();
+                graph.add_pass("ui", &ui_reads, &[layer], move |ctx| {
+                    let scene_depth = world_canvas_depth.then(|| (ctx.view(depth), depth_size));
                     let target = ctx.view(layer);
                     ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee ui layer clear"),
@@ -19862,6 +19872,7 @@ impl RenderFrame {
                             ui_fonts,
                             ui_images,
                             size,
+                            scene_depth,
                         );
                     }
                 });
@@ -19903,7 +19914,10 @@ impl RenderFrame {
             _ => {
                 if let Some(canvas) = content.ui.as_ref() {
                     graph.begin_group(RecordingGroup::in_order("record ui"));
-                    graph.add_pass("ui", &[], &[output], |ctx| {
+                    let ui_reads: Vec<_> =
+                        world_canvas_depth.then_some(depth).into_iter().collect();
+                    graph.add_pass("ui", &ui_reads, &[output], |ctx| {
+                        let scene_depth = world_canvas_depth.then(|| (ctx.view(depth), depth_size));
                         let target = ctx.view(output);
                         ui.draw(
                             device,
@@ -19914,6 +19928,7 @@ impl RenderFrame {
                             &ui_fonts,
                             &ui_images,
                             size,
+                            scene_depth,
                         );
                     });
                 }

@@ -4415,6 +4415,22 @@ pub struct SequenceDesc {
     /// Functions of gameplay components -- Rust, C++ or graphs -- called.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<EventKey>,
+    /// Captions shown (Phase 59e): who speaks, what, and for how long, as gameplay's
+    /// `caption_show` shows them, so a cutscene's lines are captioned with its sounds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub captions: Vec<CaptionKey>,
+}
+
+/// A caption a sequence shows (Phase 59e).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaptionKey {
+    pub time: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    /// A string key in the run's locale, or the line itself.
+    pub text: String,
+    /// How long it shows.
+    pub seconds: f32,
 }
 
 impl SequenceDesc {
@@ -4431,7 +4447,8 @@ impl SequenceDesc {
             .chain(self.animation.iter().map(|k| k.time))
             .chain(self.audio.iter().map(|k| k.time))
             .chain(self.particles.iter().map(|k| k.time))
-            .chain(self.events.iter().map(|k| k.time));
+            .chain(self.events.iter().map(|k| k.time))
+            .chain(self.captions.iter().map(|k| k.time));
         keys.fold(0.0, f32::max)
     }
 

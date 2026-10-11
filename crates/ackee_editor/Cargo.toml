@@ -22,7 +22,8 @@ ackee_project.workspace = true
 ackee_upscale.workspace = true
 egui = "0.36"
 egui-wgpu = { version = "0.36", default-features = false, features = ["winit"] }
-egui-winit = { version = "0.36", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
+# `accesskit`: the editor's panels for a screen reader (Phase 59e).
+egui-winit = { version = "0.36", default-features = false, features = ["accesskit", "clipboard", "links", "wayland", "x11"] }
 egui_dock = { version = "0.21", features = ["serde"] }
 image.workspace = true
 pollster.workspace = true

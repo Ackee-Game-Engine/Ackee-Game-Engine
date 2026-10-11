@@ -101,6 +101,9 @@ struct Runner {
     pads: GamepadBackend,
     /// The window's mode and the monitors (ABI 1.20).
     displays: Displays,
+    /// The UI's text and captions for a screen reader (Phase 59e).
+    #[cfg(not(target_arch = "wasm32"))]
+    screen_reader: Option<crate::screen_reader::ScreenReader>,
 }
 
 pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
@@ -113,6 +116,8 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         shown_status: String::new(),
         pads: GamepadBackend::new(),
         displays: Displays::default(),
+        #[cfg(not(target_arch = "wasm32"))]
+        screen_reader: None,
     };
     event_loop
         .run_app(&mut runner)
@@ -211,13 +216,20 @@ impl ApplicationHandler for Runner {
         let attributes = Window::default_attributes()
             .with_title(config.title.clone())
             .with_inner_size(LogicalSize::new(config.width, config.height))
-            .with_resizable(config.resizable);
+            .with_resizable(config.resizable)
+            // Shown once the screen reader's adapter is on it, as AccessKit asks.
+            .with_visible(false);
         // The mode and monitor `[window]` asks for (ABI 1.20).
         let attributes = self.displays.attributes(event_loop, config, attributes);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => return self.fail(event_loop, EngineError::Window(e)),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.screen_reader = Some(crate::screen_reader::ScreenReader::new(event_loop, &window));
+        }
+        window.set_visible(true);
         self.displays.opened(&window);
         self.displays.publish(&window, &mut self.app.world);
 
@@ -269,6 +281,15 @@ impl ApplicationHandler for Runner {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(reader), Some(window)) = (
+            &mut self.screen_reader,
+            self.window
+                .as_ref()
+                .or(self.pending.as_ref().map(|(w, _)| w)),
+        ) {
+            reader.window_event(window, &event);
+        }
         let replaying = replaying(&self.app.world);
         // Alt+Enter between a window and fullscreen (ABI 1.20): the Enter is the window's, and
         // the game does not see it.
@@ -356,6 +377,11 @@ impl ApplicationHandler for Runner {
                 }
                 if let Err(e) = self.app.frame() {
                     return self.fail(event_loop, e);
+                }
+                // What the frame shows as text, for a screen reader if one is listening.
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(reader) = &mut self.screen_reader {
+                    reader.frame(&mut self.app.world, &self.app.window.title);
                 }
                 // The rumble gameplay asked for this frame.
                 if let Some(input) = self.app.world.resource_mut::<Input>() {

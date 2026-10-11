@@ -999,3 +999,45 @@ fn cpp_two_d_from_gameplay_code() {
         host.unload_all(&mut world);
     }
 }
+
+/// Phase 59c on the GPU in both languages: the Rust probe's UI calls and both C++ probes' draw
+/// the same pixels, with the world canvas tested against the scene's depth (part of it behind a
+/// block) and drawn over it, which differ.
+#[test]
+fn rust_and_cpp_ui_draw_the_same_pixels() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    let draw = |path: std::path::PathBuf, type_name: &str| {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, &path).unwrap();
+        common::check_ui(&mut host, &mut world, type_name);
+        let images = common::draw_ui(&mut world);
+        host.unload_all(&mut world);
+        images
+    };
+    let Some((tested, over)) = draw(common::probe_rust("a"), "probe_rust.Placard") else {
+        return;
+    };
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        let dir = std::path::PathBuf::from(dir);
+        tested.save_png(dir.join("ui_tested.png")).unwrap();
+        over.save_png(dir.join("ui_over.png")).unwrap();
+    }
+    assert_ne!(
+        tested.rgba8, over.rgba8,
+        "the block hides part of a tested canvas and none of an untested one"
+    );
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let (cpp_tested, cpp_over) =
+            draw(module_path(&bin, target), &format!("{target}.CppPlacard"))
+                .expect("drawn once already");
+        assert!(
+            cpp_tested.rgba8 == tested.rgba8,
+            "{target}: the tested canvas differs from Rust's"
+        );
+        assert!(
+            cpp_over.rgba8 == over.rgba8,
+            "{target}: the untested canvas differs from Rust's"
+        );
+    }
+}

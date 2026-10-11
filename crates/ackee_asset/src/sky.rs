@@ -44,7 +44,9 @@ use std::path::Path;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::cooked_texture::{CookedTexture, TextureEncoding};
+use ackee_gpu_jobs::{Equivalence, GpuJobs, Ran, Task, ToolDevice};
+
+use crate::cooked_texture::{CookedTexture, GPU_BLOCK_PSNR, TextureEncoding};
 use crate::environment::{CubeMap, Environment, EnvironmentSettings, HdrImage, face_direction};
 use crate::mesh::ImageData;
 
@@ -595,12 +597,7 @@ fn find_sun(texels: &[(Vec3, Vec3, f32)]) -> Option<FoundSun> {
     let peak = luminances.iter().copied().fold(0.0f32, f32::max);
     luminances.sort_by(f32::total_cmp);
     let median = luminances[luminances.len() / 2];
-    // The sun is a small region tens of times brighter than the sky around it; a sky without
-    // one has nothing that far above its median.
-    let level = (median * 20.0).max(peak * 0.02);
-    if peak <= level || peak <= 0.0 {
-        return None;
-    }
+    let level = sun_level(peak, median)?;
     let mut energy = Vec3::ZERO;
     let mut weighted = Vec3::ZERO;
     for &(d, radiance, solid_angle) in texels {
@@ -611,6 +608,35 @@ fn find_sun(texels: &[(Vec3, Vec3, f32)]) -> Option<FoundSun> {
             weighted += d * luminance(above);
         }
     }
+    found_sun(level, energy, weighted, |direction| {
+        texels
+            .iter()
+            .filter(|t| luminance(t.1) > level)
+            .map(|t| t.0.dot(direction).clamp(-1.0, 1.0).acos())
+            .fold(0.0f32, f32::max)
+    })
+}
+
+/// The level a sun is found above, from a sky's brightest and median luminance: `None` for a
+/// sky without one.
+fn sun_level(peak: f32, median: f32) -> Option<f32> {
+    // The sun is a small region tens of times brighter than the sky around it; a sky without
+    // one has nothing that far above its median.
+    let level = (median * 20.0).max(peak * 0.02);
+    if peak <= level || peak <= 0.0 {
+        return None;
+    }
+    Some(level)
+}
+
+/// The sun from the energy above its level and that energy's luminance-weighted direction;
+/// `reach` gives how far from the direction the bright region reaches, in radians.
+fn found_sun(
+    level: f32,
+    energy: Vec3,
+    weighted: Vec3,
+    reach: impl FnOnce(Vec3) -> f32,
+) -> Option<FoundSun> {
     let direction = weighted.normalize_or_zero();
     let illuminance = luminance(energy);
     if direction == Vec3::ZERO || illuminance <= 0.0 {
@@ -618,12 +644,7 @@ fn find_sun(texels: &[(Vec3, Vec3, f32)]) -> Option<FoundSun> {
     }
     // How far the bright region reaches from its centre, so the clamp covers all of it, and
     // a little more for the coarser texels of the cubes it is cooked into.
-    let radius = texels
-        .iter()
-        .filter(|t| luminance(t.1) > level)
-        .map(|t| t.0.dot(direction).clamp(-1.0, 1.0).acos())
-        .fold(0.0f32, f32::max)
-        + 2.0 / MEASURE_SIZE as f32;
+    let radius = reach(direction) + 2.0 / MEASURE_SIZE as f32;
     Some(FoundSun {
         sun: SkySun {
             direction,
@@ -655,6 +676,68 @@ fn measure(asset: &SkyAsset, source: &SkySource) -> Measured {
         SunMode::Extract => find_sun(&texels),
         _ => None,
     };
+    let measured: Result<Measured, std::convert::Infallible> = exposed(asset, found, |found| {
+        Ok(texels
+            .iter()
+            .map(|&(d, c, w)| luminance(clamp_level(found, d, c)) * d.y.max(0.0) * w)
+            .sum())
+    });
+    match measured {
+        Ok(measured) => measured,
+    }
+}
+
+/// [`measure`] with an equirectangular image's texels measured on the GPU (Phase 57c): the
+/// same quantities by the same arithmetic, summed in rows rather than in one run, and so held
+/// to the CPU's within `gpu_sky`'s tolerances.
+fn measure_gpu(
+    jobs: &mut ackee_gpu_jobs::GpuJobs,
+    asset: &SkyAsset,
+    image: &HdrImage,
+) -> Result<Measured, String> {
+    let rotation = Quat::from_rotation_y(asset.rotation.to_radians());
+    let passes = crate::gpu_sky::HdriPasses::new(
+        image,
+        rotation.inverse(),
+        asset.saturation,
+        Vec3::from(asset.tint),
+    );
+    let found = match asset.sun {
+        SunMode::Extract => {
+            let (peak, median) = passes.peak_and_median(jobs)?;
+            match sun_level(peak, median) {
+                Some(level) => {
+                    let (energy, weighted) = passes.above(jobs, level)?;
+                    let mut reach_error = None;
+                    let found = found_sun(level, energy, weighted, |direction| {
+                        passes.reach(jobs, level, direction).unwrap_or_else(|e| {
+                            reach_error = Some(e);
+                            0.0
+                        })
+                    });
+                    if let Some(error) = reach_error {
+                        return Err(error);
+                    }
+                    found
+                }
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    exposed(asset, found, |found| {
+        passes.upper_hemisphere(jobs, found.map(|f| (f.level, f.sun.direction, f.radius)))
+    })
+}
+
+/// The exposure scale and the sun's light, from the sun found (if any) and the upper
+/// hemisphere's luminance integral with that sun clamped out, which `upper` gives when the
+/// exposure asks for it.
+fn exposed<E>(
+    asset: &SkyAsset,
+    found: Option<FoundSun>,
+    upper: impl FnOnce(Option<FoundSun>) -> Result<f32, E>,
+) -> Result<Measured, E> {
     let manual = match asset.sun {
         SunMode::Manual {
             direction,
@@ -671,10 +754,7 @@ fn measure(asset: &SkyAsset, source: &SkySource) -> Measured {
     let scale = match asset.exposure {
         SkyExposure::Ev(ev) => 2f32.powf(ev),
         SkyExposure::Lux(target) => {
-            let sky: f32 = texels
-                .iter()
-                .map(|&(d, c, w)| luminance(clamp_level(found, d, c)) * d.y.max(0.0) * w)
-                .sum();
+            let sky: f32 = upper(found)?;
             // The renderer's units are kilolux: a directional light's `intensity`, and a sky
             // value of 1 lighting like one.
             let target = target / 1000.0;
@@ -702,7 +782,7 @@ fn measure(asset: &SkyAsset, source: &SkySource) -> Measured {
         }),
         (None, manual) => manual,
     };
-    Measured { found, sun, scale }
+    Ok(Measured { found, sun, scale })
 }
 
 /// The asset's saturation (its tint is the renderer's).
@@ -831,6 +911,229 @@ pub fn cook_with(asset: &SkyAsset, source: &SkySource, compress: bool) -> Cooked
         light: light_of(asset.sun, sun),
         tint: asset.tint,
         ground: asset.ground,
+    }
+}
+
+/// [`sun`] on the device asked for (Phase 57c): an equirectangular image's sun measured on
+/// the GPU, held to the CPU's direction within `gpu_sky::SUN_DIRECTION_TOLERANCE_DEGREES` and
+/// its illuminance within `gpu_sky::SUM_TOLERANCE`. Other sources are measured on the CPU.
+pub fn sun_on(
+    asset: &SkyAsset,
+    source: &SkySource,
+    device: ToolDevice,
+    verify: bool,
+) -> Result<(Option<SkySun>, Ran), String> {
+    let SkySource::Equirectangular(image) = source else {
+        return Ok((sun(asset, source), Ran::Cpu { reason: None }));
+    };
+    let compare = |a: &Option<SkySun>, b: &Option<SkySun>| suns_agree(a.as_ref(), b.as_ref());
+    let task = Task {
+        name: "sky sun",
+        equivalence: Equivalence::Within(f64::from(
+            crate::gpu_sky::SUN_DIRECTION_TOLERANCE_DEGREES,
+        )),
+        compare: &compare,
+    };
+    ackee_gpu_jobs::run(
+        device,
+        verify,
+        &task,
+        |jobs| sun_gpu(jobs, asset, image),
+        || sun(asset, source),
+    )
+}
+
+/// An equirectangular image's sun measured on a GPU the caller holds: the GPU half of
+/// [`sun_on`].
+pub fn sun_gpu(
+    jobs: &mut GpuJobs,
+    asset: &SkyAsset,
+    image: &HdrImage,
+) -> Result<Option<SkySun>, String> {
+    measure_gpu(jobs, asset, image).map(|m| m.sun)
+}
+
+/// Whether two suns are the same within the GPU's tolerances: none for both, or directions
+/// within `SUN_DIRECTION_TOLERANCE_DEGREES` and illuminances within `SUM_TOLERANCE`.
+fn suns_agree(a: Option<&SkySun>, b: Option<&SkySun>) -> Result<(), String> {
+    match (a, b) {
+        (None, None) => Ok(()),
+        (Some(a), Some(b)) => {
+            let degrees = a.direction.angle_between(b.direction).to_degrees();
+            if degrees.is_nan() || degrees > crate::gpu_sky::SUN_DIRECTION_TOLERANCE_DEGREES {
+                return Err(format!("the sun points {degrees} degrees apart"));
+            }
+            let relative = f64::from((a.illuminance - b.illuminance).abs())
+                / f64::from(b.illuminance.abs().max(f32::MIN_POSITIVE));
+            if relative > crate::gpu_sky::SUM_TOLERANCE {
+                return Err(format!(
+                    "the sun's illuminance differs by {:.3}%",
+                    relative * 100.0
+                ));
+            }
+            Ok(())
+        }
+        _ => Err("one found a sun and the other did not".to_owned()),
+    }
+}
+
+/// [`cook_with`] on the device asked for (Phase 57c): the HDRI measured, the specular cube
+/// prefiltered, the irradiance projected and the backdrop block-compressed on the GPU, each
+/// held to the CPU's within its tolerance ([`CookedSky::held_to`]). `auto` keeps the CPU,
+/// whose bytes are the ones committed and hashed.
+pub fn cook_with_on(
+    asset: &SkyAsset,
+    source: &SkySource,
+    compress: bool,
+    device: ToolDevice,
+    verify: bool,
+) -> Result<(CookedSky, Ran), String> {
+    let compare = |a: &CookedSky, b: &CookedSky| a.held_to(b);
+    let task = Task {
+        name: "sky",
+        equivalence: Equivalence::Within(crate::gpu_sky::SPECULAR_TOLERANCE),
+        compare: &compare,
+    };
+    ackee_gpu_jobs::run(
+        device,
+        verify,
+        &task,
+        |jobs| cook_with_gpu(jobs, asset, source, compress),
+        || cook_with(asset, source, compress),
+    )
+}
+
+/// [`cook_with`] on a GPU the caller holds, with no fallback: the GPU half of
+/// [`cook_with_on`]. A cube or function source is measured on the CPU; everything after the
+/// measuring is the same either way.
+pub fn cook_with_gpu(
+    jobs: &mut GpuJobs,
+    asset: &SkyAsset,
+    source: &SkySource,
+    compress: bool,
+) -> Result<CookedSky, String> {
+    let settings = asset.settings();
+    if asset.is_plain()
+        && let SkySource::Equirectangular(image) = source
+    {
+        let sky = |d: Vec3| image.sample(d);
+        return Ok(CookedSky::plain(Environment::from_fns_gpu(
+            jobs, sky, sky, settings,
+        )?));
+    }
+    let Measured { found, sun, scale } = match source {
+        SkySource::Equirectangular(image) => measure_gpu(jobs, asset, image)?,
+        _ => measure(asset, source),
+    };
+    let rotation = Quat::from_rotation_y(asset.rotation.to_radians());
+    let colour = colour(asset);
+    let tint = Vec3::from(asset.tint);
+    let seen = |d: Vec3| colour(source.sample(rotation * d)) * scale;
+    let lit = |d: Vec3| clamp_untinted(found, d, colour(source.sample(rotation * d)), tint) * scale;
+    let environment = Environment::from_fns_gpu(
+        jobs,
+        seen,
+        lit,
+        EnvironmentSettings {
+            skybox_size: asset.specular_size.min(asset.backdrop_size),
+            ..settings
+        },
+    )?;
+    let size = asset.backdrop_size;
+    let rows: Vec<u32> = (0..size).collect();
+    let mut faces = Vec::with_capacity(6);
+    for face in 0..6 {
+        let texels = ackee_core::tasks::par_chunks(&rows, 32, |_, rows| {
+            rows.iter()
+                .flat_map(|&y| {
+                    (0..size).map(move |x| {
+                        seen(CubeMap::texel_direction(size, face, x, y))
+                            .extend(1.0)
+                            .to_array()
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .concat();
+        faces.push(CookedTexture::cook_float_gpu(
+            jobs, size, size, texels, compress,
+        )?);
+    }
+    Ok(CookedSky {
+        environment,
+        backdrop: Some(Backdrop { faces }),
+        scale,
+        sun,
+        light: light_of(asset.sun, sun),
+        tint: asset.tint,
+        ground: asset.ground,
+    })
+}
+
+impl CookedSky {
+    /// How close this sky, cooked on the GPU, is to `reference`, the same sky cooked on the
+    /// CPU: the specular cube as `gpu_sky::specular_held_to` holds it, the irradiance within `gpu_sky::SH_TOLERANCE` of its largest coefficient, the
+    /// sun within `SUN_DIRECTION_TOLERANCE_DEGREES` and the exposure scale within
+    /// `SUM_TOLERANCE`, the skybox the same, and the backdrop's faces within
+    /// `GPU_BLOCK_PSNR` over their whole range.
+    pub fn held_to(&self, reference: &CookedSky) -> Result<(), String> {
+        use crate::gpu_sky::{
+            SH_TOLERANCE, SUM_TOLERANCE, brightest, cube_difference, sh_difference,
+            specular_held_to,
+        };
+        // The skybox is the CPU's picture at the exposure the GPU measured, within the
+        // exposure's own tolerance.
+        let skybox = cube_difference(
+            std::slice::from_ref(&self.environment.skybox),
+            std::slice::from_ref(&reference.environment.skybox),
+            brightest(std::slice::from_ref(&reference.environment.skybox)),
+        )?;
+        if skybox > SUM_TOLERANCE {
+            return Err(format!(
+                "the skybox is {skybox:e} of its brightest from the CPU's"
+            ));
+        }
+        specular_held_to(&self.environment.specular, &reference.environment.specular)?;
+        let sh = sh_difference(
+            &self.environment.irradiance,
+            &reference.environment.irradiance,
+        );
+        if sh > SH_TOLERANCE {
+            return Err(format!(
+                "the irradiance is {sh:e} of its largest coefficient from the CPU's, past \
+                 {SH_TOLERANCE:e}"
+            ));
+        }
+        let scale = f64::from((self.scale - reference.scale).abs())
+            / f64::from(reference.scale.abs().max(f32::MIN_POSITIVE));
+        if scale > SUM_TOLERANCE {
+            return Err(format!(
+                "the exposure scale differs by {:.3}%",
+                scale * 100.0
+            ));
+        }
+        suns_agree(self.sun.as_ref(), reference.sun.as_ref())?;
+        if std::mem::discriminant(&self.light) != std::mem::discriminant(&reference.light) {
+            return Err("the sun light differs".to_owned());
+        }
+        match (&self.backdrop, &reference.backdrop) {
+            (None, None) => Ok(()),
+            (Some(a), Some(b)) => {
+                for (face, (x, y)) in a.faces.iter().zip(&b.faces).enumerate() {
+                    for level in 0..y.levels.len() {
+                        let psnr = x.level_psnr(y, level);
+                        if psnr < GPU_BLOCK_PSNR {
+                            return Err(format!(
+                                "backdrop face {face} level {level} is {psnr:.1} dB from the \
+                                 CPU's, under {GPU_BLOCK_PSNR} dB"
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            _ => Err("one has a backdrop and the other does not".to_owned()),
+        }
     }
 }
 

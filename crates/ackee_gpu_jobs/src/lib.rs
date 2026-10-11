@@ -131,6 +131,9 @@ pub enum Binding<'a> {
     Uniform(&'a [u8]),
     /// Read-write storage of this many bytes, zeroed, read back after the job: the output.
     Output(u64),
+    /// Read-only storage already on the device ([`GpuJobs::upload`]): an input several jobs
+    /// read, uploaded once.
+    Resident(&'a wgpu::Buffer),
 }
 
 /// What the last job of [`GpuJobs::run_kernel`] did: how it was split and how long it took.
@@ -476,6 +479,20 @@ impl GpuJobs {
         Ok(())
     }
 
+    /// Uploads read-only storage for jobs to bind as [`Binding::Resident`]: checked against
+    /// the device's limits and made under error scopes, so a buffer the device cannot hold is
+    /// an error rather than a panic.
+    pub fn upload(&self, label: &str, bytes: &[u8]) -> Result<wgpu::Buffer, String> {
+        self.check_buffer(label, padded_len(bytes.len(), 4), true)?;
+        self.scoped(&format!("cannot hold {label}"), |device| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: &padded(bytes),
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+        })
+    }
+
     /// Submits work, counting it (so the tests can lose the device while it is in flight).
     pub fn submit(&mut self, commands: impl IntoIterator<Item = wgpu::CommandBuffer>) {
         self.queue.submit(commands);
@@ -542,6 +559,7 @@ impl GpuJobs {
                 Binding::Output(size) => {
                     self.check_buffer(&what, (*size).max(4).next_multiple_of(4), true)?
                 }
+                Binding::Resident(_) => {}
             }
         }
         let pipeline = self.scoped(&format!("`{label}` does not build"), |device| {
@@ -573,10 +591,11 @@ impl GpuJobs {
                         Binding::Read(bytes) => {
                             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                                 label: Some("input"),
-                                contents: padded(bytes).as_slice(),
+                                contents: &padded(bytes),
                                 usage: wgpu::BufferUsages::STORAGE,
                             })
                         }
+                        Binding::Resident(buffer) => (*buffer).clone(),
                         Binding::Uniform(bytes) => {
                             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                                 label: Some("parameters"),
@@ -789,9 +808,13 @@ pub fn scoped_on<R>(
     }
 }
 
-/// Bytes padded to a multiple of four (storage buffers are read as words), never empty.
-fn padded(bytes: &[u8]) -> Vec<u8> {
-    padded_to(bytes, 4)
+/// Bytes padded to a multiple of four (storage buffers are read as words), never empty:
+/// borrowed where they already are.
+fn padded(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    match !bytes.is_empty() && bytes.len().is_multiple_of(4) {
+        true => std::borrow::Cow::Borrowed(bytes),
+        false => std::borrow::Cow::Owned(padded_to(bytes, 4)),
+    }
 }
 
 fn padded_to(bytes: &[u8], multiple: usize) -> Vec<u8> {

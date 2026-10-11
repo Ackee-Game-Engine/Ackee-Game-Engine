@@ -239,6 +239,42 @@ impl CookedTexture {
         }
     }
 
+    /// [`Self::cook_float`] with its BC6H blocks from `block_compression`'s GPU encoder
+    /// (Phase 57c), held to the CPU's within [`GPU_BLOCK_PSNR`]. Where the encoder does not
+    /// build (Direct3D 12 with FXC) the blocks are the CPU's. Half floats are the CPU's bytes.
+    pub fn cook_float_gpu(
+        jobs: &mut GpuJobs,
+        width: u32,
+        height: u32,
+        texels: Vec<[f32; 4]>,
+        compress: bool,
+    ) -> Result<Self, String> {
+        let encoding = match compress && width.is_multiple_of(4) && height.is_multiple_of(4) {
+            true => TextureEncoding::Bc6h,
+            false => TextureEncoding::Rgba16f,
+        };
+        let top = FloatLevel {
+            width,
+            height,
+            texels,
+        };
+        let on_gpu = encoding.is_block_compressed() && !jobs.compiles_with_fxc();
+        let levels = top
+            .chain(crate::texture::MipFilter::Box)
+            .iter()
+            .map(|level| match on_gpu {
+                true => encode_float_level_on(jobs, level, encoding),
+                false => Ok(encode_float_level_banded(level, encoding)),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            width,
+            height,
+            encoding,
+            levels,
+        })
+    }
+
     /// A level of a floating-point texture as RGB floats, rows from the top (BC6H decoded).
     pub fn decode_level_rgb32f(&self, level: usize) -> Vec<[f32; 3]> {
         self.decode_level_f32(level)

@@ -38,14 +38,14 @@ without a GPU.
 | --- | --- | --- | --- |
 | Mip chains (box filter, sRGB or linear) | an integer compute kernel with the CPU's sRGB table | the same bytes | yes |
 | Block compression (BC7, BC5, BC6H) | `block_compression`'s compute encoders, the same algorithm as its CPU ones | every level within 45 dB PSNR of the CPU's decoded texels | no |
+| Sky: GGX prefilter, SH irradiance, an HDRI's sun and lux calibration | `gpu_sky`'s kernels, the CPU's algorithm sample for sample; an HDRI streamed in bands | specular within 1e-4 of the sky's brightest (a few seam texels within 2%), SH within 1e-4 of the largest, the sun within 0.05°, sums within 0.2% | no |
 
 The measured distance from the CPU on an RTX 4070 (worst level, decoded texels; BC6H over its
 whole range, as `log2(1 + v)`): BC7 58.1 dB (D3D12) and 65.1 dB (Vulkan) on the blaster
 nebula, BC5 62.5 dB on the portrait's normal map, BC6H 66.7 dB on the studio sky. The full
 table, with times, is in the roadmap's Phase 57b.
 
-Everything else on the Phase 57 list still runs on the CPU: the IBL prefilter and SH
-projection, the sky-exposure and puddle maps, the navmesh's voxelization, opacity micromaps,
+Everything else on the Phase 57 list still runs on the CPU: the sky-exposure and puddle maps, the navmesh's voxelization, opacity micromaps,
 terrain generation, scatter and impostors, and baking maps from a high-poly mesh. The
 roadmap says which of them is next and why.
 

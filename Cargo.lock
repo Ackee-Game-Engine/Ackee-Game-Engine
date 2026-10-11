@@ -290,6 +290,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_core",
  "bytemuck",
+ "glam 0.33.7",
  "pollster",
  "wgpu",
 ]
@@ -367,6 +368,8 @@ name = "ackee_nav"
 version = "0.1.0"
 dependencies = [
  "ackee_core",
+ "ackee_gpu_jobs",
+ "bytemuck",
  "glam 0.33.7",
 ]
 

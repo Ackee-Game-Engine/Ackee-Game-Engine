@@ -39,6 +39,7 @@ without a GPU.
 | Mip chains (box filter, sRGB or linear) | an integer compute kernel with the CPU's sRGB table | the same bytes | yes |
 | Block compression (BC7, BC5, BC6H) | `block_compression`'s compute encoders, the same algorithm as its CPU ones | every level within 45 dB PSNR of the CPU's decoded texels | no |
 | Sky: GGX prefilter, SH irradiance, an HDRI's sun and lux calibration | `gpu_sky`'s kernels, the CPU's algorithm sample for sample; an HDRI streamed in bands | specular within 1e-4 of the sky's brightest (a few seam texels within 2%), SH within 1e-4 of the largest, the sun within 0.05°, sums within 0.2% | no |
+| Navmesh rasterization (heightfield spans) | one invocation per triangle of a tile, in exact soft floats (`SOFT_F32`) | the same bytes | no: measured no faster than the worker pool; `--gpu` takes it |
 
 The measured distance from the CPU on an RTX 4070 (worst level, decoded texels; BC6H over its
 whole range, as `log2(1 + v)`): BC7 58.1 dB (D3D12) and 65.1 dB (Vulkan) on the blaster
@@ -61,6 +62,10 @@ Every GPU path goes through `ackee_gpu_jobs`:
   many dispatches gives the bytes of one dispatch, and the tests hold it to that.
 - Buffers are checked against the device's limits before they are made, and everything a job
   makes is under error scopes, so a job the device cannot take is a fallback, not a crash.
+- `SOFT_F32` is IEEE single precision in WGSL's integer operations, for a path that must give
+  the CPU's bytes: a GPU's own floats fuse multiplies and adds, divide to 2.5 ulp and may flush
+  subnormals, so the same arithmetic in them is close but not the same. It is held to the
+  CPU's bits on half a million pairs of values for every operation.
 - Each task names its `Equivalence`: `Identical`, `Within(tolerance)` in its own measure, or
   `Unverified`. `run` picks the device from the setting and the equivalence. It falls back with
   the reason and, under `--verify`, compares the two results.

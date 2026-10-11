@@ -40,14 +40,24 @@ struct ImpostorOut {
     @location(9) @interpolate(flat) clip_toward: vec4<f32>,
 };
 
-// One corner of an instance's billboard: two triangles a quad, six vertices.
+// Where an instance's baked sphere is centred, in the world.
+fn impostor_center(instance: ImpostorInstance) -> vec3<f32> {
+    return instance.placement.xyz + rotate_by(instance.rotation, impostor.center.xyz * instance.placement.w);
+}
+
+// One corner of an instance's billboard, facing the camera: two triangles a quad, six vertices.
 fn impostor_vertex(index: u32, instance: ImpostorInstance, view_proj: mat4x4<f32>) -> ImpostorOut {
+    let toward = normalize(foliage.camera.xyz - impostor_center(instance));
+    return impostor_vertex_seen(index, instance, view_proj, toward);
+}
+
+// The same, facing `toward` (unit length, from the instance towards whoever looks): the camera
+// for the views, the light for a shadow map.
+fn impostor_vertex_seen(index: u32, instance: ImpostorInstance, view_proj: mat4x4<f32>, toward: vec3<f32>) -> ImpostorOut {
     let scale = instance.placement.w;
     let rotation = instance.rotation;
-    let center = instance.placement.xyz + rotate_by(rotation, impostor.center.xyz * scale);
+    let center = impostor_center(instance);
     let radius = impostor.info.z * abs(scale);
-    let camera = foliage.camera.xyz;
-    let toward = normalize(camera - center);
     let right = impostor_right(toward);
     let up = impostor_up(toward, right);
     var corners = array<vec2<f32>, 6>(

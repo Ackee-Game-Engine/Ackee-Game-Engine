@@ -2010,6 +2010,8 @@ pub(crate) struct FrameContent {
     foliage: Vec<Handle<crate::foliage::GpuFoliage>>,
     /// Crowds drawn from vertex animation textures, in entity order.
     vat: Vec<crate::vat::VatRenderer>,
+    /// Models and crowd members drawn as impostors (Phase 51g, 67c), by impostor and fade.
+    impostors: Vec<crate::impostor::ImpostorBatch>,
     /// Reflection probes, at the positions their entities give them.
     reflection_probes: Vec<PlacedProbe>,
     /// Boxes and spheres of thicker air, where their entities put them.
@@ -5522,6 +5524,7 @@ impl Renderer {
                 &shaders.impostor_motion,
                 &shaders.impostor_bake,
                 &shaders.impostor_mip,
+                &shaders.impostor_shadow,
             ],
         );
         let frame_textures = FrameTextures::default();
@@ -7563,6 +7566,7 @@ impl RenderFrame {
                 &shaders.impostor_motion,
                 &shaders.impostor_bake,
                 &shaders.impostor_mip,
+                &shaders.impostor_shadow,
             ],
         );
         self.overlay = overlay;
@@ -7828,14 +7832,22 @@ impl Renderer {
 
     /// Uploads a baked vertex animation texture (Phase 63b). Draw it by giving an entity a
     /// [`crate::VatRenderer`] with the mesh it was baked from.
-    pub fn create_vat(&mut self, asset: &ackee_asset::vat::VatAsset) -> Handle<crate::GpuVat> {
+    ///
+    /// The textures' rows are as wide as this device's 2D textures allow, up to
+    /// [`ackee_asset::vat::VAT_WIDTH`]. An asset that would need more rows than that is
+    /// refused ([`RenderError::TooLarge`]) with what it would take.
+    pub fn create_vat(
+        &mut self,
+        asset: &ackee_asset::vat::VatAsset,
+    ) -> Result<Handle<crate::GpuVat>, RenderError> {
         let set = crate::vat::VatGpu::create(
             &self.assets.device,
             &self.assets.queue,
             &self.assets.vat_layout,
             asset,
-        );
-        self.assets.vat_sets.insert(set)
+        )
+        .map_err(RenderError::TooLarge)?;
+        Ok(self.assets.vat_sets.insert(set))
     }
 
     pub fn vat(&self, vat: Handle<crate::GpuVat>) -> Option<&crate::GpuVat> {
@@ -13336,17 +13348,34 @@ impl Renderer {
                 &MeshRenderer,
                 Option<&crate::components::MeshLods>,
                 Option<&MeshParts>,
+                Option<&crate::impostor::MeshImpostor>,
             )>()
             .filter(|(e, ..)| !self.assets.hidden.contains(e))
             .collect();
-        let walked: Vec<(Entity, crate::rooms::Found, bool, Vec<MeshEntry>)> = {
+        // A model past its impostor's fade (Phase 51g) stays for the ray scene, the clipmap and
+        // the probes as a room-culled one does -- not for the shadows, which its impostor casts.
+        let carry_far = (settings.ray_tracing && settings.post.reflections.is_some())
+            || settings.voxels.enabled
+            || settings.probes.enabled
+            || settings.debug_view != DebugView::None;
+        type Walked = (
+            Entity,
+            crate::rooms::Found,
+            bool,
+            Vec<MeshEntry>,
+            Option<(
+                crate::impostor::MeshImpostor,
+                crate::impostor::ImpostorInstance,
+            )>,
+        );
+        let walked: Vec<Walked> = {
             let (rooms, members, view) = (&rooms, &*room_members, &view);
             let scalability = &settings.scalability;
             let mesh_pool = &self.assets.meshes;
             ackee_core::tasks::par_chunks_here(&rows, EXTRACT_CHUNK, |_, chunk| {
                 chunk
                     .iter()
-                    .map(|&(e, t, g, i, r, lods, parts)| {
+                    .map(|&(e, t, g, i, r, lods, parts, impostor)| {
                         let model = render_transform(t, g, i, alpha).matrix();
                         // Held by the rooms as the model's own mesh and its other primitives,
                         // together, worked out once for as long as it stands still.
@@ -13367,11 +13396,44 @@ impl Renderer {
                         let key =
                             r.mesh.to_bits() ^ parts.map_or(0, |p| p.parts.len() as u64) << 48;
                         let (keeps, found) = rooms.look_up(graph, members, e, &model, key, bounds);
-                        let behind = !keeps;
+                        let mut behind = !keeps;
                         if behind && !carry_culled {
-                            return (e, found, behind, Vec::new());
+                            return (e, found, behind, Vec::new(), None);
                         }
-                        let chosen = level_choice(mesh_pool, view, model, *r, lods, scalability);
+                        // Its impostor (Phase 51g): from where it starts the model's last level
+                        // fades out as the impostor fades in, and past the fade the impostor is
+                        // drawn alone. A model the rooms cull draws neither.
+                        let far = impostor.filter(|_| keeps).map(|impostor| {
+                            let (scale, rotation, translation) =
+                                model.to_scale_rotation_translation();
+                            let instance = crate::impostor::ImpostorInstance::new(
+                                translation,
+                                rotation,
+                                scale.max_element(),
+                            );
+                            let fade = impostor.mesh_fade(translation.distance(view.position));
+                            (*impostor, instance, fade)
+                        });
+                        let fading = far.map(|(.., fade)| fade);
+                        if fading.is_some_and(|fade| fade <= 0.0) {
+                            if !carry_far {
+                                return (
+                                    e,
+                                    found,
+                                    false,
+                                    Vec::new(),
+                                    far.map(|(i, at, _)| (i, at)),
+                                );
+                            }
+                            behind = true;
+                        }
+                        let chosen = match (fading.filter(|fade| *fade < 1.0), lods) {
+                            // Crossing to its impostor: its last level alone.
+                            (Some(_), Some(lods)) if lods.levels.len() > 1 => {
+                                vec![(lods.levels.len() - 1, 1.0)]
+                            }
+                            _ => level_choice(mesh_pool, view, model, *r, lods, scalability),
+                        };
                         let mut levels = levels_at(&chosen, Some(e), model, *r, lods);
                         match lods.filter(|lods| has_level_parts(lods) && !chosen.is_empty()) {
                             // A model whose levels carry their own further primitives: each
@@ -13400,11 +13462,19 @@ impl Renderer {
                                 }));
                             }
                         }
+                        // Fading out against its impostor: every part at the impostor's
+                        // complement (a level crossover gives way to it).
+                        let crossing = fading.filter(|fade| *fade > 0.0 && *fade < 1.0);
                         let levels = levels
                             .into_iter()
-                            .map(|(e, model, r, fade)| (e, model, r, fade, behind))
+                            .map(|(e, model, r, fade)| {
+                                (e, model, r, crossing.unwrap_or(fade), behind)
+                            })
                             .collect();
-                        (e, found, behind, levels)
+                        let far = far
+                            .filter(|(.., fade)| *fade < 1.0)
+                            .map(|(impostor, at, _)| (impostor, at));
+                        (e, found, !keeps, levels, far)
                     })
                     .collect::<Vec<_>>()
             })
@@ -13413,10 +13483,27 @@ impl Renderer {
             .collect()
         };
         let mut meshes: Vec<MeshEntry> = Vec::with_capacity(walked.len());
-        for (e, found, behind, levels) in walked {
+        // Impostors' instances by impostor and fade, in the world's order.
+        let mut impostor_batches: Vec<crate::impostor::ImpostorBatch> = Vec::new();
+        for (e, found, behind, levels, far) in walked {
             room_members.remember(e, found);
             culled.meshes += u32::from(behind);
             meshes.extend(levels);
+            if let Some((impostor, instance)) = far {
+                let shadows = impostor.shadows && !carry_far;
+                let range = impostor.range();
+                match impostor_batches.iter_mut().find(|b| {
+                    b.impostor == impostor.impostor && b.range == range && b.shadows == shadows
+                }) {
+                    Some(batch) => batch.instances.push(instance),
+                    None => impostor_batches.push(crate::impostor::ImpostorBatch {
+                        impostor: impostor.impostor,
+                        range,
+                        shadows,
+                        instances: vec![instance],
+                    }),
+                }
+            }
         }
         let mut virtual_room_culled = Vec::new();
         let virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
@@ -13623,12 +13710,29 @@ impl Renderer {
             vat: {
                 let mut crowds: Vec<_> = world
                     .query_ref::<(Entity, &crate::vat::VatRenderer)>()
-                    .filter(|(e, r)| !self.assets.hidden.contains(e) && !r.instances.is_empty())
+                    .filter(|(e, r)| {
+                        !self.assets.hidden.contains(e)
+                            && (!r.instances.is_empty()
+                                || r.impostor.as_ref().is_some_and(|i| !i.instances.is_empty()))
+                    })
                     .map(|(e, r)| (e.to_bits(), r.clone()))
                     .collect();
                 crowds.sort_by_key(|(e, _)| *e);
+                // A crowd's far members (Phase 67c), after the models', crowd by crowd.
+                for (_, crowd) in &crowds {
+                    if let Some(far) = crowd.impostor.as_ref().filter(|i| !i.instances.is_empty()) {
+                        let start = far.distance.max(0.0);
+                        impostor_batches.push(crate::impostor::ImpostorBatch {
+                            impostor: far.impostor,
+                            range: (start, start + far.fade.max(1e-3)),
+                            shadows: crowd.shadows,
+                            instances: far.instances.to_vec(),
+                        });
+                    }
+                }
                 crowds.into_iter().map(|(_, r)| r).collect()
             },
+            impostors: Vec::new(),
             reflection_probes: world
                 .query_ref::<(
                     &Transform,
@@ -13716,6 +13820,7 @@ impl Renderer {
                 })
                 .collect(),
         };
+        content.impostors = impostor_batches;
         // Nine-slice sprites (Phase 58d), as their nine parts.
         for (_, t, g, i, sprite, nine) in world
             .query_ref::<(
@@ -16674,7 +16779,18 @@ impl RenderFrame {
             &self.queue,
             &self.drawn.vat_sets,
             &content.vat,
+            (camera.position, &view_proj),
+        );
+        // Models and crowd members drawn as impostors (Phase 51g, 67c): those in view, and
+        // those past their fade for the sun's cascades.
+        let impostor_frame = self.impostor.prepare_batches(
+            &self.device,
+            &self.queue,
+            &content.impostors,
+            &self.drawn.impostors,
+            camera.position,
             &view_proj,
+            !cascade_view_projs.is_empty(),
         );
         // Hair, decided before the statistics and before the graph: what the passes will draw
         // is laid out here, on the CPU, and the passes below only record it. A frame with no
@@ -16719,6 +16835,8 @@ impl RenderFrame {
             vat_instances: vat_frame.instances,
             vat_shadow_instances: vat_frame.shadow_instances,
             vat_draws: vat_frame.forward_draws(),
+            impostor_instances: impostor_frame.instances,
+            impostor_shadow_instances: impostor_frame.shadow_instances,
             visible: forward.len() as u32,
             culled,
             skinned_draws,
@@ -17815,6 +17933,12 @@ impl RenderFrame {
                         (asset_meshes, arena),
                         materials,
                     );
+                    impostor.draw_batches_shadow(
+                        &mut pass,
+                        (shadow_bind_group, view_offset),
+                        impostors,
+                        &impostor_frame,
+                    );
                 }
             }
         };
@@ -18161,6 +18285,7 @@ impl RenderFrame {
             let terrain_draws = &terrain_draws;
             let foliage_frame = &foliage_frame;
             let vat_frame = &vat_frame;
+            let impostor_frame = &impostor_frame;
             let motion_reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
             let mut motion_writes = vec![scene_depth, velocity, normals, scatter];
             motion_writes.extend(guide_targets.into_iter().flatten());
@@ -18310,6 +18435,12 @@ impl RenderFrame {
                             vat_frame,
                             (asset_meshes, arena),
                             materials,
+                        );
+                        impostor.draw_batches_motion(
+                            pass,
+                            &screen_space.view_group,
+                            impostors,
+                            impostor_frame,
                         );
                     };
                     let usual = [
@@ -18687,6 +18818,13 @@ impl RenderFrame {
                     &vat_frame,
                     (asset_meshes, arena),
                     materials,
+                    depth_reuse,
+                );
+                impostor.draw_batches_forward(
+                    pass,
+                    frame_bind_group,
+                    impostors,
+                    &impostor_frame,
                     depth_reuse,
                 );
             }
@@ -20984,6 +21122,7 @@ struct BuiltShaders {
     impostor_motion: String,
     impostor_bake: String,
     impostor_mip: String,
+    impostor_shadow: String,
     probe_rays: String,
     probe_blend: String,
     probe_classify: String,
@@ -21184,6 +21323,7 @@ impl BuiltShaders {
             impostor_motion: sources.build("impostor_motion.wgsl", defines)?,
             impostor_bake: sources.build("impostor_bake.wgsl", defines)?,
             impostor_mip: sources.build("impostor_mip.wgsl", defines)?,
+            impostor_shadow: sources.build("impostor_shadow.wgsl", defines)?,
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
             probe_rays: sources.build("probe_rays.wgsl", defines)?,
             probe_blend: sources.build("probe_blend.wgsl", defines)?,

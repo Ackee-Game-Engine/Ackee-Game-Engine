@@ -236,7 +236,8 @@ fn a_scatter_is_the_same_across_runs_and_threads_and_respects_the_ground() {
     let scatter = Scatter::parse(
         r#"(seed: 9, cell: 48.0, layers: [
             (name: "pines", place: Tree(0), radius: 5.0, slope: Some((0.0, 30.0)), biomes: [1]),
-            (name: "boulders", place: Prefab("prefabs/boulder.prefab.ron"), radius: 3.0, density: 0.3, slope: Some((20.0, 60.0)), tilt: 15.0),
+            (name: "boulders", place: Prefab("prefabs/boulder.prefab.ron"), radius: 3.0, density: 0.3, slope: Some((20.0, 60.0)), tilt: 15.0,
+             impostor: Some((distance: 120.0, fade: 10.0))),
             (name: "ferns", place: Tree(1), radius: 1.5, runtime: true, biomes: [0, 1]),
         ])"#,
     )
@@ -251,6 +252,11 @@ fn a_scatter_is_the_same_across_runs_and_threads_and_respects_the_ground() {
     assert_eq!(a.manifest.hashes, b.manifest.hashes);
     assert!(first.trees > 50, "{} trees", first.trees);
     assert!(!first.props.is_empty());
+    // Every boulder carries its layer's impostor (Phase 51g), for the scene it is placed in.
+    assert!(first.props.iter().all(|p| {
+        p.impostor
+            .is_some_and(|i| i.distance == 120.0 && i.fade == 10.0 && i.shadows)
+    }));
     // The ferns are left for the game: counted as a layer, and none of them written as a tree
     // (writing the tiles never makes their points; the parallel pass below does).
     assert_eq!(first.runtime, 1);

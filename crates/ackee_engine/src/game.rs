@@ -787,6 +787,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .resource_mut::<Renderer>(),
         )
         .add_system(
+            Stage::PostUpdate,
+            // Impostors for models (Phase 51g), baked once their meshes are in.
+            system(crate::impostors::bake_pending).resource_mut::<Renderer>(),
+        )
+        .add_system(
             Stage::FixedUpdate,
             // Exclusive, and in handle order: audio stays off the parallel tick (Phase 31a),
             // and the rays see this tick's bodies.
@@ -3191,6 +3196,18 @@ pub fn release_entity(world: &mut World, member: Entity) {
                 }
             }
         }
+        // A crowd's impostor and the posed mesh it was baked from (Phase 67c).
+        if let Some((impostor, posed)) = world
+            .get_mut::<crate::render_extras::VatCrowd>(member)
+            .and_then(|crowd| crowd.impostor.take())
+            && let Some(renderer) = world.resource_mut::<Renderer>()
+        {
+            renderer.destroy_impostor(impostor);
+            renderer.remove_mesh(posed);
+        }
+        // A model's impostor (Phase 51g), shared by every entity drawing that model alike: the
+        // last of them gives it back.
+        crate::impostors::release(world, member);
         let material = world
             .get::<MeshRenderer>(member)
             .map(|r| r.material)
@@ -3639,6 +3656,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             entity,
             crate::render_extras::PendingVatCrowd(crowd.clone(), desc.material.clone()),
         );
+    }
+    // Its model as an impostor in the distance (Phase 51g), baked once the mesh is here.
+    if let Some(impostor) = desc.impostor {
+        let _ = world.insert(entity, crate::impostors::PendingImpostor(impostor));
     }
     if let Some(body) = desc.rigid_body.filter(|_| desc.soft_body.is_none()) {
         let _ = world.insert(entity, RigidBody(body));

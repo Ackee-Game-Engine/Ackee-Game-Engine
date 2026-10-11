@@ -548,7 +548,11 @@ pub fn all() -> Vec<Limit> {
             Value::Count(
                 u64::from(ackee_asset::vat::VAT_WIDTH) * u64::from(ackee_asset::vat::VAT_MAX_ROWS),
             ),
-            "The bake is refused: fewer frames a second, or fewer clips.",
+            concat!(
+                "The bake is refused: fewer frames a second, or fewer clips. On a GPU whose 2D ",
+                "textures are smaller, the rows are narrowed to fit, and an asset still too large ",
+                "is refused when its crowd is drawn, with what it would need, and the crowd is left out."
+            ),
             Some("ADR 0098"),
             "ackee_asset::vat::VAT_MAX_ROWS",
         ),

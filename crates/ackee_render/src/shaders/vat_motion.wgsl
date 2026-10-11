@@ -21,6 +21,8 @@ struct MotionOut {
     @location(2) uv: vec2<f32>,
     @location(3) uv1: vec2<f32>,
     @location(4) normal: vec3<f32>,
+    // How much of the member draws, as the forward pass keeps it (Phase 67c).
+    @location(5) @interpolate(flat) fade: f32,
 };
 
 @vertex
@@ -34,6 +36,7 @@ fn vs_vat_motion(v: VatVertex) -> MotionOut {
     out.uv = v.uv;
     out.uv1 = v.uv1;
     out.normal = vat_world_normal(v);
+    out.fade = 1.0 - v.frames.w;
     return out;
 }
 
@@ -64,13 +67,16 @@ fn motion_targets(in: MotionOut) -> MotionTargets {
 
 @fragment
 fn fs_vat_motion(in: MotionOut) -> MotionTargets {
+    if !vat_keeps(in.clip_position.xy, in.fade) {
+        discard;
+    }
     return motion_targets(in);
 }
 
 @fragment
 fn fs_vat_motion_masked(in: MotionOut) -> MotionTargets {
     material_screen_gradients(in.uv, in.uv1);
-    if material_albedo(in.uv, in.uv1).a < material.alpha.x {
+    if material_albedo(in.uv, in.uv1).a < material.alpha.x || !vat_keeps(in.clip_position.xy, in.fade) {
         discard;
     }
     return motion_targets(in);

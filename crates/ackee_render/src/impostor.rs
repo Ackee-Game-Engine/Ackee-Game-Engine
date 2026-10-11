@@ -182,9 +182,11 @@ struct ImpostorInputs {
     motion_shader: String,
     bake_shader: String,
     mip_shader: String,
+    shadow_shader: String,
     frame_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     motion_view_layout: wgpu::BindGroupLayout,
+    shadow_light_layout: wgpu::BindGroupLayout,
     /// The foliage layer's uniform (its camera and fade), group 2.
     layer_layout: wgpu::BindGroupLayout,
     formats: [wgpu::TextureFormat; 6],
@@ -196,6 +198,8 @@ struct ImpostorPipelines {
     /// Over the pre-pass's depth.
     forward_reuse: wgpu::RenderPipeline,
     motion: wgpu::RenderPipeline,
+    /// Into the sun's shadow cascades, facing the light.
+    shadow: wgpu::RenderPipeline,
 }
 
 struct BakePipelines {
@@ -203,6 +207,111 @@ struct BakePipelines {
     bake: [wgpu::RenderPipeline; 2],
     /// `[albedo, normal and depth]`.
     mip: [wgpu::RenderPipeline; 2],
+}
+
+/// One impostor instance as the draw reads it: where it stands and how it is turned, the same
+/// two vectors a foliage instance is, so a crowd member's first two vectors are one too.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, PartialEq)]
+pub struct ImpostorInstance {
+    /// xyz: where the mesh's origin goes, in the world; w: its scale.
+    pub placement: [f32; 4],
+    /// Its rotation, a unit quaternion (xyz, w).
+    pub rotation: [f32; 4],
+}
+
+impl ImpostorInstance {
+    pub fn new(position: Vec3, rotation: ackee_core::math::Quat, scale: f32) -> Self {
+        Self {
+            placement: [position.x, position.y, position.z, scale],
+            rotation: rotation.to_array(),
+        }
+    }
+
+    pub fn position(&self) -> Vec3 {
+        Vec3::new(self.placement[0], self.placement[1], self.placement[2])
+    }
+}
+
+/// A model drawn as an octahedral impostor in the distance (Phase 51g), beside its
+/// [`MeshRenderer`](crate::MeshRenderer).
+///
+/// Nearer than `distance` the mesh draws as it always did. Over the next `fade` metres the
+/// mesh (its last level of detail, where it has levels) fades out by a dither while the
+/// impostor fades in with the complementary one, so each pixel of the silhouette is covered
+/// once. Past that the impostor alone is drawn, and casts the shadow when `shadows` asks; the
+/// mesh stays in the ray scene, the voxel clipmap and the sun's shadow views where any of those
+/// is built that frame, as a mesh behind a closed room's walls does, since they want the real
+/// surface and cost no more for it.
+///
+/// Every entity with the same impostor is drawn in one instanced draw.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshImpostor {
+    pub impostor: Handle<GpuImpostor>,
+    pub distance: f32,
+    pub fade: f32,
+    pub shadows: bool,
+}
+
+impl ackee_ecs::Component for MeshImpostor {}
+
+impl MeshImpostor {
+    /// Where the mesh starts fading and where it has gone.
+    pub fn range(&self) -> (f32, f32) {
+        let start = self.distance.max(0.0);
+        (start, start + self.fade.max(1e-3))
+    }
+
+    /// How much of the mesh draws at `distance` from the camera: 1 nearer than the fade, 0 past
+    /// it, linearly between (`foliage_mesh_fade` in common/foliage.wgsl).
+    pub fn mesh_fade(&self, distance: f32) -> f32 {
+        let (start, end) = self.range();
+        ((end - distance) / (end - start)).clamp(0.0, 1.0)
+    }
+}
+
+/// A frame's instances of one impostor with one fade: the scene's [`MeshImpostor`]s, grouped by
+/// impostor and range, and each crowd's far members.
+#[derive(Debug, Clone)]
+pub(crate) struct ImpostorBatch {
+    pub impostor: Handle<GpuImpostor>,
+    /// Where the impostor starts fading in, and where it is whole.
+    pub range: (f32, f32),
+    /// Whether the instances past the fade cast into the sun's cascades.
+    pub shadows: bool,
+    /// Every instance drawn as the impostor (past where it starts), in view or not.
+    pub instances: Vec<ImpostorInstance>,
+}
+
+/// One batch's draws this frame: its instances in the camera's view, then those casting
+/// shadows, in the frame's instance buffer.
+#[derive(Debug, Clone)]
+struct BatchDraw {
+    impostor: Handle<GpuImpostor>,
+    uniform: usize,
+    visible: std::ops::Range<u32>,
+    shadow: std::ops::Range<u32>,
+}
+
+/// The frame's mesh and crowd impostors.
+#[derive(Debug, Default)]
+pub(crate) struct ImpostorFrame {
+    draws: Vec<BatchDraw>,
+    /// Instances in view, over every batch.
+    pub instances: u32,
+    /// Instances drawn into the shadow cascades.
+    pub shadow_instances: u32,
+}
+
+/// The uniform a batch binds at group 2: a foliage layer's (`FoliageLayer` in
+/// common/foliage.wgsl), with no wind.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct BatchUniform {
+    wind: [f32; 4],
+    direction: [f32; 4],
+    fade: [f32; 4],
+    camera: [f32; 4],
 }
 
 /// The renderer's impostor layouts and sampler (both halves make bind groups against them), and
@@ -215,6 +324,10 @@ pub(crate) struct ImpostorGpu {
     inputs: Option<ImpostorInputs>,
     pipelines: Option<ImpostorPipelines>,
     bake_pipelines: Option<BakePipelines>,
+    /// The frame's impostors of meshes and crowds ([`ImpostorBatch`]): each batch's camera and
+    /// fade, as a foliage layer's uniform is, and one instance buffer for all of them.
+    batch_uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    batch_instances: Option<wgpu::Buffer>,
 }
 
 impl std::fmt::Debug for ImpostorGpu {
@@ -312,6 +425,8 @@ impl ImpostorGpu {
             inputs: None,
             pipelines: None,
             bake_pipelines: None,
+            batch_uniforms: Vec::new(),
+            batch_instances: None,
         }
     }
 
@@ -327,16 +442,18 @@ impl ImpostorGpu {
         &mut self,
         inputs: &crate::foliage::FoliagePipelineInputs<'_>,
         layer_layout: &wgpu::BindGroupLayout,
-        shaders: [&str; 4],
+        shaders: [&str; 5],
     ) {
         self.inputs = Some(ImpostorInputs {
             forward_shader: shaders[0].to_owned(),
             motion_shader: shaders[1].to_owned(),
             bake_shader: shaders[2].to_owned(),
             mip_shader: shaders[3].to_owned(),
+            shadow_shader: shaders[4].to_owned(),
             frame_layout: inputs.frame_layout.clone(),
             material_layout: inputs.material_layout.clone(),
             motion_view_layout: inputs.motion_view_layout.clone(),
+            shadow_light_layout: inputs.shadow_light_layout.clone(),
             layer_layout: layer_layout.clone(),
             formats: [
                 inputs.hdr_format,
@@ -350,6 +467,8 @@ impl ImpostorGpu {
         });
         self.pipelines = None;
         self.bake_pipelines = None;
+        // Made against the layer layout these inputs carry, so made again.
+        self.batch_uniforms.clear();
     }
 
     /// An impostor waiting to be baked: its atlas (empty), the sphere it covers and its bind
@@ -625,10 +744,46 @@ impl ImpostorGpu {
             multiview_mask: None,
             cache,
         });
+        let shadow_shader = Self::module(
+            device,
+            "ackee impostor shadow shader",
+            &inputs.shadow_shader,
+        );
+        let shadow_layout = layout("ackee impostor shadow layout", &inputs.shadow_light_layout);
+        let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee impostor shadow pipeline"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_impostor_shadow"),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            primitive: Default::default(),
+            // The same bias the other casters draw with.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+                ..depth(true, wgpu::CompareFunction::Less)
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_impostor_shadow"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache,
+        });
         ImpostorPipelines {
             forward: forward(false),
             forward_reuse: forward(true),
             motion,
+            shadow,
         }
     }
 
@@ -837,6 +992,203 @@ impl ImpostorGpu {
         drop(keep);
     }
 
+    /// Lays out the frame's mesh and crowd impostors ([`ImpostorBatch`]): each batch's instances
+    /// in the camera's view, and (where the batch casts and `shadows` is on) those past its fade
+    /// for the shadow cascades, the same on both tiers. Uploads them and each batch's uniform.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_batches(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        batches: &[ImpostorBatch],
+        impostors: &PoolSnapshot<GpuImpostor>,
+        camera: Vec3,
+        view_proj: &Mat4,
+        shadows: bool,
+    ) -> ImpostorFrame {
+        let mut frame = ImpostorFrame::default();
+        if batches.is_empty() {
+            return frame;
+        }
+        let Some(layer_layout) = self.inputs.as_ref().map(|i| i.layer_layout.clone()) else {
+            return frame;
+        };
+        let planes = normalized_planes(view_proj);
+        let mut data: Vec<ImpostorInstance> = Vec::new();
+        for batch in batches {
+            let Some(set) = impostors.get(batch.impostor) else {
+                continue;
+            };
+            let (center, radius) = set.bounds();
+            let (start, end) = batch.range;
+            let first = data.len() as u32;
+            data.extend(batch.instances.iter().filter(|instance| {
+                let scale = instance.placement[3];
+                let at = instance.position()
+                    + ackee_core::math::Quat::from_array(instance.rotation) * (center * scale);
+                instance.position().distance(camera) > start
+                    && sphere_in(&planes, at, radius * scale.abs())
+            }));
+            let visible = first..data.len() as u32;
+            let shadow_first = data.len() as u32;
+            if batch.shadows && shadows {
+                data.extend(
+                    batch
+                        .instances
+                        .iter()
+                        .filter(|instance| instance.position().distance(camera) >= end),
+                );
+            }
+            let shadow = shadow_first..data.len() as u32;
+            if visible.is_empty() && shadow.is_empty() {
+                continue;
+            }
+            frame.instances += visible.len() as u32;
+            frame.shadow_instances += shadow.len() as u32;
+            let uniform = frame.draws.len();
+            if self.batch_uniforms.len() <= uniform {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ackee impostor batch"),
+                    size: size_of::<BatchUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ackee impostor batch"),
+                    layout: &layer_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                });
+                self.batch_uniforms.push((buffer, group));
+            }
+            queue.write_buffer(
+                &self.batch_uniforms[uniform].0,
+                0,
+                bytemuck::bytes_of(&BatchUniform {
+                    wind: [0.0; 4],
+                    direction: [1.0, 0.0, 0.0, 0.0],
+                    fade: [start, end.max(start + 1e-3), 0.0, 0.0],
+                    camera: camera.extend(1.0).to_array(),
+                }),
+            );
+            frame.draws.push(BatchDraw {
+                impostor: batch.impostor,
+                uniform,
+                visible,
+                shadow,
+            });
+        }
+        if frame.draws.is_empty() {
+            return frame;
+        }
+        let bytes = data.len() as u64 * INSTANCE_SIZE;
+        if self
+            .batch_instances
+            .as_ref()
+            .is_none_or(|b| b.size() < bytes)
+        {
+            self.batch_instances = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee impostor batch instances"),
+                size: bytes.next_power_of_two().max(INSTANCE_SIZE),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &self.batch_instances {
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&data));
+        }
+        self.ensure_pipelines(device);
+        frame
+    }
+
+    fn batch_slice(&self, range: &std::ops::Range<u32>) -> Option<wgpu::BufferSlice<'_>> {
+        let buffer = self.batch_instances.as_ref()?;
+        Some(
+            buffer.slice(
+                u64::from(range.start) * INSTANCE_SIZE..u64::from(range.end) * INSTANCE_SIZE,
+            ),
+        )
+    }
+
+    /// Draws the frame's mesh and crowd impostors into the forward pass; with `reuse`, over the
+    /// pre-pass's depth.
+    pub fn draw_batches_forward(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame_group: &wgpu::BindGroup,
+        impostors: &PoolSnapshot<GpuImpostor>,
+        frame: &ImpostorFrame,
+        reuse: bool,
+    ) {
+        for draw in &frame.draws {
+            let count = draw.visible.end - draw.visible.start;
+            let (Some(set), Some(slice), Some((_, group)), true) = (
+                impostors.get(draw.impostor),
+                self.batch_slice(&draw.visible),
+                self.batch_uniforms.get(draw.uniform),
+                count > 0,
+            ) else {
+                continue;
+            };
+            self.draw_forward(pass, frame_group, set, group, slice, count, reuse);
+        }
+    }
+
+    /// The same into the depth and motion pre-pass.
+    pub fn draw_batches_motion(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        view_group: &wgpu::BindGroup,
+        impostors: &PoolSnapshot<GpuImpostor>,
+        frame: &ImpostorFrame,
+    ) {
+        for draw in &frame.draws {
+            let count = draw.visible.end - draw.visible.start;
+            let (Some(set), Some(slice), Some((_, group)), true) = (
+                impostors.get(draw.impostor),
+                self.batch_slice(&draw.visible),
+                self.batch_uniforms.get(draw.uniform),
+                count > 0,
+            ) else {
+                continue;
+            };
+            self.draw_motion(pass, view_group, set, group, slice, count);
+        }
+    }
+
+    /// Draws the casting instances into one of the sun's shadow cascades (its light group and
+    /// offset): each billboard turned to the light.
+    pub fn draw_batches_shadow(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        light: (&wgpu::BindGroup, u32),
+        impostors: &PoolSnapshot<GpuImpostor>,
+        frame: &ImpostorFrame,
+    ) {
+        let Some(pipelines) = &self.pipelines else {
+            return;
+        };
+        for draw in &frame.draws {
+            let count = draw.shadow.end - draw.shadow.start;
+            let (Some(set), Some(slice), Some((_, group)), true) = (
+                impostors.get(draw.impostor),
+                self.batch_slice(&draw.shadow),
+                self.batch_uniforms.get(draw.uniform),
+                count > 0,
+            ) else {
+                continue;
+            };
+            pass.set_pipeline(&pipelines.shadow);
+            pass.set_bind_group(0, light.0, &[light.1]);
+            pass.set_bind_group(1, &set.group, &[]);
+            pass.set_bind_group(2, group, &[]);
+            pass.set_vertex_buffer(0, slice);
+            pass.draw(0..6, 0..count);
+        }
+    }
+
     /// Draws `count` instances of `impostor` from `instances`, with a layer's camera and fade
     /// at group 2, into the forward pass (frame group at 0); with `reuse`, over the pre-pass's
     /// depth.
@@ -893,6 +1245,18 @@ impl ImpostorGpu {
     }
 }
 
+fn normalized_planes(view_proj: &Mat4) -> [Vec4; 6] {
+    crate::gpu_scene::Frustum::new(view_proj)
+        .planes()
+        .map(|plane| plane / plane.truncate().length().max(f32::EPSILON))
+}
+
+fn sphere_in(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
+    planes
+        .iter()
+        .all(|p| p.truncate().dot(center) + p.w >= -radius)
+}
+
 /// The view frame `(i, j)` is baked with: orthographic over the sphere, depth 0 at its front.
 fn bake_view(settings: &ImpostorSettings, i: u32, j: u32, center: Vec3, radius: f32) -> BakeView {
     let toward = settings.frame_direction(i, j);
@@ -936,6 +1300,9 @@ mod tests {
     #[test]
     fn gpu_structs_match_the_shaders() {
         assert_eq!(size_of::<ImpostorUniform>(), 32);
+        assert_eq!(size_of::<ImpostorInstance>() as u64, INSTANCE_SIZE);
+        // A foliage layer's uniform, which the shaders read at group 2.
+        assert_eq!(size_of::<BatchUniform>(), 64);
         assert!(size_of::<BakeView>() as u64 <= BAKE_STRIDE);
     }
 

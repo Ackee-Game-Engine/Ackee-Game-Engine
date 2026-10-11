@@ -8,6 +8,12 @@
 //!   Members play on the fixed step (`time += speed * step`), so a crowd is the same at every
 //!   frame rate and in a replay. Each frame their frames are worked out and handed to the
 //!   renderer's [`VatRenderer`] in world space.
+//! - A crowd with a `lod` section (Phase 67c) is drawn by distance bands from the camera: near
+//!   members play every baked frame, farther ones every second or fourth (by their own clip
+//!   time, so the same at any frame rate), far ones as an impostor of the mesh baked from one
+//!   pose, and members past its cull distance not at all. Members outside the view are left out
+//!   unless the crowd casts shadows. Without a `lod` section every member is drawn every frame,
+//!   as before.
 //! - The environment's `post_effects` are loaded into the renderer, each named by its file's
 //!   stem, and their parameters are set by name through [`set_post_parameter`].
 
@@ -19,11 +25,14 @@ use ackee_asset::vat::{VatAsset, VatClip, bake_model, frames_at};
 use ackee_core::math::{Quat, Vec3};
 use ackee_core::{FixedTime, Handle};
 use ackee_ecs::{Component, Entity, World};
-use ackee_render::{GpuMesh, GpuVat, LensFlare, PostEffect, Renderer, VatInstance, VatRenderer};
+use ackee_render::{
+    GpuImpostor, GpuMesh, GpuVat, ImpostorInstance, ImpostorSettings, LensFlare, PostEffect,
+    Renderer, VatImpostor, VatInstance, VatRenderer,
+};
 use ackee_scene::format::MaterialDesc as SceneMaterial;
 use ackee_scene::hierarchy::world_transform;
 use ackee_scene::render_extras::{
-    FlareDesc, LensFlareDesc, PostEffectDesc, VatCrowdDesc, VatSourceDesc,
+    CrowdLodDesc, FlareDesc, LensFlareDesc, PostEffectDesc, VatCrowdDesc, VatSourceDesc,
 };
 
 use crate::game::GameAssets;
@@ -77,6 +86,9 @@ pub struct LoadedVat {
     pub model: String,
     pub material_slot: Option<usize>,
     pub gpu: Option<(Handle<GpuVat>, Handle<GpuMesh>)>,
+    /// Whether the renderer refused its textures (too large for the device): it is not asked
+    /// again, and its crowds are not drawn.
+    pub refused: bool,
 }
 
 /// Every VAT loaded, by path.
@@ -117,8 +129,14 @@ pub struct VatCrowd {
     vat: String,
     material: Option<SceneMaterial>,
     shadows: bool,
-    /// What each member was drawn with last frame, for its motion.
-    drawn: Vec<VatInstance>,
+    /// How members are drawn with distance (Phase 67c); `None` draws every one every frame.
+    pub lod: Option<CrowdLodDesc>,
+    /// What each member was drawn with last frame, for its motion: by member, so a member that
+    /// is not drawn (no clip, out of view, an impostor) leaves no one else's in its place.
+    drawn: Vec<Option<VatInstance>>,
+    /// The impostor its far members are drawn as, and the posed mesh it was baked from, once a
+    /// renderer has baked them; released with the crowd.
+    pub(crate) impostor: Option<(Handle<GpuImpostor>, Handle<GpuMesh>)>,
 }
 
 impl Component for VatCrowd {}
@@ -133,7 +151,9 @@ impl VatCrowd {
             vat: vat.to_owned(),
             material: None,
             shadows,
+            lod: None,
             drawn: Vec::new(),
+            impostor: None,
         }
     }
 
@@ -144,10 +164,6 @@ impl VatCrowd {
             .iter()
             .position(|c| c.name == name)
             .map(|i| i as u32)
-    }
-
-    fn clip(&self, index: u32) -> Option<&VatClip> {
-        self.asset.clips.get(index as usize)
     }
 
     /// A hash of every member's clip, time and place, for reports and tests.
@@ -221,6 +237,7 @@ fn load_vat(world: &mut World, asset_root: &Path, vat: &str) -> Result<LoadedVat
         model: source.model,
         material_slot,
         gpu: None,
+        refused: false,
     };
     if world.resource::<VatLibrary>().is_none() {
         world.insert_resource(VatLibrary::default());
@@ -237,11 +254,25 @@ fn gpu_vat(world: &mut World, vat: &str) -> Option<(Handle<GpuVat>, Handle<GpuMe
     if let Some(gpu) = loaded.gpu {
         return Some(gpu);
     }
+    if loaded.refused {
+        return None;
+    }
     let renderer = world.resource_mut::<Renderer>()?;
-    let gpu = (
-        renderer.create_vat(&loaded.asset),
-        renderer.upload_mesh(&loaded.mesh),
-    );
+    let set = match renderer.create_vat(&loaded.asset) {
+        Ok(set) => set,
+        Err(error) => {
+            // Logged once: the asset is marked so that no later frame asks again.
+            ackee_core::log::error!(%error, vat, "a crowd's animation is left out");
+            if let Some(entry) = world
+                .resource_mut::<VatLibrary>()
+                .and_then(|library| library.loaded.get_mut(vat))
+            {
+                entry.refused = true;
+            }
+            return None;
+        }
+    };
+    let gpu = (set, renderer.upload_mesh(&loaded.mesh));
     if let Some(entry) = world
         .resource_mut::<VatLibrary>()
         .and_then(|library| library.loaded.get_mut(vat))
@@ -296,6 +327,7 @@ pub fn activate_vat_crowds(world: &mut World) {
         let members = members_of(&desc, &loaded.asset);
         let mut crowd = VatCrowd::new(loaded.asset.clone(), members, &desc.vat, desc.shadows);
         crowd.material = material;
+        crowd.lod = desc.lod.clone();
         let _ = world.insert(entity, crowd);
         if let Some(walk) = desc.walk.clone() {
             let _ = world.insert(entity, crate::crowds::PendingCrowdWalk(walk));
@@ -329,17 +361,32 @@ fn attach_renderers(world: &mut World) {
     if world.resource::<Renderer>().is_none() {
         return;
     }
-    let mut bare: Vec<(Entity, String, Option<SceneMaterial>, bool)> = world
+    type Bare = (
+        Entity,
+        String,
+        Option<SceneMaterial>,
+        bool,
+        Option<CrowdLodDesc>,
+    );
+    let mut bare: Vec<Bare> = world
         .query_ref::<(Entity, &VatCrowd)>()
         .filter(|(e, _)| world.get::<VatRenderer>(*e).is_none())
-        .map(|(e, c)| (e, c.vat.clone(), c.material.clone(), c.shadows))
+        .map(|(e, c)| {
+            (
+                e,
+                c.vat.clone(),
+                c.material.clone(),
+                c.shadows,
+                c.lod.clone(),
+            )
+        })
         .collect();
     bare.sort_by_key(|(e, ..)| e.to_bits());
     let root = world
         .resource::<GameAssets>()
         .map(|a| a.root.clone())
         .unwrap_or_default();
-    for (entity, vat, material, shadows) in bare {
+    for (entity, vat, material, shadows, lod) in bare {
         let Some((gpu_vat, mesh)) = gpu_vat(world, &vat) else {
             continue;
         };
@@ -357,6 +404,15 @@ fn attach_renderers(world: &mut World) {
             &loaded.model,
             loaded.material_slot,
         );
+        // Its impostor (Phase 67c): the mesh in the pose the section names, baked now and drawn
+        // from the next frame.
+        let impostor = lod
+            .as_ref()
+            .and_then(|lod| lod.impostor.as_ref())
+            .and_then(|desc| bake_crowd_impostor(world, &loaded, material, desc));
+        if let Some(crowd) = world.get_mut::<VatCrowd>(entity) {
+            crowd.impostor = impostor;
+        }
         let _ = world.insert(
             entity,
             VatRenderer {
@@ -365,15 +421,167 @@ fn attach_renderers(world: &mut World) {
                 material,
                 shadows,
                 instances: Arc::new(Vec::new()),
+                impostor: None,
             },
         );
     }
 }
 
+/// Bakes a crowd's impostor: the mesh posed at one frame of the VAT, uploaded as a still mesh
+/// and drawn into an octahedral atlas from every side above the horizon. Returns the impostor
+/// and the posed mesh (kept until the crowd goes, since the bake draws it next frame).
+fn bake_crowd_impostor(
+    world: &mut World,
+    loaded: &LoadedVat,
+    material: Handle<ackee_render::Material>,
+    desc: &ackee_scene::render_extras::CrowdImpostorDesc,
+) -> Option<(Handle<GpuImpostor>, Handle<GpuMesh>)> {
+    let asset = &loaded.asset;
+    let clip = match desc.clip.as_str() {
+        "" => asset.clips.first(),
+        name => asset.clip(name).or(asset.clips.first()),
+    }?;
+    let (frame, ..) = frames_at(clip, desc.time, true);
+    let posed = asset.frame_positions(frame);
+    let n = asset.vertex_count as usize;
+    let normals = &asset.normals[frame as usize * n..frame as usize * n + n];
+    let mesh = ackee_asset::MeshData {
+        positions: posed.iter().map(|p| [p[0], p[1], p[2]]).collect(),
+        normals: normals.iter().map(|v| [v[0], v[1], v[2]]).collect(),
+        // Still: no skin to pose it again.
+        joints: Vec::new(),
+        weights: Vec::new(),
+        ..(*loaded.mesh).clone()
+    };
+    let renderer = world.resource_mut::<Renderer>()?;
+    let roughness = renderer
+        .material_desc(material)
+        .map_or(0.85, |desc| desc.roughness);
+    let posed = renderer.upload_mesh(&mesh);
+    let impostor = renderer.bake_impostor(
+        &[(posed, material)],
+        ImpostorSettings {
+            frames: desc.frames.max(2),
+            resolution: desc.resolution.max(8),
+            hemisphere: true,
+            roughness,
+        },
+    );
+    Some((impostor, posed))
+}
+
+/// What a frame's crowds are drawn from: the camera, where it looks and how wide.
+struct CrowdView {
+    position: Vec3,
+    forward: Vec3,
+    /// Half the angle across the view's corners, radians: a cone round the frustum.
+    half_angle: f32,
+}
+
+impl CrowdView {
+    /// The first active camera, where it stands in the world.
+    fn of(world: &World) -> Option<Self> {
+        let (entity, camera) = world
+            .query_ref::<(Entity, &ackee_render::Camera)>()
+            .filter(|(_, camera)| camera.active)
+            .min_by_key(|(entity, _)| entity.to_bits())?;
+        let transform = world_transform(world, entity)?;
+        let aspect = world.resource::<Renderer>().map_or(16.0 / 9.0, |r| {
+            let (width, height) = r.size();
+            width as f32 / height.max(1) as f32
+        });
+        let tan_y = (camera.fov_y() * 0.5).tan();
+        let half_angle = (tan_y * (1.0 + aspect * aspect).sqrt()).atan();
+        Some(Self {
+            position: transform.translation,
+            forward: transform.forward(),
+            half_angle,
+        })
+    }
+
+    /// Whether a sphere is inside the cone round the view.
+    fn sees(&self, center: Vec3, radius: f32) -> bool {
+        let to = center - self.position;
+        let distance = to.length();
+        if distance <= radius {
+            return true;
+        }
+        let angle = (to.dot(self.forward) / distance).clamp(-1.0, 1.0).acos();
+        angle - (radius / distance).min(1.0).asin() <= self.half_angle
+    }
+}
+
+/// How a member is drawn this frame (Phase 67c).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Band {
+    /// From its VAT, its frame moving on every `step` baked frames (1: every frame, blended).
+    Mesh {
+        step: u32,
+    },
+    /// As the crowd's impostor alone.
+    Impostor,
+    /// From its VAT and as the impostor, crossing between them; the renderer works out the
+    /// fade from its own camera, so the two dithers meet exactly.
+    Both {
+        step: u32,
+    },
+    Culled,
+}
+
+/// Metres either side of an impostor's range where a member is handed to both draws, so that
+/// the renderer, whose camera may be a frame's interpolation away from this one, has both.
+const BAND_MARGIN: f32 = 1.0;
+
+fn band(lod: Option<&CrowdLodDesc>, distance: f32, impostor: bool) -> Band {
+    let Some(lod) = lod else {
+        return Band::Mesh { step: 1 };
+    };
+    if lod.cull_distance > 0.0 && distance > lod.cull_distance {
+        return Band::Culled;
+    }
+    let step = if distance < lod.near {
+        1
+    } else if distance < lod.mid {
+        2
+    } else {
+        4
+    };
+    match lod.impostor.as_ref().filter(|_| impostor) {
+        Some(far) => {
+            let (start, end) = (
+                far.distance.max(0.0),
+                far.distance.max(0.0) + far.fade.max(1e-3),
+            );
+            if distance >= end + BAND_MARGIN {
+                Band::Impostor
+            } else if distance > start - BAND_MARGIN {
+                Band::Both { step }
+            } else {
+                Band::Mesh { step }
+            }
+        }
+        None => Band::Mesh { step },
+    }
+}
+
+/// The frames a member is between at `time`, moving on every `step` baked frames: for a step
+/// above one, the frame it last landed on, unblended. Chosen from the clip time alone, so a
+/// band plays the same at any frame rate and in a replay.
+fn frames_every(clip: &VatClip, time: f32, step: u32) -> (u32, u32, f32) {
+    let (a, b, t) = frames_at(clip, time, true);
+    if step <= 1 {
+        return (a, b, t);
+    }
+    let local = a - clip.start;
+    let held = clip.start + local - local % step;
+    (held, held, 0.0)
+}
+
 /// Before the frame is drawn: each crowd's members in world space at their frames, for its
-/// [`VatRenderer`].
+/// [`VatRenderer`]; with a `lod` section, by distance band (Phase 67c).
 pub fn draw_vat_crowds(world: &mut World) {
     attach_renderers(world);
+    let view = CrowdView::of(world);
     let entities: Vec<Entity> = world
         .query_ref::<(Entity, &VatCrowd)>()
         .map(|(e, _)| e)
@@ -383,26 +591,96 @@ pub fn draw_vat_crowds(world: &mut World) {
         let Some(crowd) = world.get_mut::<VatCrowd>(entity) else {
             continue;
         };
-        let mut instances = Vec::with_capacity(crowd.members.len());
-        for (i, member) in crowd.members.iter().enumerate() {
-            let Some(clip) = crowd.clip(member.clip) else {
+        let (instances, far) = crowd.lay_out(&frame, view.as_ref());
+        let impostor = crowd.impostor;
+        let lod = crowd.lod.clone();
+        if let Some(renderer) = world.get_mut::<VatRenderer>(entity) {
+            renderer.instances = Arc::new(instances);
+            renderer.impostor =
+                impostor
+                    .zip(lod.and_then(|l| l.impostor))
+                    .map(|((impostor, _), desc)| VatImpostor {
+                        impostor,
+                        distance: desc.distance,
+                        fade: desc.fade,
+                        instances: Arc::new(far),
+                    });
+        }
+    }
+}
+
+impl VatCrowd {
+    /// This frame's instances from the VAT and from the impostor, members in order, with each
+    /// member's last placement and frames carried for its motion, by member: one that is not
+    /// drawn this frame (out of view of a crowd without shadows, past the impostor's fade,
+    /// culled) is still placed, so it moves from where it was when it is drawn again, and one
+    /// that cannot be placed (no such clip) has no history, so the next keeps its own.
+    fn lay_out(
+        &mut self,
+        frame: &ackee_scene::Transform,
+        view: Option<&CrowdView>,
+    ) -> (Vec<VatInstance>, Vec<ImpostorInstance>) {
+        let low = Vec3::from(self.asset.bounds_min);
+        let high = Vec3::from(self.asset.bounds_max);
+        let (center, radius) = match low.x <= high.x {
+            true => ((low + high) * 0.5, (high - low).length() * 0.5),
+            false => (Vec3::ZERO, 1.0),
+        };
+        let has_impostor = self.impostor.is_some();
+        let lod = self.lod.as_ref();
+        self.drawn.resize(self.members.len(), None);
+        let mut instances = Vec::with_capacity(self.members.len());
+        let mut far = Vec::new();
+        for (i, member) in self.members.iter().enumerate() {
+            let previous = self.drawn[i].take();
+            let Some(clip) = self.asset.clips.get(member.clip as usize) else {
                 continue;
             };
-            let (a, b, t) = frames_at(clip, member.time, true);
             let position = frame.translation + frame.rotation * (member.position * frame.scale);
             let rotation = frame.rotation * Quat::from_rotation_y(member.yaw);
-            let mut instance =
-                VatInstance::new(position, rotation, member.scale * frame.scale.x, (a, b, t));
-            if let Some(last) = crowd.drawn.get(i) {
+            let scale = member.scale * frame.scale.x;
+            // Its band, by distance where the crowd has a lod section (every member from the
+            // VAT, every frame, where it has none), and whether the view can see it.
+            let (band, seen) = match view {
+                Some(view) => {
+                    let sphere = position + rotation * (center * scale);
+                    (
+                        band(lod, position.distance(view.position), has_impostor),
+                        view.sees(sphere, radius * scale.abs()),
+                    )
+                }
+                None => (Band::Mesh { step: 1 }, true),
+            };
+            if matches!(band, Band::Impostor | Band::Both { .. }) {
+                far.push(ImpostorInstance::new(position, rotation, scale));
+            }
+            // Its placement is worked out whether it is drawn or not, so that one coming back
+            // into view moves from where it was. Out of view a member is only wanted for the
+            // shadow it casts, which the coarsest animation does as well as any.
+            let step = match band {
+                Band::Mesh { step } | Band::Both { step } if seen => step,
+                Band::Mesh { .. } | Band::Both { .. } if lod.is_some() => 4,
+                Band::Mesh { step } | Band::Both { step } => step,
+                Band::Impostor | Band::Culled => 4,
+            };
+            let mut instance = VatInstance::new(
+                position,
+                rotation,
+                scale,
+                frames_every(clip, member.time, step),
+            );
+            if let Some(last) = previous {
                 instance.previous_placement = last.placement;
                 instance.previous_frames = last.frames;
             }
-            instances.push(instance);
+            self.drawn[i] = Some(instance);
+            let wanted =
+                matches!(band, Band::Mesh { .. } | Band::Both { .. }) && (seen || self.shadows);
+            if wanted {
+                instances.push(instance);
+            }
         }
-        crowd.drawn = instances.clone();
-        if let Some(renderer) = world.get_mut::<VatRenderer>(entity) {
-            renderer.instances = Arc::new(instances);
-        }
+        (instances, far)
     }
 }
 

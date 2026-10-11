@@ -298,6 +298,11 @@ pub struct RenderStats {
     pub vat_shadow_instances: u32,
     /// Instanced draws the forward pass made for VAT crowds: one a crowd in view.
     pub vat_draws: u32,
+    /// Models and crowd members drawn as impostors in the view (Phase 51g, 67c), foliage's
+    /// aside.
+    pub impostor_instances: u32,
+    /// Those drawn into the sun's shadow cascades, once for every cascade.
+    pub impostor_shadow_instances: u32,
     /// Meshes in this frame's top-level acceleration structure (0 when nothing traced).
     pub ray_instances: u32,
     /// Bottom-level acceleration structures built or refitted this frame: one per mesh the

@@ -84,7 +84,7 @@ needs more.
 
 | Limit | Full | Downlevel | Per | Past it | Set by |
 |---|---|---|---|---|---|
-| <a id="vat-texels"></a>Texels in a vertex animation texture (vertices times frames) | 67,108,864 | 67,108,864 | baked asset | The bake is refused: fewer frames a second, or fewer clips. | ADR 0098; `ackee_asset::vat::VAT_MAX_ROWS` |
+| <a id="vat-texels"></a>Texels in a vertex animation texture (vertices times frames) | 67,108,864 | 67,108,864 | baked asset | The bake is refused: fewer frames a second, or fewer clips. On a GPU whose 2D textures are smaller, the rows are narrowed to fit, and an asset still too large is refused when its crowd is drawn, with what it would need, and the crowd is left out. | ADR 0098; `ackee_asset::vat::VAT_MAX_ROWS` |
 | <a id="post-effect-parameters"></a>Parameters of a game post effect | 16 | 16 | effect | The effect is refused when it loads. | ADR 0098; `ackee_scene::render_extras::MAX_POST_PARAMETERS` |
 
 ## Physics, networking and scripting

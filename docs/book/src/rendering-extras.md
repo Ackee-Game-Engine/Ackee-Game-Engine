@@ -93,8 +93,59 @@ headless server has its members where the clients draw them.
 Drawing is one instanced draw a crowd, with shadows (when asked) and motion vectors for the
 temporal filter. Each frame the CPU works out each member's two frames and tests it against the
 view, a sphere test and an 80-byte copy each; ten thousand members lay out in well under a
-millisecond. Both tiers draw crowds the same way: the members are vertex attributes and the
-textures are read with `textureLoad`, which the Downlevel tier has.
+millisecond. Members out of view of a crowd without shadows are not handed to the renderer at
+all. Both tiers draw crowds the same way: the members are vertex attributes and the textures
+are read with `textureLoad`, which the Downlevel tier has.
+
+The textures' rows are as wide as the GPU allows, up to 4,096 texels. An asset with more
+texels than the GPU's largest texture holds is refused with what it would need (and its crowd
+not drawn) rather than made into a texture the GPU cannot hold; bake fewer frames a second or
+fewer clips.
+
+A crowd seen from far away does not need every member animated every frame, or drawn as a
+mesh at all. A `lod` section draws it by distance from the camera:
+
+```ron
+vat_crowd: Some((
+    vat: "robots.vat.ron",
+    grid: Some((columns: 100, rows: 100, spacing: 1.5, clip: "Walk")),
+    lod: Some((
+        near: 25.0,          // every baked frame, blended, nearer than this
+        mid: 60.0,           // every second baked frame out to here, every fourth beyond
+        cull_distance: 250.0, // nobody drawn past this (0: no limit)
+        impostor: Some((distance: 80.0, fade: 8.0, clip: "Idle", time: 0.0)),
+    )),
+)),
+```
+
+The bands are chosen from each member's distance and its own clip time alone, so a band plays
+the same at any frame rate and in a replay. Past the impostor's `distance` a member is drawn as
+an octahedral impostor of the mesh in one pose of one clip (baked when the crowd is first
+drawn), one quad each, and over `fade` metres the member's mesh dithers out as the impostor
+dithers in, so no pixel opens up between them. Without a `lod` section every member is drawn
+from the textures every frame, as before.
+
+## Impostors for any model
+
+Any entity drawing a model can give way to an octahedral impostor of it in the distance:
+
+```ron
+(
+    name: Some("Water tower"),
+    mesh: Some(Gltf("models/water_tower.glb")),
+    impostor: Some((distance: 150.0, fade: 15.0, frames: 8, resolution: 128, hemisphere: true, shadows: true)),
+),
+```
+
+When the model has arrived, the renderer bakes the impostor from what it draws (its mesh and
+further primitives with their materials, or its last level of detail where it has levels), and
+every entity drawing the same model with the same settings shares it: a thousand rocks of one
+prefab are one bake and one draw. Nearer than `distance` the model draws as it always did; over
+`fade` metres it dithers out as the impostor dithers in; past that the impostor is drawn alone,
+as one quad, and with `shadows` it casts the shadow (turned to face the sun, with the views
+nearest the sun's direction). The model itself stays in the ray scene, the voxel clipmap and the
+sun's shadows where those are built, as a model behind a closed room's walls does, since they
+want its real surface. Both tiers draw impostors.
 
 From gameplay (ABI 1.44), a crowd's members are read, replaced, added and told which clip to
 play:

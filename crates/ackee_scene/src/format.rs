@@ -1347,6 +1347,10 @@ pub struct EntityDesc {
     /// A crowd of a baked mesh (see [`crate::render_extras::VatCrowdDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vat_crowd: Option<crate::render_extras::VatCrowdDesc>,
+    /// The model drawn as an impostor in the distance (see
+    /// [`crate::render_extras::ImpostorDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impostor: Option<crate::render_extras::ImpostorDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -5906,7 +5910,8 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         destructible,
         soft_body,
         lens_flare,
-        vat_crowd
+        vat_crowd,
+        impostor
     );
     for component in &instance.components {
         match merged
@@ -7372,6 +7377,7 @@ mod tests {
             soft_body: Some(Default::default()),
             lens_flare: Some(Default::default()),
             vat_crowd: Some(Default::default()),
+            impostor: Some(Default::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

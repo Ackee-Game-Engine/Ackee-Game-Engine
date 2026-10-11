@@ -152,7 +152,7 @@ pub use hair::{
     HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
-pub use impostor::{GpuImpostor, ImpostorSettings};
+pub use impostor::{GpuImpostor, ImpostorInstance, ImpostorSettings, MeshImpostor};
 pub use morphs::VERTEX_MORPH_SLOTS;
 pub use native_caps::NativeCaps;
 pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};
@@ -201,7 +201,7 @@ pub use terrain::{
 };
 pub use toon::{OutlineSettings, ToonSettings};
 pub use trails::{Trail, TrailPoint, TrailRenderer};
-pub use vat::{GpuVat, VatInstance, VatRenderer};
+pub use vat::{GpuVat, VatImpostor, VatInstance, VatRenderer};
 pub use virtual_geometry::{
     PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,
     VirtualSettings,

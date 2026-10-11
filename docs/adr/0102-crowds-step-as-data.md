@@ -65,7 +65,12 @@ and hashed but never fed back into the step.
 - Five thousand agents in a debug build step in tens of milliseconds. A release build and the
   bands keep the night market inside the frame, and `docs/perf.md` has no number for it from
   this container.
-- Impostors are not drawn for far agents (Phase 51g's billboards are not wired to VAT members).
-  The one-draw VAT path covers ten thousand members, as Phase 63b's test shows.
+- Far agents are drawn as impostors where the crowd asks for it (a `lod` section, amended into
+  ADR 0098 on 2026-10-10): the members' animation moves on every second or fourth baked frame
+  by distance band, past a distance they are an octahedral impostor of the mesh in one pose,
+  cross-faded with it, and past a cull distance not drawn; members out of view of a crowd
+  without shadows are not handed to the renderer. The drawing bands are the crowd's own and set
+  apart from the simulation's (`near`, `far`), which decide how often an agent thinks.
+  `docs/perf.md` has ten thousand agents and the night market measured on the reference GPU.
 - Once Phase 26 exists, agents can become data components without changing the step: the
   crate's state is already plain data.

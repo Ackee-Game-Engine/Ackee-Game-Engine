@@ -214,6 +214,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "impostor_mip.wgsl",
         include_str!("shaders/impostor_mip.wgsl"),
     ),
+    (
+        "impostor_shadow.wgsl",
+        include_str!("shaders/impostor_shadow.wgsl"),
+    ),
     ("hzb.wgsl", include_str!("shaders/hzb.wgsl")),
     (
         "meshlet_cull.wgsl",

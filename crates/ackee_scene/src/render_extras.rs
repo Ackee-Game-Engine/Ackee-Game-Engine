@@ -1,4 +1,5 @@
-//! Rendering extras' assets (Phase 63): lens flares and a game's own post effects.
+//! Rendering extras' assets (Phase 63): lens flares and a game's own post effects, crowds drawn
+//! from vertex animation textures, and impostors for any model (Phase 51g).
 
 use std::collections::BTreeMap;
 
@@ -360,6 +361,99 @@ pub struct VatCrowdDesc {
     /// Members that walk as a crowd (Phase 67).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub walk: Option<CrowdWalkDesc>,
+    /// How members are drawn with distance (Phase 67c): their animation played less often,
+    /// impostors far away, and none past a distance. `None` draws every member every frame, as
+    /// a crowd always was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lod: Option<CrowdLodDesc>,
+}
+
+/// How a crowd's members are drawn with their distance from the camera (Phase 67c). Every band
+/// is chosen from the member's distance alone, so a frame drawn twice is drawn the same.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CrowdLodDesc {
+    /// Nearer than this, metres, a member's animation plays every baked frame and blends
+    /// between them.
+    pub near: f32,
+    /// Out to this, it moves on every second baked frame; past it, every fourth.
+    pub mid: f32,
+    /// Far members drawn as an impostor of the mesh, baked when the crowd is first drawn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impostor: Option<CrowdImpostorDesc>,
+    /// Members farther than this, metres, are not drawn at all; 0 draws them at any distance.
+    pub cull_distance: f32,
+}
+
+impl Default for CrowdLodDesc {
+    fn default() -> Self {
+        Self {
+            near: 25.0,
+            mid: 60.0,
+            impostor: Some(CrowdImpostorDesc::default()),
+            cull_distance: 0.0,
+        }
+    }
+}
+
+/// A crowd's impostor (Phase 67c): the mesh in one pose of one clip, baked from the vertex
+/// animation texture, drawn for members from `distance` out and cross-faded with the mesh over
+/// `fade` metres.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CrowdImpostorDesc {
+    pub distance: f32,
+    pub fade: f32,
+    /// The clip the pose comes from (empty for the first) and the seconds into it.
+    pub clip: String,
+    pub time: f32,
+    /// Views along each side of the atlas, and pixels along each side of one view.
+    pub frames: u32,
+    pub resolution: u32,
+}
+
+impl Default for CrowdImpostorDesc {
+    fn default() -> Self {
+        Self {
+            distance: 80.0,
+            fade: 8.0,
+            clip: String::new(),
+            time: 0.0,
+            frames: 8,
+            resolution: 64,
+        }
+    }
+}
+
+/// An entity's `impostor` section (Phase 51g): its model drawn as an octahedral impostor from
+/// `distance` metres out, cross-faded with the mesh over `fade` metres. The impostor is baked
+/// from the entity's mesh and materials when it is first drawn (the cook has no renderer), and
+/// shared by every entity drawing the same model with the same settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImpostorDesc {
+    pub distance: f32,
+    pub fade: f32,
+    /// Views along each side of the atlas, and pixels along each side of one view.
+    pub frames: u32,
+    pub resolution: u32,
+    /// Views from above only (trees, rocks, buildings), or from every side.
+    pub hemisphere: bool,
+    /// Whether the impostor casts a shadow where the mesh has gone.
+    pub shadows: bool,
+}
+
+impl Default for ImpostorDesc {
+    fn default() -> Self {
+        Self {
+            distance: 60.0,
+            fade: 6.0,
+            frames: 8,
+            resolution: 128,
+            hemisphere: true,
+            shadows: true,
+        }
+    }
 }
 
 impl VatCrowdDesc {

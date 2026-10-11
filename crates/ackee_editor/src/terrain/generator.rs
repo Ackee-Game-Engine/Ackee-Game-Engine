@@ -712,6 +712,7 @@ pub fn scatter_card(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState,
                         tilt: 0.0,
                         runtime: false,
                         sampler: Sampler::Surface,
+                        impostor: None,
                     });
                     panel.scatter_layer = edited.layers.len() - 1;
                     changed = true;

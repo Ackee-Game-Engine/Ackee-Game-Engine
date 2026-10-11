@@ -50,6 +50,32 @@ Culling is per member on the CPU (a sphere from the bake's bounds); shadows take
 A compute cull like foliage's would win only past tens of thousands of members, and Phase 67c
 will measure that against the reference GPU.
 
+**Amended (2026-10-10).**
+
+- *The device's texture limit.* The textures were made 4,096 wide and as tall as the bake was,
+  up to 16,384 rows, with nothing asking the device. `Renderer::create_vat` now lays the
+  texels out as wide as the device's 2D textures allow (still up to 4,096; the shader is told
+  the width, so any width reads the same texels) and refuses an asset that would need more rows
+  than the device has, with the rows, the width and the limit in the error
+  (`RenderError::TooLarge`); the engine logs it once and leaves that crowd undrawn. Splitting
+  a VAT over several textures would cost every member a branch and a second bind for an asset
+  that is already 64 million texels, which no crowd needs.
+- *Members that cannot be drawn.* The engine kept each member's last placement in a list
+  indexed by the instances it drew, so a member skipped for a missing clip gave every member
+  after it the next one's placement, and wrong motion vectors. The history is kept by member
+  now, and a member that is not drawn has none.
+- *Bands, culling and impostors (Phase 67c).* A crowd with a `lod` section is drawn by distance
+  bands from the camera: every baked frame near, every second or fourth farther (held, not
+  blended, and chosen from the member's own clip time, so a band is the same at any frame rate),
+  an octahedral impostor of the mesh in one pose past a distance, cross-faded over a fade with
+  the members' meshes, and nothing past a cull distance. The impostor is the one Phase 51g
+  bakes for anything, from the VAT frame posed as a still mesh. The renderer works out each
+  member's share of the cross-fade from its own camera (the fourth number of an instance's
+  frames), which is the camera the impostor's fade is drawn from, so the two dithers meet
+  exactly. Members out of the view of a crowd without shadows are no longer handed to the
+  renderer at all; their placement is still worked out, so one coming back into view moves
+  from where it was. A crowd without a `lod` section is drawn as before, every member every
+  frame.
 ### Post effects: one interface, validated when added, frame settings carry them
 
 An effect is a function `effect(input: PostInput) -> vec4<f32>`. The engine puts the

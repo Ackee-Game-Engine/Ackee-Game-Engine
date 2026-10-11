@@ -145,20 +145,12 @@ pub fn rig_step_lines(
 }
 
 impl Editor {
-    /// Starts or stops recording what an entity's rig nodes and full-body effectors do. False
-    /// for an entity with neither an animation graph nor a rig.
+    /// Starts or stops recording what an entity's rig nodes and full-body effectors do. A
+    /// skinned humanoid that gameplay has not given a rig yet records from the moment it gets
+    /// one ([`ackee_engine::rigs::record_rig`]). False for an entity with no animation graph,
+    /// no rig and no humanoid skeleton.
     pub fn record_rig(&mut self, entity: Entity, record: bool) -> bool {
-        let world = self.world_mut();
-        let mut found = false;
-        if let Some(graph) = world.get_mut::<AnimationGraph>(entity) {
-            graph.set_record_rig(record);
-            found = true;
-        }
-        if let Some(rig) = world.get_mut::<CharacterRig>(entity) {
-            rig.record = record;
-            found = true;
-        }
-        found
+        ackee_engine::rigs::record_rig(self.world_mut(), entity, record)
     }
 
     /// What the entity's rig did on the last tick: its graph's rig nodes in the order they ran,

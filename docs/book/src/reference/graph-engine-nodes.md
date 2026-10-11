@@ -265,7 +265,12 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.debug_arrow` | `from`: vec3, `to`: vec3, `color`: color, `on_top`: bool |  | `debug_line` |
+| `native.debug_box` | `center`: vec3, `half_extents`: vec3, `rotation`: quat, `color`: color, `on_top`: bool |  | `debug_line` |
+| `native.debug_capsule` | `a`: vec3, `b`: vec3, `radius`: f32, `color`: color, `on_top`: bool |  | `debug_line` |
+| `native.debug_circle` | `center`: vec3, `u`: vec3, `v`: vec3, `radius`: f32, `color`: color, `on_top`: bool |  | `debug_line` |
 | `native.debug_line` | `from`: vec3, `to`: vec3, `color`: color, `on_top`: bool |  | `debug_line` |
+| `native.debug_sphere` | `center`: vec3, `radius`: f32, `color`: color, `on_top`: bool |  | `debug_line` |
 | `native.log` | `message`: string |  | `log` |
 
 ## Entities

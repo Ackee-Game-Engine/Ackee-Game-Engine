@@ -1632,6 +1632,17 @@ struct DisplayProbe : ackee::Component {
     using ackee::Component::window_mode;
 };
 
+// ABI 1.25: bindings across entities and components by type.
+struct BindingsProbe : ackee::Component {
+    using ackee::Component::add_component;
+    using ackee::Component::bind_event;
+    using ackee::Component::entities_with;
+    using ackee::Component::has_component;
+    using ackee::Component::has_event_bindings;
+    using ackee::Component::remove_component;
+    using ackee::Component::unbind_event;
+};
+
 // ABI 1.26: bus volumes, overlap queries and a character's resize.
 struct ShipshapeProbe : ackee::Component {
     using ackee::Component::bus_volume;
@@ -1727,6 +1738,65 @@ struct WeatherProbe : ackee::Component {
     using ackee::Component::weather_changed;
     using ackee::Component::weather_events;
 };
+
+// ABI 1.25: what the binding and component calls were last asked, as the SDK sent it.
+struct FakeBindings {
+    std::uint32_t source = 0;
+    std::uint32_t listener = 0;
+    std::string event;
+    std::string component;
+    std::string function;
+    std::uint32_t binds = 0;
+    std::uint32_t unbinds = 0;
+    std::string added;
+    std::string removed;
+    std::uint32_t capacity_asked = 0;
+} g_bindings;
+
+std::string text_of(AckeeStr s) { return std::string(s.data, s.length); }
+
+AckeeStatus fake_event_bind(void*, AckeeEntity source, AckeeStr event, AckeeEntity listener, AckeeStr component,
+                            AckeeStr function) {
+    g_bindings.source = source.index;
+    g_bindings.listener = listener.index;
+    g_bindings.event = text_of(event);
+    g_bindings.component = text_of(component);
+    g_bindings.function = text_of(function);
+    g_bindings.binds += 1;
+    return g_bindings.function == "on_opened" ? ACKEE_OK : ACKEE_ERROR;
+}
+
+AckeeStatus fake_event_unbind(void*, AckeeEntity, AckeeStr event, AckeeEntity, AckeeStr, AckeeStr) {
+    g_bindings.unbinds += 1;
+    return text_of(event) == "opened" ? ACKEE_OK : ACKEE_ERROR;
+}
+
+bool fake_component_has(void*, AckeeEntity entity, AckeeStr component) {
+    return entity.index == 7 && text_of(component) == "game.Door";
+}
+
+AckeeStatus fake_component_add(void*, AckeeEntity, AckeeStr component) {
+    g_bindings.added = text_of(component);
+    return g_bindings.added == "game.Door" ? ACKEE_ERROR : ACKEE_OK;
+}
+
+AckeeStatus fake_component_remove(void*, AckeeEntity, AckeeStr component) {
+    g_bindings.removed = text_of(component);
+    return g_bindings.removed == "game.Door" ? ACKEE_OK : ACKEE_ERROR;
+}
+
+// Twenty doors: more than the SDK's first buffer holds, so it asks again with room for all.
+std::uint32_t fake_entities_with_component(void*, AckeeStr component, AckeeEntity* out, std::uint32_t capacity) {
+    g_bindings.capacity_asked = capacity;
+    if (text_of(component) != "game.Door") {
+        return 0;
+    }
+    const std::uint32_t count = 20;
+    for (std::uint32_t i = 0; i < count && i < capacity; ++i) {
+        out[i] = AckeeEntity{100 + i, 1};
+    }
+    return count;
+}
 
 // ABI 1.26: bus volumes, overlap queries and a character's resize.
 struct FakeShipshape {
@@ -3217,13 +3287,12 @@ const AckeeApi g_api{
     fake_asset_state,
     fake_foot_features_set,
     fake_foot_state,
-    // ABI 1.25's bindings and components are exercised by the probe modules, not here.
-    nullptr,
-    nullptr,
-    nullptr,
-    nullptr,
-    nullptr,
-    nullptr,
+    fake_event_bind,
+    fake_event_unbind,
+    fake_component_has,
+    fake_component_add,
+    fake_component_remove,
+    fake_entities_with_component,
     fake_audio_bus_volume_set,
     fake_audio_bus_volume_get,
     fake_overlap_sphere,
@@ -4155,6 +4224,55 @@ int main() {
         check(!probe.has_bus_reverb() && !probe.set_bus_reverb(ackee::Bus::Sfx, ackee::Reverb::tunnel()) &&
                   !probe.clear_bus_reverb(ackee::Bus::Sfx),
               "an older host has no bus reverb");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.25: bindings and components by type, here and on 1.24, where the SDK answers for
+    // the engine without calling it.
+    {
+        BindingsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_event_bindings(), "the fake host is ABI 1.25 or newer");
+        const ackee::Entity door{AckeeEntity{7, 3}};
+        const ackee::Entity guard{AckeeEntity{9, 1}};
+        check(probe.bind_event(door, "opened", guard, "game.Guard", "on_opened") && g_bindings.source == 7 &&
+                  g_bindings.listener == 9 && g_bindings.event == "opened" && g_bindings.component == "game.Guard",
+              "a binding goes to the engine as given");
+        check(!probe.bind_event(door, "opened", guard, "game.Guard", "nowhere"), "a refused binding is false");
+        check(probe.unbind_event(door, "opened", guard, "game.Guard", "on_opened") &&
+                  !probe.unbind_event(door, "shut", guard, "game.Guard", "on_opened"),
+              "an unbinding");
+        check(probe.has_component(door, "game.Door") && !probe.has_component(guard, "game.Door"),
+              "a component by type");
+        check(probe.add_component(guard, "game.Torch") && g_bindings.added == "game.Torch" &&
+                  !probe.add_component(door, "game.Door"),
+              "an addition, and one the entity already has refused");
+        check(probe.remove_component(door, "game.Door") && !probe.remove_component(door, "game.Torch"),
+              "a removal");
+        const auto doors = probe.entities_with("game.Door");
+        check(doors.size() == 20 && doors.front().raw().index == 100 && doors.back().raw().index == 119 &&
+                  g_bindings.capacity_asked == 20,
+              "every entity holding it, the buffer grown to fit");
+        check(probe.entities_with("game.Nothing").empty(), "none of a type nobody holds");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_EVENT_BIND_MINOR - 1;
+        old_api.event_bind = nullptr;
+        old_api.event_unbind = nullptr;
+        old_api.component_has = nullptr;
+        old_api.component_add = nullptr;
+        old_api.component_remove = nullptr;
+        old_api.entities_with_component = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        const std::uint32_t binds = g_bindings.binds;
+        check(!probe.has_event_bindings() && !probe.bind_event(door, "opened", guard, "game.Guard", "on_opened") &&
+                  !probe.unbind_event(door, "opened", guard, "game.Guard", "on_opened") &&
+                  !probe.has_component(door, "game.Door") && !probe.add_component(guard, "game.Torch") &&
+                  !probe.remove_component(door, "game.Door") && probe.entities_with("game.Door").empty() &&
+                  g_bindings.binds == binds,
+              "an older host has none of them, and nothing is called");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

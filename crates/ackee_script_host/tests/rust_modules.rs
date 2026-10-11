@@ -282,6 +282,39 @@ fn frozen_abi_1_23_module_still_loads() {
 
 /// A module built against ABI 1.25 (Phase 37f's bindings and component calls) loads on a
 /// newer host and finds `component_has` where 1.25 put it (Phase 39e).
+/// A module built against ABI 1.24 (Phase 35's foot features) loads on a newer host and finds
+/// `foot_features_set` and `foot_state` where 1.24 put them (Phase 37f, which took 1.25).
+#[test]
+fn frozen_abi_1_24_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_24())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_24");
+    let ty = "probe_abi_1_24.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("height"), Some(PropertyValue::F32(5.0)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("table_holds_1_24"), Some(PropertyValue::Bool(true)));
+    // No rig on the entity: both calls fail, from where 1.24 put them, and write nothing.
+    assert_eq!(get("features_refused"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("state_refused"), Some(PropertyValue::Bool(true)));
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn frozen_abi_1_25_module_still_loads() {
     let mut world = World::new();
@@ -1506,7 +1539,7 @@ fn reactivity_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_reactivity(&mut host, &mut world, "probe_rust.Observer");
-    host.unload_all(&mut world);
+    common::check_requirements_end_with_modules(&mut host, &mut world);
 }
 
 /// ABI 1.48: a walking crowd's agents from Rust gameplay code. The C++ half is

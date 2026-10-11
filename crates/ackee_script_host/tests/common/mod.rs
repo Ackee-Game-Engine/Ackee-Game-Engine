@@ -42,7 +42,7 @@ pub use pads::check_pads;
 #[allow(unused_imports)]
 pub use players::check_players;
 #[allow(unused_imports)]
-pub use reactivity::check_reactivity;
+pub use reactivity::{check_reactivity, check_requirements_end_with_modules};
 #[allow(unused_imports)]
 pub use render_extras::check_render_extras;
 #[allow(unused_imports)]
@@ -189,6 +189,28 @@ pub fn probe_abi_1_23() -> PathBuf {
         target_dir
             .join("debug")
             .join(library_file_name("probe_abi_1_23"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.24 probe module and returns its path.
+pub fn probe_abi_1_24() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_24");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_24", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_24 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_24"))
     })
     .clone()
 }

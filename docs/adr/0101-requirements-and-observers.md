@@ -78,3 +78,28 @@ and every existing replay is unchanged.
   do their other run-time setup.
 - Phase 26's data components will meet requirements and fire observers through the same world
   calls once they exist, with no change to this design.
+
+## Amendment (2026-10-10, the audit of Phases 36-67)
+
+- **A Changed observer ignores its own writes.** The first flush stamped every Changed
+  observer's look before any of them ran, so an observer writing the component it watches saw
+  its own write in the next round and ran again, up to the 64-round limit, on every flush. Now
+  each Changed observer looks, runs, has its queued commands applied, and only then is stamped,
+  with the change tick advanced past it: its own writes are seen, others' are not. Observers run
+  in registration order within a round, so one that runs later sees an earlier one's writes in
+  the same round.
+- **A Changed observer's look costs a pass over the ticks.** It reads the component's change
+  ticks archetype by archetype and sorts only the entities that changed, where it used to
+  collect and sort every entity holding the component.
+- **`notify_despawn` lasts until the next flush.** The despawn it announces has to come before
+  the flush; one that never comes is forgotten there, so a later removal from the still-living
+  entity runs its Removed observers as usual.
+- **Gameplay's requirements end with the modules.** `ScriptHost::unload_all` ends every
+  requirement made through `component_require`, as it ends observers, since a required module
+  component could no longer be made.
+- **The SDK and ABI comments said removals were seen "while the component is still there".**
+  That holds for engine observers only. A gameplay observer's call is queued to the host's next
+  update, after the component or the entity has gone, as the Consequences above say; the
+  comments now say so.
+- **Requirements are still declared by a runtime call.** The plan wanted them in the module
+  descriptor (an extension table); that is an ABI change left for a later minor.

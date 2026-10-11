@@ -1,0 +1,510 @@
+//! Phase 36d: the engine nodes by category, behaving as the SDKs' calls do.
+//!
+//! Each category gets a probe graph -- a component whose `probe` function runs a chain of the
+//! category's nodes and keeps what they answered in variables -- and the test checks what it
+//! read and what it did to the world. The debug shapes are held to the Rust probe's: the same
+//! box, sphere, capsule, circle and arrow drawn from a graph and from `probe_rust.Concierge`
+//! are the same lines to the bit. The coverage test and the generated reference say that every
+//! call has a node; these say that the nodes do what the calls do.
+
+mod common;
+
+use std::path::PathBuf;
+
+use ackee_core::math::Vec3;
+use ackee_ecs::{Entity, World};
+use ackee_reflect::PropertyValue;
+use ackee_scene::{DebugLines, Transform};
+use ackee_script_host::ScriptHost;
+
+/// One step of a probe graph's `probe` function.
+enum Step<'a> {
+    /// An impure node: called in turn, its pins set from constants.
+    Call(&'a str, &'a str),
+    /// An impure node whose output `out` is kept in the variable `var`.
+    CallKeep(&'a str, &'a str, &'a str, &'a str),
+    /// A pure node whose output `out` is kept in the variable `var`.
+    Read(&'a str, &'a str, &'a str, &'a str),
+}
+
+/// A component graph with `variables` (name, type) and a `probe` function running `steps` in
+/// order.
+fn probe_graph(variables: &[(&str, &str)], steps: &[Step<'_>]) -> String {
+    let mut nodes = vec![r#"(id: 1, key: "function.Entry")"#.to_owned()];
+    let mut links = Vec::new();
+    let mut last = (1, "then");
+    let mut id = 1;
+    let chain = |links: &mut Vec<String>, last: &mut (usize, &str), node: usize| {
+        links.push(format!(
+            r#"(from: ({}, "{}"), to: ({node}, "exec"))"#,
+            last.0, last.1
+        ));
+        *last = (node, "then");
+    };
+    for step in steps {
+        id += 1;
+        match step {
+            Step::Call(key, pins) => {
+                nodes.push(format!(r#"(id: {id}, key: "{key}", pins: {{{pins}}})"#));
+                chain(&mut links, &mut last, id);
+            }
+            Step::CallKeep(key, pins, out, var) | Step::Read(key, pins, out, var) => {
+                let node = id;
+                nodes.push(format!(r#"(id: {node}, key: "{key}", pins: {{{pins}}})"#));
+                if matches!(step, Step::CallKeep(..)) {
+                    chain(&mut links, &mut last, node);
+                }
+                id += 1;
+                nodes.push(format!(r#"(id: {id}, key: "self.set.{var}")"#));
+                links.push(format!(r#"(from: ({node}, "{out}"), to: ({id}, "Value"))"#));
+                chain(&mut links, &mut last, id);
+            }
+        }
+    }
+    let variables: Vec<String> = variables
+        .iter()
+        .map(|(name, ty)| format!(r#"(name: "{name}", type: "{ty}")"#))
+        .collect();
+    format!(
+        "(\n    version: 1,\n    kind: Component,\n    variables: [{}],\n    functions: [\n        (\n            name: \"probe\",\n            nodes: [\n                {}\n            ],\n            links: [\n                {}\n            ],\n        ),\n    ],\n)\n",
+        variables.join(", "),
+        nodes.join(",\n                "),
+        links.join(",\n                "),
+    )
+}
+
+/// A fresh directory holding `files` as graph assets, loaded as the module `probes` beside the
+/// Rust probe module.
+fn setup(test: &str, files: &[(&str, String)]) -> (World, ScriptHost) {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, common::probe_rust("a"))
+        .unwrap();
+    let dir: PathBuf = common::workspace_root()
+        .join("target")
+        .join("ackee-test-graphs")
+        .join(format!("categories-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.join(format!("{name}.graph.ron")), text).unwrap();
+    }
+    host.load_graph_module(&mut world, "probes", &dir)
+        .unwrap_or_else(|e| panic!("{e}"));
+    (world, host)
+}
+
+/// Runs a probe graph's `probe` on `entity`.
+fn probe(host: &mut ScriptHost, world: &mut World, entity: Entity, ty: &str) {
+    host.call_function(world, entity, ty, "probe", &[])
+        .unwrap_or_else(|e| panic!("{ty}.probe: {e}"));
+}
+
+/// A probe graph's variable, by name.
+fn var(host: &ScriptHost, world: &World, entity: Entity, ty: &str, name: &str) -> PropertyValue {
+    host.get_property(world, entity, ty, name)
+        .unwrap_or_else(|| panic!("{ty}.{name} missing"))
+}
+
+// ----- Debug ---------------------------------------------------------------------------------
+
+/// The shapes `probe_rust.Concierge`'s `draw` draws, as graph nodes with the same arguments.
+fn shapes_graph() -> String {
+    probe_graph(
+        &[],
+        &[
+            Step::Call(
+                "native.debug_line",
+                r#""from": [0.0, 0.0, 0.0], "to": [1.0, 2.0, 3.0], "color": [1.0, 0.0, 0.0, 1.0], "on_top": true"#,
+            ),
+            Step::Call(
+                "native.debug_box",
+                r#""center": [1.0, 0.5, -1.0], "half_extents": [0.5, 0.25, 1.5], "rotation": [0.0, 0.38268343, 0.0, 0.9238795], "color": [1.0, 0.0, 0.0, 1.0], "on_top": false"#,
+            ),
+            Step::Call(
+                "native.debug_sphere",
+                r#""center": [0.0, 1.0, 0.0], "radius": 0.75, "color": [1.0, 1.0, 1.0, 1.0], "on_top": false"#,
+            ),
+            Step::Call(
+                "native.debug_capsule",
+                r#""a": [0.3, 0.0, 0.1], "b": [0.7, 1.8, -0.2], "radius": 0.4, "color": [1.0, 1.0, 1.0, 1.0], "on_top": true"#,
+            ),
+            Step::Call(
+                "native.debug_arrow",
+                r#""from": [-1.0, 0.2, 0.0], "to": [2.0, 1.1, 0.7], "color": [0.2, 0.9, 0.2, 0.5], "on_top": false"#,
+            ),
+        ],
+    )
+}
+
+fn lines(world: &mut World) -> Vec<String> {
+    let lines = std::mem::take(&mut world.resource_mut::<DebugLines>().unwrap().lines);
+    lines
+        .iter()
+        .map(|l| {
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            format!(
+                "{:?} {:?} {:?} {}",
+                bits(&l.from),
+                bits(&l.to),
+                bits(&l.color),
+                l.on_top
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn debug_shape_nodes_draw_the_sdks_lines_to_the_bit() {
+    let (mut world, mut host) = setup("debug", &[("Shapes", shapes_graph())]);
+    world.insert_resource(DebugLines::default());
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "probe_rust.Concierge")
+        .unwrap();
+    host.add_script(&mut world, entity, "probes.Shapes")
+        .unwrap();
+    host.call_function(&mut world, entity, "probe_rust.Concierge", "draw", &[])
+        .unwrap();
+    let from_rust = lines(&mut world);
+    probe(&mut host, &mut world, entity, "probes.Shapes");
+    let from_graph = lines(&mut world);
+    // A line, a box (12), a sphere (72), a capsule (100) and an arrow (5).
+    assert_eq!(from_rust.len(), 1 + 12 + 72 + 100 + 5);
+    assert_eq!(from_graph, from_rust);
+    // And a circle on its own, in the plane it is given.
+    let circle = probe_graph(
+        &[],
+        &[Step::Call(
+            "native.debug_circle",
+            r#""center": [0.0, 1.0, 0.0], "u": [1.0, 0.0, 0.0], "v": [0.0, 0.0, 1.0], "radius": 2.0, "color": [1.0, 1.0, 1.0, 1.0], "on_top": false"#,
+        )],
+    );
+    let (mut world, mut host) = setup("circle", &[("Circle", circle)]);
+    world.insert_resource(DebugLines::default());
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "probes.Circle")
+        .unwrap();
+    probe(&mut host, &mut world, entity, "probes.Circle");
+    let drawn = &world.resource::<DebugLines>().unwrap().lines;
+    assert_eq!(drawn.len(), 24);
+    for line in drawn {
+        let [x, y, z] = line.from;
+        assert!(((x * x + z * z).sqrt() - 2.0).abs() < 1e-5 && y == 1.0);
+    }
+}
+
+// ----- Physics -------------------------------------------------------------------------------
+
+#[test]
+fn physics_nodes_move_and_ask_after_bodies() {
+    use ackee_physics::{Collider, ColliderDesc, Physics, RigidBody, RigidBodyDesc, ShapeDesc};
+    let graph = probe_graph(
+        &[
+            ("velocity", "vec3"),
+            ("spin", "vec3"),
+            ("pushed", "vec3"),
+            ("near", "array<entity>"),
+            ("everything", "u32"),
+        ],
+        &[
+            Step::Call("native.set_velocity", r#""velocity": [1.0, 0.0, 0.0]"#),
+            Step::Read("native.velocity", "", "Result", "velocity"),
+            Step::Call(
+                "native.set_angular_velocity",
+                r#""velocity": [0.0, 2.0, 0.0]"#,
+            ),
+            Step::Read("native.angular_velocity", "", "Result", "spin"),
+            Step::Call("native.apply_impulse", r#""impulse": [0.0, 0.0, 3.0]"#),
+            Step::Read("native.velocity", "", "Result", "pushed"),
+            Step::Read(
+                "native.overlap_sphere",
+                r#""center": [0.0, 1.0, 0.0], "radius": 1.0, "mask": 0"#,
+                "Result",
+                "near",
+            ),
+            Step::Read(
+                "native.layer_mask",
+                r#""layer": "default""#,
+                "Result",
+                "everything",
+            ),
+        ],
+    );
+    let (mut world, mut host) = setup("physics", &[("Mover", graph)]);
+    world.insert_resource(Physics::default());
+    let body = world.spawn_bundle((
+        Transform::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+        RigidBody(RigidBodyDesc::default()),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [0.5, 0.5, 0.5],
+            },
+            density: 1.0,
+            ..Default::default()
+        }),
+    ));
+    // The physics world takes the body on its first step.
+    let mut physics = world.remove_resource::<Physics>().unwrap();
+    physics.step(&mut world, std::time::Duration::from_secs_f32(1.0 / 60.0));
+    world.insert_resource(physics);
+    host.add_script(&mut world, body, "probes.Mover").unwrap();
+    probe(&mut host, &mut world, body, "probes.Mover");
+    assert_eq!(
+        var(&host, &world, body, "probes.Mover", "velocity"),
+        PropertyValue::Vec3([1.0, 0.0, 0.0])
+    );
+    assert_eq!(
+        var(&host, &world, body, "probes.Mover", "spin"),
+        PropertyValue::Vec3([0.0, 2.0, 0.0])
+    );
+    // A cube of a cubic metre at density 1 weighs a kilogram: 3 N·s add 3 m/s.
+    let PropertyValue::Vec3(pushed) = var(&host, &world, body, "probes.Mover", "pushed") else {
+        panic!()
+    };
+    assert!(
+        (pushed[2] - 3.0).abs() < 1e-4 && pushed[0] == 1.0,
+        "{pushed:?}"
+    );
+    assert_eq!(
+        var(&host, &world, body, "probes.Mover", "near"),
+        PropertyValue::Array(vec![PropertyValue::Entity(body.to_bits())]),
+        "the sphere overlaps the body"
+    );
+    assert_ne!(
+        var(&host, &world, body, "probes.Mover", "everything"),
+        PropertyValue::U32(0)
+    );
+}
+
+// ----- Time ----------------------------------------------------------------------------------
+
+#[test]
+fn clock_nodes_pause_and_scale_the_game() {
+    let graph = probe_graph(
+        &[("paused", "bool"), ("scale", "f32"), ("real", "f32")],
+        &[
+            Step::Call("native.set_paused", r#""paused": true"#),
+            Step::Read("native.paused", "", "Result", "paused"),
+            Step::Call("native.set_time_scale", r#""scale": 0.5"#),
+            Step::Read("native.time_scale", "", "Result", "scale"),
+            Step::Read("native.real_delta", "", "Result", "real"),
+        ],
+    );
+    let (mut world, mut host) = setup("clock", &[("Clock", graph)]);
+    let mut time = ackee_core::Time::default();
+    time.update_with_delta(std::time::Duration::from_millis(20));
+    world.insert_resource(time);
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "probes.Clock").unwrap();
+    probe(&mut host, &mut world, entity, "probes.Clock");
+    assert_eq!(
+        var(&host, &world, entity, "probes.Clock", "paused"),
+        PropertyValue::Bool(true)
+    );
+    assert_eq!(
+        var(&host, &world, entity, "probes.Clock", "scale"),
+        PropertyValue::F32(0.5)
+    );
+    assert_eq!(
+        var(&host, &world, entity, "probes.Clock", "real"),
+        PropertyValue::F32(0.02)
+    );
+    let time = world.resource::<ackee_core::Time>().unwrap();
+    assert!(time.paused() && time.scale() == 0.5, "the game's clock");
+    // In a networked session the clock is the server's: the node is an error.
+    world.insert_resource(ackee_net::NetRole::Client);
+    assert!(
+        host.call_function(&mut world, entity, "probes.Clock", "probe", &[])
+            .is_err(),
+        "a client cannot pause the game"
+    );
+}
+
+// ----- Input ---------------------------------------------------------------------------------
+
+#[test]
+fn keyboard_and_mouse_nodes_read_the_input() {
+    use ackee_platform::{Input, KeyCode, MouseButton};
+    let graph = probe_graph(
+        &[
+            ("w", "bool"),
+            ("s", "bool"),
+            ("left", "bool"),
+            ("delta", "vec2"),
+        ],
+        &[
+            Step::Read(
+                "native.key_down",
+                &format!(r#""key": {}.0"#, ackee_script_api::ACKEE_KEY_W),
+                "Result",
+                "w",
+            ),
+            Step::Read(
+                "native.key_down",
+                &format!(r#""key": {}.0"#, ackee_script_api::ACKEE_KEY_S),
+                "Result",
+                "s",
+            ),
+            Step::Read(
+                "native.mouse_down",
+                &format!(r#""button": {}.0"#, ackee_script_api::ACKEE_MOUSE_LEFT),
+                "Result",
+                "left",
+            ),
+            Step::Read("native.mouse_delta", "", "Result", "delta"),
+        ],
+    );
+    let (mut world, mut host) = setup("input", &[("Keys", graph)]);
+    let mut input = Input::default();
+    input.set_key(KeyCode::KeyW, true);
+    input.set_mouse_button(MouseButton::Left, true);
+    input.add_mouse_motion(ackee_core::math::Vec2::new(3.0, -2.0));
+    world.insert_resource(input);
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "probes.Keys").unwrap();
+    probe(&mut host, &mut world, entity, "probes.Keys");
+    assert_eq!(
+        var(&host, &world, entity, "probes.Keys", "w"),
+        PropertyValue::Bool(true)
+    );
+    assert_eq!(
+        var(&host, &world, entity, "probes.Keys", "s"),
+        PropertyValue::Bool(false)
+    );
+    assert_eq!(
+        var(&host, &world, entity, "probes.Keys", "left"),
+        PropertyValue::Bool(true)
+    );
+    assert_eq!(
+        var(&host, &world, entity, "probes.Keys", "delta"),
+        PropertyValue::Vec2([3.0, -2.0])
+    );
+}
+
+// ----- Sprites, particles and the camera -----------------------------------------------------
+
+#[test]
+fn sprite_particle_and_camera_nodes_set_their_components() {
+    use ackee_render::{Camera, ParticleEmitter};
+    let graph = probe_graph(
+        &[],
+        &[
+            Step::Call("native.set_particles_emitting", r#""emitting": false"#),
+            Step::Call("native.set_exposure_compensation", r#""stops": 1.5"#),
+            Step::Call("native.set_camera_focus_distance", r#""metres": 4.0"#),
+        ],
+    );
+    let (mut world, mut host) = setup("components", &[("Setter", graph)]);
+    let entity = world.spawn_bundle((
+        Transform::default(),
+        ParticleEmitter::new(
+            ackee_scene::format::ParticlesDesc {
+                emitting: true,
+                ..Default::default()
+            },
+            None,
+            1,
+        ),
+        Camera {
+            physical: Some(ackee_render::PhysicalCamera::default()),
+            ..Default::default()
+        },
+    ));
+    assert!(world.get::<ParticleEmitter>(entity).unwrap().emitting);
+    host.add_script(&mut world, entity, "probes.Setter")
+        .unwrap();
+    probe(&mut host, &mut world, entity, "probes.Setter");
+    assert!(!world.get::<ParticleEmitter>(entity).unwrap().emitting);
+    let camera = world.get::<Camera>(entity).unwrap().physical.unwrap();
+    assert_eq!(camera.exposure_compensation, 1.5);
+    assert_eq!(camera.focus_distance, 4.0);
+}
+
+// ----- Networking, terrain and saves without them --------------------------------------------
+
+#[test]
+fn networking_terrain_and_save_nodes_answer_for_a_world_without_them() {
+    let graph = probe_graph(
+        &[
+            ("mode", "i32"),
+            ("owner", "u32"),
+            ("found_ground", "bool"),
+            ("found_save", "bool"),
+        ],
+        &[
+            Step::Read("native.net_mode", "", "Result", "mode"),
+            Step::Read("native.net_owner", "", "Result", "owner"),
+            Step::Read(
+                "native.terrain_height",
+                r#""location": [0.0, 0.0, 0.0]"#,
+                "found",
+                "found_ground",
+            ),
+            Step::Read(
+                "native.save_peek",
+                r#""slot": "nothing", "name": "score""#,
+                "found",
+                "found_save",
+            ),
+        ],
+    );
+    let (mut world, mut host) = setup("standalone", &[("Alone", graph)]);
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "probes.Alone").unwrap();
+    probe(&mut host, &mut world, entity, "probes.Alone");
+    assert_eq!(
+        var(&host, &world, entity, "probes.Alone", "mode"),
+        PropertyValue::I32(ackee_script_api::ACKEE_NET_STANDALONE as i32)
+    );
+    assert_eq!(
+        var(&host, &world, entity, "probes.Alone", "owner"),
+        PropertyValue::U32(ackee_script_api::ACKEE_NET_NO_OWNER),
+        "nobody owns an entity outside a session"
+    );
+    assert_eq!(
+        var(&host, &world, entity, "probes.Alone", "found_ground"),
+        PropertyValue::Bool(false)
+    );
+    assert_eq!(
+        var(&host, &world, entity, "probes.Alone", "found_save"),
+        PropertyValue::Bool(false)
+    );
+}
+
+// ----- Audio ---------------------------------------------------------------------------------
+
+#[test]
+fn a_positional_sound_node_asks_for_the_sound_where_it_is() {
+    let graph = probe_graph(
+        &[("handle", "u32")],
+        &[Step::CallKeep(
+            "native.sound_play_at",
+            r#""path": "sounds/door.wav", "position": [1.0, 2.0, 3.0], "volume": 0.5, "min_distance": 1.0, "max_distance": 20.0, "rolloff": 0, "bus": 0, "looping": false"#,
+            "Result",
+            "handle",
+        )],
+    );
+    let (mut world, mut host) = setup("audio", &[("Speaker", graph)]);
+    world.insert_resource(ackee_audio::Audio::silent());
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, "probes.Speaker")
+        .unwrap();
+    probe(&mut host, &mut world, entity, "probes.Speaker");
+    assert_ne!(
+        var(&host, &world, entity, "probes.Speaker", "handle"),
+        PropertyValue::U32(0)
+    );
+    let requests = world.resource::<ackee_scene::EngineRequests>().unwrap();
+    let asked = requests.audio.iter().any(|request| {
+        matches!(
+            request,
+            ackee_scene::AudioRequest::PlayAt { path, position, volume, looping: false, .. }
+                if path == "sounds/door.wav" && *position == [1.0, 2.0, 3.0] && *volume == 0.5
+        )
+    });
+    assert!(
+        asked,
+        "the sound was asked for where the node said: {:?}",
+        requests.audio
+    );
+}

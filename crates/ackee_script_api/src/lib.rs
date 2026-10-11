@@ -4053,8 +4053,9 @@ pub struct AckeeApi {
     // entity, the one the trigger happened to; the host calls it at the start of its next
     // update or fixed update after the trigger, in the order the triggers happened and, for
     // one trigger, in the order the observers were added. Added, changed and event triggers are
-    // seen at the end of the stage they happen in; removals at once, while the component is
-    // still there.
+    // seen at the end of the stage they happen in, and removals at once, but every call waits
+    // for that next update: by the time a removal's observer runs, the component, or the whole
+    // entity if it was despawned, is gone. A changed observer is not called for its own writes.
     /// From now on, whenever `component` is added to an entity that lacks `required`, a
     /// `required` with its defaults is added too, at once, before anything else sees the
     /// entity. False for a name the host does not know, an engine component it cannot add with

@@ -64,6 +64,7 @@ mod api_weather;
 mod api_weather_map;
 mod api_world_origin;
 mod bindings;
+mod debug_shapes;
 mod error;
 mod graph;
 mod module;
@@ -1343,6 +1344,13 @@ impl ScriptHost {
         out.expect("the callback always runs")
     }
 
+    /// How many paths graphs' latent `move_to` nodes are walking (Phase 36e). A walk ends when
+    /// it arrives or fails, and when the graph that started it goes ([`ScriptHost::despawn`],
+    /// a despawn by the engine, a removed component, a hot reload).
+    pub fn graph_walks(world: &World) -> usize {
+        natives_api::walks(world)
+    }
+
     /// The description of an engine function, hidden halves of latent ones included.
     pub fn native_desc(&self, name: &str) -> Option<FunctionDesc> {
         natives::find(name).map(|n| n.desc.clone())
@@ -2006,6 +2014,42 @@ impl ScriptHost {
         std::mem::take(&mut self.events)
     }
 
+    /// Cancels the latent engine calls that graph objects were waiting on when they went --
+    /// despawned, removed, reloaded or unloaded -- through each call's `#cancel` engine
+    /// function (Phase 36c), so work that outlives its polls ends with the graph that asked:
+    /// a `move_to`'s walk, a montage. Calls without a cancel simply stop being polled. Runs at
+    /// the start of every update and fixed update, and at once after the host's own despawns,
+    /// removals, reloads and unloads; in type order, and for each type in the order its
+    /// objects went, so a run cancels the same things in the same order every time.
+    pub(crate) fn cancel_orphaned_waits(&mut self, world: &mut World) {
+        let mut orphans = Vec::new();
+        for &ty_ptr in &self.types {
+            // SAFETY: type records are never freed.
+            let ty = unsafe { ty_ptr.as_ref() };
+            if let Some(graph) = &ty.graph {
+                orphans.extend(graph.take_orphans());
+            }
+        }
+        for orphan in orphans {
+            let cancel = ackee_graph::latent_cancel_name(&orphan.native);
+            if natives::find(&cancel).is_none() {
+                continue;
+            }
+            let mut args = orphan.args;
+            let result = self.with_graph_host(world, orphan.entity, |host| {
+                host.call_native(&cancel, &std::mem::take(&mut args))
+            });
+            if let Err(error) = result {
+                ackee_core::log::warn!(
+                    target: "script",
+                    %error,
+                    native = %orphan.native,
+                    "a latent call left by a graph that went could not be cancelled"
+                );
+            }
+        }
+    }
+
     /// Applies what callbacks requested: despawns, then event delivery.
     fn finish(&mut self, world: &mut World, mut state: HostState) {
         let events = std::mem::take(&mut state.events);
@@ -2077,6 +2121,7 @@ impl ScriptHost {
     /// `World::resource_scope`).
     pub fn update(&mut self, world: &mut World, delta_seconds: f32) {
         self.elapsed += f64::from(delta_seconds);
+        self.cancel_orphaned_waits(world);
         self.run_graph_events(world);
         self.run_bound_calls(world);
         self.run_observer_calls(world);
@@ -2093,6 +2138,7 @@ impl ScriptHost {
     /// instance added this frame gets its first fixed tick in the next frame's steps. The calls
     /// observers (ABI 1.47) queued since the last update or fixed update are made first.
     pub fn fixed_update(&mut self, world: &mut World, step_seconds: f32) {
+        self.cancel_orphaned_waits(world);
         self.run_observer_calls(world);
         self.dispatch(
             world,
@@ -2583,8 +2629,9 @@ impl ScriptHost {
         events.push(destroyed);
         self.deliver(events);
         self.drop_bindings(entity, false);
-        // Its observers (ABI 1.47) end with it.
+        // Its observers (ABI 1.47) end with it, and what its graphs were waiting on.
         api_reactivity::drop_observers(world, |o| o.observer == entity);
+        self.cancel_orphaned_waits(world);
         despawned
     }
 
@@ -2821,6 +2868,10 @@ impl ScriptHost {
             }
         }
 
+        // What the old objects' graphs were waiting on ends with them, before their runtimes
+        // are swapped for the new ones'.
+        self.cancel_orphaned_waits(world);
+
         // 3. Swap type records to the new code.
         let mut report = ReloadReport {
             module: old_name.clone(),
@@ -2925,8 +2976,12 @@ impl ScriptHost {
         self.graph_libraries.clear();
         self.graph_assets.clear();
         self.graph_events.clear();
-        // No component is left to observe with (ABI 1.47).
+        // What the graphs were waiting on ends with them.
+        self.cancel_orphaned_waits(world);
+        // No component is left to observe with (ABI 1.47), and no module to declare what a
+        // component requires or to make a required module component.
         api_reactivity::drop_observers(world, |_| true);
+        api_reactivity::drop_requirements(world);
         if let Some(pending) = world.resource_mut::<PendingObserverCalls>() {
             pending.0.clear();
         }

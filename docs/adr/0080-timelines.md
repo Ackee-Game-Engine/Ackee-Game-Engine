@@ -79,3 +79,22 @@ order with the same arguments.
   are not undone by `Restore`; they happened.
 - Montage state is per graph instance; reloading a graph's file ends its montages without a
   result, which the book notes.
+
+## Amendment (2026-10-10, the audit of Phases 36-67)
+
+- **An event can stop or ask after any playing sequence, its own included.** The tick took the
+  whole list of playing sequences out of the world while it moved them, so an event calling
+  `sequence_stop` or `sequence_time` found no sequence at all: not its own, and not another.
+  Each sequence is now taken out only while it moves, with its handle and the time the tick
+  moves it to left where `time` finds them; a stop asked for during the tick is taken at once
+  (`time` answers none from then on, and a sequence that stops itself fires nothing after that
+  event) and settled at the tick's end, once gameplay code has returned, since `Restore` writes
+  module fields through the very host the event is running in.
+- **The record of what ended is bounded.** `Sequences::finished` holds the handles that ended
+  on the last tick only, and an animation graph keeps the results of its last 64 montages
+  (`MONTAGE_RESULTS_KEPT`); a montage asked after once it has been forgotten is `Unknown`.
+- **A run caught mid-sequence compares by its values.** The game report carries, while a
+  sequence plays, its time and every number its property tracks key (`"sequences"`), left out
+  of the report otherwise, so every report from before is unchanged. The demo's opening has a
+  parity row of its own captured inside it (`demo_opening`, frame 60), whose screenshot and
+  report hold the sun's dimmed intensity in Rust, C++ and the graph.

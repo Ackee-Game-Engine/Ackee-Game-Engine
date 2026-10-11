@@ -2380,8 +2380,10 @@ protected:
     // one the trigger happened to; the engine calls it at the start of its next update or fixed
     // update after the trigger, in the order the triggers happened and, for one trigger, in the
     // order the observers were added. Additions, changes and events are seen at the end of the
-    // stage they happen in; removals at once, while the component is still there. On an older
-    // host nothing can be required or observed: as the Rust SDK.
+    // stage they happen in, and removals at once, but every call waits for that next update: by
+    // the time a removal's observer runs, the component, or the whole entity if it was
+    // despawned, is gone, so the observer cannot read it. A changed observer is not called for
+    // its own writes. On an older host nothing can be required or observed: as the Rust SDK.
 
     /// Whether the host has the ABI 1.47 calls.
     [[nodiscard]] bool has_reactivity() const { return api().abi_minor >= ACKEE_REACTIVITY_MINOR; }

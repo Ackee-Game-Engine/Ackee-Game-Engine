@@ -876,7 +876,7 @@ fn cpp_reactivity_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_reactivity(&mut host, &mut world, &format!("{target}.CppObserver"));
-        host.unload_all(&mut world);
+        common::check_requirements_end_with_modules(&mut host, &mut world);
     }
 }
 

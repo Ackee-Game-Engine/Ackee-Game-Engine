@@ -70,6 +70,13 @@ fn bezier(p: [Vec3; 4], t: f32) -> Vec3 {
 /// How finely the curve is measured.
 const SPLINE_STEPS: usize = 64;
 
+/// The most FABRIK passes spline IK makes to put the tip on its target; it stops sooner once
+/// the tip is within [`SPLINE_TIP_TOLERANCE`].
+const SPLINE_PASSES: usize = 64;
+
+/// How close spline IK puts the tip to a target in reach, metres.
+pub const SPLINE_TIP_TOLERANCE: f32 = 1.0e-4;
+
 /// Lays a chain (base first, each the parent of the next) along a curve from its base to
 /// `target`: a tail that curls to a point, a spine that bends to a reach. The curve leaves the
 /// base the way the first bone points and arrives the way the last bone pointed, turned
@@ -144,8 +151,9 @@ pub fn spline_ik(
             solved[i] = solved[i - 1] + direction * lengths[i - 1];
         }
         // The curve is shorter than the chain where it bends, so the tip falls short of the
-        // target: a few passes of FABRIK from the curve's shape close the gap and keep the bend.
-        for _ in 0..8 {
+        // target: passes of FABRIK from the curve's shape close the gap and keep the bend, until
+        // the tip is within a tenth of a millimetre.
+        for _ in 0..SPLINE_PASSES {
             solved[last] = target;
             for i in (0..last).rev() {
                 let direction = (solved[i] - solved[i + 1]).normalize_or_zero();
@@ -156,7 +164,7 @@ pub fn spline_ik(
                 let direction = (solved[i] - solved[i - 1]).normalize_or_zero();
                 solved[i] = solved[i - 1] + direction * lengths[i - 1];
             }
-            if solved[last].distance_squared(target) < 1e-10 {
+            if solved[last].distance(target) < SPLINE_TIP_TOLERANCE {
                 break;
             }
         }
@@ -320,9 +328,10 @@ mod tests {
             );
         }
         assert!(
-            at[5].distance(target) < 0.08,
-            "the tip ends near the target: {}",
-            at[5]
+            at[5].distance(target) < 1e-3,
+            "the tip ends on the target, to a millimetre: {} is {} m off",
+            at[5],
+            at[5].distance(target)
         );
         // Evenly: no joint takes the whole bend.
         let bends: Vec<f32> = (1..5)

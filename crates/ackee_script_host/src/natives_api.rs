@@ -3130,6 +3130,13 @@ struct Move {
     last_time: f64,
 }
 
+/// How many `move_to` walks are under way.
+pub(crate) fn walks(world: &ackee_ecs::World) -> usize {
+    world
+        .resource::<Moves>()
+        .map_or(0, |moves| moves.moves.len())
+}
+
 /// `move_to`'s start: finds a path from the entity to the goal and remembers it.
 unsafe fn move_to_start(host: *mut c_void, me: Entity, args: &[PropertyValue]) -> Answer {
     let who = target(me, &args[0]);

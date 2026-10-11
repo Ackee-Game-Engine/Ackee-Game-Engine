@@ -72,3 +72,20 @@ has.
   trait has `scores` for when they are.
 - Consoles need their vendors' agreements; Epic Online Services can follow as a second backend.
 - Graph modules declare no tests: `test_fail` and `test_pass` have no node.
+
+## Amendment (2026-10-10, the audit of Phases 36-67)
+
+- **A child's result line is JSON made by `serde_json`.** It was written with Rust's `{:?}`,
+  which escapes control characters as `\u{1b}`, a form JSON cannot read, so a failing test whose
+  message held one came back as "reported nothing". The line is now `serde_json`'s, and the
+  round trip is tested with a message of quotes, back slashes, escape codes and Unicode.
+- **The runner is tested end to end.** `ackee test` on a project with two tests that save into a
+  slot of the same name and a failing one runs them in processes of their own, two at a time;
+  each saver finds its own marker in a save directory of its own, the failure's message comes
+  back whole, `--filter` runs only what it names, and MCP's `test.game` gives the same answers
+  with a filter each way.
+- **Breachline ships as a base pack and a patch pack**, tested: the sample packaged with its
+  sounds in a chunk of their own, a patch written over an older release whose level differs,
+  holding the level alone, and the old packs with the patch showing exactly the new release.
+  Where the player is built, the patched release runs, and a mod named in the player's
+  `<data directory>/<game>/mods/load_order.txt` is mounted over it.

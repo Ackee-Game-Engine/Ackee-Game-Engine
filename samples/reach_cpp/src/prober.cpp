@@ -32,8 +32,17 @@ public:
         set_global("ray_distance", static_cast<double>(hit ? hit->distance : 0.0f));
         set_global("ray_normal_y", static_cast<double>(hit ? hit->normal.y : 0.0f));
         set_global("ray_hit", hit ? 1.0 : 0.0);
+        const ackee::Vec3 point = hit ? hit->point : ackee::Vec3{0.0f, 0.0f, 0.0f};
+        set_global("ray_x", static_cast<double>(point.x));
+        set_global("ray_y", static_cast<double>(point.y));
+        set_global("ray_z", static_cast<double>(point.z));
+        const bool on_crate = hit && hit->entity == *box;
+        set_global("ray_on_crate", on_crate ? 1.0 : 0.0);
         const auto velocity = this->velocity(*box);
         set_global("crate_vz", static_cast<double>(velocity ? velocity->z : 0.0f));
+        if (ticks == 12) {
+            set_global("crate_vz_moving", static_cast<double>(velocity ? velocity->z : 0.0f));
+        }
         const auto at = get_transform(*box);
         set_global("crate_x", static_cast<double>(at ? at->translation.x : 0.0f));
         const auto children = static_cast<std::int32_t>(children_of(entity()).size());

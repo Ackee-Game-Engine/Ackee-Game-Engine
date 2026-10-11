@@ -245,7 +245,9 @@ impl FlareRenderer {
                     },
                     count: None,
                 },
-                texture(1, wgpu::TextureSampleType::Depth),
+                // The depth target as an unfilterable float texture: the GL backend cannot
+                // load from a depth texture.
+                texture(1, unfiltered),
                 texture(2, unfiltered),
                 texture(3, unfiltered),
             ],

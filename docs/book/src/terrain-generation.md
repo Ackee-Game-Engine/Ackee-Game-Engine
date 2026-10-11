@@ -182,8 +182,20 @@ out to the cull distance each instance is one quad facing the camera, showing th
 views blended, lit with the baked normals and set at the baked depth so it meets the ground
 where the tree would. Over the `fade` metres after `distance` the mesh fades out as the
 impostor fades in, with complementary dithers, so every pixel is covered exactly once. Both
-render tiers draw them; shadows still come from the mesh. `Renderer::bake_impostor` bakes one of
-any meshes, for crowds and props as well as trees.
+render tiers draw them; a tree layer's shadows still come from its mesh, out to the cull
+distance.
+
+Scattered props get theirs from the scatter layer or from their prefab. A prop layer with an
+`impostor` writes it on every prop it places, over what the prefab says:
+
+```ron
+(name: "boulders", place: Prefab("prefabs/boulder.ron"), radius: 3.0,
+ impostor: Some((distance: 120.0, fade: 10.0))),
+```
+
+and a prefab can carry its own `impostor` section, as any model can (see
+[Rendering extras](rendering-extras.md#impostors-for-any-model)). Every prop of one model with
+one setting shares one impostor and one draw.
 
 ## Heightmaps in and out
 
@@ -236,5 +248,5 @@ scatter this way; see [the samples](samples.md#highlands).
 
 ## Not yet
 
-Drawing runtime scatter layers, impostor shadows, and prop placement by the cook are not built
+Drawing runtime scatter layers and prop placement by the cook are not built
 (ADR 0088).

@@ -1069,6 +1069,7 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         soft_body,
         lens_flare,
         vat_crowd,
+        impostor,
         components,
         children,
         level,

@@ -198,6 +198,12 @@ the 2.56. It is also the one cost in the phase that does not care about the reso
 fourth frame is the obvious next move (they cover 64 m and 256 m, where a frame changes least),
 and it is left to the ray-tracing phase, which revisits how the scene is kept for tracing.
 
+**Since 2026-10-10** the clipmap keeps what stands still (the settled layer) and gives a large
+triangle a thread per row: on the same sample the voxelize pass is 0.085 ms rather than 2.3 ms,
+with the same voxels and the same screenshot. See
+[the settled layer](#the-voxel-clipmaps-settled-layer-and-rows-pass-on-the-gi-sample-port-of-7b0ce149e)
+below.
+
 ## The parallel schedule (Phase 15)
 
 `crates/ackee_engine/examples/many_entities.rs` is the simulation benchmark: a world larger
@@ -3573,6 +3579,152 @@ whoever makes it:
 - **The rule.** Build the pass when, at 1000 shadowed lights, it is faster than the baseline at
   the same resolution and nearer the reference on both a still and a moving camera. Downlevel,
   and GPUs without ray queries, keep clustered shading whatever wins.
+
+## Crowds from vertex animation textures, with and without bands (Phases 63b and 67c)
+
+Measured 2026-10-10 on the reference machine (RTX 4070, Windows 11, Vulkan, the Full tier,
+release build) **while four other agents were building and using the GPU: provisional, busy
+machine**; a quiet re-measure is planned. Each line is 300 frames after 60 of warm-up, waiting
+for the GPU after every frame, so a frame's time is the CPU's work and the GPU's together.
+
+```bash
+cargo run --release -p ackee_engine --example crowd_bench -- --agents 10000
+cargo run --release -p ackee_engine --example crowd_bench -- --agents 10000 --width 3840 --height 2160
+cargo run --release -p ackee_engine --example crowd_bench -- --agents 10000 --lod
+cargo run --release -p ackee_engine --example crowd_bench -- --agents 10000 --walk --lod
+```
+
+The scene is the engine's own path end to end: a `vat_crowd` of the ragdoll playground's robot
+(`robots.vat.ron`, its three clips baked at 30 frames a second) spawned by the scene loader as
+a 100 × 100 grid 1.5 m apart, every member walking, a ground plane and a sun with shadows, the
+temporal filter on, the camera 6 m up at one edge looking across the square. Each frame steps
+the crowd by the fixed step, lays it out with `draw_vat_crowds` (its own time below) and renders.
+`--lod` gives the crowd the bands Phase 67c added (every frame within 25 m, every second baked
+frame to 60 m and every fourth beyond, the impostor from 80 m over 8 m, nobody past 250 m);
+`--walk` makes the members agents that walk (Phase 67's simulation steps them every frame too).
+
+| Crowd | Resolution | Drawn from the VAT (in view / into shadows) | As impostors | Frame: mean | Median | 95th percentile | Laying out |
+|---|---|---|---|---|---|---|---|
+| 10,000, every member from the VAT (63b) | 1080p | 7,942 / 10,000 | 0 | 6.02–6.09 ms (164–166 fps) | 5.91–5.98 ms (167–169 fps) | 6.94–7.08 ms (141–144 fps) | 0.69–0.75 ms |
+| the same | 4K | 7,942 / 10,000 | 0 | 8.35 ms (120 fps) | 8.27 ms (121 fps) | 9.36 ms (107 fps) | 0.73 ms |
+| 10,000 with the bands (67c) | 1080p | 2,826 / 4,768 | 5,594 | 4.26 ms (235 fps) | 4.11 ms (243 fps) | 5.03 ms (199 fps) | 0.80 ms |
+| the same | 4K | 2,826 / 4,768 | 5,594 | 6.13 ms (163 fps) | 6.01 ms (167 fps) | 6.92 ms (144 fps) | 0.65 ms |
+| 10,000 agents walking, every member from the VAT | 1080p | 7,938 / 10,000 | 0 | 31.51 ms (32 fps) | 31.67 ms (32 fps) | 34.65 ms (29 fps) | 0.63 ms |
+| 10,000 agents walking, with the bands | 1080p | 2,841 / 4,760 | 5,596 | 30.38 ms (33 fps) | 30.67 ms (33 fps) | 34.12 ms (29 fps) | 0.74 ms |
+| the same | 4K | 2,841 / 4,760 | 5,596 | 34.05 ms (29 fps) | 31.16 ms (32 fps) | 46.54 ms (21 fps) | 0.74 ms |
+
+The GPU's share, from the passes' timestamps: 10,000 members from the VAT cost 2.13–2.25 ms of
+shadow cascades and 1.45–1.52 ms of forward pass at 1080p (3.42 ms of forward at 4K); with the
+bands, 0.98 ms of cascades and 1.07 ms of forward (3.15 ms at 4K). The bands take a third off the
+frame at 1080p and a quarter at 4K, most of it in the shadows, where the far members are one
+card each instead of the robot's triangles.
+
+**Ten thousand VAT instances draw in budget** (63b's line): 6 ms at 1080p and 8.4 ms at 4K, all
+of them with shadows, inside a 16.67 ms (60 fps) frame with room to spare. **Ten thousand
+agents draw in budget too** (67c's line): with the bands the drawing is 4.3 ms at 1080p and
+6.1 ms at 4K. Walking, the frame is about 30 ms (33 fps), and the difference is the simulation:
+stepping ten thousand agents with ORCA and the flow fields on the busy machine takes about 25 ms
+a step (the walking frame less the standing one), which is Phase 67's simulation and outside the
+drawing this measures. It runs on the fixed step, so at 60 fps it is that every frame.
+
+### The night market's crowd (Phase 67)
+
+The 5,000-agent night market (`samples/lights_*`), on the same busy machine (**provisional**),
+through the release player and the sample's Rust module. On 2026-10-10 the sample's `level.ron`
+did not load (its crowd line closed the entity before its `components`), so the first runs are
+of a scratch copy with that one parenthesis moved; the scene has since been regenerated with the
+fix, and the 2026-10-11 runs are of the sample as it ships:
+
+```bash
+target/release/ackee_player --module target/release/lights_rust.dll \
+    --scene samples/lights_assets/level.ron \
+    --mute --headless-size 1920x1080 --frames 900 --frame-times 600 --screenshot market.png
+```
+
+| Run | Resolution | Mean | Median | 99th percentile |
+|---|---|---|---|---|
+| the sample as it ships, 2026-10-11 (two runs) | 1080p | 31.26–31.56 ms (32 fps) | 31.27–31.57 ms | 33.88–46.20 ms |
+| the same, 2026-10-11 | 4K | 48.66 ms (21 fps) | 49.06 ms | 59.92 ms |
+| the scratch copy, 2026-10-10 (three runs) | 1080p | 32.75–40.01 ms (25–31 fps) | 32.82–36.78 ms | 38.43–106.85 ms |
+| the scratch copy, 2026-10-10 | 4K | 49.01 ms (20 fps) | 48.74 ms | 53.46 ms |
+| the scratch copy with a `lod` section (within 20 m every frame, to 40 m every second, impostors from 50 m over 6 m) | 1080p | 33.76 ms (30 fps) | 33.81 ms | 37.11 ms |
+| the same | 4K | 55.47 ms (18 fps) | 55.40 ms | 61.68 ms |
+
+A profile of 400 frames (`--profile`) says where the time goes, at 1080p: the crowd's fixed step
+(`vat crowds`: the agents' steering and the members' clips) takes 18.1–19.7 ms of the CPU's
+22.7–25.2 ms frame, and the GPU's forward pass 10.7–10.9 ms (the 500 lanterns' clustered lights
+shading five thousand robots), with the shadow cascades at 0.17 ms and the depth and motion
+pre-pass at 0.5 ms. The bands change nothing here: the square is 80 m across and the camera
+stands in it, so almost every agent is nearer than the impostor's 50 m, and the frame is the
+simulation's and the lights'. The market is not in budget at 60 fps on this machine today; it is
+the agents' step that has to come down, which is Phase 67's simulation rather than its drawing.
+
+## The voxel clipmap's settled layer and rows pass, on the gi sample (port of 7b0ce149e)
+
+Measured 2026-10-10 on the reference machine (RTX 4070, Windows 11, Vulkan, release build), on
+the busy machine (**provisional**). The gi sample's Cornell box runs its tour; the probes trace
+the acceleration structures on this GPU, and the room's reflection probe keeps the clipmap
+built. "Before" is the same build with `ACKEE_VOXEL_SETTLE=0 ACKEE_VOXEL_ROWS=0`, which
+voxelizes every surface every frame with a thread a triangle as the clipmap did before the port
+(and copies an empty settled layer where it used to clear, which costs the same).
+
+```bash
+target/release/ackee run samples/gi_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/gi_assets/replays/tour.ron --frames 900 --frame-times 600 --screenshot gi.png
+ACKEE_VOXEL_SETTLE=0 ACKEE_VOXEL_ROWS=0 target/release/ackee run samples/gi_rust ...   # before
+# The voxelize pass's own GPU time, from 600 frames with --profile:
+target/release/ackee run samples/gi_rust --release --mute --headless-size 1920x1080 \
+    --replay samples/gi_assets/replays/tour.ron --frames 600 --profile gi.json
+```
+
+| | Before | Rows only | After |
+|---|---|---|---|
+| frame, mean (two runs) | 6.48–7.23 ms (138–154 fps) | | 4.13–4.40 ms (227–242 fps) |
+| frame, median | 6.29–7.07 ms | | 4.00–4.31 ms |
+| voxelize, GPU, mean | 2.32 ms | 0.60 ms | 0.085 ms |
+| voxelize, GPU, median | 2.08 ms | 0.54 ms | 0.059 ms |
+
+The screenshot at frame 900 is the same file byte for byte before and after, and
+`tests/voxel.rs` holds every cascade to a full rebuild frame by frame through a move, a camera
+step, a despawn and a spawn. The frame loses 2.3–2.8 ms, the voxelize pass's 2.2 ms and the encoding of its dispatches,
+in line with what the change found in Breachline on the side branch (5.21 ms to 0.42 ms).
+
+## Baked light probes read per pixel (overlapping volumes)
+
+Measured 2026-10-10 on the reference machine (RTX 4070, Windows 11, release build) **while
+four other agents were building and using the GPU: provisional, busy machine**; a quiet
+re-measure is planned. Each number is the median of 300 frames after 30 of warm-up, the pass
+alone timed by GPU timestamps around it; two runs agreed within 0.01 ms at 1080p and 0.04 ms at
+4K.
+
+```bash
+cargo run --release -p ackee_render --example probe_reads -- --width 1920 --height 1080
+cargo run --release -p ackee_render --example probe_reads -- --width 3840 --height 2160
+```
+
+The question is whether to allow more probes per pixel, which overlapping probe volumes would
+need: today a pixel reads the eight corner probes of its cell in one volume. The example reads a
+baked volume the way `probe_corner` in `common/lighting.wgsl` does -- four texels of the
+`Rgba16Float` 3D texture a probe, the wrap-around and visibility weights, the order-1 spherical
+harmonics along the normal -- in a full-screen pass over a surface sloping through a 48 × 16 × 48
+probe grid, so neighbouring pixels read neighbouring probes as a frame's do. 16 probes is two
+overlapping volumes of eight; 27 and 64 are 3³ and 4³ neighbourhoods. "Over none" is the pass's
+time less the same pass reading no probes (0.03 ms at 1080p, 0.12 ms at 4K), so it is the reads'
+own cost, which is linear in the probes read: about 0.017 ms per probe per pixel at 1080p and
+0.068 ms at 4K. The last column is what a frame of 16.67 ms (60 fps) becomes with the reads
+added, once per pixel, so with no overdraw.
+
+| Probes a pixel | 1080p: reads | 1080p: a 60 fps frame becomes | 4K: reads | 4K: a 60 fps frame becomes |
+|---|---|---|---|---|
+| 8 (one volume, as today) | 0.13 ms | 16.80 ms (59.5 fps) | 0.46–0.50 ms | 17.12–17.16 ms (58.3–58.4 fps) |
+| 16 (two volumes) | 0.28 ms | 16.95 ms (59.0 fps) | 1.03 ms | 17.70 ms (56.5 fps) |
+| 27 (3 × 3 × 3) | 0.44–0.45 ms | 17.11–17.12 ms (58.4 fps) | 1.76–1.77 ms | 18.43–18.44 ms (54.2–54.3 fps) |
+| 64 (4 × 4 × 4) | 1.10–1.11 ms | 17.76–17.78 ms (56.2–56.3 fps) | 4.34–4.35 ms | 21.01–21.02 ms (47.6 fps) |
+
+On D3D12 at 1080p the same: 0.13, 0.28, 0.44 and 1.09 ms. Reading 16 probes where pixels
+fall in two volumes costs one extra eighth of a millisecond at 1080p and half a millisecond at
+4K, and only for those pixels. A 4³ neighbourhood everywhere would take a quarter of a 4K
+frame's budget at 60 fps.
 
 ## A synth voice (Phase 64)
 

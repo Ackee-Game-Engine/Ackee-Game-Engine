@@ -52,6 +52,25 @@ pub struct Particle {
     pub from: Vec3,
     /// Stuck where it hit something, for the rest of its life.
     pub stuck: bool,
+    /// Its number in its emitter, in the order they were born: what a depth collision read
+    /// back from the GPU names it by (Phase 41c).
+    pub id: u32,
+    /// Its age when a collision last changed its course (`NEG_INFINITY` for never): a depth
+    /// hit read back from a frame before that is already spent.
+    pub collided_at: f32,
+}
+
+/// A particle that met the frame's depth in the Full tier's compute pass (Phase 41c), read back
+/// from the GPU a frame or two later: which emitter of an entity's (its index in
+/// [`ParticleEmitter::with_children`]), which particle, where it met the surface, the surface's
+/// normal facing the camera, and how old the particle was then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticleDepthHit {
+    pub emitter: u32,
+    pub id: u32,
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub age: f32,
 }
 
 /// A surface a particle's segment hit: where, and which way it faces.
@@ -164,6 +183,11 @@ pub struct ParticleEmitter {
     pub trails: Vec<crate::trails::Trail>,
     /// The trails' texture; `None` draws the soft dot's middle.
     pub trail_texture: Option<Handle<GpuTexture>>,
+    /// The next particle's number ([`Particle::id`]).
+    next_id: u32,
+    /// The entity and the index among its emitters a frame's copy was made from, so that a
+    /// depth hit the GPU read back finds its way home (Phase 41c).
+    pub(crate) owner: Option<(ackee_ecs::Entity, u32)>,
 }
 
 impl Component for ParticleEmitter {}
@@ -198,6 +222,8 @@ impl ParticleEmitter {
             trail_texture: None,
             texture,
             desc,
+            next_id: 0,
+            owner: None,
         }
     }
 
@@ -238,6 +264,8 @@ impl ParticleEmitter {
             mesh: self.mesh,
             trails: self.trails.clone(),
             trail_texture: self.trail_texture,
+            next_id: self.next_id,
+            owner: self.owner,
         }
     }
 
@@ -309,27 +337,7 @@ impl ParticleEmitter {
                 let Some(surface) = hit(&collision, particle.from, position) else {
                     continue;
                 };
-                let normal = surface.normal.normalize_or(Vec3::Y);
-                let at = surface.point + normal * SURFACE_OFFSET;
-                events.push((at, velocity));
-                match collision.response {
-                    CollisionResponse::Bounce => {
-                        let into = velocity.dot(normal).min(0.0);
-                        let along = velocity - normal * velocity.dot(normal);
-                        let away = -into * collision.bounce.clamp(0.0, 1.0);
-                        let kept = along * (1.0 - collision.friction.clamp(0.0, 1.0));
-                        particle.stepped = Some((at, kept + normal * away));
-                    }
-                    CollisionResponse::Stick => {
-                        particle.stepped = Some((at, Vec3::ZERO));
-                        particle.stuck = true;
-                    }
-                    CollisionResponse::Die => {
-                        particle.stepped = Some((at, velocity));
-                        particle.age = particle.lifetime;
-                    }
-                }
-                particle.from = at;
+                events.push(respond(&collision, particle, surface, velocity));
             }
             for (at, velocity) in events {
                 self.fire(SubEmitterEvent::Collision, at, velocity);
@@ -337,6 +345,101 @@ impl ParticleEmitter {
         }
         for (_, child) in &mut self.children {
             child.collide(hit);
+        }
+    }
+
+    /// Applies the depth hits the Full tier's compute pass read back (Phase 41c) to this emitter
+    /// and its sub-emitters, each to the emitter it names: the same bounce, stick or death as
+    /// a physics hit ([`ParticleEmitter::collide`]), firing the collision sub-emitters. A hit
+    /// is read back a frame or two after it happened, so a bounced particle is put back where
+    /// it met the surface and stepped on from there for the time since; a hit older than the
+    /// particle's last collision, or for a particle that has died, is spent.
+    pub fn apply_depth_hits(&mut self, hits: &[ParticleDepthHit]) {
+        if hits.is_empty() {
+            return;
+        }
+        // The emitters in `with_children` order, as paths of child indices from this one.
+        let mut paths: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut i = 0;
+        while i < paths.len() {
+            let path = paths[i].clone();
+            let children = self.at_path(&path).map_or(0, |e| e.children.len());
+            paths.extend((0..children).map(|c| {
+                let mut child = path.clone();
+                child.push(c);
+                child
+            }));
+            i += 1;
+        }
+        for (index, path) in paths.iter().enumerate() {
+            let own: Vec<ParticleDepthHit> = hits
+                .iter()
+                .filter(|hit| hit.emitter as usize == index)
+                .copied()
+                .collect();
+            if let (false, Some(emitter)) = (own.is_empty(), self.at_path_mut(path)) {
+                emitter.apply_own_depth_hits(&own);
+            }
+        }
+    }
+
+    fn at_path(&self, path: &[usize]) -> Option<&ParticleEmitter> {
+        path.iter()
+            .try_fold(self, |emitter, &c| emitter.children.get(c).map(|(_, e)| e))
+    }
+
+    fn at_path_mut(&mut self, path: &[usize]) -> Option<&mut ParticleEmitter> {
+        path.iter().try_fold(self, |emitter, &c| {
+            emitter.children.get_mut(c).map(|(_, e)| e)
+        })
+    }
+
+    fn apply_own_depth_hits(&mut self, hits: &[ParticleDepthHit]) {
+        let Some(collision) = self.desc.collision.clone().filter(|c| c.depth) else {
+            return;
+        };
+        let mut events = Vec::new();
+        for hit in hits {
+            // Particles are kept in the order they were born, so by number.
+            let found = match self.particles.binary_search_by_key(&hit.id, |p| p.id) {
+                Ok(i) => Some(i),
+                Err(_) => self.particles.iter().position(|p| p.id == hit.id),
+            };
+            let Some(index) = found else {
+                continue;
+            };
+            let particle = self.particles[index];
+            if particle.stuck
+                || particle.age >= particle.lifetime
+                || hit.age <= particle.collided_at
+                || hit.age > particle.age
+            {
+                continue;
+            }
+            // How fast it was going when it met the surface.
+            let velocity = match particle.stepped {
+                Some((_, velocity)) => velocity,
+                None => self.motion(particle.velocity, particle.wind, hit.age).1,
+            };
+            let since = particle.age - hit.age;
+            let particle = &mut self.particles[index];
+            let surface = ParticleHit {
+                point: hit.point,
+                normal: hit.normal,
+            };
+            events.push(respond(&collision, particle, surface, velocity));
+            particle.collided_at = particle.age;
+            // On from where it met the surface, for the time the read-back took.
+            if matches!(collision.response, CollisionResponse::Bounce) && since > 0.0 {
+                let age = particle.age;
+                particle.age = hit.age;
+                Self::step(&self.desc, particle, since);
+                particle.age = age;
+                particle.from = particle.stepped.map_or(particle.from, |(at, _)| at);
+            }
+        }
+        for (at, velocity) in events {
+            self.fire(SubEmitterEvent::Collision, at, velocity);
         }
     }
 
@@ -595,6 +698,8 @@ impl ParticleEmitter {
         } else {
             self.rng.range(turn_min, turn_max).to_radians()
         };
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
         Particle {
             position,
             velocity,
@@ -607,6 +712,8 @@ impl ParticleEmitter {
             stepped: is_stepped(&self.desc).then_some((position, velocity)),
             from: position,
             stuck: false,
+            id,
+            collided_at: f32::NEG_INFINITY,
         }
     }
 
@@ -723,7 +830,7 @@ impl ParticleEmitter {
                 position_age: position.extend(p.age).to_array(),
                 velocity_lifetime: velocity.extend(p.lifetime).to_array(),
                 wind: p.wind.extend(p.rotation).to_array(),
-                emitter: [emitter, placed, 0, 0],
+                emitter: [emitter, placed, p.id, 0],
             }
         })
     }
@@ -791,9 +898,66 @@ pub(crate) struct ParticleState {
     pub velocity_lifetime: [f32; 4],
     /// xyz: the velocity the wind gives it, for the whole of its life; w: its turn at birth.
     pub wind: [f32; 4],
-    /// x: its emitter; y: 1 when it is already where it is drawn (stepped on the CPU).
+    /// x: its emitter; y: 1 when it is already where it is drawn (stepped on the CPU); z: its
+    /// number ([`Particle::id`]), which a depth hit is read back by.
     pub emitter: [u32; 4],
 }
+
+/// What a collision does to a particle that met `surface` going `velocity`: a bounce off it
+/// (keeping `bounce` of the speed into it and losing `friction` of the speed along it), a stick
+/// to it, or a death on it, the same for the physics test and the depth test. Returns where
+/// and how fast, for the collision sub-emitters.
+fn respond(
+    collision: &ParticleCollisionDesc,
+    particle: &mut Particle,
+    surface: ParticleHit,
+    velocity: Vec3,
+) -> (Vec3, Vec3) {
+    let normal = surface.normal.normalize_or(Vec3::Y);
+    let at = surface.point + normal * SURFACE_OFFSET;
+    match collision.response {
+        CollisionResponse::Bounce => {
+            let into = velocity.dot(normal).min(0.0);
+            let along = velocity - normal * velocity.dot(normal);
+            let away = -into * collision.bounce.clamp(0.0, 1.0);
+            let kept = along * (1.0 - collision.friction.clamp(0.0, 1.0));
+            particle.stepped = Some((at, kept + normal * away));
+        }
+        CollisionResponse::Stick => {
+            particle.stepped = Some((at, Vec3::ZERO));
+            particle.stuck = true;
+        }
+        CollisionResponse::Die => {
+            particle.stepped = Some((at, velocity));
+            particle.age = particle.lifetime;
+        }
+    }
+    particle.from = at;
+    (at, velocity)
+}
+
+/// Depth hits the compute pass records in a frame at most; more wait for a later frame, where
+/// the particles that made them are still behind the surface and drawn as if they were not.
+pub(crate) const MAX_DEPTH_HITS: u32 = 4096;
+/// Bytes of one recorded hit (`DepthHit` in particles.wgsl), and of the count before them.
+const DEPTH_HIT_SIZE: u64 = 48;
+const DEPTH_HITS_HEADER: u64 = 16;
+
+/// A frame's depth hits on their way back from the GPU: the copy, which emitter of which
+/// entity each emitter index in the frame was, and whether the copy has mapped.
+struct HitReadback {
+    buffer: wgpu::Buffer,
+    owners: Vec<Option<(ackee_ecs::Entity, u32)>>,
+    state: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+
+const HITS_WAITING: u8 = 0;
+const HITS_MAPPED: u8 = 1;
+const HITS_FAILED: u8 = 2;
+
+/// Depth hits read back and waiting for the engine, shared by the renderer's two halves.
+pub(crate) type DepthHitQueue =
+    std::sync::Arc<std::sync::Mutex<Vec<(ackee_ecs::Entity, ParticleDepthHit)>>>;
 
 /// [`EmitterParams::curves`] for an emitter without baked curves.
 pub(crate) const NO_CURVES: u32 = u32::MAX;
@@ -882,10 +1046,24 @@ pub(crate) struct ParticleCompute {
     /// This frame's bind group, made again each frame since the depth it reads may change.
     bind_group: Option<wgpu::BindGroup>,
     particles: u32,
+    /// The particles that met the depth this frame (Phase 41c): a count, then the hits.
+    hits: wgpu::Buffer,
+    /// Copies of it on their way back, and copies free to take the next frame's.
+    readbacks: Vec<HitReadback>,
+    free: Vec<wgpu::Buffer>,
+    /// The copy this frame records into, from `prepare` to `start_readback`.
+    recording: Option<HitReadback>,
+    /// Where hits read back wait for the engine.
+    queue: DepthHitQueue,
 }
 
 impl ParticleCompute {
-    pub fn new(device: &wgpu::Device, shader: &str, cache: Option<&wgpu::PipelineCache>) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        shader: &str,
+        cache: Option<&wgpu::PipelineCache>,
+        queue: DepthHitQueue,
+    ) -> Self {
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -933,6 +1111,7 @@ impl ParticleCompute {
                     },
                     count: None,
                 },
+                storage(7, false),
             ],
         });
         let pipeline = Self::pipeline(device, &layout, shader, cache);
@@ -976,6 +1155,18 @@ impl ParticleCompute {
             pipeline,
             bind_group: None,
             particles: 0,
+            hits: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee particle depth hits"),
+                size: DEPTH_HITS_HEADER + DEPTH_HIT_SIZE * u64::from(MAX_DEPTH_HITS),
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            readbacks: Vec::new(),
+            free: Vec::new(),
+            recording: None,
+            queue,
         }
     }
 
@@ -1025,8 +1216,11 @@ impl ParticleCompute {
         params: &[EmitterParams],
         curves: &[[f32; 4]],
         camera: (&ParticleCamera, Option<&wgpu::TextureView>),
+        owners: &[Option<(ackee_ecs::Entity, u32)>],
+        collides: bool,
     ) {
         self.particles = states.len() as u32;
+        self.recording = None;
         if states.is_empty() {
             return;
         }
@@ -1078,9 +1272,32 @@ impl ParticleCompute {
                         ),
                     },
                     entry(6, &self.camera),
+                    entry(7, &self.hits),
                 ],
             });
             self.bind_group = Some(group);
+        }
+        // The hits start from none, and come back where an emitter collides with this frame's
+        // depth and a copy is free (four frames may be on their way at once).
+        queue.write_buffer(
+            &self.hits,
+            0,
+            bytemuck::cast_slice(&[0u32, MAX_DEPTH_HITS, 0, 0]),
+        );
+        if collides && camera.1.is_some() && self.readbacks.len() < 4 {
+            let buffer = self.free.pop().unwrap_or_else(|| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ackee particle depth hits read-back"),
+                    size: self.hits.size(),
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            });
+            self.recording = Some(HitReadback {
+                buffer,
+                owners: owners.to_vec(),
+                state: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(HITS_WAITING)),
+            });
         }
         queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(camera.0));
         queue.write_buffer(&self.states, 0, bytemuck::cast_slice(states));
@@ -1110,7 +1327,88 @@ impl ParticleCompute {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(self.particles.div_ceil(64), 1, 1);
+        drop(pass);
+        if let Some(recording) = &self.recording {
+            encoder.copy_buffer_to_buffer(&self.hits, 0, &recording.buffer, 0, self.hits.size());
+        }
     }
+
+    /// Maps the frame's copy of its depth hits, once the frame has been submitted.
+    pub fn start_readback(&mut self) {
+        let Some(recording) = self.recording.take() else {
+            return;
+        };
+        let state = recording.state.clone();
+        recording
+            .buffer
+            .map_async(wgpu::MapMode::Read, .., move |result| {
+                let to = if result.is_ok() {
+                    HITS_MAPPED
+                } else {
+                    HITS_FAILED
+                };
+                state.store(to, std::sync::atomic::Ordering::Release);
+            });
+        self.readbacks.push(recording);
+    }
+
+    /// Takes the hits of every frame whose copy has come back, in the order the frames were
+    /// drawn and, within one, by emitter and particle (the threads record them in any order),
+    /// into the queue the engine takes them from.
+    pub fn poll_hits(&mut self, device: &wgpu::Device) {
+        if self.readbacks.is_empty() {
+            return;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        while let Some(first) = self.readbacks.first() {
+            let state = first.state.load(std::sync::atomic::Ordering::Acquire);
+            if state == HITS_WAITING {
+                break;
+            }
+            let readback = self.readbacks.remove(0);
+            if state == HITS_MAPPED {
+                let mut found = Vec::new();
+                if let Ok(bytes) = readback.buffer.get_mapped_range(..) {
+                    found = decode_hits(&bytes, &readback.owners);
+                }
+                readback.buffer.unmap();
+                if let Ok(mut queue) = self.queue.lock() {
+                    queue.extend(found);
+                }
+            }
+            self.free.push(readback.buffer);
+        }
+    }
+}
+
+/// The hits in a read-back copy, each named by the entity and emitter it came from, sorted.
+fn decode_hits(
+    bytes: &[u8],
+    owners: &[Option<(ackee_ecs::Entity, u32)>],
+) -> Vec<(ackee_ecs::Entity, ParticleDepthHit)> {
+    let words: &[u32] = bytemuck::cast_slice(bytes);
+    let count = words.first().copied().unwrap_or(0).min(MAX_DEPTH_HITS) as usize;
+    let stride = (DEPTH_HIT_SIZE / 4) as usize;
+    let first = (DEPTH_HITS_HEADER / 4) as usize;
+    let mut hits: Vec<(ackee_ecs::Entity, ParticleDepthHit)> = (0..count)
+        .filter_map(|i| {
+            let r = words.get(first + i * stride..first + (i + 1) * stride)?;
+            let f = |k: usize| f32::from_bits(r[k]);
+            let (entity, emitter) = owners.get(r[8] as usize).copied().flatten()?;
+            Some((
+                entity,
+                ParticleDepthHit {
+                    emitter,
+                    id: r[3],
+                    point: Vec3::new(f(0), f(1), f(2)),
+                    normal: Vec3::new(f(4), f(5), f(6)),
+                    age: f(7),
+                },
+            ))
+        })
+        .collect();
+    hits.sort_by_key(|(entity, hit)| (entity.to_bits(), hit.emitter, hit.id));
+    hits
 }
 
 fn storage_buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buffer {
@@ -1527,6 +1825,210 @@ mod tests {
         let mut die = ParticleEmitter::new(falling(CollisionResponse::Die), None, 3);
         run(&mut die, 60);
         assert!(die.particles.is_empty(), "all fell and died on the floor");
+    }
+
+    /// Phase 41c: a depth hit read back from the GPU does to a particle what a physics hit does
+    /// (the same response for both, so the CPU tier's collisions and the Full tier's depth
+    /// collisions agree): a bounce, a stick or a death, with the collision sub-emitters fired;
+    /// one older than the particle's last collision, or for another emitter, is spent.
+    #[test]
+    fn depth_hits_do_what_physics_hits_do() {
+        use ackee_scene::format::{SubEmitterDesc, SubEmitterEvent};
+        for response in [
+            CollisionResponse::Bounce,
+            CollisionResponse::Stick,
+            CollisionResponse::Die,
+        ] {
+            let depth = |mut desc: ParticlesDesc| {
+                if let Some(c) = desc.collision.as_mut() {
+                    c.physics = false;
+                    c.depth = true;
+                }
+                desc
+            };
+            // Two emitters alike: one hit by the physics test, one by depth hits made from the
+            // same surface at the same moment.
+            let mut physics = ParticleEmitter::new(falling(response), None, 5);
+            let mut by_depth = ParticleEmitter::new(depth(falling(response)), None, 5);
+            let spark = ParticlesDesc {
+                rate: 0.0,
+                burst: 0,
+                max_particles: 100,
+                lifetime: [1.0, 1.0],
+                emitting: false,
+                ..Default::default()
+            };
+            by_depth.set_sub_emitters(vec![(
+                SubEmitterDesc {
+                    on: SubEmitterEvent::Collision,
+                    particles: "spark.particles.ron".into(),
+                    count: 2,
+                    inherit_velocity: 0.0,
+                },
+                spark,
+                None,
+            )]);
+            let at = Transform::from_xyz(0.0, 1.0, 0.0);
+            // Born a metre up and falling: through the floor at 0 within half a second. The
+            // depth emitter is told where the physics emitter met the floor, as the GPU would.
+            for _ in 0..40 {
+                physics.update(1.0 / 60.0, &at);
+                by_depth.update(1.0 / 60.0, &at);
+                let before: Vec<Particle> = physics.particles.clone();
+                physics.collide(&floor);
+                let hits: Vec<ParticleDepthHit> = physics
+                    .particles
+                    .iter()
+                    .zip(&before)
+                    .filter(|(after, before)| after != before)
+                    // The age it met the floor at: a death ages it to its end.
+                    .map(|(after, before)| ParticleDepthHit {
+                        emitter: 0,
+                        id: after.id,
+                        point: after.from - Vec3::Y * SURFACE_OFFSET,
+                        normal: Vec3::Y,
+                        age: before.age,
+                    })
+                    .collect();
+                // Hits for an emitter it does not have are left alone.
+                by_depth.apply_depth_hits(&[ParticleDepthHit {
+                    emitter: 7,
+                    id: 0,
+                    point: Vec3::ZERO,
+                    normal: Vec3::Y,
+                    age: 0.0,
+                }]);
+                by_depth.apply_depth_hits(&hits);
+                // A hit read back again is spent.
+                by_depth.apply_depth_hits(&hits);
+            }
+            assert_eq!(
+                physics.particles.len(),
+                by_depth.particles.len(),
+                "{response:?}"
+            );
+            for (a, b) in physics.particles.iter().zip(&by_depth.particles) {
+                let (pa, pb) = (physics.position_of(a), by_depth.position_of(b));
+                assert!(pa.distance(pb) < 1e-3, "{response:?}: {pa} against {pb}");
+                assert_eq!(a.stuck, b.stuck, "{response:?}");
+            }
+            match response {
+                CollisionResponse::Die => assert!(by_depth.particles.is_empty()),
+                CollisionResponse::Stick => {
+                    assert!(by_depth.particles.iter().all(|p| p.stuck));
+                }
+                CollisionResponse::Bounce => assert!(
+                    by_depth
+                        .particles
+                        .iter()
+                        .all(|p| by_depth.position_of(p).y > -0.01),
+                    "bounced, not through the floor"
+                ),
+            }
+            // Each particle's hit fired two sparks, once.
+            assert_eq!(by_depth.children[0].1.particles.len(), 40, "{response:?}");
+        }
+    }
+
+    /// A hit read back a frame late puts a bounced particle where it met the surface and steps
+    /// it on from there for the time since, as the CPU would have had it bounce then.
+    #[test]
+    fn a_late_depth_hit_bounces_from_where_it_happened() {
+        let mut desc = falling(CollisionResponse::Bounce);
+        if let Some(c) = desc.collision.as_mut() {
+            c.physics = false;
+            c.depth = true;
+            c.bounce = 1.0;
+        }
+        desc.burst = 1;
+        desc.area = [0.0; 3];
+        let mut emitter = ParticleEmitter::new(desc, None, 1);
+        let at = Transform::from_xyz(0.0, 1.0, 0.0);
+        emitter.update(1.0 / 60.0, &at);
+        // Free fall from 1 m: the floor at t = sqrt(2 / 9.8).
+        let t_hit = (2.0f32 / 9.8).sqrt();
+        while emitter.particles[0].age < t_hit + 2.0 / 60.0 {
+            emitter.update(1.0 / 60.0, &at);
+        }
+        let id = emitter.particles[0].id;
+        emitter.apply_depth_hits(&[ParticleDepthHit {
+            emitter: 0,
+            id,
+            point: Vec3::ZERO,
+            normal: Vec3::Y,
+            age: t_hit,
+        }]);
+        let p = emitter.particles[0];
+        let since = p.age - t_hit;
+        let (position, velocity) = p.stepped.expect("bounced particles are stepped");
+        // Going up at the speed it hit with, less what gravity took since.
+        let speed = 9.8 * t_hit;
+        assert!(
+            (velocity.y - (speed - 9.8 * since)).abs() < 0.05,
+            "{velocity}"
+        );
+        assert!(
+            position.y > 0.0 && position.y < speed * since + 0.01,
+            "{position}"
+        );
+        assert_eq!(p.collided_at, p.age);
+    }
+
+    /// Sub-emitters fire on birth (Phase 41c): each particle born, by the rate, a burst or a
+    /// sub-emitter of its own, fires its birth sub-emitters where it is born, with its velocity
+    /// as asked.
+    #[test]
+    fn sub_emitters_fire_on_birth() {
+        use ackee_scene::format::{SubEmitterDesc, SubEmitterEvent};
+        let puff = ParticlesDesc {
+            rate: 0.0,
+            burst: 0,
+            max_particles: 500,
+            lifetime: [3.0, 3.0],
+            speed: [0.0, 0.0],
+            area: [0.0; 3],
+            emitting: false,
+            ..Default::default()
+        };
+        let parent = ParticlesDesc {
+            rate: 30.0,
+            burst: 4,
+            max_particles: 100,
+            lifetime: [5.0, 5.0],
+            speed: [2.0, 2.0],
+            direction: [1.0, 0.0, 0.0],
+            spread_degrees: 0.0,
+            area: [0.0; 3],
+            ..desc()
+        };
+        let mut emitter = ParticleEmitter::new(parent, None, 3);
+        emitter.set_sub_emitters(vec![(
+            SubEmitterDesc {
+                on: SubEmitterEvent::Birth,
+                particles: "puff.particles.ron".into(),
+                count: 2,
+                inherit_velocity: 0.5,
+            },
+            puff,
+            None,
+        )]);
+        let at = Transform::from_xyz(3.0, 2.0, 1.0);
+        emitter.update(1.0 / 60.0, &at);
+        // The burst of four: two puffs each, where they were born, at half their velocity.
+        assert_eq!(emitter.particles.len(), 4);
+        let puffs = &emitter.children[0].1;
+        assert_eq!(puffs.particles.len(), 8);
+        for p in &puffs.particles {
+            assert!(p.position.distance(Vec3::new(3.0, 2.0, 1.0)) < 1e-5);
+            assert!((p.velocity - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-5);
+        }
+        // Then the rate: thirty a second, two puffs each.
+        for _ in 0..59 {
+            emitter.update(1.0 / 60.0, &at);
+        }
+        let born = emitter.particles.len();
+        assert!((33..=35).contains(&born), "{born}");
+        assert_eq!(emitter.children[0].1.particles.len(), born * 2);
     }
 
     #[test]

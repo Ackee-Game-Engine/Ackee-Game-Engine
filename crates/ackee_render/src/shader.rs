@@ -215,6 +215,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "impostor_mip.wgsl",
         include_str!("shaders/impostor_mip.wgsl"),
     ),
+    (
+        "impostor_shadow.wgsl",
+        include_str!("shaders/impostor_shadow.wgsl"),
+    ),
     ("hzb.wgsl", include_str!("shaders/hzb.wgsl")),
     (
         "meshlet_cull.wgsl",
@@ -243,7 +247,6 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/probe_classify.wgsl"),
     ),
     ("probe_debug.wgsl", include_str!("shaders/probe_debug.wgsl")),
-    ("voxel_clear.wgsl", include_str!("shaders/voxel_clear.wgsl")),
     ("voxel_scene.wgsl", include_str!("shaders/voxel_scene.wgsl")),
     (
         "voxel_terrain.wgsl",

@@ -1,5 +1,6 @@
 //! Octahedral impostors (Phase 51g): baked by rendering any mesh, drawn as one quad an
-//! instance on both tiers, cross-faded with a foliage layer's last level of detail.
+//! instance on both tiers, cross-faded with a foliage layer's last level of detail or with any
+//! model's mesh, and casting the shadow past the fade.
 //!
 //! Skips (passes with a message) when no GPU adapter is available, unless
 //! `ACKEE_REQUIRE_GPU=1` is set.
@@ -13,7 +14,8 @@ use ackee_ecs::World;
 use ackee_render::{
     AntiAliasing, Camera, DirectionalLight, FoliageDesc, FoliageImpostor, FoliageInstanceDesc,
     FoliageLayerDesc, FoliageLodDesc, FoliageRenderer, GpuFoliage, GpuImpostor, GpuMesh,
-    ImpostorSettings, Material, MaterialDesc, RenderError, Renderer, Tier,
+    ImpostorSettings, Material, MaterialDesc, MeshImpostor, MeshRenderer, RenderError, Renderer,
+    Tier,
 };
 use ackee_scene::Transform;
 
@@ -450,4 +452,210 @@ fn any_mesh_bakes_an_impostor() {
     // The whole octahedron: the bottom corner frame looks up from below and still sees it.
     let p = albedo.pixel(16, 16);
     assert!(p[3] == 255 && p[0] > 100, "{p:?}");
+}
+
+/// A row of trees as models (Phase 51g's `MeshImpostor`), each the tree's mesh with `impostor`
+/// beside it or none, over `ground` where there is one.
+fn model_world(
+    camera: Transform,
+    tree: (Handle<GpuMesh>, Handle<Material>),
+    trees: &[FoliageInstanceDesc],
+    impostor: Option<MeshImpostor>,
+    ground: Option<(Handle<GpuMesh>, Handle<Material>)>,
+    shadows: bool,
+) -> World {
+    let mut world = World::new();
+    world.spawn_bundle((
+        camera,
+        Camera {
+            far: 800.0,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.4, -1.0, -0.3), Vec3::Y),
+        DirectionalLight {
+            shadows,
+            ..Default::default()
+        },
+    ));
+    for t in trees {
+        let entity = world.spawn_bundle((
+            Transform {
+                translation: t.position,
+                rotation: t.rotation,
+                scale: Vec3::splat(t.scale),
+            },
+            MeshRenderer {
+                mesh: tree.0,
+                material: tree.1,
+            },
+        ));
+        if let Some(impostor) = impostor {
+            world.insert(entity, impostor).unwrap();
+        }
+    }
+    if let Some((mesh, material)) = ground {
+        world.spawn_bundle((Transform::default(), MeshRenderer { mesh, material }));
+    }
+    world
+}
+
+/// Phase 51g for any model: a row of trees drawn as models goes over to the tree's impostor
+/// between 30 and 50 m without opening a gap against the meshes alone, every one past 30 m is
+/// drawn in one instanced draw, and on both tiers.
+#[test]
+fn a_model_crosses_to_its_impostor_without_a_gap() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let tree = tree(&mut renderer);
+    let trees: Vec<FoliageInstanceDesc> = (0..20)
+        .map(|i| instance(if i % 2 == 0 { -3.0 } else { 3.0 }, -24.0 - 2.0 * i as f32))
+        .collect();
+    let camera = Transform::from_xyz(0.0, 3.0, 0.0).looking_at(Vec3::new(0.0, 3.0, -40.0), Vec3::Y);
+    let mut settings = renderer.post_settings();
+    settings.anti_aliasing = AntiAliasing::None;
+    renderer.set_post_settings(settings);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let impostor = renderer.bake_impostor(&[tree], ImpostorSettings::default());
+        let faded = MeshImpostor {
+            impostor,
+            distance: 30.0,
+            fade: 20.0,
+            shadows: false,
+        };
+        let reference = render(
+            &mut renderer,
+            &model_world(camera, tree, &trees, None, None, false),
+        );
+        let drawn = render(
+            &mut renderer,
+            &model_world(camera, tree, &trees, Some(faded), None, false),
+        );
+        save(
+            &reference,
+            &format!("model_impostor_reference_{tier:?}.png"),
+        );
+        save(&drawn, &format!("model_impostor_{tier:?}.png"));
+        let stats = renderer.stats();
+        let far = trees
+            .iter()
+            .filter(|t| t.position.distance(Vec3::new(0.0, 3.0, 0.0)) > 30.0)
+            .count() as u32;
+        assert_eq!(stats.impostor_instances, far, "{stats:?}");
+        let pixels = |image: &ImageData| image.rgba8.as_chunks::<4>().0.to_vec();
+        let (a, b) = (pixels(&reference), pixels(&drawn));
+        let reference_cover = a.iter().filter(|p| covered(p)).count();
+        let gaps = a
+            .iter()
+            .zip(&b)
+            .filter(|(a, b)| covered(a) && !covered(b))
+            .count();
+        assert!(reference_cover > 2000, "{reference_cover}");
+        assert!(
+            (gaps as f64) < reference_cover as f64 * 0.04,
+            "{gaps} of {reference_cover} pixels open up in the cross-fade on {tier:?}"
+        );
+        renderer.destroy_impostor(impostor);
+    }
+}
+
+/// A model whose impostor starts farther than anything in the scene draws exactly the pixels it
+/// drew without one.
+#[test]
+fn a_model_without_an_impostor_in_reach_renders_unchanged() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let tree = tree(&mut renderer);
+    let trees: Vec<FoliageInstanceDesc> = (0..30)
+        .map(|i| instance(-15.0 + (i % 6) as f32 * 6.0, -10.0 - (i / 6) as f32 * 9.0))
+        .collect();
+    let camera =
+        Transform::from_xyz(0.0, 8.0, 10.0).looking_at(Vec3::new(0.0, 2.0, -30.0), Vec3::Y);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let impostor = renderer.bake_impostor(&[tree], ImpostorSettings::default());
+        let unused = MeshImpostor {
+            impostor,
+            distance: 600.0,
+            fade: 10.0,
+            shadows: true,
+        };
+        let a = render(
+            &mut renderer,
+            &model_world(camera, tree, &trees, None, None, true),
+        );
+        let b = render(
+            &mut renderer,
+            &model_world(camera, tree, &trees, Some(unused), None, true),
+        );
+        assert_eq!(renderer.stats().impostor_instances, 0);
+        assert_eq!(a.rgba8, b.rgba8, "on {tier:?}");
+        renderer.destroy_impostor(impostor);
+    }
+}
+
+/// Past its fade a model is its impostor alone, and the impostor casts the shadow: on the
+/// ground by a far tree there is a shadow where it casts and none where it does not, about as
+/// large as the mesh's own.
+#[test]
+fn an_impostor_casts_the_shadow_its_mesh_would() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let tree = tree(&mut renderer);
+    let ground = (
+        renderer.upload_mesh(&MeshData::plane(80.0, 1.0)),
+        colored(&mut renderer, [0.7, 0.7, 0.7]),
+    );
+    let trees = [instance(0.0, -16.0)];
+    let camera = Transform::from_xyz(0.0, 9.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -18.0), Vec3::Y);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let impostor = renderer.bake_impostor(&[tree], ImpostorSettings::default());
+        let far = |shadows| MeshImpostor {
+            impostor,
+            distance: 4.0,
+            fade: 2.0,
+            shadows,
+        };
+        let world = |impostor: Option<MeshImpostor>| {
+            model_world(camera, tree, &trees, impostor, Some(ground), true)
+        };
+        let mesh = render(&mut renderer, &world(None));
+        let casting = render(&mut renderer, &world(Some(far(true))));
+        let stats = renderer.stats();
+        assert_eq!(stats.impostor_instances, 1, "{stats:?}");
+        assert!(stats.impostor_shadow_instances >= 1, "{stats:?}");
+        let silent = render(&mut renderer, &world(Some(far(false))));
+        save(&mesh, &format!("impostor_shadow_mesh_{tier:?}.png"));
+        save(&casting, &format!("impostor_shadow_{tier:?}.png"));
+        save(&silent, &format!("impostor_shadow_none_{tier:?}.png"));
+        // The ground pixels a shadow darkens: darker than with no caster at all by a margin.
+        let shadowed = |image: &ImageData| {
+            image
+                .rgba8
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(silent.rgba8.as_chunks::<4>().0)
+                .filter(|(p, q)| u32::from(q[1]) > u32::from(p[1]) + 20)
+                .count()
+        };
+        let (by_mesh, by_impostor) = (shadowed(&mesh), shadowed(&casting));
+        assert!(
+            by_mesh > 300,
+            "the mesh casts a shadow on {tier:?}: {by_mesh}"
+        );
+        assert!(
+            (by_impostor as f64) > by_mesh as f64 * 0.6
+                && (by_impostor as f64) < by_mesh as f64 * 1.4,
+            "the impostor's shadow ({by_impostor} pixels) is about the mesh's ({by_mesh}) on {tier:?}"
+        );
+        renderer.destroy_impostor(impostor);
+    }
 }

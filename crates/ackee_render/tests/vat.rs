@@ -13,8 +13,8 @@ use ackee_asset::{ImageData, MeshData};
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::World;
 use ackee_render::{
-    Camera, DirectionalLight, MaterialDesc, MeshRenderer, RenderError, Renderer, Tier, VatInstance,
-    VatRenderer,
+    AntiAliasing, Camera, DirectionalLight, ImpostorSettings, MaterialDesc, MeshRenderer,
+    RenderError, Renderer, Tier, VatImpostor, VatInstance, VatRenderer,
 };
 use ackee_scene::Transform;
 
@@ -148,7 +148,7 @@ fn a_vat_frame_matches_the_skinned_pose() {
     };
     let (mesh, skeleton, clip) = post();
     let vat = bake(&mesh, &skeleton, &[(&clip, 30.0)]).unwrap();
-    let handle = renderer.create_vat(&vat);
+    let handle = renderer.create_vat(&vat).unwrap();
     assert_eq!(renderer.vat(handle).unwrap().frame_count(), 31);
     let drawn = renderer.upload_mesh(&unskinned(&mesh));
     let material = renderer.create_material(MaterialDesc {
@@ -174,6 +174,7 @@ fn a_vat_frame_matches_the_skinned_pose() {
                             1.0,
                             (frame, frame, 0.0),
                         )]),
+                        impostor: None,
                     },
                 ));
             });
@@ -226,7 +227,7 @@ fn ten_thousand_instances_are_one_draw() {
     };
     let (mesh, skeleton, clip) = post();
     let vat = bake(&mesh, &skeleton, &[(&clip, 30.0)]).unwrap();
-    let handle = renderer.create_vat(&vat);
+    let handle = renderer.create_vat(&vat).unwrap();
     let drawn = renderer.upload_mesh(&unskinned(&mesh));
     let material = renderer.create_material(MaterialDesc::default());
     let instances: Vec<VatInstance> = (0..10_000u32)
@@ -249,6 +250,7 @@ fn ten_thousand_instances_are_one_draw() {
                 material,
                 shadows: true,
                 instances: Arc::new(instances),
+                impostor: None,
             },
         ));
     });
@@ -261,4 +263,108 @@ fn ten_thousand_instances_are_one_draw() {
     assert_eq!(stats.vat_shadow_instances, 10_000);
     let lit = image.rgba8.chunks(4).filter(|p| p[0] > 10).count();
     assert!(lit > 1000, "the crowd is drawn ({lit} pixels)");
+}
+
+/// Phase 67c: a crowd's far members are drawn as an impostor of the mesh in their pose, from 12
+/// m out and cross-faded over 8 m, without opening a gap against the crowd drawn whole; members
+/// past the fade are the impostor's alone, and the near ones the VAT's alone. On both tiers.
+#[test]
+fn far_crowd_members_cross_to_an_impostor_without_a_gap() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let (mesh, skeleton, clip) = post();
+    let vat = bake(&mesh, &skeleton, &[(&clip, 30.0)]).unwrap();
+    let handle = renderer.create_vat(&vat).unwrap();
+    let drawn = renderer.upload_mesh(&unskinned(&mesh));
+    let material = renderer.create_material(MaterialDesc {
+        base_color: [0.8, 0.5, 0.3, 1.0],
+        ..Default::default()
+    });
+    // The impostor is of the pose every member stands in: frame 0, the rest pose.
+    let impostor = renderer.bake_impostor(&[(drawn, material)], ImpostorSettings::default());
+    // Posts going away from the camera, 4 to 31 m, spread across the view so the far ones
+    // stand clear of the near ones.
+    let members: Vec<VatInstance> = (0..28u32)
+        .map(|i| {
+            let x = ((i % 7) as f32 - 3.0) * 0.4 * (1.0 + i as f32 * 0.15);
+            VatInstance::new(
+                Vec3::new(x, 0.0, -4.0 - i as f32),
+                Quat::from_rotation_y(i as f32 * 0.4),
+                1.0,
+                (0, 0, 0.0),
+            )
+        })
+        .collect();
+    let camera = Vec3::new(0.0, 1.2, 4.0);
+    let far: Vec<ackee_render::ImpostorInstance> = members
+        .iter()
+        .filter(|m| m.position().distance(camera) > 11.0)
+        .map(VatInstance::impostor)
+        .collect();
+    let mut settings = renderer.post_settings();
+    settings.anti_aliasing = AntiAliasing::None;
+    renderer.set_post_settings(settings);
+    let crowd = |impostor: Option<VatImpostor>| {
+        scene(|world| {
+            world.spawn_bundle((
+                Transform::default(),
+                VatRenderer {
+                    vat: handle,
+                    mesh: drawn,
+                    material,
+                    shadows: false,
+                    instances: Arc::new(members.clone()),
+                    impostor,
+                },
+            ));
+        })
+    };
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let whole = crowd(None);
+        renderer.render_world(&whole).unwrap();
+        let reference = renderer.read_pixels().unwrap();
+        let reference_instances = renderer.stats().vat_instances;
+        let faded = crowd(Some(VatImpostor {
+            impostor,
+            distance: 12.0,
+            fade: 8.0,
+            instances: Arc::new(far.clone()),
+        }));
+        // The first frame bakes the impostor.
+        renderer.render_world(&faded).unwrap();
+        renderer.render_world(&faded).unwrap();
+        let image = renderer.read_pixels().unwrap();
+        save(&reference, &format!("vat_impostor_reference_{tier:?}.png"));
+        save(&image, &format!("vat_impostor_{tier:?}.png"));
+        let stats = renderer.stats();
+        let past = |d: f32| {
+            members
+                .iter()
+                .filter(|m| m.position().distance(camera) > d)
+                .count()
+        };
+        // The impostor takes every member past 12 m in view; the VAT keeps those short of 20 m.
+        assert_eq!(stats.impostor_instances as usize, past(12.0), "{stats:?}");
+        assert_eq!(
+            stats.vat_instances as usize,
+            reference_instances as usize - past(20.0),
+            "{stats:?}"
+        );
+        let covered = |p: &[u8]| p[0] as u32 + p[1] as u32 + p[2] as u32 > 12;
+        let reference_cover = reference.rgba8.chunks(4).filter(|p| covered(p)).count();
+        let gaps = reference
+            .rgba8
+            .chunks(4)
+            .zip(image.rgba8.chunks(4))
+            .filter(|(a, b)| covered(a) && !covered(b))
+            .count();
+        assert!(reference_cover > 400, "{reference_cover}");
+        assert!(
+            (gaps as f64) < reference_cover as f64 * 0.05,
+            "{gaps} of {reference_cover} pixels open up in the cross-fade on {tier:?}"
+        );
+    }
+    renderer.destroy_impostor(impostor);
 }

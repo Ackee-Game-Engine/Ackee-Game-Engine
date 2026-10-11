@@ -537,6 +537,13 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.lens_flare.is_some()),
                     |ui, section| lens_flare_ui(ui, section, &root),
                 );
+                optional(
+                    ui,
+                    "Impostor",
+                    &mut desc.impostor,
+                    !inherited(|t| t.impostor.is_some()),
+                    impostor_ui,
+                );
                 let request = &mut vat_request;
                 optional(
                     ui,
@@ -1140,6 +1147,30 @@ fn lens_flare_ui(
         .num_columns(2)
         .spacing([10.0, 4.0])
         .show(ui, |ui| drag(ui, "Intensity", &mut section.intensity, 0.05));
+}
+
+/// An `impostor` section (Phase 51g): where the model gives way to its impostor, over how far,
+/// how finely the impostor is baked, and whether it casts the shadow.
+fn impostor_ui(ui: &mut Ui, section: &mut ackee_engine::scene::render_extras::ImpostorDesc) {
+    egui::Grid::new("impostor")
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            drag(ui, "Distance (m)", &mut section.distance, 1.0);
+            drag(ui, "Fade (m)", &mut section.fade, 0.25);
+            ui.label("Views a side");
+            ui.add(egui::DragValue::new(&mut section.frames).range(2..=32));
+            ui.end_row();
+            ui.label("Pixels a view");
+            ui.add(egui::DragValue::new(&mut section.resolution).range(8..=512));
+            ui.end_row();
+            ui.label("From above only");
+            ui.checkbox(&mut section.hemisphere, "");
+            ui.end_row();
+            ui.label("Casts shadows");
+            ui.checkbox(&mut section.shadows, "");
+            ui.end_row();
+        });
 }
 
 /// A `vat_crowd` section (Phase 63b), and the VAT tool: a skinned model baked into a
@@ -3145,7 +3176,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 45] = [
+        let engine: [(&str, bool, AddComponent); 46] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -3254,6 +3285,9 @@ fn add_component_menu(
             }),
             ("Crowd", desc.vat_crowd.is_some(), |d| {
                 d.vat_crowd = Some(Default::default())
+            }),
+            ("Impostor", desc.impostor.is_some(), |d| {
+                d.impostor = Some(Default::default())
             }),
             ("Reverb Zone", desc.reverb_zone.is_some(), |d| {
                 d.reverb_zone = Some(ReverbZoneDesc::default())

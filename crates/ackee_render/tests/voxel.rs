@@ -1,5 +1,6 @@
 //! The voxel clipmap: what a frame voxelizes, where the cascades sit, that two runs agree,
-//! and the Voxels debug view.
+//! that the settled layer and the rows pass leave exactly the voxels a full rebuild does, and
+//! the Voxels debug view.
 //!
 //! Skips (passes with a message) when no GPU adapter is available, unless
 //! `ACKEE_REQUIRE_GPU=1` is set. Everything here needs the Full tier's compute passes, so on a
@@ -533,4 +534,125 @@ fn a_hole_in_the_ground_leaves_its_voxels_empty() {
     // 40 cells of 0.25 m are 10 m, which is 40 of the cascade's columns.
     let missing = 64 * 64 - clipmap.filled_count();
     assert!((1000..1700).contains(&missing), "{missing} columns empty");
+}
+
+/// Every cascade of the clipmap as the last frame left it.
+fn every_cascade(renderer: &Renderer) -> Vec<VoxelSnapshot> {
+    (0..ackee_render::VOXEL_CASCADES)
+        .map(|cascade| renderer.read_voxels(cascade).expect("a clipmap"))
+        .collect()
+}
+
+/// The settled layer (ported from 7b0ce149e): surfaces that stand still for `SETTLE_FRAMES`
+/// frames are voxelized once and kept, and a frame voxelizes only what moved on top. A replay
+/// that settles the room, moves the cube, steps the camera across a cascade's voxel, despawns
+/// the cube and brings another in leaves every cascade -- albedo, normals packed into it, and
+/// the radiance lit from them -- bit for bit what a renderer that voxelizes everything every
+/// frame leaves, frame by frame.
+#[test]
+fn the_settled_layer_voxelizes_what_a_full_rebuild_does() {
+    let Some(mut settled) = headless_renderer() else {
+        return;
+    };
+    let mut rebuilt = headless_renderer().expect("a second renderer");
+    let mut world = room(&mut settled);
+    if settled.read_voxels(0).is_none() {
+        settled.render_world(&world).unwrap();
+        if settled.read_voxels(0).is_none() {
+            eprintln!("skipping: no voxel clipmap on this GPU");
+            return;
+        }
+    }
+    // The same meshes and materials on the second renderer, made in the same order.
+    let other = room(&mut rebuilt);
+    drop(other);
+    rebuilt.set_voxel_settling(false);
+    let cube = world
+        .query_ref::<(ackee_ecs::Entity, &MeshRenderer, &Transform)>()
+        .find(|(_, _, t)| t.translation.y > 0.5)
+        .map(|(e, ..)| e)
+        .expect("the cube");
+    let camera = world
+        .query_ref::<(ackee_ecs::Entity, &Camera)>()
+        .map(|(e, _)| e)
+        .next()
+        .unwrap();
+    let mut spare = None;
+    for frame in 0..40 {
+        match frame {
+            // Settled by now; the cube moves half a metre and rests again.
+            16 => world.get_mut::<Transform>(cube).unwrap().translation.x += 0.5,
+            // The camera steps across a voxel of the finest cascade, which snaps.
+            24 => world.get_mut::<Transform>(camera).unwrap().translation.x += 0.4,
+            // The cube goes.
+            30 => {
+                world.despawn(cube);
+            }
+            // And another comes, made of the floor's mesh tipped up as a wall.
+            34 => {
+                let (mesh, material) = world
+                    .query_ref::<&MeshRenderer>()
+                    .map(|r| (r.mesh, r.material))
+                    .next()
+                    .unwrap();
+                let mut wall = Transform::from_xyz(-2.0, 2.0, 0.0);
+                wall.rotation = ackee_core::math::Quat::from_rotation_z(1.2);
+                wall.scale = Vec3::splat(0.3);
+                spare = Some(world.spawn_bundle((wall, MeshRenderer { mesh, material })));
+            }
+            _ => {}
+        }
+        settled.render_world(&world).unwrap();
+        rebuilt.render_world(&world).unwrap();
+        let (a, b) = (every_cascade(&settled), every_cascade(&rebuilt));
+        for (cascade, (a, b)) in a.iter().zip(&b).enumerate() {
+            assert!(
+                a.filled_count() > 0,
+                "frame {frame}: cascade {cascade} holds the room"
+            );
+            assert!(
+                a == b,
+                "frame {frame}: cascade {cascade} differs from a full rebuild"
+            );
+        }
+    }
+    assert!(spare.is_some());
+}
+
+/// The rows pass (ported from 7b0ce149e): a triangle wider than 16 voxels is rasterized a
+/// thread per row of it rather than by one thread alone, and the voxels are the same: a room of
+/// a 12 m floor's two triangles, each crossing the finest cascade, gives the same clipmap with
+/// the rows on and off.
+#[test]
+fn a_thread_per_row_voxelizes_what_a_thread_per_triangle_does() {
+    let Some(mut rows) = headless_renderer() else {
+        return;
+    };
+    let mut whole = headless_renderer().expect("a second renderer");
+    let world = room(&mut rows);
+    let _ = room(&mut whole);
+    rows.render_world(&world).unwrap();
+    if rows.read_voxels(0).is_none() {
+        eprintln!("skipping: no voxel clipmap on this GPU");
+        return;
+    }
+    whole.render_world(&world).unwrap();
+    whole.set_voxel_row_threads(false);
+    rows.set_voxel_settling(false);
+    whole.set_voxel_settling(false);
+    for _ in 0..2 {
+        rows.render_world(&world).unwrap();
+        whole.render_world(&world).unwrap();
+        for (cascade, (a, b)) in every_cascade(&rows)
+            .iter()
+            .zip(&every_cascade(&whole))
+            .enumerate()
+        {
+            assert!(a.filled_count() > 0);
+            assert!(
+                a == b,
+                "cascade {cascade}: the rows differ from threads of their own"
+            );
+        }
+    }
 }

@@ -140,6 +140,9 @@ pub struct GpuMesh {
     /// the tier, because the tier can move under a running renderer and the mesh data is not
     /// kept to build them from later.
     downlevel: Vec<DownlevelSection>,
+    /// What the voxel clipmap keeps about the mesh (voxel.rs): its own number, which a settled
+    /// surface is known by, and its longest triangles.
+    voxels: crate::voxel::VoxelMesh,
 }
 
 /// One Downlevel draw of a mesh the tier cannot draw whole (see [`GpuMesh::downlevel`]).
@@ -155,6 +158,11 @@ struct DownlevelSection {
 }
 
 impl GpuMesh {
+    /// What the voxel clipmap keeps about the mesh.
+    pub(crate) fn voxels(&self) -> &crate::voxel::VoxelMesh {
+        &self.voxels
+    }
+
     /// The joint indices and weights, for skinned meshes. The ray scene reads them as a
     /// storage buffer to pose its own copy of the mesh.
     pub(crate) fn skin_buffer(&self) -> Option<&wgpu::Buffer> {
@@ -2011,6 +2019,8 @@ pub(crate) struct FrameContent {
     foliage: Vec<Handle<crate::foliage::GpuFoliage>>,
     /// Crowds drawn from vertex animation textures, in entity order.
     vat: Vec<crate::vat::VatRenderer>,
+    /// Models and crowd members drawn as impostors (Phase 51g, 67c), by impostor and fade.
+    impostors: Vec<crate::impostor::ImpostorBatch>,
     /// Reflection probes, at the positions their entities give them.
     reflection_probes: Vec<PlacedProbe>,
     /// The reflection probes with a captured cube (Phase 50f), in entity order: what the
@@ -4081,6 +4091,8 @@ pub(crate) struct RenderAssets {
     impostors: SharedPool<crate::impostor::GpuImpostor>,
     impostor_layout: wgpu::BindGroupLayout,
     impostor_sampler: wgpu::Sampler,
+    /// Particles' depth hits read back by the frame half, for the game to take (Phase 41c).
+    particle_hits: crate::particles::DepthHitQueue,
     /// Whether mesh buffers are bound as storage buffers (the voxelizer reads them there).
     mesh_storage: bool,
     /// What the assets half changed since the last frame was read, for the next packet to
@@ -4384,6 +4396,8 @@ pub(crate) struct RenderFrame {
     overlay: Overlay,
     /// The Full tier's particle simulation.
     particle_compute: Option<ParticleCompute>,
+    /// Where its depth hits go once read back (Phase 41c), kept for a simulation made again.
+    particle_hits: crate::particles::DepthHitQueue,
     /// Rain and snow, and the occlusion map that keeps them out from under a roof.
     precipitation: crate::precipitation::Precipitation,
     /// Water surfaces (Phase 52c).
@@ -4851,6 +4865,11 @@ impl Renderer {
         let started = std::time::Instant::now();
         let adapter_info = adapter.get_info();
         let adapter_backend = adapter_info.backend;
+        // wgpu-hal's GL backend makes its context current under a lock with a deadline, and
+        // pipelines compiled side by side on the worker pool wait on it past that deadline
+        // ("Could not lock adapter context"): on GL the renderer builds its pipelines on this
+        // thread, one after another.
+        let _serial = (adapter_backend == wgpu::Backend::Gl).then(SerialPipelines::begin);
         let mut caps = RenderCaps::detect(&adapter);
         // The adapter says what it could do; the device says what was asked for. A renderer
         // sharing another's device (the editor's client viewports) inherits that answer.
@@ -5249,6 +5268,8 @@ impl Renderer {
         };
         // The scene's pipelines (themselves built on the worker pool) beside the overlay, the
         // UI, the debug lines and the particles, each of which builds a few of its own.
+        // Depth hits read back by the frame half and taken by the game (Phase 41c).
+        let particle_hits = crate::particles::DepthHitQueue::default();
         let build_overlays = || {
             let overlay = Overlay::new(
                 &device,
@@ -5267,9 +5288,9 @@ impl Renderer {
                 &shaders.debug_lines,
                 cache,
             );
-            let particle_compute = caps
-                .compute_shaders
-                .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
+            let particle_compute = caps.compute_shaders.then(|| {
+                ParticleCompute::new(&device, &shaders.particles, cache, particle_hits.clone())
+            });
             let precipitation = crate::precipitation::Precipitation::new(
                 &device,
                 &caps,
@@ -5539,6 +5560,7 @@ impl Renderer {
                 &shaders.impostor_motion,
                 &shaders.impostor_bake,
                 &shaders.impostor_mip,
+                &shaders.impostor_shadow,
             ],
         );
         let frame_textures = FrameTextures::default();
@@ -5748,6 +5770,7 @@ impl Renderer {
                 impostors: SharedPool::new(),
                 impostor_layout: impostor.layout().0.clone(),
                 impostor_sampler: impostor.layout().1.clone(),
+                particle_hits: particle_hits.clone(),
                 mesh_storage,
                 pending: Default::default(),
                 grooms: SharedPool::new(),
@@ -5885,6 +5908,7 @@ impl Renderer {
                 morph_groups: std::collections::HashMap::new(),
                 overlay,
                 particle_compute,
+                particle_hits,
                 precipitation,
                 water,
                 sky_events,
@@ -7166,6 +7190,26 @@ impl Renderer {
     pub fn has_voxel_clipmap(&self) -> bool {
         self.frame.published().has_voxel_clipmap
     }
+
+    /// Gives every triangle a voxelizer thread of its own however large it is (`false`), as
+    /// the voxelizer did before large triangles got a thread per row, or goes back to the rows
+    /// (`true`, the default). The voxels are the same either way and only the cost differs;
+    /// this is for testing that they are.
+    pub fn set_voxel_row_threads(&mut self, enabled: bool) {
+        if let Some(voxels) = self.frame.sync_mut().voxels.as_mut() {
+            voxels.set_row_threads(enabled);
+        }
+    }
+
+    /// Voxelizes every surface every frame (`false`), as the clipmap did before it kept the
+    /// surfaces at rest in its settled layer, or keeps them (`true`, the default). The voxels
+    /// are the same either way and only the cost differs; this is for testing that they are,
+    /// and for measuring what the layer saves.
+    pub fn set_voxel_settling(&mut self, enabled: bool) {
+        if let Some(voxels) = self.frame.sync_mut().voxels.as_mut() {
+            voxels.set_settling(enabled);
+        }
+    }
 }
 
 impl RenderFrame {
@@ -7540,6 +7584,7 @@ impl RenderFrame {
                 &self.device,
                 &shaders.particles,
                 cache,
+                self.particle_hits.clone(),
             )),
             (_, false) => None,
         };
@@ -7846,6 +7891,7 @@ impl RenderFrame {
                 &shaders.impostor_motion,
                 &shaders.impostor_bake,
                 &shaders.impostor_mip,
+                &shaders.impostor_shadow,
             ],
         );
         self.overlay = overlay;
@@ -8119,18 +8165,49 @@ impl Renderer {
 
     /// Uploads a baked vertex animation texture (Phase 63b). Draw it by giving an entity a
     /// [`crate::VatRenderer`] with the mesh it was baked from.
-    pub fn create_vat(&mut self, asset: &ackee_asset::vat::VatAsset) -> Handle<crate::GpuVat> {
+    ///
+    /// The textures' rows are as wide as this device's 2D textures allow, up to
+    /// [`ackee_asset::vat::VAT_WIDTH`]. An asset that would need more rows than that is
+    /// refused ([`RenderError::TooLarge`]) with what it would take.
+    pub fn create_vat(
+        &mut self,
+        asset: &ackee_asset::vat::VatAsset,
+    ) -> Result<Handle<crate::GpuVat>, RenderError> {
         let set = crate::vat::VatGpu::create(
             &self.assets.device,
             &self.assets.queue,
             &self.assets.vat_layout,
             asset,
-        );
-        self.assets.vat_sets.insert(set)
+        )
+        .map_err(RenderError::TooLarge)?;
+        Ok(self.assets.vat_sets.insert(set))
     }
 
     pub fn vat(&self, vat: Handle<crate::GpuVat>) -> Option<&crate::GpuVat> {
         self.assets.vat_sets.get(vat)
+    }
+
+    /// The particles that met the frame's depth on the Full tier and have been read back since
+    /// the last call (Phase 41c), each with the entity whose emitter it is: what
+    /// [`ParticleEmitter::apply_depth_hits`](crate::ParticleEmitter::apply_depth_hits) takes.
+    /// A frame's hits come back once the GPU has finished it, one or two frames later; where the
+    /// frame half is here, its copies are looked at now. Empty on the Downlevel tier, which has
+    /// no depth collision.
+    pub fn take_particle_depth_hits(
+        &mut self,
+    ) -> Vec<(Entity, crate::particles::ParticleDepthHit)> {
+        if let Some(compute) = self
+            .frame
+            .eager()
+            .and_then(|frame| frame.particle_compute.as_mut())
+        {
+            compute.poll_hits(&self.assets.device);
+        }
+        self.assets
+            .particle_hits
+            .lock()
+            .map(|mut hits| std::mem::take(&mut *hits))
+            .unwrap_or_default()
     }
 
     /// Bakes an octahedral impostor of meshes, each with its material, as they stand in their
@@ -11091,6 +11168,12 @@ impl Renderer {
             (bounds, &joint_spheres, morph_displacement),
         );
         let (vertex_buffer, index_buffer) = own_buffers.unzip();
+        let voxels = crate::voxel::VoxelMesh::new(
+            &self.assets.device,
+            &mesh.positions,
+            &mesh.indices,
+            self.assets.mesh_storage,
+        );
         let handle = self.assets.meshes.insert(GpuMesh {
             vertex_buffer,
             index_buffer,
@@ -11105,6 +11188,7 @@ impl Renderer {
             morph_displacement,
             cloth,
             downlevel,
+            voxels,
         });
         // A section only folded draws the whole mesh's vertices and triangles, which are in the
         // arena under the handle just made. The sections were inserted first, as they always
@@ -11221,6 +11305,8 @@ impl Renderer {
                 morph_displacement,
                 cloth: None,
                 downlevel: Vec::new(),
+                // A skin section is skinned, which the clipmap leaves out.
+                voxels: crate::voxel::VoxelMesh::plain(),
             })
         };
         let rows = vertex_morphs.and_then(|_| {
@@ -11707,6 +11793,8 @@ impl RenderFrame {
             morph_displacement: 0.0,
             cloth: None,
             downlevel: Vec::new(),
+            // The vertices are rewritten every frame, which nothing about the mesh gives away.
+            voxels: crate::voxel::VoxelMesh::rewritten(),
         })
     }
 }
@@ -13599,17 +13687,34 @@ impl Renderer {
                 &MeshRenderer,
                 Option<&crate::components::MeshLods>,
                 Option<&MeshParts>,
+                Option<&crate::impostor::MeshImpostor>,
             )>()
             .filter(|(e, ..)| !self.assets.hidden.contains(e))
             .collect();
-        let walked: Vec<(Entity, crate::rooms::Found, bool, Vec<MeshEntry>)> = {
+        // A model past its impostor's fade (Phase 51g) stays for the ray scene, the clipmap and
+        // the probes as a room-culled one does -- not for the shadows, which its impostor casts.
+        let carry_far = (settings.ray_tracing && settings.post.reflections.is_some())
+            || settings.voxels.enabled
+            || settings.probes.enabled
+            || settings.debug_view != DebugView::None;
+        type Walked = (
+            Entity,
+            crate::rooms::Found,
+            bool,
+            Vec<MeshEntry>,
+            Option<(
+                crate::impostor::MeshImpostor,
+                crate::impostor::ImpostorInstance,
+            )>,
+        );
+        let walked: Vec<Walked> = {
             let (rooms, members, view) = (&rooms, &*room_members, &view);
             let scalability = &settings.scalability;
             let mesh_pool = &self.assets.meshes;
             ackee_core::tasks::par_chunks_here(&rows, EXTRACT_CHUNK, |_, chunk| {
                 chunk
                     .iter()
-                    .map(|&(e, t, g, i, r, lods, parts)| {
+                    .map(|&(e, t, g, i, r, lods, parts, impostor)| {
                         let model = render_transform(t, g, i, alpha).matrix();
                         // Held by the rooms as the model's own mesh and its other primitives,
                         // together, worked out once for as long as it stands still.
@@ -13630,11 +13735,44 @@ impl Renderer {
                         let key =
                             r.mesh.to_bits() ^ parts.map_or(0, |p| p.parts.len() as u64) << 48;
                         let (keeps, found) = rooms.look_up(graph, members, e, &model, key, bounds);
-                        let behind = !keeps;
+                        let mut behind = !keeps;
                         if behind && !carry_culled {
-                            return (e, found, behind, Vec::new());
+                            return (e, found, behind, Vec::new(), None);
                         }
-                        let chosen = level_choice(mesh_pool, view, model, *r, lods, scalability);
+                        // Its impostor (Phase 51g): from where it starts the model's last level
+                        // fades out as the impostor fades in, and past the fade the impostor is
+                        // drawn alone. A model the rooms cull draws neither.
+                        let far = impostor.filter(|_| keeps).map(|impostor| {
+                            let (scale, rotation, translation) =
+                                model.to_scale_rotation_translation();
+                            let instance = crate::impostor::ImpostorInstance::new(
+                                translation,
+                                rotation,
+                                scale.max_element(),
+                            );
+                            let fade = impostor.mesh_fade(translation.distance(view.position));
+                            (*impostor, instance, fade)
+                        });
+                        let fading = far.map(|(.., fade)| fade);
+                        if fading.is_some_and(|fade| fade <= 0.0) {
+                            if !carry_far {
+                                return (
+                                    e,
+                                    found,
+                                    false,
+                                    Vec::new(),
+                                    far.map(|(i, at, _)| (i, at)),
+                                );
+                            }
+                            behind = true;
+                        }
+                        let chosen = match (fading.filter(|fade| *fade < 1.0), lods) {
+                            // Crossing to its impostor: its last level alone.
+                            (Some(_), Some(lods)) if lods.levels.len() > 1 => {
+                                vec![(lods.levels.len() - 1, 1.0)]
+                            }
+                            _ => level_choice(mesh_pool, view, model, *r, lods, scalability),
+                        };
                         let mut levels = levels_at(&chosen, Some(e), model, *r, lods);
                         match lods.filter(|lods| has_level_parts(lods) && !chosen.is_empty()) {
                             // A model whose levels carry their own further primitives: each
@@ -13663,11 +13801,19 @@ impl Renderer {
                                 }));
                             }
                         }
+                        // Fading out against its impostor: every part at the impostor's
+                        // complement (a level crossover gives way to it).
+                        let crossing = fading.filter(|fade| *fade > 0.0 && *fade < 1.0);
                         let levels = levels
                             .into_iter()
-                            .map(|(e, model, r, fade)| (e, model, r, fade, behind))
+                            .map(|(e, model, r, fade)| {
+                                (e, model, r, crossing.unwrap_or(fade), behind)
+                            })
                             .collect();
-                        (e, found, behind, levels)
+                        let far = far
+                            .filter(|(.., fade)| *fade < 1.0)
+                            .map(|(impostor, at, _)| (impostor, at));
+                        (e, found, !keeps, levels, far)
                     })
                     .collect::<Vec<_>>()
             })
@@ -13676,10 +13822,27 @@ impl Renderer {
             .collect()
         };
         let mut meshes: Vec<MeshEntry> = Vec::with_capacity(walked.len());
-        for (e, found, behind, levels) in walked {
+        // Impostors' instances by impostor and fade, in the world's order.
+        let mut impostor_batches: Vec<crate::impostor::ImpostorBatch> = Vec::new();
+        for (e, found, behind, levels, far) in walked {
             room_members.remember(e, found);
             culled.meshes += u32::from(behind);
             meshes.extend(levels);
+            if let Some((impostor, instance)) = far {
+                let shadows = impostor.shadows && !carry_far;
+                let range = impostor.range();
+                match impostor_batches.iter_mut().find(|b| {
+                    b.impostor == impostor.impostor && b.range == range && b.shadows == shadows
+                }) {
+                    Some(batch) => batch.instances.push(instance),
+                    None => impostor_batches.push(crate::impostor::ImpostorBatch {
+                        impostor: impostor.impostor,
+                        range,
+                        shadows,
+                        instances: vec![instance],
+                    }),
+                }
+            }
         }
         let mut virtual_room_culled = Vec::new();
         let virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
@@ -13834,17 +13997,27 @@ impl Renderer {
             particles: world
                 .query_ref::<(Entity, &ParticleEmitter)>()
                 .filter(|(e, _)| !self.assets.hidden.contains(e))
-                // An emitter's sub-emitters are drawn beside it, each on its own (Phase 41c).
-                .flat_map(|(_, emitter)| emitter.with_children())
-                .filter(|emitter| !emitter.particles.is_empty())
-                .filter(|emitter| {
+                // An emitter's sub-emitters are drawn beside it, each on its own (Phase 41c),
+                // each copy knowing which of its entity's emitters it is, for its depth hits.
+                .flat_map(|(e, emitter)| {
+                    emitter
+                        .with_children()
+                        .enumerate()
+                        .map(move |(i, emitter)| (e, i as u32, emitter))
+                })
+                .filter(|(.., emitter)| !emitter.particles.is_empty())
+                .filter(|(.., emitter)| {
                     let kept = !rooms.active || keeps(Some(crate::rooms::particle_bounds(emitter)));
                     culled.emitters += u32::from(!kept);
                     kept
                 })
                 // Mesh particles are drawn with the meshes, below.
-                .filter(|emitter| emitter.mesh.is_none())
-                .map(ParticleEmitter::without_children)
+                .filter(|(.., emitter)| emitter.mesh.is_none())
+                .map(|(e, i, emitter)| {
+                    let mut copy = emitter.without_children();
+                    copy.owner = Some((e, i));
+                    copy
+                })
                 .collect(),
             particle_meshes,
             trails,
@@ -13876,12 +14049,29 @@ impl Renderer {
             vat: {
                 let mut crowds: Vec<_> = world
                     .query_ref::<(Entity, &crate::vat::VatRenderer)>()
-                    .filter(|(e, r)| !self.assets.hidden.contains(e) && !r.instances.is_empty())
+                    .filter(|(e, r)| {
+                        !self.assets.hidden.contains(e)
+                            && (!r.instances.is_empty()
+                                || r.impostor.as_ref().is_some_and(|i| !i.instances.is_empty()))
+                    })
                     .map(|(e, r)| (e.to_bits(), r.clone()))
                     .collect();
                 crowds.sort_by_key(|(e, _)| *e);
+                // A crowd's far members (Phase 67c), after the models', crowd by crowd.
+                for (_, crowd) in &crowds {
+                    if let Some(far) = crowd.impostor.as_ref().filter(|i| !i.instances.is_empty()) {
+                        let start = far.distance.max(0.0);
+                        impostor_batches.push(crate::impostor::ImpostorBatch {
+                            impostor: far.impostor,
+                            range: (start, start + far.fade.max(1e-3)),
+                            shadows: crowd.shadows,
+                            instances: far.instances.to_vec(),
+                        });
+                    }
+                }
                 crowds.into_iter().map(|(_, r)| r).collect()
             },
+            impostors: Vec::new(),
             captured_probes: match self.assets.captured_probes.is_empty() {
                 true => Vec::new(),
                 false => {
@@ -13993,6 +14183,7 @@ impl Renderer {
                 })
                 .collect(),
         };
+        content.impostors = impostor_batches;
         // Nine-slice sprites (Phase 58d), as their nine parts.
         for (_, t, g, i, sprite, nine) in world
             .query_ref::<(
@@ -16987,7 +17178,18 @@ impl RenderFrame {
             &self.queue,
             &self.drawn.vat_sets,
             &content.vat,
+            (camera.position, &view_proj),
+        );
+        // Models and crowd members drawn as impostors (Phase 51g, 67c): those in view, and
+        // those past their fade for the sun's cascades.
+        let impostor_frame = self.impostor.prepare_batches(
+            &self.device,
+            &self.queue,
+            &content.impostors,
+            &self.drawn.impostors,
+            camera.position,
             &view_proj,
+            !cascade_view_projs.is_empty(),
         );
         // Hair, decided before the statistics and before the graph: what the passes will draw
         // is laid out here, on the CPU, and the passes below only record it. A frame with no
@@ -17032,6 +17234,10 @@ impl RenderFrame {
             vat_instances: vat_frame.instances,
             vat_shadow_instances: vat_frame.shadow_instances,
             vat_draws: vat_frame.forward_draws(),
+            impostor_instances: impostor_frame.instances,
+            impostor_shadow_instances: impostor_frame.shadow_instances,
+            // Set once the flares are laid out, below.
+            flares_from_pyramid: false,
             visible: forward.len() as u32,
             culled,
             skinned_draws,
@@ -17120,6 +17326,10 @@ impl RenderFrame {
             false => crate::particles::ParticleCamera::NONE,
         };
         let particle_batches = if simulate_particles {
+            // Last frames' depth hits that have come back go to the game first (Phase 41c).
+            if let Some(compute) = self.particle_compute.as_mut() {
+                compute.poll_hits(&self.device);
+            }
             let upload = crate::overlay::build_particle_states(&content.particles, camera.position);
             self.overlay
                 .upload(&self.device, &self.queue, &sprite_vertices, &[]);
@@ -17142,6 +17352,8 @@ impl RenderFrame {
                         &particle_camera,
                         pre_pass.then(|| self.screen_space.depth_view()),
                     ),
+                    &upload.owners,
+                    upload.collides,
                 );
             upload.batches
         } else {
@@ -17210,6 +17422,7 @@ impl RenderFrame {
             flare_pyramid,
         );
         let flares_drawn = self.flares.active();
+        self.stats.flares_from_pyramid = flares_drawn && flare_pyramid;
         // A game's post effects (Phase 63c): pipelines for new ones, parameters, scratch.
         let post_effect_list = self.post_effect_list.clone();
         self.post_effect_seconds += self.frame_delta;
@@ -18132,6 +18345,12 @@ impl RenderFrame {
                         (asset_meshes, arena),
                         materials,
                     );
+                    impostor.draw_batches_shadow(
+                        &mut pass,
+                        (shadow_bind_group, view_offset),
+                        impostors,
+                        &impostor_frame,
+                    );
                 }
             }
         };
@@ -18472,6 +18691,8 @@ impl RenderFrame {
             });
         // The traced reflections' target, which Ray Reconstruction's guides read too.
         let mut traced_target = None;
+        // The depth pyramid's node, where the pre-pass builds one: the lens flares read it too.
+        let mut depth_pyramid = None;
         graph.begin_group(RecordingGroup::pool("record pre-pass"));
         if let Some((scene_depth, velocity, normals, scatter)) = motion_targets {
             let motion_batches = &forward_batches;
@@ -18479,6 +18700,7 @@ impl RenderFrame {
             let terrain_draws = &terrain_draws;
             let foliage_frame = &foliage_frame;
             let vat_frame = &vat_frame;
+            let impostor_frame = &impostor_frame;
             let motion_reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
             let mut motion_writes = vec![scene_depth, velocity, normals, scatter];
             motion_writes.extend(guide_targets.into_iter().flatten());
@@ -18628,6 +18850,12 @@ impl RenderFrame {
                             vat_frame,
                             (asset_meshes, arena),
                             materials,
+                        );
+                        impostor.draw_batches_motion(
+                            pass,
+                            &screen_space.view_group,
+                            impostors,
+                            impostor_frame,
                         );
                     };
                     let usual = [
@@ -18819,6 +19047,7 @@ impl RenderFrame {
             // a frame to appear.
             if let Some(meshlets) = meshlets.filter(|_| occlusion) {
                 let pyramid = graph.declare("depth pyramid");
+                depth_pyramid = Some(pyramid);
                 graph.add_pass("depth pyramid", &[scene_depth], &[pyramid], move |ctx| {
                     meshlets.record_pyramid(ctx.encoder);
                 });
@@ -19005,6 +19234,13 @@ impl RenderFrame {
                     &vat_frame,
                     (asset_meshes, arena),
                     materials,
+                    depth_reuse,
+                );
+                impostor.draw_batches_forward(
+                    pass,
+                    frame_bind_group,
+                    impostors,
+                    &impostor_frame,
                     depth_reuse,
                 );
             }
@@ -19341,7 +19577,11 @@ impl RenderFrame {
                 .filter(|_| flare_pyramid)
                 .map(|m| m.pyramid_or_empty());
             let metered = &post.exposure.result_view;
-            graph.add_pass("lens flares", &[hdr, depth], &[hdr], move |ctx| {
+            // The pyramid, where they read it, is an input like the depth: the pass comes after
+            // the one that builds it this frame.
+            let mut reads = vec![hdr, depth];
+            reads.extend(depth_pyramid.filter(|_| pyramid.is_some()));
+            graph.add_pass("lens flares", &reads, &[hdr], move |ctx| {
                 flares.draw(
                     device,
                     ctx.encoder,
@@ -20048,6 +20288,9 @@ impl RenderFrame {
             culler.start_readback();
         }
         self.precipitation.start_occlusion_readback();
+        if let Some(compute) = self.particle_compute.as_mut() {
+            compute.start_readback();
+        }
         if let Some(ring) = self.texture_feedback.as_ref() {
             ring.submitted();
         }
@@ -21395,12 +21638,12 @@ struct BuiltShaders {
     impostor_motion: String,
     impostor_bake: String,
     impostor_mip: String,
+    impostor_shadow: String,
     probe_rays: String,
     probe_blend: String,
     probe_classify: String,
     probe_debug: String,
     reflection_probe: String,
-    voxel_clear: String,
     voxel_scene: String,
     voxel_terrain: String,
     voxel_resolve: String,
@@ -21597,13 +21840,13 @@ impl BuiltShaders {
             impostor_motion: sources.build("impostor_motion.wgsl", defines)?,
             impostor_bake: sources.build("impostor_bake.wgsl", defines)?,
             impostor_mip: sources.build("impostor_mip.wgsl", defines)?,
+            impostor_shadow: sources.build("impostor_shadow.wgsl", defines)?,
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
             probe_rays: sources.build("probe_rays.wgsl", defines)?,
             probe_blend: sources.build("probe_blend.wgsl", defines)?,
             probe_classify: sources.build("probe_classify.wgsl", defines)?,
             probe_debug: sources.build("probe_debug.wgsl", defines)?,
             reflection_probe: sources.build("reflection_probe.wgsl", defines)?,
-            voxel_clear: sources.build("voxel_clear.wgsl", defines)?,
             voxel_scene: sources.build("voxel_scene.wgsl", defines)?,
             voxel_terrain: sources.build("voxel_terrain.wgsl", defines)?,
             voxel_resolve: sources.build("voxel_resolve.wgsl", defines)?,
@@ -21774,7 +22017,6 @@ impl BuiltShaders {
 
     fn voxels(&self) -> VoxelShaders<'_> {
         VoxelShaders {
-            clear: &self.voxel_clear,
             scene: &self.voxel_scene,
             terrain: &self.voxel_terrain,
             resolve: &self.voxel_resolve,

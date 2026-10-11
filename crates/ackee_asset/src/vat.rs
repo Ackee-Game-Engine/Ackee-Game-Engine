@@ -58,6 +58,26 @@ impl VatAsset {
         (width, height)
     }
 
+    /// The textures' size on a device whose 2D textures are at most `max_dimension` texels a
+    /// side: [`VatAsset::texture_size`] where that fits, narrower rows where the width does not
+    /// (texel `i` is at `(i % width, i / width)` for any width, which the shader is told), and
+    /// an error saying what it would take where no shape fits.
+    pub fn texture_size_within(&self, max_dimension: u32) -> Result<(u32, u32), String> {
+        let texels = u64::from(self.frame_count) * u64::from(self.vertex_count);
+        let max = max_dimension.max(1);
+        let width = (texels.min(u64::from(VAT_WIDTH.min(max))) as u32).max(1);
+        let height = texels.div_ceil(u64::from(width)).max(1);
+        if height > u64::from(max) {
+            return Err(format!(
+                "{} vertices over {} frames are {texels} texels: {height} rows of {width}, \
+                 and this device's 2D textures are at most {max} a side; bake fewer frames, \
+                 fewer clips or a lighter mesh",
+                self.vertex_count, self.frame_count
+            ));
+        }
+        Ok((width, height as u32))
+    }
+
     /// A clip by name.
     pub fn clip(&self, name: &str) -> Option<&VatClip> {
         self.clips.iter().find(|c| c.name == name)
@@ -72,8 +92,12 @@ impl VatAsset {
 
     /// The textures' texels, row by row, padded out to the last row: (positions, normals).
     pub fn texels(&self) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
-        let (w, h) = self.texture_size();
-        let total = (w * h) as usize;
+        self.texels_in(self.texture_size())
+    }
+
+    /// The same for textures of `size` ([`VatAsset::texture_size_within`]).
+    pub fn texels_in(&self, (w, h): (u32, u32)) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+        let total = (w as usize) * (h as usize);
         let pad = |data: &[[f32; 4]]| {
             let mut out = data.to_vec();
             out.resize(total, [0.0; 4]);
@@ -349,6 +373,43 @@ mod tests {
     use glam::Quat;
 
     use super::*;
+
+    fn sized(vertex_count: u32, frame_count: u32) -> VatAsset {
+        VatAsset {
+            vertex_count,
+            frame_count,
+            clips: Vec::new(),
+            positions: Vec::new(),
+            normals: Vec::new(),
+            bounds_min: [0.0; 3],
+            bounds_max: [0.0; 3],
+        }
+    }
+
+    /// A VAT is laid out to fit the device's 2D textures: as wide as `VAT_WIDTH` where it may
+    /// be, narrower rows where the device's width is less, and refused with what it would need
+    /// where no shape fits; and its texels pad out to the shape chosen.
+    #[test]
+    fn a_vat_fits_the_device_or_says_why_not() {
+        let big = sized(8_000, 120);
+        assert_eq!(big.texture_size(), (4096, 235));
+        assert_eq!(big.texture_size_within(16_384), Ok((4096, 235)));
+        // A GL device of 2,048 a side: rows of 2,048, twice as many.
+        assert_eq!(big.texture_size_within(2048), Ok((2048, 469)));
+        // Too many texels for any shape: refused, saying how many rows it would take.
+        let error = sized(40_000, 120).texture_size_within(2048).unwrap_err();
+        assert!(error.contains("2344 rows of 2048"), "{error}");
+        assert!(error.contains("at most 2048"), "{error}");
+        // A small mesh stays one short row.
+        assert_eq!(sized(10, 3).texture_size_within(2048), Ok((30, 1)));
+        let mut small = sized(3, 2);
+        small.positions = vec![[1.0; 4]; 6];
+        small.normals = vec![[0.0; 4]; 6];
+        let (positions, _) = small.texels_in((4, 2));
+        assert_eq!(positions.len(), 8);
+        assert_eq!(positions[5], [1.0; 4]);
+        assert_eq!(positions[6], [0.0; 4]);
+    }
     use crate::animation::{Channel, Joint, JointPose, Keyframes};
 
     /// A bar along +Y, two metres long: its bottom half on the root joint, its top half on a

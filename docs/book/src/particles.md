@@ -139,9 +139,13 @@ sub_emitters: [(on: Collision, particles: "effects/spark.particles.ron", count: 
 of the speed into the surface and losing `friction` of the speed along it), `Stick` or `Die`.
 With `physics: true` particles are tested against the physics scene's colliders on `layers`
 (every layer if empty), on the CPU on every tier: they are what the game sees, and they fire
-events. With `depth: true` they are tested against the frame's depth on the Full tier, which
-changes only what is drawn (rain that splashes on whatever the camera sees, with no collider
-needed); the Downlevel tier draws them without it.
+events. With `depth: true` they are tested against the frame's depth on the Full tier: rain
+that splashes on whatever the camera sees, with no collider needed. The GPU finds the particles
+behind the depth, and the emitter bounces, sticks or kills them a frame or two later, when the
+GPU's answer comes back, with the same response the physics test gives (the drawing keeps them
+out of the floor in the meantime). Because it follows what the camera sees and how quickly the GPU
+answers, a depth collision does not replay exactly; use `physics` for anything gameplay reads.
+The Downlevel tier has no depth collision and draws such particles without it.
 
 A sub-emitter is another emitter, from its own `*.particles.ron` file, fired at a particle's
 `Birth`, `Death` or `Collision`: `count` of its particles where the event was, given

@@ -169,6 +169,11 @@ pub struct ScatterLayer {
     /// Where its points come from: over the ground (the default), along a spline or in a box.
     #[serde(default, skip_serializing_if = "is_surface")]
     pub sampler: Sampler,
+    /// A prop layer's props drawn as impostors in the distance (Phase 51g): written onto each
+    /// placed prop, over whatever its prefab says. Tree layers take theirs from the tree's
+    /// foliage layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impostor: Option<ackee_scene::render_extras::ImpostorDesc>,
 }
 
 fn is_surface(sampler: &Sampler) -> bool {

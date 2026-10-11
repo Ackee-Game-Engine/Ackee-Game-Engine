@@ -130,6 +130,23 @@ it is a pure function of the mesh, its material and the settings, so every run o
 draws the same atlas (the parity runs compare C++ and Rust on one machine). The baking and the
 drawing take any meshes and any instances, for Phase 67's crowds.
 
+**Amended (2026-10-10): any model, the scatter's props, and shadows.** An `impostor` section on
+an entity (`ImpostorDesc`: distance, fade, frames, resolution, hemisphere, shadows) bakes an
+impostor of what the entity draws -- its mesh and further primitives with their materials, or
+its last level of detail -- once the model has arrived, and gives it a `MeshImpostor`. Entities
+drawing the same meshes and materials with the same settings share one bake
+(`ImpostorLibrary`, released with the last of them), and the renderer draws every entity of one
+impostor in one instanced draw. A prefab can carry the section, so the scatter's props, which
+are prefab instances, take it from their prefab; a prop layer's own `impostor` is written onto
+each prop it places, over the prefab's. Past the fade the model's mesh is not drawn by the camera
+and the impostor casts its shadow into the sun's cascades: each billboard turned to the light,
+showing the views nearest the light's direction, cut out at half coverage and written at the
+baked depth. Where the frame builds the ray scene, the voxel clipmap or the probes, the far
+model's mesh is kept for them (and so casts the sun's shadow itself, and the impostor does not),
+the same way a model behind a closed room's walls is kept: those passes want the real surface,
+and a billboard in the acceleration structure or the clipmap would be a flat card seen from the
+side. Foliage keeps its meshes' shadows out to the cull distance, as before.
+
 ### Spline meshes are models the engine builds
 
 A spline with a `mesh` lays a crowned carriageway with sinking shoulders swept along its curve,
@@ -143,8 +160,9 @@ model when the scene loads, cooked or loose, so a road is never a stale offline 
   but the renderer does not yet draw them as it draws grass.
 - Prop placement by the cook: props come out of a scatter as a list (CLI `--props`, MCP
   `place_props`), placed in the scene by the editor.
-- Impostor shadows: trees beyond the impostor distance cast shadows with their last mesh level,
-  out to the cull distance, as before. Impostors are not in the ray scene or the voxel clipmap.
+- Impostor shadows for foliage: trees beyond the impostor distance cast shadows with their last
+  mesh level, out to the cull distance, as before (models' impostors cast their own). Impostors
+  are not in the ray scene or the voxel clipmap; a far model's mesh is, where those are built.
 - A generator graph editor in the gameplay graph canvas (ADR 0027): that canvas is built on the
   gameplay graph registry, so the generator has a compact canvas and settings panel of its own
   in the terrain panel.

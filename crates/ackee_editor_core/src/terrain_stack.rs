@@ -235,6 +235,8 @@ impl Editor {
                         scale: [prop.scale; 3],
                         ..Default::default()
                     },
+                    // The layer's impostor (Phase 51g), over the prefab's own where it has one.
+                    impostor: prop.impostor,
                     ..Default::default()
                 }
             })

@@ -93,6 +93,8 @@ pub struct Prop {
     pub yaw: f32,
     pub tilt: (f32, f32),
     pub scale: f32,
+    /// Its layer's impostor, where the layer has one (Phase 51g).
+    pub impostor: Option<ackee_scene::render_extras::ImpostorDesc>,
 }
 
 /// What [`apply_scatter`] did.
@@ -160,7 +162,9 @@ pub fn apply_scatter(
                     layer: *index,
                 });
             }
-            Place::Prefab(prefab) => props.push((prefab.clone(), *p)),
+            Place::Prefab(prefab) => {
+                props.push((prefab.clone(), scatter.layers[p.layer].impostor, *p))
+            }
         }
     }
     {
@@ -171,12 +175,13 @@ pub fn apply_scatter(
         };
         out.props = props
             .into_iter()
-            .map(|(prefab, p)| Prop {
+            .map(|(prefab, impostor, p)| Prop {
                 prefab,
                 position: [p.x, ground.metres(p.x, p.z), p.z],
                 yaw: p.yaw,
                 tilt: p.tilt,
                 scale: p.scale,
+                impostor,
             })
             .collect();
     }

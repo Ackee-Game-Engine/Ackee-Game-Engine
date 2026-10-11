@@ -1924,10 +1924,12 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
 /// File types that go into a pack; anything else is skipped. `stream` is the empty side-car
 /// that marks a sound to stream (Phase 39b): without it a packaged game would decode the sound
 /// whole.
+// `wgsl` is a game post effect's shader (Phase 63c), which the `*.post.ron` names and the game
+// reads at run time, so it goes in as it is.
 const PACKED_EXTENSIONS: &[&str] = &[
     "gltf", "glb", "png", "jpg", "jpeg", "exr", "tga", "tif", "tiff", "webp", "dds", "hdr", "cube",
     "probes", "tile", "wav", "ogg", "flac", "mp3", "stream", "ttf", "otf", "ron", "txt", "json",
-    "toml", "csv", "ies", "ackhair", "biome",
+    "toml", "csv", "ies", "ackhair", "biome", "wgsl",
 ];
 
 fn collect(

@@ -65,7 +65,10 @@ struct PostFrame {
 };
 
 @group(0) @binding(0) var post_color: texture_2d<f32>;
-@group(0) @binding(1) var post_depth: texture_depth_2d;
+// The depth is bound as a plain float texture, not a depth one: GL cannot load texels from a
+// depth texture (it only compares against one), and a float binding reads the same value on
+// every backend.
+@group(0) @binding(1) var post_depth: texture_2d<f32>;
 @group(0) @binding(2) var post_motion: texture_2d<f32>;
 @group(0) @binding(3) var post_metered: texture_2d<f32>;
 @group(0) @binding(4) var post_sampler: sampler;
@@ -87,7 +90,7 @@ fn post_sample(uv: vec2<f32>) -> vec4<f32> {
 fn post_depth_at(uv: vec2<f32>) -> f32 {
     let size = vec2<i32>(textureDimensions(post_depth));
     let texel = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1);
-    return textureLoad(post_depth, texel, 0);
+    return textureLoad(post_depth, texel, 0).r;
 }
 
 // The motion at `uv`.
@@ -297,7 +300,7 @@ impl PostEffectsGpu {
             label: Some("ackee post effect layout"),
             entries: &[
                 texture(0, wgpu::TextureSampleType::Float { filterable: true }),
-                texture(1, wgpu::TextureSampleType::Depth),
+                texture(1, unfiltered),
                 texture(2, unfiltered),
                 texture(3, unfiltered),
                 wgpu::BindGroupLayoutEntry {

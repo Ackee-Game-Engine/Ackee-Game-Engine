@@ -36,7 +36,9 @@ pub struct VatInstance {
     pub placement: [f32; 4],
     /// Its rotation, a unit quaternion (xyz, w).
     pub rotation: [f32; 4],
-    /// The frame before, the frame after and how far between them, 0 to 1.
+    /// The frame before, the frame after and how far between them, 0 to 1; and last, how far
+    /// the instance has faded out towards its crowd's impostor (0 whole, Phase 67c), by the
+    /// dither the impostor fades in with.
     pub frames: [f32; 4],
     /// `placement` last frame.
     pub previous_placement: [f32; 4],
@@ -61,6 +63,14 @@ impl VatInstance {
     pub fn position(&self) -> Vec3 {
         Vec3::new(self.placement[0], self.placement[1], self.placement[2])
     }
+
+    /// The same instance as its crowd's impostor draws it.
+    pub fn impostor(&self) -> crate::ImpostorInstance {
+        crate::ImpostorInstance {
+            placement: self.placement,
+            rotation: self.rotation,
+        }
+    }
 }
 
 const INSTANCE_SIZE: u64 = size_of::<VatInstance>() as u64;
@@ -76,9 +86,23 @@ pub struct VatRenderer {
     pub shadows: bool,
     /// Shared, so a frame takes the list without copying it.
     pub instances: Arc<Vec<VatInstance>>,
+    /// The members far enough to be drawn as an impostor instead (Phase 67c).
+    pub impostor: Option<VatImpostor>,
 }
 
 impl Component for VatRenderer {}
+
+/// A crowd's far members, drawn as an octahedral impostor of its mesh ([`crate::impostor`]):
+/// from `distance` out, cross-faded with the members' meshes (whose instances carry the fade)
+/// over `fade` metres. The instances are every member from `distance` out; the renderer keeps
+/// those in view, and for the shadows (where the crowd casts) those past the fade.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VatImpostor {
+    pub impostor: Handle<crate::GpuImpostor>,
+    pub distance: f32,
+    pub fade: f32,
+    pub instances: Arc<Vec<crate::ImpostorInstance>>,
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -96,6 +120,8 @@ pub struct GpuVat {
     center: Vec3,
     radius: f32,
     group: wgpu::BindGroup,
+    /// Texels a row: `VAT_WIDTH`, or less on a device whose textures are narrower.
+    width: u32,
     _textures: [wgpu::Texture; 2],
     _uniform: wgpu::Buffer,
 }
@@ -107,6 +133,11 @@ impl GpuVat {
 
     pub fn frame_count(&self) -> u32 {
         self.frame_count
+    }
+
+    /// Texels a row of its textures.
+    pub fn width(&self) -> u32 {
+        self.width
     }
 }
 
@@ -267,15 +298,19 @@ impl VatGpu {
         &self.layout
     }
 
-    /// Uploads a baked asset, its bind group made against `layout` ([`VatGpu::layout`]).
+    /// Uploads a baked asset, its bind group made against `layout` ([`VatGpu::layout`]). The
+    /// textures are as wide as the device takes, up to `VAT_WIDTH`; an asset with more rows than
+    /// the device's 2D textures have is refused with what it would take, rather than made into a
+    /// texture the device cannot hold.
     pub fn create(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
         asset: &VatAsset,
-    ) -> GpuVat {
-        let (width, height) = asset.texture_size();
-        let (positions, normals) = asset.texels();
+    ) -> Result<GpuVat, String> {
+        let (width, height) =
+            asset.texture_size_within(device.limits().max_texture_dimension_2d)?;
+        let (positions, normals) = asset.texels_in((width, height));
         let texture = |label, texels: &[[f32; 4]]| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -349,15 +384,16 @@ impl VatGpu {
         } else {
             (Vec3::ZERO, 1.0)
         };
-        GpuVat {
+        Ok(GpuVat {
             vertex_count: asset.vertex_count,
             frame_count: asset.frame_count,
             center,
             radius,
             group,
+            width,
             _textures: [position_texture, normal_texture],
             _uniform: uniform,
-        }
+        })
     }
 
     fn build_pipelines(&self, device: &wgpu::Device, inputs: &VatInputs) -> VatPipelines {
@@ -519,7 +555,7 @@ impl VatGpu {
         queue: &wgpu::Queue,
         sets: &PoolSnapshot<GpuVat>,
         crowds: &[VatRenderer],
-        view_proj: &Mat4,
+        (camera, view_proj): (Vec3, &Mat4),
     ) -> VatFrame {
         if crowds.is_empty() {
             return VatFrame::default();
@@ -527,7 +563,7 @@ impl VatGpu {
         let (frame, data) = lay_out(
             |vat| sets.get(vat).map(|set| (set.center, set.radius)),
             crowds,
-            view_proj,
+            (camera, view_proj),
         );
         if frame.draws.is_empty() {
             return frame;
@@ -708,12 +744,17 @@ impl VatGpu {
 /// with shadows) all of them, in one list, in the order the crowds came in. `bounds` gives a
 /// set's sphere at scale 1, or `None` for a set that is gone (its crowd is skipped).
 ///
+/// A crowd with an impostor (Phase 67c) gives each instance inside the impostor's fade the
+/// share of its dither it keeps, measured from `camera` as the impostor's own fade is, so the
+/// two cover each pixel once; instances past the fade are left to the impostor, in the view and
+/// in the shadows.
+///
 /// This is all the CPU does for a crowd each frame, and what Phase 63b's budget is measured
 /// on: one sphere test and one copy an instance, then one instanced draw a crowd.
 fn lay_out(
     bounds: impl Fn(Handle<GpuVat>) -> Option<(Vec3, f32)>,
     crowds: &[VatRenderer],
-    view_proj: &Mat4,
+    (camera, view_proj): (Vec3, &Mat4),
 ) -> (VatFrame, Vec<VatInstance>) {
     let mut frame = VatFrame::default();
     let planes = normalized_planes(view_proj);
@@ -727,16 +768,37 @@ fn lay_out(
         let Some((center, radius)) = bounds(crowd.vat) else {
             continue;
         };
+        // Where the impostor takes over, and how much of each instance its mesh keeps.
+        let range = crowd.impostor.as_ref().map(|far| {
+            let start = far.distance.max(0.0);
+            (start, start + far.fade.max(1e-3))
+        });
+        let kept = |instance: &VatInstance| -> Option<f32> {
+            let Some((start, end)) = range else {
+                return Some(1.0);
+            };
+            let fade = ((end - instance.position().distance(camera)) / (end - start)).min(1.0);
+            (fade > 0.0).then_some(fade)
+        };
         let start = data.len() as u32;
-        data.extend(crowd.instances.iter().filter(|instance| {
+        data.extend(crowd.instances.iter().filter_map(|instance| {
             let scale = instance.placement[3];
             let at = instance.position() + Quat::from_array(instance.rotation) * (center * scale);
-            sphere_in(&planes, at, radius * scale.abs())
+            if !sphere_in(&planes, at, radius * scale.abs()) {
+                return None;
+            }
+            let fade = kept(instance)?;
+            let mut instance = *instance;
+            instance.frames[3] = 1.0 - fade;
+            Some(instance)
         }));
         let visible = start..data.len() as u32;
         let shadow_start = data.len() as u32;
         if crowd.shadows {
-            data.extend_from_slice(&crowd.instances);
+            match range {
+                None => data.extend_from_slice(&crowd.instances),
+                Some(_) => data.extend(crowd.instances.iter().filter(|i| kept(i).is_some())),
+            }
         }
         let shadow = shadow_start..data.len() as u32;
         frame.instances += visible.len() as u32;
@@ -784,6 +846,7 @@ mod tests {
             material: Handle::from_raw_parts(0, 0),
             shadows,
             instances: Arc::new(instances),
+            impostor: None,
         }
     }
 
@@ -817,7 +880,7 @@ mod tests {
         let mut laid = None;
         for _ in 0..5 {
             let t = std::time::Instant::now();
-            laid = Some(lay_out(bounds, &crowds, &(proj * view)));
+            laid = Some(lay_out(bounds, &crowds, (Vec3::ZERO, &(proj * view))));
             best = best.min(t.elapsed());
         }
         let (frame, data) = laid.unwrap();
@@ -859,10 +922,15 @@ mod tests {
             Vec3::Y,
         );
         let proj = ackee_core::math::camera::rh::proj::directx::perspective(1.0, 1.0, 0.1, 100.0);
-        let (frame, data) = lay_out(|_| Some((Vec3::ZERO, 1.0)), &crowds, &(proj * view));
+        let view_proj = proj * view;
+        let (frame, data) = lay_out(
+            |_| Some((Vec3::ZERO, 1.0)),
+            &crowds,
+            (Vec3::ZERO, &view_proj),
+        );
         assert!(frame.draws.is_empty() && data.is_empty());
         // A set that is gone skips its crowd.
-        let (frame, _) = lay_out(|_| None, &crowds, &(proj * view));
+        let (frame, _) = lay_out(|_| None, &crowds, (Vec3::ZERO, &view_proj));
         assert!(frame.draws.is_empty());
     }
 }

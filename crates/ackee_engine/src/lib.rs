@@ -50,6 +50,7 @@ pub mod crowds;
 pub mod hair;
 pub mod impact_sounds;
 pub mod import_report;
+pub mod impostors;
 #[cfg(windows)]
 mod key_labels_windows;
 pub mod level_streaming;

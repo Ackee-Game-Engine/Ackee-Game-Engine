@@ -132,7 +132,12 @@ pub struct Api;
 
 //Note: we can support more samplers if not every one of them is used at a time,
 // but it probably doesn't worth it.
-const MAX_TEXTURE_SLOTS: usize = 16;
+// Ackee: third_party/PATCHES.md (7). The slot table spans every stage of a pipeline, and GLES 3.0
+// guarantees 32 combined texture units, so a pipeline may hold 32 textures as long as no one
+// stage samples more than MAX_TEXTURE_SLOTS_PER_STAGE.
+const MAX_TEXTURE_SLOTS: usize = 32;
+// Ackee: third_party/PATCHES.md (7). What one stage may sample (GLES 3.0's minimum).
+const MAX_TEXTURE_SLOTS_PER_STAGE: usize = 16;
 const MAX_SAMPLERS: usize = 16;
 const MAX_VERTEX_ATTRIBUTES: usize = 16;
 const ZERO_BUFFER_SIZE: usize = 256 << 10;

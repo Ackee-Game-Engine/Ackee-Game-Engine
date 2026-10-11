@@ -88,6 +88,16 @@ its member standing where it was, the idle clip at its own pace; the crowd's las
 with its agent. A slot that is freed is reused, lowest first, and its member with it. Graphs have the
 same calls under Gameplay|Crowds.
 
+## Drawing many of them
+
+A walking crowd is drawn as any `vat_crowd` is, and takes the same `lod` section (see
+[Rendering extras](rendering-extras.md#crowds-vertex-animation-textures)): members far from the
+camera move on to a new baked frame every second or fourth frame of their clip, the farthest are
+drawn as an impostor of the mesh, cross-faded with it, and members out of view are not drawn at
+all unless the crowd casts shadows. The bands that steer agents (`near`, `far`) and the bands
+that draw them are set apart: one is how often an agent thinks, the other how much of it the
+camera can see.
+
 ## Determinism
 
 The new velocities are worked out for all agents at once, on the worker pool, from the state at
@@ -109,7 +119,5 @@ after the step's pushes.
 
 - **Ground following.** Agents walk on the plane of their crowd's entity; a market on a slope
   needs one crowd a level.
-- **Impostors** for the farthest agents (Phase 51g's billboards). Far agents are drawn as full
-  VAT members, which the one-draw path keeps cheap, but not as cheap as a card.
 - **Agents as Phase 26 data components.** Phase 26 is not built, so agents are the crowd's own
   data in the engine and gameplay reaches them through calls, not queries.

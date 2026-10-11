@@ -19,6 +19,8 @@ pub enum RenderError {
     /// The GPU device was lost -- a driver reset, a removed GPU, or out of GPU memory -- and
     /// nothing more can be drawn with it (`device_health.rs`).
     DeviceLost(String),
+    /// Something asked of the device is larger than it takes, and what it would need.
+    TooLarge(String),
 }
 
 impl fmt::Display for RenderError {
@@ -36,6 +38,7 @@ impl fmt::Display for RenderError {
             Self::GpuWait(e) => write!(f, "failed to wait for the GPU: {e}"),
             Self::Backend(e) => write!(f, "{e}"),
             Self::DeviceLost(e) => write!(f, "the GPU device was lost: {e}"),
+            Self::TooLarge(e) => write!(f, "too large for this GPU: {e}"),
         }
     }
 }

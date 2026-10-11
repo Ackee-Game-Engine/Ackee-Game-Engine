@@ -50,6 +50,53 @@ Culling is per member on the CPU (a sphere from the bake's bounds); shadows take
 A compute cull like foliage's would win only past tens of thousands of members, and Phase 67c
 will measure that against the reference GPU.
 
+**Amended (2026-10-10).**
+
+- *The device's texture limit.* The textures were made 4,096 wide and as tall as the bake was,
+  up to 16,384 rows, with nothing asking the device. `Renderer::create_vat` now lays the
+  texels out as wide as the device's 2D textures allow (still up to 4,096; the shader is told
+  the width, so any width reads the same texels) and refuses an asset that would need more rows
+  than the device has, with the rows, the width and the limit in the error
+  (`RenderError::TooLarge`); the engine logs it once and leaves that crowd undrawn. Splitting
+  a VAT over several textures would cost every member a branch and a second bind for an asset
+  that is already 64 million texels, which no crowd needs.
+- *Members that cannot be drawn.* The engine kept each member's last placement in a list
+  indexed by the instances it drew, so a member skipped for a missing clip gave every member
+  after it the next one's placement, and wrong motion vectors. The history is kept by member
+  now, and a member that is not drawn has none.
+- *Bands, culling and impostors (Phase 67c).* A crowd with a `lod` section is drawn by distance
+  bands from the camera: every baked frame near, every second or fourth farther (held, not
+  blended, and chosen from the member's own clip time, so a band is the same at any frame rate),
+  an octahedral impostor of the mesh in one pose past a distance, cross-faded over a fade with
+  the members' meshes, and nothing past a cull distance. The impostor is the one Phase 51g
+  bakes for anything, from the VAT frame posed as a still mesh. The renderer works out each
+  member's share of the cross-fade from its own camera (the fourth number of an instance's
+  frames), which is the camera the impostor's fade is drawn from, so the two dithers meet
+  exactly. Members out of the view of a crowd without shadows are no longer handed to the
+  renderer at all; their placement is still worked out, so one coming back into view moves
+  from where it was. A crowd without a `lod` section is drawn as before, every member every
+  frame.
+- *Flares and the depth pyramid.* The flare pass reads the pyramid only where a frame built
+  it, and is now declared to read it in the render graph, so it is ordered after the pass that
+  builds it rather than after it by the order the passes happened to be added in. The tests
+  draw several frames on one renderer, so the pyramid is built and read rather than the depth
+  target every time, and a cloud deck is drawn so the fade through it is tested.
+- *Flares on GL.* The flare shader loaded from the depth target as a depth texture, which wgpu's
+  GL backend cannot do (and it cannot sample one without a comparison either), so on GL the
+  renderer could not be made at all: the first run on a GPU found it. The depth target is bound
+  as an unfilterable float texture now, which every backend reads with a plain load, and the
+  pyramid's level is a signed number, which GLSL's texture queries want. The same texels on
+  every backend, so no frame changed. On GL the renderer also builds its pipelines on one
+  thread: wgpu-hal's GL context lock has a deadline that pipelines compiled side by side on the
+  worker pool wait past.
+- *VATs and post effects on GL.* The Downlevel VAT pipeline binds 18 textures: the frame's and
+  the material's 16 for the fragment stage and the VAT's 2 for the vertex stage. wgpu checks
+  each stage against 16, but wgpu-hal's GL backend numbered every texture of a pipeline in one
+  table of 16 and panicked on the 17th. The vendored copy keeps 32 across the stages and 16 a
+  stage, which GLES 3.0 guarantees (`third_party/PATCHES.md`, 7), rather than splitting the
+  material or the frame for one pipeline. A post effect's depth is bound as a float texture for
+  the reason the flares' is; `post_depth_at` reads the same value.
+
 ### Post effects: one interface, validated when added, frame settings carry them
 
 An effect is a function `effect(input: PostInput) -> vec4<f32>`. The engine puts the

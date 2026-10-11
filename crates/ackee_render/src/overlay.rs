@@ -601,6 +601,8 @@ pub(crate) fn build_particle_states(emitters: &[ParticleEmitter], camera: Vec3) 
         states,
         params,
         curves,
+        owners: order.iter().map(|e| e.owner).collect(),
+        collides: crate::particles::depth_collides(emitters),
         batches: particle_batches(&order),
     }
 }
@@ -611,6 +613,10 @@ pub(crate) struct ParticleUpload {
     pub(crate) params: Vec<EmitterParams>,
     /// The baked curves of the emitters that have them, back to back.
     pub(crate) curves: Vec<[f32; 4]>,
+    /// Which entity's emitter each emitter index is, for the depth hits (Phase 41c).
+    pub(crate) owners: Vec<Option<(ackee_ecs::Entity, u32)>>,
+    /// Whether any of them collides with the depth.
+    pub(crate) collides: bool,
     pub(crate) batches: Vec<ParticleBatch>,
 }
 

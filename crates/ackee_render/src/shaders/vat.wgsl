@@ -25,6 +25,7 @@ fn vs_vat(v: VatVertex) -> VertexOut {
     );
     out.uv1 = v.uv1;
     out.meshlet = MESHLET_NONE;
-    out.fade = 1.0;
+    // A member crossing to its impostor (Phase 67c) keeps that much of its dither.
+    out.fade = 1.0 - v.frames.w;
     return out;
 }

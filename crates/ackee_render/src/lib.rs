@@ -153,12 +153,12 @@ pub use hair::{
     HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
-pub use impostor::{GpuImpostor, ImpostorSettings};
+pub use impostor::{GpuImpostor, ImpostorInstance, ImpostorSettings, MeshImpostor};
 pub use morphs::VERTEX_MORPH_SLOTS;
 pub use native_caps::NativeCaps;
 pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
-pub use particles::{CurveTables, Particle, ParticleEmitter, ParticleHit};
+pub use particles::{CurveTables, Particle, ParticleDepthHit, ParticleEmitter, ParticleHit};
 pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{
     AmbientOcclusion, AntiAliasing, DEFAULT_SHARPNESS, PostSettings, RAY_TRACED_MAX_ROUGHNESS,
@@ -202,7 +202,7 @@ pub use terrain::{
 };
 pub use toon::{OutlineSettings, ToonSettings};
 pub use trails::{Trail, TrailPoint, TrailRenderer};
-pub use vat::{GpuVat, VatInstance, VatRenderer};
+pub use vat::{GpuVat, VatImpostor, VatInstance, VatRenderer};
 pub use virtual_geometry::{
     PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,
     VirtualSettings,
@@ -214,8 +214,8 @@ pub use ddgi::{
     PROBE_UPDATE_FRACTION, ProbeCascade, ProbeSettings, ProbeSnapshot,
 };
 pub use voxel::{
-    VOXEL_CASCADES, VOXEL_RESOLUTION, VOXELS_PER_CASCADE, VoxelCascade, VoxelSettings,
-    VoxelSnapshot,
+    SETTLE_FRAMES, VOXEL_CASCADES, VOXEL_RESOLUTION, VOXELS_PER_CASCADE, VoxelCascade,
+    VoxelSettings, VoxelSnapshot,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.

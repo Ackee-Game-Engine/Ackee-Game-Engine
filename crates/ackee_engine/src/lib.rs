@@ -75,6 +75,7 @@ pub mod render_volumes;
 pub mod replication;
 pub mod reverb_zones;
 pub mod rigs;
+pub mod rollback;
 mod runner;
 pub mod scene_change;
 pub mod schedule;

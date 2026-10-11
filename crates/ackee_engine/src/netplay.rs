@@ -55,7 +55,6 @@ use ackee_net::{
     ClientClock, InputAck, InputBuffer, InputCommand, InputSchema, InputSender, LocalView,
 };
 use ackee_net::{Predict, wire::OWNER};
-use ackee_physics::PhysicsSnapshot;
 use ackee_physics::{Physics, RigidBody};
 use ackee_platform::{Input, InputMap};
 use ackee_reflect::{FieldFlags, PropertyValue};
@@ -66,6 +65,7 @@ use ackee_scene::{PrefabSource, Transform};
 use ackee_script_host::{EntityInputSource, ScriptHost};
 
 use crate::game::{GameAssets, attach_entity_tree, despawn_entity, finish_entity_refs};
+use crate::rollback::SimulationSnapshot;
 
 /// An entity spawned after the level loaded, and what a joining client needs to make it.
 #[derive(Debug, Clone)]
@@ -484,9 +484,10 @@ pub struct InterpolationStats {
     pub teleports: u64,
 }
 
-/// Physics snapshots by tick, for `predict_world`.
+/// Simulation snapshots by tick, for `predict_world`: the physics, and the destruction and
+/// soft bodies beside it (Phase 62).
 #[derive(Default)]
-struct PhysicsHistory(Vec<(u64, PhysicsSnapshot)>);
+struct PhysicsHistory(Vec<(u64, SimulationSnapshot)>);
 
 impl std::fmt::Debug for PhysicsHistory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -497,7 +498,7 @@ impl std::fmt::Debug for PhysicsHistory {
 }
 
 impl PhysicsHistory {
-    fn record(&mut self, tick: u64, snapshot: PhysicsSnapshot) {
+    fn record(&mut self, tick: u64, snapshot: SimulationSnapshot) {
         self.0.retain(|(t, _)| *t != tick);
         self.0.push((tick, snapshot));
         while self.0.len() > ackee_net::prediction::HISTORY_TICKS {
@@ -505,7 +506,7 @@ impl PhysicsHistory {
         }
     }
 
-    fn at(&self, tick: u64) -> Option<&PhysicsSnapshot> {
+    fn at(&self, tick: u64) -> Option<&SimulationSnapshot> {
         self.0.iter().find(|(t, _)| *t == tick).map(|(_, s)| s)
     }
 }
@@ -2019,7 +2020,7 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
             .resource::<ClientSession>()
             .and_then(|s| s.physics_history.at(tick).cloned());
         if let Some(snapshot) = snapshot {
-            world.resource_scope::<Physics, _>(|world, physics| physics.restore(world, &snapshot));
+            crate::rollback::restore_simulation(world, &snapshot);
         }
     }
     let server_states: Vec<(Entity, EntityValues)> = {
@@ -2184,7 +2185,7 @@ fn record_prediction(world: &mut World, registry: &ReplicationRegistry, tick: u6
     let snapshot = world
         .resource::<ClientSession>()
         .is_some_and(|s| s.predict_world)
-        .then(|| world.resource::<Physics>().map(|p| p.snapshot(world)))
+        .then(|| crate::rollback::snapshot_simulation(world))
         .flatten();
     if let Some(session) = world.resource_mut::<ClientSession>() {
         session.prediction.record(tick, states);

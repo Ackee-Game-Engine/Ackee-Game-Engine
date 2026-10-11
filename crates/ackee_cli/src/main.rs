@@ -1263,6 +1263,15 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             );
         }
     }
+    // Steam is the game's choice (`[platform] steam_app_id`): worth a line when its files
+    // travel, and a note when the game asked for it and they could not.
+    if !packaged.steam.is_empty() {
+        println!("  with Steam ({})", package::steam_summary(&packaged.steam));
+    } else if let Some(reason) = &packaged.steam_missing {
+        println!(
+            "note: `ackee.toml` names a Steam app id, but {reason}; the game is packaged              without Steam and will run on the null backend"
+        );
+    }
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;
         println!("server:  {}", server.display());

@@ -951,6 +951,128 @@ fn packages_carry_dlss_when_it_is_beside_the_tools() {
     );
 }
 
+/// Phase 44b: a game with `[platform] steam_app_id` carries the Steam shim and Valve's library
+/// beside the player -- the shim from `ACKEE_STEAM_DIR` (or beside `ackee`), Valve's library
+/// beside it or from the SDK `STEAMWORKS_SDK` names -- and a game without one carries neither,
+/// whatever is there. A game with an app id whose files are missing is packaged without them
+/// and the package says why. No `steam_appid.txt` is ever written. The files here are stand-ins;
+/// where `STEAMWORKS_SDK` names the real SDK, Valve's library is also taken from it.
+#[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn packages_carry_steam_only_for_a_game_with_an_app_id() {
+    let dir = scratch("package_steam");
+    let out = ackee(&["new", "steamy", "--lang", "graph"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("steamy");
+    std::fs::write(project.join("level.ron"), "(entities: [])").unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    let write_manifest = |platform: &str| {
+        std::fs::write(
+            project.join("ackee.toml"),
+            format!("{manifest}\n[game]\nscene = \"level.ron\"\n{platform}"),
+        )
+        .unwrap();
+    };
+    let (shim, valve, platform) = if cfg!(windows) {
+        ("ackee_steam.dll", "steam_api64.dll", "win64")
+    } else {
+        ("libackee_steam.so", "libsteam_api.so", "linux64")
+    };
+    let tools = dir.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::write(tools.join(shim), b"shim").unwrap();
+    let fake_sdk = dir.join("sdk");
+    std::fs::create_dir_all(fake_sdk.join("redistributable_bin").join(platform)).unwrap();
+    std::fs::write(
+        fake_sdk
+            .join("redistributable_bin")
+            .join(platform)
+            .join(valve),
+        b"from the sdk",
+    )
+    .unwrap();
+    let package = |sdk: Option<&Path>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ackee"));
+        command
+            .args(["package", "steamy", "--out", "dist"])
+            .current_dir(&dir)
+            .env("ACKEE_PLAYER", env!("CARGO_BIN_EXE_ackee"))
+            .env("ACKEE_STEAM_DIR", &tools)
+            .env_remove("STEAMWORKS_SDK");
+        if let Some(sdk) = sdk {
+            command.env("STEAMWORKS_SDK", sdk);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        text(&output)
+    };
+    let dist = dir.join("dist");
+    let no_appid_file = |said: &str| {
+        assert!(
+            !dist.join("steam_appid.txt").exists(),
+            "a steam_appid.txt was written: {said}"
+        );
+    };
+
+    // No app id: nothing of Steam's, though the shim and the SDK are both there.
+    write_manifest("");
+    let said = package(Some(&fake_sdk));
+    for file in [shim, valve] {
+        assert!(
+            !dist.join(file).exists(),
+            "{file} travelled without an app id"
+        );
+    }
+    assert!(!said.contains("Steam"), "{said}");
+    no_appid_file(&said);
+
+    // An app id, the shim, and no Valve library anywhere: packaged without Steam, saying why.
+    write_manifest("\n[platform]\nsteam_app_id = 480\n");
+    let said = package(None);
+    for file in [shim, valve] {
+        assert!(
+            !dist.join(file).exists(),
+            "{file} travelled without its pair"
+        );
+    }
+    assert!(
+        said.contains("names a Steam app id") && said.contains("STEAMWORKS_SDK is not set"),
+        "{said}"
+    );
+    let launcher = std::fs::read_to_string(dist.join("game.toml")).unwrap();
+    assert!(launcher.contains("steam_app_id = 480"), "{launcher}");
+
+    // With the SDK named, Valve's library comes from it.
+    let said = package(Some(&fake_sdk));
+    assert_eq!(std::fs::read(dist.join(shim)).unwrap(), b"shim");
+    assert_eq!(std::fs::read(dist.join(valve)).unwrap(), b"from the sdk");
+    assert!(
+        said.contains(&format!("with Steam ({shim}, {valve})")),
+        "{said}"
+    );
+    no_appid_file(&said);
+
+    // Valve's library beside the shim is taken before the SDK's.
+    std::fs::write(tools.join(valve), b"beside").unwrap();
+    package(Some(&fake_sdk));
+    assert_eq!(std::fs::read(dist.join(valve)).unwrap(), b"beside");
+    std::fs::remove_file(tools.join(valve)).unwrap();
+
+    // And the real SDK, where this machine has it.
+    let Some(sdk) = std::env::var_os("STEAMWORKS_SDK")
+        .map(PathBuf::from)
+        .filter(|sdk| sdk.join("public/steam/steam_api.h").is_file())
+    else {
+        eprintln!("skipped in part: STEAMWORKS_SDK does not name the Steamworks SDK");
+        return;
+    };
+    package(Some(&sdk));
+    assert_eq!(
+        std::fs::read(dist.join(valve)).unwrap(),
+        std::fs::read(sdk.join("redistributable_bin").join(platform).join(valve)).unwrap()
+    );
+}
+
 #[test]
 fn package_assembles_a_runnable_game() {
     let dir = scratch("package");

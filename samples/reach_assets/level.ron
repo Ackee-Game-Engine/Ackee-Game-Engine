@@ -1,8 +1,9 @@
 // The reach probe (Phase 36): a crate on a floor and a probe beside it. The probe's `Prober`
 // (samples/reach_rust, samples/reach_cpp, and as a graph in samples/reach_graph) spawns a child
-// and parents it, pushes the crate once, and every tick writes what it reads back --
-// a ray's hit, the crate's velocity and position, its own children -- into globals, so the
-// three languages' reports compare engine calls a graph reaches through Phase 36's nodes.
+// and parents it, pushes the crate once, and every tick writes what it reads back -- a ray's
+// hit (the entity, where, how far, its normal), the crate's velocity and position, its own
+// children -- into globals, so the three languages' reports compare engine calls a graph
+// reaches through Phase 36's nodes. `crate_vz_moving` is the crate's velocity while it slides.
 (
     globals: {
         "children": 0.0,
@@ -10,6 +11,11 @@
         "ray_hit": 0.0,
         "ray_distance": 0.0,
         "ray_normal_y": 0.0,
+        "ray_x": 0.0,
+        "ray_y": 0.0,
+        "ray_z": 0.0,
+        "ray_on_crate": 0.0,
+        "crate_vz_moving": 0.0,
         "crate_x": 0.0,
         "crate_vz": 0.0,
         "pushed": 0.0,

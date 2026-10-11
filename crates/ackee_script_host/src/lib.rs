@@ -64,6 +64,7 @@ mod api_weather;
 mod api_weather_map;
 mod api_world_origin;
 mod bindings;
+mod debug_shapes;
 mod error;
 mod graph;
 mod module;

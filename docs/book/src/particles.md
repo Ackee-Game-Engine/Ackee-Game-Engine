@@ -254,3 +254,7 @@ set_particles_emitting(emitter, false);
 
 Particle randomness is seeded from the scene seed and the entity, so particle effects look the
 same in every replay.
+
+`particle_count(entity)` and `particle_state_hash(entity)` (ABI 1.49) read an emitter's live
+particles, its sub-emitters' with them, and their hash, as the game report counts and hashes a
+named emitter: for a test comparing two runs of an effect.

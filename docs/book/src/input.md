@@ -272,6 +272,35 @@ of passing it on. The window applies the change at the end of the frame. What th
 appears once the player commits it; drawing the composition itself waits for a game to need it,
 as does the clipboard.
 
+## An action's bindings
+
+An options menu reads and sets an action's bindings with `input_bindings` and
+`set_input_bindings` (ABI 1.49), by context (`""` for the map's own actions) and action:
+
+```rust
+use ackee::{InputBinding, Key, PadAxis};
+let keys = ctx.input_bindings("on_foot", "jump"); // the player's own, or the map's
+ctx.set_input_bindings(
+    "on_foot",
+    "jump",
+    &[
+        InputBinding::Key(Key::Space),
+        InputBinding::PadAxis { axis: PadAxis::LeftY, negative: false, threshold: 0.8 },
+    ],
+);
+```
+
+```cpp
+const std::array<ackee::InputBinding, 1> space{ackee::InputBinding::key(ackee::Key::Space)};
+set_input_bindings("on_foot", "jump", space);
+```
+
+A binding is a key, a mouse button, the wheel turned one way, a pad button, or a pad axis pushed
+one way past a threshold. The bindings set are the player's, kept with their others in
+`bindings.ron` beside the settings and recorded with a replay; `reset_binding` puts the map's
+back. Breachline's controls menu is built on these: two keys an action, Apply, and a key taken
+from whichever action had it.
+
 ## Recording and replaying
 
 ```bash

@@ -19,7 +19,7 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.48**). A module records the version it was built
+The API version is `major.minor` (currently **1.49**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
@@ -49,7 +49,8 @@ because the module owns those arrays. Their 1.2 layout is frozen. Since 1.3 the 
 description ends with a pointer to extension tables that record their own sizes, and new module
 data (such as `on_fixed_tick`) goes there. There are three: `AckeeModuleExt` (per module: the
 component extensions, enums and structs), `AckeeComponentExt` (per component: `on_fixed_tick`,
-the field extensions, functions, events, the 1.7 network callbacks and the 1.9 flags) and
+the field extensions, functions, events, the 1.7 network callbacks, the 1.9 flags and the 1.49
+requirements) and
 `AckeeFieldExt` (per
 property: flags, element and type names, ranges and other metadata). The SDKs fill them in for
 you.
@@ -111,6 +112,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.46 | Full-body IK (Phase 65). `fbik_set_effector` (an effector by name, `hips`, `head`, `left_hand`, `right_hand`, `left_foot` or `right_foot`, to a world-space position with an optional rotation and a weight), `fbik_pin_effector` (held where the animation puts it), `fbik_clear_effector`, `fbik_set_joint` (a joint's stiffness and limit in degrees), `fbik_set_body` (how much the hips move and the spine leans for a hand out of reach) and `fbik_effector_error` (how far an effector ended from its target). The SDKs add `set_effector`, `pin_effector`, `clear_effector`, `set_ik_joint`, `set_ik_body` and `effector_error`; graph nodes under Animation\|Full Body IK, and the rig nodes under Animation\|Rig. See [Full-body IK and rig nodes](../full-body-ik.md) |
 | 1.47 | Required components and observers (Phase 66). `component_require` (a component, by a module's `module.Type` or an engine component's name, brings another with its defaults whenever it is added), `observer_add` (a script component's function, taking one entity, called for `ACKEE_OBSERVE_ADDED`, `_CHANGED` or `_REMOVED` of a component or `ACKEE_OBSERVE_EVENT` of a named event; its id, or 0 when refused), `observer_remove` and `event_trigger`. Gameplay observers are called at the start of the next update or fixed update, in the order the triggers happened. The SDKs add `require_component`, `observe` (with `Observe`), `stop_observing` and `trigger_event`; graph nodes under Gameplay\|Reactivity. See [Required components and observers](../reactivity.md) |
 | 1.48 | Crowd agents (Phase 67). `crowd_agent_count` and `crowd_arrived_count` (0 for an entity that is not a walking crowd), `crowd_agent_add` (an agent at a place walking to a goal; its id, or `ACKEE_NO_CROWD_AGENT`), `crowd_agent_remove`, `crowd_agent_set_goal` and `crowd_agent` (`AckeeCrowdAgent`: position, velocity, goal, arrived, band). Places are relative to the crowd's entity, their y ignored on the way in and 0 on the way out; a freed agent id is reused, lowest first. The SDKs add `CrowdAgent`, `has_crowd_agents`, `crowd_agent_count`, `crowd_arrived_count`, `add_crowd_agent`, `remove_crowd_agent`, `set_crowd_agent_goal` and `crowd_agent`; graph nodes under Gameplay\|Crowds. See [Crowds](../crowds.md#from-gameplay) |
+| 1.49 | What the phases since 1.44 left for a call (Phases 40a, 41, 44, 50, 51g, 53, 54, 59, 61, 66a, 67c). `net_set_host_migration` and `net_host_migration` switch host migration for later relay sessions and a running relay client session that can come back (the setting is kept either way). `platform_services_reason` says why the store is off; `save_delete` deletes a slot, its backup and its cloud copy at once. `sky_image_weight` sets how much of the scene's sky image shows under the computed sky; `sky_night_set` the Milky Way's brightness and whether the moon is lit by its phase. `audio_bus_eq_set` and `sound_eq_set` ease one band of a bus's or a sound's equaliser (`ACKEE_EQ_LOW_SHELF`, `_PEAK`, `_HIGH_SHELF`). `weather_lens_drops_set` and `weather_lens_drops_get`. `input_bindings_get` and `input_bindings_set` read and set an action's bindings in a context (`AckeeBinding`, `ACKEE_BINDING_*`, `ACKEE_WHEEL_*`, `ACKEE_AXIS_*`). `ui_accessible` describes a widget to a screen reader (`ACKEE_ROLE_*`: its role, label and focus); `ui_world_canvas_depth_test` sets a world canvas's depth test. `crowd_bands_set` and `crowd_bands_get` (`AckeeCrowdBands`), `impostor_set` (`AckeeImpostor`) and `impostor_clear`, and `particle_count` and `particle_state_hash` (as the game report hashes an emitter). `AckeeComponentExt` gains `requirement_count`, `requirement_size` and `requirements` (`AckeeRequirementInfo`): the components a component requires, read only from a 1.49 module, resolved after each load and ended with the module. The SDKs add the same names with `EqBand`, `InputBinding`, `Wheel`, `AccessRole`, `CrowdBands` and `Impostor`, Rust's `#[require(...)]` and C++'s `ACKEE_REQUIRE`; the widget kits describe every widget; graph nodes for every call, and `requires` in a component graph. See [Required components and observers](../reactivity.md) |
 
 ### Engine events are polled, not delivered
 

@@ -130,3 +130,12 @@ a headless run, and the report shows it.
   crowd's normal maps, not exact.
 - Post effects are not per-material shaders; materials stay templates (ADR 0006).
 - ABI 1.44 adds eight calls: five for crowd members and three for post-effect parameters by name.
+
+## Addendum: crowds' bands and impostors from gameplay (ABI 1.49, 2026-10-11)
+
+`crowd_bands_set` and `crowd_bands_get` (`AckeeCrowdBands`: near, mid and cull distances) set and
+read a crowd's `lod` bands; a crowd without a section answers the largest float for both bands
+(every member plays every frame at any distance), and setting bands gives it a section without
+an impostor, which only a scene asks to be baked. `impostor_set` (`AckeeImpostor`, a scene
+`impostor` section's fields) gives any entity an impostor, waiting for its bake as a scene's
+does and replacing one it had; `impostor_clear` takes it away and gives back its share.

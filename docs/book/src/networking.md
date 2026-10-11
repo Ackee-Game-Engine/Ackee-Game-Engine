@@ -636,6 +636,13 @@ and then `Rejoined` from the id they had under the old host. Voice mutes follow 
 a mute of the old host's successor is a mute of the new host, and the others' mutes are kept
 under their new ids.
 
+#### Switching it from gameplay
+
+`net_set_host_migration(on)` (ABI 1.49) switches `[net] host_migration` at run time: for the
+relay sessions joined from then on, and for a running relay client session that can come back
+(joined with a rejoin grace). It answers whether a running session took it; the setting is kept
+either way, and `net_host_migration()` reads it.
+
 ### Voice chat
 
 Players talk in networked play. Each machine's microphone is encoded with Opus at 48 kHz

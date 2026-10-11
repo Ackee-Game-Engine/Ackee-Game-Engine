@@ -188,6 +188,19 @@ A file's peak is not the meter's running level, so a loud file with a quiet pass
 loud all the way through; and a sound that streams counts for nothing, since the record never
 decodes one whole. The device ducks by what it measures.
 
+### Equalisers from gameplay
+
+Each bus and each loop or container voice has a three-band equaliser: a low shelf, a peak and a
+high shelf. `set_bus_eq` and `set_sound_eq` (ABI 1.49) ease one band to a frequency, a gain in
+decibels and a Q over some seconds, leaving the filters and the other bands as they are:
+
+```rust
+ctx.set_bus_eq(Bus::Music, EqBand::Peak, 3000.0, -6.0, 1.4, 0.5); // duck the voices' range
+```
+
+The frequency is held to 20 to 20,000 Hz, the gain to ±24 dB and the Q to 0.1 to 10; a bus or
+band there isn't is refused. Occlusion's low-pass still goes on top of a voice's.
+
 ## Sound containers
 
 A **sound container** is one name for a set of variations: a `*.sound.ron` asset that says

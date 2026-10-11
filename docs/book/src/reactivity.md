@@ -36,6 +36,34 @@ its observers.
 In engine code, the same thing is `World::require` (with a constructor) or
 `World::require_default::<A, B>()`.
 
+### Declared in the module
+
+Since ABI 1.49 a component can say what it requires where it is declared, so the requirements
+hold from the moment its module loads and nothing has to call `require_component` first:
+
+```rust
+#[derive(Component, Debug, Default)]
+#[require(Health, "Transform")] // a type of this module, and any component by name
+pub struct Hero {
+    #[property]
+    speed: f32,
+}
+```
+
+```cpp
+ACKEE_REGISTER(Hero);
+ACKEE_REQUIRE(Hero, "Health", "Transform");
+```
+
+A component graph lists them in its asset: `requires: ["Health", "Transform"]`.
+
+Names are resolved as `require_component` resolves them, the declaring module's own type first.
+The host resolves a module's declarations once it has registered its components; a name no
+module has yet (another module's component) waits, and is tried again after every later load,
+so modules can require each other's components whatever order they load in. Declarations end
+when their module unloads, and a hot reload reads them again. An engine older than 1.49 ignores
+them.
+
 ## Observers
 
 ```rust

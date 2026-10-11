@@ -135,6 +135,9 @@ square), `weather.volume` and `weather.storm`.
 `weather_at`, `spawn_storm`, `storms`, `set_forecast` and `season` in both SDKs, and the
 `ACKEE_PRECIPITATION_*` kinds sleet, hail, dust and ash beside rain and snow.
 
+The drops on the camera's lens are switched with `set_lens_drops` and read with `lens_drops`
+(ABI 1.49). They are the camera's, not the simulation's, so any machine may switch them.
+
 ## What is not here yet
 
 - The wind is sampled on the CPU per object on both tiers; the camera-centred 3D wind texture

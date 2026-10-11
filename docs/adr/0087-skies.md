@@ -139,3 +139,12 @@ the sky's, one probe at a time; the Full tier traces its own.
 - The frame uniform gains `environment_tint`, and its `environment.w` carries the image weight.
 - A blend holds two skies' textures and a compose target while it runs: the arriving sky's
   backdrop and lighting, and a specular cube.
+
+## Addendum: the image's weight and the night from gameplay (ABI 1.49, 2026-10-11)
+
+`sky_image_weight(weight)` sets the scene's `image_sky_weight` (the render volumes push it again
+and may still override it), and `sky_night_set(milky_way, moon_phase)` the Milky Way's
+brightness and whether the moon is lit by its phase, in the scene's atmosphere, which the night
+is drawn from every frame; both are sky requests applied at the end of the frame. A sky's tint
+stays the sky asset's: it reaches the renderer with the sky's textures, and no run-time setter
+was added for it.

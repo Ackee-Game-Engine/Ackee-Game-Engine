@@ -163,6 +163,9 @@ for (std::uint32_t member = 0; member < crowd_member_count(me); ++member) {
 }
 ```
 
+Gameplay gives an entity an impostor, or takes it away, with `set_impostor` and `clear_impostor`
+(ABI 1.49): the same settings as the `impostor` section, baked when the renderer next can.
+
 ## Post effects
 
 A game's own full-screen effect is a WGSL function written against a fixed interface the engine

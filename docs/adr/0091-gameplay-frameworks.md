@@ -100,3 +100,16 @@ so a despawned user frees its slot without anyone having to remember to release 
   the libraries (the editor's hot reload does it), not of the scene.
 - Replicating tags and attributes rides the existing replication sources; effects in flight are
   server state, and clients see their modifiers through the attributes.
+
+## Addendum: an action's bindings, and Breachline's rebinding (ABI 1.49, 2026-10-11)
+
+`input_bindings_get(context, action, out, capacity)` reads an action's bindings as the player has
+them (their override, or the map's), and `input_bindings_set(context, action, bindings, count)`
+gives it a list of the player's own, saved with the others and recorded with a replay
+(`AckeeBinding`: a key, a mouse button, the wheel, a pad button, or a pad axis with a direction
+and a threshold). Breachline's rebinding moved onto them: its actions are the context `on_foot`,
+gameplay reads them with `action_down` and `action_pressed`, and its controls menu reads each
+action's first two keys or buttons and, on Apply, sets the actions that changed, keeping what it
+does not show (a pad's buttons). Its seven replays, run with the module before and after the move
+on the same engine, report the same, apart from the loose barrels and crates, whose positions
+already differ between two runs of one module in one process.

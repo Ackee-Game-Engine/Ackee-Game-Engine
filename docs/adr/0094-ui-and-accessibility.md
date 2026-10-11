@@ -107,3 +107,13 @@ is shown, as AccessKit asks, so windows now open hidden and are shown at once.
 **The editor's colour-vision preview (59e).** **Show ▸ Colour Vision** sets the renderer's
 colour-vision matrix to the simulation at full strength while editing and while playing,
 overriding the game's own setting; off, play uses the game's setting again.
+
+## Addendum: the focused widget and its role (ABI 1.49, 2026-10-11)
+
+`ui_accessible(role, label, focused)` tells the engine about a widget drawn this frame
+(`ACKEE_ROLE_*`), and the widget kits in both SDKs make the call for every widget they draw, its
+value in the label (`Volume: 80%`, `Invert Y: on`). The screen reader's tree gives each such
+widget a node of its AccessKit role after the screen's text, and the focused one has the tree's
+focus, so a screen reader announces the focused widget and what kind it is as the player moves;
+a frame that describes none leaves the focus on the window. `ui_world_canvas_depth_test` switches
+a world canvas's depth test at run time.

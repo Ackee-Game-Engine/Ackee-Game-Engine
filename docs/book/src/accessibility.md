@@ -113,6 +113,13 @@ line, text box and rich text on the screen's canvas in the order they were drawn
 text's button icons read as their names, and the captions showing as a live region, spoken as
 they change. Nothing is built while no screen reader is listening.
 
+Widgets are read for what they are. `ui_accessible(role, label, focused)` (ABI 1.49) tells the
+engine about a widget drawn this frame -- a button, toggle, slider, list item, tab, text field,
+cycler or plain label (`ACKEE_ROLE_*`, `AccessRole` in both SDKs) -- and the widget kits make the
+call for every widget they draw, with its value in the label (`Volume: 80%`, `Invert Y: on`). Each
+becomes a node of its role after the screen's text, and the focused one has the screen reader's
+focus, so the player hears the widget and its kind as the focus moves.
+
 The editor's panels are read too: egui builds the tree for them.
 
 ## Previewing colour vision in the editor
@@ -147,7 +154,4 @@ the screen or asks the player to hold a button.
 
 ## Not yet
 
-- A screen reader can't be told which widget has the focus, or that a widget is a button or a
-  slider: that needs a gameplay call naming them, planned for ABI 1.49. Until then it reads the
-  screen's text in drawing order and the focus stays on the window.
 - Text in a text field is drawn left to right as typed; shaping applies to drawn text only.

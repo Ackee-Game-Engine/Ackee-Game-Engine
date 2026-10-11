@@ -103,3 +103,19 @@ and every existing replay is unchanged.
   comments now say so.
 - **Requirements are still declared by a runtime call.** The plan wanted them in the module
   descriptor (an extension table); that is an ABI change left for a later minor.
+
+## Addendum: requirements declared in the module (ABI 1.49, 2026-10-11)
+
+The extension table the plan named is built. `AckeeComponentExt` gains `requirement_count`,
+`requirement_size` and `requirements`, an array of `AckeeRequirementInfo` (the required
+component's name, as `component_require` takes one), read only from a 1.49 module whose entries
+reach the fields: a 1.9 to 1.48 module's entries are 88 bytes, the last four padding where
+`requirement_count` now is. The host resolves a module's declarations once it has registered the
+module's components -- the declaring module's own type first, then as `component_require`
+resolves names -- and keeps a name nothing has yet pending, trying it again after every later
+load and reload, so two modules can require each other's components in either load order. Each
+declaration is kept with its module: unloading ends them (`World::unrequire`, leaving a pair
+gameplay also asked for at run time), and a hot reload ends the module's and reads them again.
+The SDKs declare them beside the type: `#[require(Other, "Transform")]` in Rust and
+`ACKEE_REQUIRE(Type, "Other")` in C++; a component graph lists them as `requires`. The run-time
+`component_require` stays.

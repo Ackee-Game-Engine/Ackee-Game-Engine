@@ -145,3 +145,13 @@ Steam client for the first time.
 - **Not done.** `SteamAPI_RestartAppIfNecessary` (a release build started outside Steam carries
   on without it rather than restarting through Steam); downloading leaderboard entries; Steam
   Input against a real controller (compiled, not run); the Linux build of the shim.
+
+## Addendum: the store's reason and deleting a save (ABI 1.49, 2026-10-11)
+
+`PlatformServices::unavailable_reason` gives the reason a backend stands in for a store that is
+off (the null backend's: no app id, Steam not running, no services installed), and ABI 1.49's
+`platform_services_reason` gives it to a game's menu. `save_delete(slot)` deletes a slot, its
+backup and any temporary file a crashed write left, and the slot's copy in the store's cloud
+storage (`cloud_delete`) at once: deleting only the local file would have the next start fetch
+it back from the cloud. The slot's file is named as a save names it (`save_slot::slot_path`), in
+the directory the engine gives the world (`SaveDir`).

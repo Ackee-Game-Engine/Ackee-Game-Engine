@@ -114,3 +114,11 @@ play or a replay.
   wrongly hosts an empty game.
 - Platform voice (Steam's) is not wired. The engine's own voice runs everywhere instead.
 - `opus` (via `opusic-sys`, BSD-3-Clause libopus built with cmake) joins the build.
+
+## Addendum: host migration from gameplay (ABI 1.49, 2026-10-11)
+
+`net_set_host_migration(on)` reaches `platform_services::set_host_migration` through the
+connection bridge: the setting is kept in `NetConfig` for the relay sessions joined from then
+on, and a running relay client session that can come back (joined with a rejoin grace) switches
+too; the call answers whether a running session took it. `net_host_migration()` reads the
+setting.

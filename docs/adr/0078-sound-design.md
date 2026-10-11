@@ -126,3 +126,14 @@ above did not hold up. What changed:
   shelves' powers, the log-scale blends, the compressor's and limiter's decibels and the reverb's
   decay. With the four operations rounded alike everywhere, the same input gives the same bytes on
   every platform as well as in any buffer size (ADR 0099 relies on it).
+
+## Addendum: the equalisers from gameplay (ABI 1.49, 2026-10-11)
+
+`audio_bus_eq_set(bus, band, freq_hz, gain_db, q, seconds)` and `sound_eq_set(sound, band, ...)`
+set one band of a bus's or a voice's equaliser (`ACKEE_EQ_LOW_SHELF`, `_PEAK`, `_HIGH_SHELF`),
+eased over the seconds, through the `BusEq` and `VoiceEq` requests the engine already applied at
+the end of the frame; the bus's or voice's cutoffs and other bands stay. The host clamps as the
+mixer does (20 to 20,000 Hz, -24 to 24 dB, Q 0.1 to 10) and refuses a bus or band there isn't, a
+value that is not finite, handle 0 and a parallel tick. The record writes them as filter lines,
+as it writes any change to a bus's or voice's filters. Both SDKs (`set_bus_eq`, `set_sound_eq`,
+`EqBand`) and graph nodes.

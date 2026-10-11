@@ -88,6 +88,13 @@ A save slot that is written is also written to the player's cloud storage, as
 `saves/<slot file>`. When the game starts, each cloud save the save directory does not have is
 fetched into it, so a game saved on another machine is there to load.
 
+Deleting a save deletes its cloud copy too: `delete_save(slot)` (ABI 1.49) removes the slot, its
+backup and its copy in the store's cloud storage at once. A slot deleted only on disk would be
+fetched back from the cloud at the next start.
+
+When the store is off -- no Steam app id, Steam not running -- `platform_services_reason()`
+(ABI 1.49) says why, for a menu to show; it answers nothing while a store is there.
+
 ## Lobbies and the relay
 
 | Rust | C++ |

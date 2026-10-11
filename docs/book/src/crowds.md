@@ -98,6 +98,12 @@ all unless the crowd casts shadows. The bands that steer agents (`near`, `far`) 
 that draw them are set apart: one is how often an agent thinks, the other how much of it the
 camera can see.
 
+Gameplay reads and sets a crowd's distance bands with `crowd_bands` and `set_crowd_bands`
+(ABI 1.49): where members move on every second and every fourth baked frame, and past which
+nobody is drawn. A crowd whose scene gave no `lod` section answers the largest float for both
+bands, as it plays every frame at any distance; setting its bands gives it one, without an
+impostor.
+
 ## Determinism
 
 The new velocities are worked out for all agents at once, on the worker pool, from the state at

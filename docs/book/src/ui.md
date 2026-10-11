@@ -181,6 +181,9 @@ behind a wall. A health bar meant to be seen through walls leaves it off.
 world_canvas: Some((size: (1.2, 0.8), units: (480.0, 320.0), billboard: false, depth_test: true))
 ```
 
+`set_world_canvas_depth_test(canvas, on)` (ABI 1.49) switches a canvas's depth test at run
+time: a nameplate drawn over walls while its owner is targeted, hidden behind them otherwise.
+
 ## The UI scale
 
 The player's `accessibility.ui_scale` setting (0.5 to 2) makes a UI unit that many times

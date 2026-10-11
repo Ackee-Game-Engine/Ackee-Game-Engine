@@ -111,3 +111,11 @@ shows, headless tests drive it, and it needs no GPU. Curve and gradient edits li
 - Mesh particles and trails are built on the CPU each frame, so very large counts of them are a
   CPU cost; they are meant for tens to hundreds, not the hundred thousand a GPU emitter can draw.
 - Sub-emitter and particle-mesh files are references the cook checks and the preloader loads.
+
+## Addendum: an entity's particles from gameplay (ABI 1.49, 2026-10-11)
+
+`particle_count(entity)` and `particle_state_hash(entity)` answer what the game report says of a
+named emitter, for one entity: its emitter's and sub-emitters' live particles and their hash
+(each one's id, age, place and velocity to the bit, and whether it stuck), from the same function
+(`game::particle_state`). They let gameplay and a module's tests compare two runs of an effect
+without a report.

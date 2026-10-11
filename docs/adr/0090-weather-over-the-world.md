@@ -91,3 +91,9 @@ outside every hash, save and message); the gameplay call for it is ABI 1.49's.
   the run. Both changed the seasons parity report (2026-10-10).
 - Not built: the Full-tier wind texture, mud tracks, snow on meshes and drifts, a ploughable
   snow heightfield, the forecast timeline and the map drawn over the viewport.
+
+## Addendum: the lens drops from gameplay (ABI 1.49, 2026-10-11)
+
+`weather_lens_drops_set(enabled)` and `weather_lens_drops_get()` reach `LensDrops` through the
+weather bridge. They are the camera's, not the simulation's, so any machine may switch them, and
+they stay outside every hash, save and message.

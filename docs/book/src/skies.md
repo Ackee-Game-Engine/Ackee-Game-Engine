@@ -138,6 +138,11 @@ direction and the sky gives its colour and illuminance. A plain image, or `sun: 
 the light alone; a sky asked for its sun that has none puts it out. A scene loads with the
 light it was saved with, which Use Sky matched to the sky.
 
+Since ABI 1.49 gameplay also sets how much of the scene's sky image shows under the computed sky
+(`sky_image_weight`, 0 to 1) and the night (`sky_night`: the Milky Way's brightness from 0 to 4,
+and whether the moon is lit by its phase rather than drawn as a flat disc). Both take effect at
+the end of the frame; a render volume's profile may still override the image's weight.
+
 ## The night
 
 The computed sky's night (Phase 50e), all of it off by default so a scene's night is the one it

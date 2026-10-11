@@ -115,6 +115,15 @@ struct Slice {
     _pad: [u32; 2],
 }
 
+/// Exact IEEE-754 single-precision arithmetic in WGSL's integer operations: `sf_add`, `sf_mul`,
+/// `sf_div`, `sf_floor`, the comparisons, the conversions and three-component `sv_*` helpers
+/// in glam's order, over floats carried as their bits in `u32`s. A kernel whose result must be
+/// the CPU's to the byte (a heightfield's spans, a map quantized to bytes) includes it and
+/// does its arithmetic with it, since a GPU's own floats are not the CPU's: drivers fuse
+/// multiplies and adds, WGSL's division is allowed 2.5 ulp of error, and subnormals may be
+/// flushed. `tests/soft_f32.rs` holds every operation to the CPU's bits.
+pub const SOFT_F32: &str = include_str!("soft_f32.wgsl");
+
 /// The declarations every kernel's source starts with: the slice it covers. A kernel's source
 /// is this followed by its own bindings (from `@binding(1)`) and an entry point
 /// `@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>)` that
@@ -175,6 +184,8 @@ pub struct GpuJobs {
     fxc: bool,
     /// What tasks keep with the device between jobs (compiled pipelines), by type.
     kept: std::collections::HashMap<std::any::TypeId, Box<Kept>>,
+    /// Compute pipelines built, by a hash of their source (and the source, to be sure).
+    pipelines: std::collections::HashMap<u64, (String, wgpu::ComputePipeline)>,
 }
 
 /// `Send` on native targets, where the shared device sits behind a `Mutex` in a static, and
@@ -358,6 +369,7 @@ impl GpuJobs {
             lose_after: None,
             fxc,
             kept: Default::default(),
+            pipelines: Default::default(),
         })
     }
 
@@ -513,6 +525,39 @@ impl GpuJobs {
         scoped_on(&self.device, what, make)
     }
 
+    /// The compute pipeline for a kernel's source, built the first time it is asked for and
+    /// kept with the device: a large kernel (one with `SOFT_F32` in it) takes the driver
+    /// hundreds of milliseconds to build, which a task that runs it per tile must not pay
+    /// each time.
+    fn pipeline(&mut self, label: &str, source: &str) -> Result<wgpu::ComputePipeline, String> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        source.hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some((kept_source, pipeline)) = self.pipelines.get(&key)
+            && kept_source == source
+        {
+            return Ok(pipeline.clone());
+        }
+        let pipeline = self.scoped(&format!("`{label}` does not build"), |device| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        })?;
+        self.pipelines
+            .insert(key, (source.to_owned(), pipeline.clone()));
+        Ok(pipeline)
+    }
+
     /// The items the next dispatch of `label` covers: what takes about the target time at the
     /// rate it last ran (but never more than [`DISPATCH_GROWTH`] times that dispatch, so one
     /// quick measurement cannot make a dispatch run long), a small first guess before it has
@@ -562,20 +607,7 @@ impl GpuJobs {
                 Binding::Resident(_) => {}
             }
         }
-        let pipeline = self.scoped(&format!("`{label}` does not build"), |device| {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: None,
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        })?;
+        let pipeline = self.pipeline(label, source)?;
         let (slice_buffer, buffers, outputs) =
             self.scoped(&format!("cannot hold `{label}`'s buffers"), |device| {
                 let slice_buffer = device.create_buffer(&wgpu::BufferDescriptor {

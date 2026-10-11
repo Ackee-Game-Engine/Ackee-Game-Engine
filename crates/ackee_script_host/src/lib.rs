@@ -2975,8 +2975,12 @@ impl ScriptHost {
         self.graph_libraries.clear();
         self.graph_assets.clear();
         self.graph_events.clear();
-        // No component is left to observe with (ABI 1.47).
+        // What the graphs were waiting on ends with them.
+        self.cancel_orphaned_waits(world);
+        // No component is left to observe with (ABI 1.47), and no module to declare what a
+        // component requires or to make a required module component.
         api_reactivity::drop_observers(world, |_| true);
+        api_reactivity::drop_requirements(world);
         if let Some(pending) = world.resource_mut::<PendingObserverCalls>() {
             pending.0.clear();
         }

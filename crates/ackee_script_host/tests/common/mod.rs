@@ -42,7 +42,7 @@ pub use pads::check_pads;
 #[allow(unused_imports)]
 pub use players::check_players;
 #[allow(unused_imports)]
-pub use reactivity::check_reactivity;
+pub use reactivity::{check_reactivity, check_requirements_end_with_modules};
 #[allow(unused_imports)]
 pub use render_extras::check_render_extras;
 #[allow(unused_imports)]

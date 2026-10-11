@@ -13,7 +13,9 @@
 //! trigger happened to. The engine calls it at the start of its next update or fixed update
 //! after the trigger, in the order the triggers happened and, for one trigger, in the order the
 //! observers were added. Additions, changes and events are seen at the end of the stage they
-//! happen in; removals at once, while the component is still there.
+//! happen in, and removals at once, but every call waits for that next update: by the time a
+//! removal's observer runs, the component, or the whole entity if it was despawned, is gone,
+//! so the observer cannot read it. A changed observer is not called for its own writes.
 //!
 //! On an engine older than 1.47 nothing can be required or observed.
 

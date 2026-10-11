@@ -9,7 +9,8 @@
 //! **Requirements** are the ECS's own: a required module component is made the way
 //! [`ScriptHost::add_script`] makes one (constructed, and begun at the next update), a required
 //! engine component by the bridge's inserter, both at the moment the requiring component
-//! arrives.
+//! arrives. They last until the modules are unloaded ([`ScriptHost::unload_all`]), which ends
+//! every requirement gameplay declared, engine components' among them.
 //!
 //! **Observers.** The ECS runs an observer's closure with the world borrowed — at a stage's
 //! command flush, or at once for a removal, perhaps while the host itself is running a
@@ -137,6 +138,32 @@ pub(crate) fn drop_observers(world: &mut World, which: impl Fn(&ScriptObserver) 
     }
 }
 
+/// The requirements gameplay declared through [`ScriptHost::require_component`], as
+/// (component, required) pairs in the order they were first made. A world resource, so
+/// [`ScriptHost::unload_all`] can end them with the modules that made them.
+#[derive(Debug, Default)]
+struct ScriptRequirements(Vec<(ComponentId, ComponentId)>);
+
+fn requirements_mut(world: &mut World) -> &mut ScriptRequirements {
+    if !world.contains_resource::<ScriptRequirements>() {
+        world.insert_resource(ScriptRequirements::default());
+    }
+    world
+        .resource_mut::<ScriptRequirements>()
+        .expect("inserted above")
+}
+
+/// Ends every requirement gameplay declared: their modules are going, and a required module
+/// component could no longer be made.
+pub(crate) fn drop_requirements(world: &mut World) {
+    let Some(made) = world.remove_resource::<ScriptRequirements>() else {
+        return;
+    };
+    for (component, required) in made.0 {
+        world.unrequire(component, required);
+    }
+}
+
 /// A script type's record, for a requirement to make objects of it.
 #[derive(Debug, Clone, Copy)]
 struct TypeRecord(NonNull<ScriptType>);
@@ -234,6 +261,10 @@ impl ScriptHost {
             }
         };
         world.require(component, required_id, insert);
+        let made = requirements_mut(world);
+        if !made.0.contains(&(component, required_id)) {
+            made.0.push((component, required_id));
+        }
         true
     }
 

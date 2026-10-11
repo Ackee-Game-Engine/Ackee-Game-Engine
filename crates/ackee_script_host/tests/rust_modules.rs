@@ -1506,7 +1506,7 @@ fn reactivity_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_reactivity(&mut host, &mut world, "probe_rust.Observer");
-    host.unload_all(&mut world);
+    common::check_requirements_end_with_modules(&mut host, &mut world);
 }
 
 /// ABI 1.48: a walking crowd's agents from Rust gameplay code. The C++ half is

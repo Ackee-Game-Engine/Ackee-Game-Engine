@@ -44,7 +44,20 @@ pub(crate) unsafe extern "C" fn achievement_unlock(
         return false;
     };
     with_host(host, false, |_, world| {
-        services(world).unlock_achievement(id)
+        let services = services(world);
+        let newly = services.unlock_achievement(id);
+        // The record keeps it whatever the store said; a store that refused it (a misspelt id,
+        // one not declared to the store) is worth a line in the log, as the engine's own call
+        // writes one.
+        let backend = &services.backend;
+        if backend.backend() != "null" && backend.achievement(id) != Some(true) {
+            ackee_core::log::warn!(
+                achievement = id,
+                backend = backend.backend(),
+                "the store did not take the achievement"
+            );
+        }
+        newly
     })
 }
 

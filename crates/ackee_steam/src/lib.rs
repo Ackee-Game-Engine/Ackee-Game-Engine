@@ -90,6 +90,7 @@ shim! {
     fn ackee_steam_cloud_read => ackee_steam_impl_cloud_read(name: *const c_char, out: *mut u8, len: usize) -> i32 = 0;
     fn ackee_steam_cloud_count => ackee_steam_impl_cloud_count() -> u32 = 0;
     fn ackee_steam_cloud_name => ackee_steam_impl_cloud_name(index: u32, out: *mut c_char, len: usize) -> usize = 0;
+    fn ackee_steam_cloud_delete => ackee_steam_impl_cloud_delete(name: *const c_char) -> i32 = 0;
     fn ackee_steam_overlay_active => ackee_steam_impl_overlay_active() -> i32 = 0;
     fn ackee_steam_overlay_open => ackee_steam_impl_overlay_open(page: *const c_char) -> i32 = 0;
     fn ackee_steam_lobby_create => ackee_steam_impl_lobby_create(max_members: u32, is_public: i32) -> u64 = 0;
@@ -102,6 +103,7 @@ shim! {
     fn ackee_steam_lobby_max_members => ackee_steam_impl_lobby_max_members() -> u32 = 0;
     fn ackee_steam_lobby_data_get => ackee_steam_impl_lobby_data_get(key: *const c_char, out: *mut c_char, len: usize) -> usize = 0;
     fn ackee_steam_lobby_data_set => ackee_steam_impl_lobby_data_set(key: *const c_char, value: *const c_char) -> i32 = 0;
+    fn ackee_steam_lobby_set_owner => ackee_steam_impl_lobby_set_owner(member: u64) -> i32 = 0;
     fn ackee_steam_invite_overlay => ackee_steam_impl_invite_overlay() -> i32 = 0;
     fn ackee_steam_take_invite => ackee_steam_impl_take_invite() -> u64 = 0;
     fn ackee_steam_relay_send => ackee_steam_impl_relay_send(to: u64, data: *const u8, len: usize, reliable: i32) -> i32 = 0;

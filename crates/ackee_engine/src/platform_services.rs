@@ -17,9 +17,12 @@
 //! directory does not have is written there, so a save made on another machine is there to load.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ackee_ecs::World;
+/// The Steam shim's file name on this platform (`ackee_steam.dll`, `libackee_steam.so`).
+pub use ackee_platform_services::steam::library_name as steam_library_name;
 pub use ackee_platform_services::{
     DatagramRelay, LeaderboardEntry, Lobby, NullServices, OverlayPage, PlatformServices,
     RecordingServices, Services, ServicesConfig, load as load_backend,
@@ -213,6 +216,26 @@ impl ackee_net::Relay for SharedRelay {
 #[derive(Debug, Clone)]
 pub struct RelaySession {
     pub relay: SharedRelay,
+    /// The relay id of the host this machine last connected to (its own when it hosts),
+    /// updated as the session moves to a successor (Phase 61).
+    host: Arc<AtomicU64>,
+    /// The host this machine last handed the lobby to, so it is handed once.
+    handed_to: u64,
+}
+
+impl RelaySession {
+    fn new(relay: SharedRelay, host: Arc<AtomicU64>) -> Self {
+        Self {
+            relay,
+            host,
+            handed_to: 0,
+        }
+    }
+
+    /// The relay id of the session's host: this machine's own when it hosts.
+    pub fn host(&self) -> u64 {
+        self.host.load(Ordering::Relaxed)
+    }
 }
 
 /// The lobby data key a host puts its relay id under.
@@ -238,7 +261,7 @@ pub fn host_over_relay(world: &mut World) -> Result<(), String> {
     }
     let transport = ackee_net::RelayServer::new(relay.clone());
     crate::netplay::start_server(world, transport, ackee_net::NetRole::ListenServer)?;
-    world.insert_resource(RelaySession { relay });
+    world.insert_resource(RelaySession::new(relay, Arc::new(AtomicU64::new(id))));
     Ok(())
 }
 
@@ -267,6 +290,7 @@ pub fn join_over_relay(world: &mut World) -> Result<(), String> {
         .cloned()
         .unwrap_or_default();
     let transport = ackee_net::RelayClient::new(relay.clone(), host);
+    let host_now = Arc::new(AtomicU64::new(host));
     if config.rejoin_grace.is_zero() {
         crate::netplay::start_client(world, transport)?;
     } else {
@@ -276,13 +300,13 @@ pub fn join_over_relay(world: &mut World) -> Result<(), String> {
                 as Box<dyn ackee_net::Transport>)
         });
         if config.host_migration {
-            let migration = relay_migration(&relay);
+            let migration = relay_migration(&relay, &host_now);
             crate::netplay::start_client_migrating(world, transport, connect, migration)?;
         } else {
             crate::netplay::start_client_rejoining(world, transport, connect)?;
         }
     }
-    world.insert_resource(RelaySession { relay });
+    world.insert_resource(RelaySession::new(relay, host_now));
     Ok(())
 }
 
@@ -299,7 +323,10 @@ pub fn set_host_migration(world: &mut World, on: bool) -> bool {
             ..Default::default()
         });
     }
-    let Some(relay) = world.resource::<RelaySession>().map(|s| s.relay.clone()) else {
+    let Some((relay, host)) = world
+        .resource::<RelaySession>()
+        .map(|s| (s.relay.clone(), s.host.clone()))
+    else {
         return false;
     };
     let Some(session) = world.resource_mut::<crate::netplay::ClientSession>() else {
@@ -309,7 +336,7 @@ pub fn set_host_migration(world: &mut World, on: bool) -> bool {
         return false;
     }
     match (on, session.migration.is_some()) {
-        (true, false) => session.migration = Some(relay_migration(&relay)),
+        (true, false) => session.migration = Some(relay_migration(&relay, &host)),
         (false, true) => session.migration = None,
         _ => {}
     }
@@ -318,11 +345,13 @@ pub fn set_host_migration(world: &mut World, on: bool) -> bool {
 
 /// How a client of a lobby's listen server carries on when the host leaves, over the store's
 /// relay: the successor serves on its own relay id, and the others connect to the address the
-/// old host's plan gave for it.
-fn relay_migration(relay: &SharedRelay) -> crate::netplay::HostMigration {
+/// old host's plan gave for it. `host` follows where the session went.
+fn relay_migration(relay: &SharedRelay, host: &Arc<AtomicU64>) -> crate::netplay::HostMigration {
     let (host_relay, join_relay) = (relay.clone(), relay.clone());
+    let (hosting, joining) = (host.clone(), host.clone());
     crate::netplay::HostMigration::new(
         Box::new(move || {
+            hosting.store(ackee_net::Relay::self_id(&host_relay), Ordering::Relaxed);
             Ok(Box::new(ackee_net::RelayServer::new(host_relay.clone()))
                 as Box<dyn ackee_net::Transport>)
         }),
@@ -333,6 +362,7 @@ fn relay_migration(relay: &SharedRelay) -> crate::netplay::HostMigration {
                     successor.id
                 )
             })?;
+            joining.store(address, Ordering::Relaxed);
             Ok(
                 Box::new(ackee_net::RelayClient::new(join_relay.clone(), address))
                     as Box<dyn ackee_net::Transport>,
@@ -367,10 +397,55 @@ fn publish_new_host(world: &mut World) {
     }
 }
 
+/// A client the store made the lobby's owner while another player hosts -- Steam picks the
+/// new owner itself when the old host leaves, and need not pick the successor -- names the
+/// host in the lobby's data and hands the lobby to it (Phase 61), so players who join later
+/// find the game and the host owns its lobby again. Once a host; only while joined to it.
+fn hand_lobby_to_host(world: &mut World) {
+    let joined = world
+        .resource::<crate::netplay::ClientSession>()
+        .is_some_and(|session| {
+            matches!(
+                session.session.state(),
+                ackee_net::ClientState::Joined { .. }
+            )
+        });
+    let Some(session) = world.resource::<RelaySession>().filter(|_| joined) else {
+        return;
+    };
+    let (me, host) = (ackee_net::Relay::self_id(&session.relay), session.host());
+    if host == 0 || host == me || session.handed_to == host {
+        return;
+    }
+    let services = services(world);
+    if services.backend.lobby_host_relay_id() != Some(me) {
+        return;
+    }
+    let named = services
+        .backend
+        .set_lobby_data(LOBBY_HOST_KEY, &host.to_string());
+    let handed = services.backend.hand_lobby_to(host);
+    match (named, handed) {
+        (_, true) => ackee_core::log::info!(relay = host, "handed the lobby to its host"),
+        (true, false) => ackee_core::log::info!(
+            relay = host,
+            "the lobby names its host; the store would not hand it over"
+        ),
+        (false, false) => {
+            ackee_core::log::warn!(relay = host, "could not point the lobby at its host")
+        }
+    }
+    world
+        .resource_mut::<RelaySession>()
+        .expect("checked above")
+        .handed_to = host;
+}
+
 /// After the scripts: starts the session over the relay gameplay asked for this frame
 /// (`net_host_relay`, `net_join_relay`), and tells the lobby about a host that took over.
 pub fn start_relay_sessions(world: &mut World) {
     publish_new_host(world);
+    hand_lobby_to_host(world);
     let Some(request) = world.remove_resource::<ackee_platform_services::RelayRequest>() else {
         return;
     };

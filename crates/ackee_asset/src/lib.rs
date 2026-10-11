@@ -13,6 +13,7 @@ pub mod extensions;
 pub mod face;
 mod gltf_export;
 mod gltf_import;
+pub mod gpu_micromap;
 pub mod gpu_sky;
 pub mod gpu_tools;
 pub mod ies;

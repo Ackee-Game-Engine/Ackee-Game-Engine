@@ -40,6 +40,7 @@ without a GPU.
 | Block compression (BC7, BC5, BC6H) | `block_compression`'s compute encoders, the same algorithm as its CPU ones | every level within 45 dB PSNR of the CPU's decoded texels | no |
 | Sky: GGX prefilter, SH irradiance, an HDRI's sun and lux calibration | `gpu_sky`'s kernels, the CPU's algorithm sample for sample; an HDRI streamed in bands | specular within 1e-4 of the sky's brightest (a few seam texels within 2%), SH within 1e-4 of the largest, the sun within 0.05°, sums within 0.2% | no |
 | Sky-exposure maps (rays against the bake's BVH) | one invocation a ray: each box and triangle decision in the GPU's floats where certain, in exact soft floats where not | the same bytes | yes (with DXC on D3D12) |
+| Opacity micromaps (each micro-triangle's alpha range) | integer geometry on fixed-point corners, one invocation a micro-triangle; the floats stay on the CPU | the same bytes | yes |
 | Navmesh rasterization (heightfield spans) | one invocation per triangle of a tile, in exact soft floats (`SOFT_F32`) | the same bytes | no: measured no faster than the worker pool; `--gpu` takes it |
 
 The measured distance from the CPU on an RTX 4070 (worst level, decoded texels; BC6H over its

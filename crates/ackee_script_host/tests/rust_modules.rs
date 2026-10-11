@@ -46,6 +46,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Diver",
             "probe_rust.Driver",
             "probe_rust.FailsOnFrame",
+            "probe_rust.FollowUp",
             "probe_rust.Forager",
             "probe_rust.Forecaster",
             "probe_rust.Gamer",
@@ -54,6 +55,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Lifeline",
             "probe_rust.Listener",
             "probe_rust.Mechanic",
+            "probe_rust.Medic",
             "probe_rust.Menus",
             "probe_rust.Mixer",
             "probe_rust.Mover",
@@ -62,6 +64,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Observer",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
+            "probe_rust.Patient",
             "probe_rust.Placard",
             "probe_rust.Plateau",
             "probe_rust.Probe",
@@ -83,6 +86,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Synthesist",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
+            "probe_rust.Waiter",
             "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
         ]
@@ -1194,9 +1198,27 @@ fn hot_reload_swaps_code_and_preserves_properties() {
         Some(PropertyValue::Bool(false))
     );
 
+    // What `Patient` declares it requires (ABI 1.49): its medic, and a shield no bridge knows.
+    let patient = |host: &ScriptHost| {
+        host.declared_requirements()
+            .into_iter()
+            .filter(|(component, ..)| component == "probe_rust.Patient")
+            .map(|(_, required, met)| (required, met))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        patient(&host),
+        [("Medic".to_owned(), true), ("Shield".to_owned(), false)]
+    );
+
     // Replace the library on disk, as a rebuild would, while the old copy is loaded.
     common::copy(&common::probe_rust("b"), &module);
     let report = host.reload_module(&mut world, id).unwrap();
+    assert_eq!(
+        patient(&host),
+        [("Medic".to_owned(), true)],
+        "variant b's declarations, read again"
+    );
 
     assert_eq!(report.module, "probe_rust");
     assert_eq!(
@@ -1220,6 +1242,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Diver",
             "probe_rust.Driver",
             "probe_rust.FailsOnFrame",
+            "probe_rust.FollowUp",
             "probe_rust.Forager",
             "probe_rust.Forecaster",
             "probe_rust.Gamer",
@@ -1228,6 +1251,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Lifeline",
             "probe_rust.Listener",
             "probe_rust.Mechanic",
+            "probe_rust.Medic",
             "probe_rust.Menus",
             "probe_rust.Mixer",
             "probe_rust.Mover",
@@ -1236,6 +1260,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Observer",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
+            "probe_rust.Patient",
             "probe_rust.Placard",
             "probe_rust.Plateau",
             "probe_rust.Probe",
@@ -1257,6 +1282,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Synthesist",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
+            "probe_rust.Waiter",
             "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
         ]
@@ -1540,6 +1566,61 @@ fn reactivity_from_gameplay_code() {
     host.load_module(&mut world, &path).unwrap();
     common::check_reactivity(&mut host, &mut world, "probe_rust.Observer");
     common::check_requirements_end_with_modules(&mut host, &mut world);
+}
+
+/// ABI 1.49: every call the phases since 1.44 left for one, from Rust gameplay code. The C++
+/// half is `cpp_follow_ups_from_gameplay_code`; both go through `common::check_follow_ups`.
+#[test]
+fn follow_ups_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_follow_ups(&mut host, &mut world, "probe_rust.FollowUp");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.49 (Phase 66a): what a Rust module's components say they require, met at load,
+/// pending until a later module loads, read again on that module's reload and ended with the
+/// modules. The C++ half is `cpp_declared_requirements`.
+#[test]
+fn declared_requirements_from_a_rust_module() {
+    common::check_declared_requirements(
+        &common::probe_rust("a"),
+        "probe_rust",
+        ["Patient", "Medic", "Waiter"],
+    );
+}
+
+/// A module built against ABI 1.48 (Phase 67's crowd agents) loads on a newer host, finds
+/// `crowd_agent_count` where 1.48 put it, and has no requirements read from the padding where
+/// 1.49's are (ABI 1.49).
+#[test]
+fn frozen_abi_1_48_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_48())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_48");
+    assert!(host.declared_requirements().is_empty());
+    let ty = "probe_abi_1_48.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_48"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("triggered"), Some(PropertyValue::Bool(false)));
+    assert_eq!(
+        get("agents"),
+        Some(PropertyValue::I32(0)),
+        "not a walking crowd"
+    );
+    host.unload_all(&mut world);
 }
 
 /// ABI 1.48: a walking crowd's agents from Rust gameplay code. The C++ half is

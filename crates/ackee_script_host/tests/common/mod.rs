@@ -6,6 +6,7 @@ mod characters;
 mod connection;
 mod crowd_agents;
 mod destruction;
+mod follow_ups;
 mod frameworks;
 mod front_of_house;
 mod full_body;
@@ -29,6 +30,11 @@ pub use connection::check_connection;
 pub use crowd_agents::check_crowd_agents;
 #[allow(unused_imports)]
 pub use destruction::check_destruction;
+#[allow(unused_imports)]
+pub use follow_ups::{
+    FollowUpsWorld, check_declared_requirements, check_follow_ups, check_follow_ups_world,
+    follow_ups_world,
+};
 #[allow(unused_imports)]
 pub use frameworks::check_frameworks;
 #[allow(unused_imports)]
@@ -1873,6 +1879,28 @@ pub fn check_water(
         (1025.0, 0.3),
         "{type_name}"
     );
+}
+
+/// Builds the frozen ABI 1.48 probe module and returns its path.
+pub fn probe_abi_1_48() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_48");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_48", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_48 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_48"))
+    })
+    .clone()
 }
 
 /// Builds the frozen ABI 1.47 probe module and returns its path.

@@ -508,3 +508,139 @@ fn a_positional_sound_node_asks_for_the_sound_where_it_is() {
         requests.audio
     );
 }
+
+// ----- ABI 1.49: the follow-ups ----------------------------------------------------------------
+
+/// Every ABI 1.49 node, run on the graph's own entity as the crowd and the canvas, with the
+/// engine's own bridges for host migration and the lens drops and a recording one for crowds:
+/// the same answers and the same world the Rust and C++ probes leave (`check_follow_ups`).
+#[test]
+fn follow_up_nodes_do_what_the_sdks_calls_do() {
+    let graph = probe_graph(
+        &[
+            ("took", "bool"),
+            ("on", "bool"),
+            ("reason", "string"),
+            ("deleted", "bool"),
+            ("lens", "bool"),
+            ("before", "i32"),
+            ("bound", "bool"),
+            ("after", "i32"),
+            ("depth", "bool"),
+            ("near", "f32"),
+            ("bands_set", "bool"),
+            ("impostor", "bool"),
+            ("cleared", "bool"),
+            ("particles", "i32"),
+            ("hash", "u64"),
+        ],
+        &[
+            Step::CallKeep(
+                "native.set_host_migration",
+                r#""on": true"#,
+                "Result",
+                "took",
+            ),
+            Step::Read("native.host_migration", "", "Result", "on"),
+            Step::Read("native.platform_services_reason", "", "Result", "reason"),
+            Step::CallKeep(
+                "native.delete_save",
+                r#""slot": "slot1""#,
+                "Result",
+                "deleted",
+            ),
+            Step::Call("native.sky_image_weight", r#""weight": 0.25"#),
+            Step::Call(
+                "native.sky_night",
+                r#""milky_way": 2.0, "moon_phase": true"#,
+            ),
+            Step::Call(
+                "native.set_bus_eq",
+                r#""bus": 3, "band": 1, "frequency": 3000.0, "gain_db": -6.0, "q": 1.4, "seconds": 0.5"#,
+            ),
+            Step::Call(
+                "native.set_sound_eq",
+                r#""sound": 7, "band": 2, "frequency": 8000.0, "gain_db": 3.0, "q": 0.7, "seconds": 0.0"#,
+            ),
+            Step::Call("native.set_lens_drops", r#""enabled": false"#),
+            Step::Read("native.lens_drops", "", "Result", "lens"),
+            Step::Read(
+                "native.input_bindings",
+                r#""context": "", "action": "Jump""#,
+                "count",
+                "before",
+            ),
+            Step::CallKeep(
+                "native.set_input_bindings",
+                r#""context": "", "action": "Jump", "kinds": [0, 4], "codes": [44, 1], "directions": [0, 1], "thresholds": [0.0, 0.25]"#,
+                "Result",
+                "bound",
+            ),
+            Step::Read(
+                "native.input_bindings",
+                r#""context": "", "action": "Jump""#,
+                "count",
+                "after",
+            ),
+            Step::Call(
+                "native.ui_accessible",
+                r#""role": 3, "label": "Volume: 80%", "focused": true"#,
+            ),
+            Step::CallKeep(
+                "native.set_world_canvas_depth_test",
+                r#""depth_test": true"#,
+                "Result",
+                "depth",
+            ),
+            Step::Read("native.crowd_bands", "", "near_distance", "near"),
+            Step::CallKeep(
+                "native.set_crowd_bands",
+                r#""near_distance": 10.0, "mid_distance": 40.0, "cull_distance": 0.0"#,
+                "Result",
+                "bands_set",
+            ),
+            Step::CallKeep(
+                "native.set_impostor",
+                r#""distance": 60.0, "fade": 6.0, "frames": 8, "resolution": 128, "hemisphere": true, "shadows": true"#,
+                "Result",
+                "impostor",
+            ),
+            Step::CallKeep("native.clear_impostor", "", "Result", "cleared"),
+            Step::Read("native.particle_count", "", "Result", "particles"),
+            Step::Read("native.particle_state_hash", "", "Result", "hash"),
+        ],
+    );
+    let (mut world, mut host) = setup("follow_ups", &[("FollowUps", graph)]);
+    let ty = "probes.FollowUps";
+    let entity = world.spawn_bundle(Transform::default());
+    world
+        .insert(entity, ackee_scene::ui::WorldCanvas::default())
+        .unwrap();
+    let calls = common::follow_ups_world(&mut host, &mut world, entity, ty);
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    let expected = [
+        ("took", PropertyValue::Bool(false)),
+        ("on", PropertyValue::Bool(true)),
+        (
+            "reason",
+            PropertyValue::String("no store for this test".to_owned()),
+        ),
+        ("deleted", PropertyValue::Bool(true)),
+        ("lens", PropertyValue::Bool(false)),
+        ("before", PropertyValue::I32(1)),
+        ("bound", PropertyValue::Bool(true)),
+        ("after", PropertyValue::I32(2)),
+        ("depth", PropertyValue::Bool(true)),
+        ("near", PropertyValue::F32(20.0)),
+        ("bands_set", PropertyValue::Bool(true)),
+        ("impostor", PropertyValue::Bool(true)),
+        ("cleared", PropertyValue::Bool(true)),
+        ("particles", PropertyValue::I32(42)),
+        ("hash", PropertyValue::U64(0x1234_5678_9abc_def0)),
+    ];
+    for (name, value) in expected {
+        assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
+    }
+    common::check_follow_ups_world(&mut host, &mut world, entity, ty, &calls);
+}

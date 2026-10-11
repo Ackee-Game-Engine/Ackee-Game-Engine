@@ -1180,6 +1180,110 @@ public:
 };
 ACKEE_REGISTER(CppObserver);
 
+// Every ABI 1.49 call from gameplay code, like `FollowUp` in the Rust probe.
+class CppFollowUp : public ackee::Component {
+    ACKEE_COMPONENT(CppFollowUp)
+public:
+    ACKEE_PROPERTY(bool, migration_took) = false;
+    ACKEE_PROPERTY(bool, migration_on) = false;
+    ACKEE_PROPERTY(std::int32_t, reason_length) = 0;
+    ACKEE_PROPERTY(bool, deleted) = false;
+    ACKEE_PROPERTY(bool, deleted_again) = false;
+    ACKEE_PROPERTY(bool, bus_eq) = false;
+    ACKEE_PROPERTY(bool, sound_eq) = false;
+    ACKEE_PROPERTY(bool, silent_eq) = false;
+    ACKEE_PROPERTY(bool, lens_before) = false;
+    ACKEE_PROPERTY(bool, lens_after) = false;
+    ACKEE_PROPERTY(std::int32_t, bindings_before) = 0;
+    ACKEE_PROPERTY(bool, first_is_space) = false;
+    ACKEE_PROPERTY(bool, bound) = false;
+    ACKEE_PROPERTY(std::int32_t, bindings_after) = 0;
+    ACKEE_PROPERTY(float, axis_threshold) = 0.0f;
+    ACKEE_PROPERTY(bool, other_key_refused) = false;
+    ACKEE_PROPERTY(bool, depth_set) = false;
+    ACKEE_PROPERTY(bool, no_canvas) = false;
+    ACKEE_PROPERTY(float, near_band) = 0.0f;
+    ACKEE_PROPERTY(float, mid) = 0.0f;
+    ACKEE_PROPERTY(float, cull) = 0.0f;
+    ACKEE_PROPERTY(bool, bands_set) = false;
+    ACKEE_PROPERTY(bool, bands_refused) = false;
+    ACKEE_PROPERTY(bool, impostor_set) = false;
+    ACKEE_PROPERTY(bool, impostor_cleared) = false;
+    ACKEE_PROPERTY(std::int32_t, particles) = 0;
+    ACKEE_PROPERTY(bool, hash_matches) = false;
+
+    void play(ackee::Entity crowd, ackee::Entity canvas) {
+        migration_took = net_set_host_migration(true);
+        migration_on = net_host_migration();
+        const std::optional<std::string> reason = platform_services_reason();
+        reason_length = reason ? static_cast<std::int32_t>(reason->size()) : -1;
+        deleted = delete_save("slot1");
+        deleted_again = delete_save("slot1");
+        sky_image_weight(0.25f);
+        sky_night(2.0f, true);
+        bus_eq = set_bus_eq(ackee::Bus::Music, ackee::EqBand::Peak, 3000.0f, -6.0f, 1.4f, 0.5f);
+        sound_eq = set_sound_eq(ackee::Sound{7}, ackee::EqBand::HighShelf, 8000.0f, 3.0f, 0.7f, 0.0f);
+        silent_eq = set_sound_eq(ackee::Sound{}, ackee::EqBand::LowShelf, 100.0f, 0.0f, 1.0f, 0.0f);
+        lens_before = lens_drops();
+        set_lens_drops(false);
+        lens_after = lens_drops();
+        const std::vector<ackee::InputBinding> before = input_bindings("", "Jump");
+        bindings_before = static_cast<std::int32_t>(before.size());
+        first_is_space = !before.empty() && before.front() == ackee::InputBinding::key(ackee::Key::Space);
+        const std::array<ackee::InputBinding, 2> two{ackee::InputBinding::key(ackee::Key::Up),
+                                                     ackee::InputBinding::pad_axis(ackee::PadAxis::LeftY, true, 0.25f)};
+        bound = set_input_bindings("", "Jump", two);
+        const std::vector<ackee::InputBinding> after = input_bindings("", "Jump");
+        bindings_after = static_cast<std::int32_t>(after.size());
+        axis_threshold = after.size() > 1 && after[1].kind == ackee::InputBinding::Kind::PadAxis ? after[1].threshold
+                                                                                                 : -1.0f;
+        const std::array<ackee::InputBinding, 1> other{ackee::InputBinding::other_key()};
+        other_key_refused = !set_input_bindings("", "Jump", other);
+        ui_accessible(ackee::AccessRole::Slider, "Volume: 80%", true);
+        depth_set = set_world_canvas_depth_test(canvas, true);
+        no_canvas = !set_world_canvas_depth_test(entity(), true);
+        const ackee::CrowdBands bands = crowd_bands(crowd).value_or(ackee::CrowdBands{});
+        near_band = bands.near_distance;
+        mid = bands.mid_distance;
+        cull = bands.cull_distance;
+        bands_set = set_crowd_bands(crowd, ackee::CrowdBands{10.0f, 40.0f, 0.0f});
+        bands_refused = !set_crowd_bands(crowd, ackee::CrowdBands{50.0f, 40.0f, 0.0f});
+        impostor_set = set_impostor(crowd, ackee::Impostor{});
+        impostor_cleared = clear_impostor(crowd);
+        particles = static_cast<std::int32_t>(particle_count(crowd));
+        hash_matches = particle_state_hash(crowd) == 0x1234'5678'9abc'def0ull;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("crowd", "canvas")))
+};
+ACKEE_REGISTER(CppFollowUp);
+
+// ABI 1.49 (Phase 66a): what a component requires, said in the module, like `Patient`.
+class CppPatient : public ackee::Component {
+    ACKEE_COMPONENT(CppPatient)
+public:
+    ACKEE_PROPERTY(std::int32_t, ticks) = 0;
+};
+ACKEE_REGISTER(CppPatient);
+ACKEE_REQUIRE(CppPatient, "CppMedic", "Shield");
+
+// What a `CppPatient` brings with it.
+class CppMedic : public ackee::Component {
+    ACKEE_COMPONENT(CppMedic)
+public:
+    ACKEE_PROPERTY(std::int32_t, visits) = 0;
+};
+ACKEE_REGISTER(CppMedic);
+
+// A requirement on a module loaded later, like `Waiter`.
+class CppWaiter : public ackee::Component {
+    ACKEE_COMPONENT(CppWaiter)
+public:
+    ACKEE_PROPERTY(std::int32_t, ticks) = 0;
+};
+ACKEE_REGISTER(CppWaiter);
+ACKEE_REQUIRE(CppWaiter, "later.Wanted");
+
 // Every ABI 1.48 call from gameplay code, like `Crowder` in the Rust probe.
 class CppCrowder : public ackee::Component {
     ACKEE_COMPONENT(CppCrowder)

@@ -5,6 +5,7 @@
 //! `Despawner` and adds `Added`, to exercise hot reload.
 
 use ackee::prelude::*;
+use ackee::{AccessRole, CrowdBands, EqBand, Impostor, InputBinding};
 
 #[derive(Component, Debug)]
 pub struct Probe {
@@ -1102,6 +1103,10 @@ ackee::module!(
         Reacher,
         Observer,
         Crowder,
+        FollowUp,
+        Patient,
+        Medic,
+        Waiter,
         Diver,
         Shipper,
         Heard,
@@ -1160,6 +1165,10 @@ ackee::module!(
         Reacher,
         Observer,
         Crowder,
+        FollowUp,
+        Patient,
+        Medic,
+        Waiter,
         Diver,
         Shipper,
         Heard,
@@ -3782,3 +3791,172 @@ impl Plateau {
 }
 
 impl Behaviour for Plateau {}
+
+/// Every ABI 1.49 call from gameplay code: host migration, the store's reason, a save deleted,
+/// the sky's image and night, the equalisers, the lens drops, an action's bindings read and set,
+/// a widget for a screen reader, a world canvas's depth test, a crowd's bands, an impostor set
+/// and cleared, and an entity's particles. `CppFollowUp` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct FollowUp {
+    #[property]
+    migration_took: bool,
+    #[property]
+    migration_on: bool,
+    #[property]
+    reason_length: i32,
+    #[property]
+    deleted: bool,
+    #[property]
+    deleted_again: bool,
+    #[property]
+    bus_eq: bool,
+    #[property]
+    sound_eq: bool,
+    #[property]
+    silent_eq: bool,
+    #[property]
+    lens_before: bool,
+    #[property]
+    lens_after: bool,
+    #[property]
+    bindings_before: i32,
+    #[property]
+    first_is_space: bool,
+    #[property]
+    bound: bool,
+    #[property]
+    bindings_after: i32,
+    #[property]
+    axis_threshold: f32,
+    #[property]
+    other_key_refused: bool,
+    #[property]
+    depth_set: bool,
+    #[property]
+    no_canvas: bool,
+    #[property]
+    near_band: f32,
+    #[property]
+    mid: f32,
+    #[property]
+    cull: f32,
+    #[property]
+    bands_set: bool,
+    #[property]
+    bands_refused: bool,
+    #[property]
+    impostor_set: bool,
+    #[property]
+    impostor_cleared: bool,
+    #[property]
+    particles: i32,
+    #[property]
+    hash_matches: bool,
+}
+
+#[ackee::functions]
+impl FollowUp {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, crowd: Entity, canvas: Entity) {
+        self.migration_took = ctx.net_set_host_migration(true);
+        self.migration_on = ctx.net_host_migration();
+        self.reason_length = ctx
+            .platform_services_reason()
+            .map_or(-1, |reason| reason.len() as i32);
+        self.deleted = ctx.delete_save("slot1");
+        self.deleted_again = ctx.delete_save("slot1");
+        ctx.sky_image_weight(0.25);
+        ctx.sky_night(2.0, true);
+        self.bus_eq = ctx.set_bus_eq(Bus::Music, EqBand::Peak, 3000.0, -6.0, 1.4, 0.5);
+        self.sound_eq = ctx.set_sound_eq(Sound(7), EqBand::HighShelf, 8000.0, 3.0, 0.7, 0.0);
+        self.silent_eq = ctx.set_sound_eq(Sound(0), EqBand::LowShelf, 100.0, 0.0, 1.0, 0.0);
+        self.lens_before = ctx.lens_drops();
+        ctx.set_lens_drops(false);
+        self.lens_after = ctx.lens_drops();
+        let before = ctx.input_bindings("", "Jump");
+        self.bindings_before = before.len() as i32;
+        self.first_is_space = before.first() == Some(&InputBinding::Key(Key::Space));
+        self.bound = ctx.set_input_bindings(
+            "",
+            "Jump",
+            &[
+                InputBinding::Key(Key::Up),
+                InputBinding::PadAxis {
+                    axis: PadAxis::LeftY,
+                    negative: true,
+                    threshold: 0.25,
+                },
+            ],
+        );
+        let after = ctx.input_bindings("", "Jump");
+        self.bindings_after = after.len() as i32;
+        self.axis_threshold = match after.get(1) {
+            Some(InputBinding::PadAxis { threshold, .. }) => *threshold,
+            _ => -1.0,
+        };
+        self.other_key_refused = !ctx.set_input_bindings("", "Jump", &[InputBinding::OtherKey]);
+        ctx.ui_accessible(AccessRole::Slider, "Volume: 80%", true);
+        self.depth_set = ctx.set_world_canvas_depth_test(canvas, true);
+        let me = ctx.entity();
+        self.no_canvas = !ctx.set_world_canvas_depth_test(me, true);
+        let bands = ctx.crowd_bands(crowd).unwrap_or_default();
+        self.near_band = bands.near_distance;
+        self.mid = bands.mid_distance;
+        self.cull = bands.cull_distance;
+        self.bands_set = ctx.set_crowd_bands(
+            crowd,
+            CrowdBands {
+                near_distance: 10.0,
+                mid_distance: 40.0,
+                cull_distance: 0.0,
+            },
+        );
+        self.bands_refused = !ctx.set_crowd_bands(
+            crowd,
+            CrowdBands {
+                near_distance: 50.0,
+                mid_distance: 40.0,
+                cull_distance: 0.0,
+            },
+        );
+        self.impostor_set = ctx.set_impostor(crowd, Impostor::default());
+        self.impostor_cleared = ctx.clear_impostor(crowd);
+        self.particles = ctx.particle_count(crowd) as i32;
+        self.hash_matches = ctx.particle_state_hash(crowd) == 0x1234_5678_9abc_def0;
+    }
+}
+
+impl Behaviour for FollowUp {}
+
+/// ABI 1.49 (Phase 66a): a component that says in the module what it requires -- another of this
+/// module's components by its type, and an engine component by its name. Variant `b` drops the
+/// engine component, for a hot reload to read again. `CppPatient` does the same.
+#[derive(Component, Debug, Default)]
+#[cfg_attr(not(probe_variant_b), require(Medic, "Shield"))]
+#[cfg_attr(probe_variant_b, require(Medic))]
+pub struct Patient {
+    #[property]
+    ticks: i32,
+}
+
+impl Behaviour for Patient {}
+
+/// What a [`Patient`] brings with it.
+#[derive(Component, Debug, Default)]
+pub struct Medic {
+    #[property]
+    visits: i32,
+}
+
+impl Behaviour for Medic {}
+
+/// ABI 1.49: a requirement on a component of a module loaded later (`later.Wanted`), pending
+/// until that module loads. `CppWaiter` does the same.
+#[derive(Component, Debug, Default)]
+#[require("later.Wanted")]
+pub struct Waiter {
+    #[property]
+    ticks: i32,
+}
+
+impl Behaviour for Waiter {}

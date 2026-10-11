@@ -47,6 +47,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppDirector",
             "probe_cpp20.CppDiver",
             "probe_cpp20.CppFailsOnFrame",
+            "probe_cpp20.CppFollowUp",
             "probe_cpp20.CppForager",
             "probe_cpp20.CppForecaster",
             "probe_cpp20.CppGamer",
@@ -55,6 +56,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppLifeline",
             "probe_cpp20.CppListener",
             "probe_cpp20.CppMechanic",
+            "probe_cpp20.CppMedic",
             "probe_cpp20.CppMenus",
             "probe_cpp20.CppMixer",
             "probe_cpp20.CppNavigator",
@@ -62,6 +64,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppObserver",
             "probe_cpp20.CppParallel",
             "probe_cpp20.CppPassesQuietly",
+            "probe_cpp20.CppPatient",
             "probe_cpp20.CppPlacard",
             "probe_cpp20.CppPlateau",
             "probe_cpp20.CppProbe",
@@ -81,6 +84,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppSynthesist",
             "probe_cpp20.CppThruster",
             "probe_cpp20.CppTimekeeper",
+            "probe_cpp20.CppWaiter",
             "probe_cpp20.CppWayfarer",
             "probe_cpp20.CppWeather",
             "probe_cpp23.CppActor",
@@ -93,6 +97,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppDirector",
             "probe_cpp23.CppDiver",
             "probe_cpp23.CppFailsOnFrame",
+            "probe_cpp23.CppFollowUp",
             "probe_cpp23.CppForager",
             "probe_cpp23.CppForecaster",
             "probe_cpp23.CppGamer",
@@ -101,6 +106,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppLifeline",
             "probe_cpp23.CppListener",
             "probe_cpp23.CppMechanic",
+            "probe_cpp23.CppMedic",
             "probe_cpp23.CppMenus",
             "probe_cpp23.CppMixer",
             "probe_cpp23.CppNavigator",
@@ -108,6 +114,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppObserver",
             "probe_cpp23.CppParallel",
             "probe_cpp23.CppPassesQuietly",
+            "probe_cpp23.CppPatient",
             "probe_cpp23.CppPlacard",
             "probe_cpp23.CppPlateau",
             "probe_cpp23.CppProbe",
@@ -127,6 +134,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppSynthesist",
             "probe_cpp23.CppThruster",
             "probe_cpp23.CppTimekeeper",
+            "probe_cpp23.CppWaiter",
             "probe_cpp23.CppWayfarer",
             "probe_cpp23.CppWeather"
         ]
@@ -937,6 +945,35 @@ fn cpp_destruction_from_gameplay_code() {
             .unwrap();
         common::check_destruction(&mut host, &mut world, &format!("{target}.CppRubble"));
         host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.49: every call the phases since 1.44 left for one, from C++ gameplay code, through the
+/// same check the Rust probe runs (`follow_ups_from_gameplay_code`).
+#[test]
+fn cpp_follow_ups_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_follow_ups(&mut host, &mut world, &format!("{target}.CppFollowUp"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.49 (Phase 66a): `ACKEE_REQUIRE` in C++, through the check the Rust module runs
+/// (`declared_requirements_from_a_rust_module`).
+#[test]
+fn cpp_declared_requirements() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        common::check_declared_requirements(
+            &module_path(&bin, target),
+            target,
+            ["CppPatient", "CppMedic", "CppWaiter"],
+        );
     }
 }
 

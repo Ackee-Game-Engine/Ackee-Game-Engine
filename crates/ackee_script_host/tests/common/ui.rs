@@ -143,6 +143,8 @@ pub const WIDGETS_LOG: &str = concat!(
 /// FNV-1a of the run's draws, as `Debug` prints them: the same rectangles and text from both
 /// languages.
 pub const WIDGETS_DRAWS: u64 = 0x08a2_2a16_ac3f_d959;
+/// How many widgets the scripted run describes to a screen reader, and the hash of them.
+const WIDGETS_ACCESSIBLE: (usize, u64) = (252, 0x3318_8c8a_a4cb_ec1f);
 
 /// Runs `type_name`'s scripted widget run and checks its log and its draws.
 pub fn check_widgets(host: &mut ScriptHost, world: &mut World, type_name: &str) {
@@ -172,6 +174,20 @@ pub fn check_widgets(host: &mut ScriptHost, world: &mut World, type_name: &str) 
         WIDGETS_DRAWS,
         "{type_name}: {} draws hash to {draws:#x}",
         commands.len()
+    );
+    // What the kit told a screen reader (ABI 1.49): each widget's role, label and focus.
+    let accessible = &world.resource::<UiCanvas>().unwrap().accessible;
+    let described = format!("{accessible:?}")
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    assert_eq!(
+        (accessible.len(), described),
+        WIDGETS_ACCESSIBLE,
+        "{type_name}: {} widgets described, hashing to {described:#x}; the first: {:?}",
+        accessible.len(),
+        accessible.first()
     );
 }
 

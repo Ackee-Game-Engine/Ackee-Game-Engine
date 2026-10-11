@@ -112,7 +112,14 @@ fn breachline_passes_its_own_tests() {
         ackee_engine::physics::CollisionLayers::new(&layers.names, &layers.ignore).unwrap();
     let tests = list_tests(&setup).unwrap();
     let names: Vec<&str> = tests.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["clears_the_ring", "starts_at_the_menu"]);
+    assert_eq!(
+        names,
+        [
+            "clears_the_ring",
+            "rebinds_on_the_context",
+            "starts_at_the_menu"
+        ]
+    );
     let scratch = support::scratch("module_tests", "breachline");
     for test in &tests {
         let result = run_test(&setup, test, &scratch.join(&test.name)).unwrap();

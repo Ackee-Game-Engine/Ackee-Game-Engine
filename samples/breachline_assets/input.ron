@@ -1,6 +1,27 @@
-// Breachline reads keys and mouse buttons itself, because its bindings are the player's to
-// change in the options menu. The map is here because a project has one.
+// Breachline's actions, in the input context `on_foot`, active from the start (Phase 54d). The
+// controls menu shows each action's first two keys or mouse buttons and changes them through
+// ABI 1.49's `input_bindings_set`; the engine keeps the player's own in `bindings.ron` beside
+// the settings, and a key taken by one action is let go by the one that had it.
 (
-    actions: {},
-    axes: {},
+    contexts: {
+        "on_foot": (
+            active: true,
+            actions: {
+                "forward": (bindings: [Key(KeyW)]),
+                "back": (bindings: [Key(KeyS)]),
+                "left": (bindings: [Key(KeyA)]),
+                "right": (bindings: [Key(KeyD)]),
+                "jump": (bindings: [Key(Space)]),
+                "sprint": (bindings: [Key(ShiftLeft)]),
+                "fire": (bindings: [Mouse(Left), Key(ControlLeft)]),
+                "reload": (bindings: [Key(KeyR)]),
+                "interact": (bindings: [Key(KeyE)]),
+                "flashlight": (bindings: [Key(KeyF)]),
+                "weapon_1": (bindings: [Key(Digit1)]),
+                "weapon_2": (bindings: [Key(Digit2)]),
+                "weapon_3": (bindings: [Key(Digit3)]),
+                "next_weapon": (bindings: [Key(KeyQ), Mouse(Middle)]),
+            },
+        ),
+    },
 )

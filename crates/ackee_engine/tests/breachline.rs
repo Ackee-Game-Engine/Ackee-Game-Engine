@@ -131,7 +131,11 @@ fn applied_options_are_player_settings_and_are_there_next_time() {
 
     simulate(apply_one_step(), 100, &dir);
     assert_eq!(stored("opt_render_target"), 1.0, "one step on from native");
-    assert_eq!(stored("opt_bind_6_0"), 101.0, "fire is still mouse 1");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        !text.contains("opt_bind_"),
+        "the bindings are the engine's input context's now (Phase 54d), not settings"
+    );
     assert!(
         !dir.join("settings.ron").exists(),
         "and no save slot was spent on them"

@@ -798,5 +798,10 @@ impl Game {
 
 ackee::module!(
     "breachline_rust",
-    [Game, tests::StartsAtTheMenu, tests::ClearsTheRing]
+    [
+        Game,
+        tests::StartsAtTheMenu,
+        tests::ClearsTheRing,
+        tests::RebindsOnTheContext
+    ]
 );

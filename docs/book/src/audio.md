@@ -150,8 +150,8 @@ output whatever the buffer size, and their maths is `libm`'s rather than the pla
 same on every platform.
 
 Gameplay modules set the cutoffs (ABI 1.27's `set_bus_filter` and `set_sound_filter`, in the
-[gameplay API](gameplay-api.md)); setting an EQ band from a module waits for a later ABI. Until
-then a module's EQ comes from snapshots, and native code sets bands with the calls above.
+[gameplay API](gameplay-api.md)) and, since ABI 1.49, EQ bands (`set_bus_eq` and
+`set_sound_eq`, below); engine code sets bands with the calls above.
 
 **Snapshots** blend bus settings by name: a weight of 1 is all the way in, 0 out. A snapshot's
 volume multiplies the bus's, so the player's own slider still counts; its cutoffs blend on a

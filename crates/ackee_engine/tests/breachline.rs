@@ -216,3 +216,63 @@ fn breachline_save_slots_survive_a_killed_write() {
         assert_eq!(resumed.globals["saved"], 1.0, "{step:?}: a save was loaded");
     }
 }
+
+/// A replay repeats to the bit: the same recording simulated twice in one process, and once in
+/// another process, gives the same report, the loose barrels and crates included. The replay's
+/// New Game reloads the scene, and the physics bodies of the one it unloads used to leave
+/// rapier in the order of a map whose hashing differs from one `Physics` to the next, so the
+/// reloaded scene's bodies got other handles, the solver another order, and the props drifted
+/// apart by tenths of a millimetre a second.
+#[test]
+fn a_replay_repeats_in_one_process_and_in_another() {
+    const CHILD: &str = "ACKEE_BREACHLINE_REPEAT_CHILD";
+    let run = |name: &str| {
+        let dir = support::scratch("breachline", name);
+        let recording = InputRecording::load(&assets().join("replays/clear_ring.ron")).unwrap();
+        simulate(recording, 1600, &dir).to_json()
+    };
+    // The other process: simulate, write the report, stop.
+    if let Some(out) = std::env::var_os(CHILD) {
+        std::fs::write(out, run("repeat_child")).unwrap();
+        return;
+    }
+
+    let first = run("repeat_first");
+    let differing = |other: &str| -> Vec<String> {
+        first
+            .lines()
+            .zip(other.lines())
+            .filter(|(a, b)| a != b)
+            .map(|(a, b)| format!("{} became {}", a.trim(), b.trim()))
+            .collect()
+    };
+    assert!(first.contains("\"Crate01\""), "the props are in the report");
+    let second = run("repeat_second");
+    assert!(
+        first == second,
+        "the second run in this process differs: {:#?}",
+        differing(&second)
+    );
+
+    let out = support::scratch("breachline", "repeat_report").join("report.json");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "a_replay_repeats_in_one_process_and_in_another",
+            "--exact",
+            "--nocapture",
+        ])
+        .env(CHILD, &out)
+        .output()
+        .expect("running this test binary again");
+    assert!(
+        output.status.success(),
+        "the other process failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let other = std::fs::read_to_string(&out).expect("the other process wrote its report");
+    assert!(
+        first == other,
+        "the run in another process differs: {:#?}",
+        differing(&other)
+    );
+}

@@ -1,0 +1,10 @@
+// A hit on the player (Phase 54b): what the shield takes comes off the shield and what gets
+// through comes off the health. Gameplay works the amounts out (the weapon, the fall-off, the
+// difficulty, the shield first) and hands them over in `incoming_shield` and `incoming_health`.
+(
+    duration: Instant,
+    modifiers: [
+        (attribute: "shield", value: -1.0, magnitude: Some("incoming_shield")),
+        (attribute: "health", value: -1.0, magnitude: Some("incoming_health")),
+    ],
+)

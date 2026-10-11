@@ -1605,6 +1605,66 @@ impl ScriptHost {
             .collect()
     }
 
+    /// The fields of a reflected struct a data table's `row_type` names (Phase 54c), each with
+    /// the column type that holds it (`None` for one no column holds): a component type by its
+    /// qualified name, or a struct (`module.Struct`) one of that module's components has among
+    /// its properties. `None` for a name no loaded module has.
+    pub fn table_row_fields(
+        &self,
+        row_type: &str,
+    ) -> Option<Vec<(String, Option<ackee_gameplay::tables::ColumnType>)>> {
+        use ackee_gameplay::tables::ColumnType;
+        fn column(ty: &TypeDesc) -> Option<ColumnType> {
+            match ty {
+                TypeDesc::Bool => Some(ColumnType::Bool),
+                TypeDesc::I32 | TypeDesc::I64 | TypeDesc::U32 | TypeDesc::U64 => {
+                    Some(ColumnType::Int)
+                }
+                // An enum is stored as its number.
+                TypeDesc::Enum(_) => Some(ColumnType::Int),
+                TypeDesc::F32 | TypeDesc::F64 => Some(ColumnType::Float),
+                TypeDesc::String => Some(ColumnType::Text),
+                TypeDesc::Asset => Some(ColumnType::Asset),
+                _ => None,
+            }
+        }
+        fn find<'a>(ty: &'a TypeDesc, name: &str) -> Option<&'a ackee_reflect::StructDesc> {
+            match ty {
+                TypeDesc::Struct(desc) if desc.name == name => Some(desc),
+                TypeDesc::Struct(desc) => desc.fields.iter().find_map(|f| find(&f.ty, name)),
+                TypeDesc::Array(inner) | TypeDesc::FixedArray(inner, _) => find(inner, name),
+                _ => None,
+            }
+        }
+        let fields: Vec<FieldDesc> = if self.type_by_name.contains_key(row_type) {
+            self.fields(row_type)
+        } else {
+            let (module, name) = row_type.rsplit_once('.')?;
+            let prefix = format!("{module}.");
+            let mut types: Vec<&String> = self
+                .type_by_name
+                .keys()
+                .filter(|t| t.starts_with(&prefix))
+                .collect();
+            types.sort();
+            types.into_iter().find_map(|t| {
+                self.fields(t)
+                    .iter()
+                    .find_map(|f| find(&f.ty, name))
+                    .map(|desc| desc.fields.clone())
+            })?
+        };
+        Some(
+            fields
+                .into_iter()
+                .map(|f| {
+                    let ty = column(&f.ty);
+                    (f.name, ty)
+                })
+                .collect(),
+        )
+    }
+
     /// The reflected properties of a component type, with their types and metadata.
     pub fn fields(&self, type_name: &str) -> Vec<FieldDesc> {
         self.type_by_name

@@ -31,6 +31,28 @@ pub struct Modifier {
     /// Which override wins where two apply; ignored by adds and multiplies.
     #[serde(default)]
     pub priority: i32,
+    /// An attribute of the target whose value `value` is multiplied by when the effect lands
+    /// (an attribute-based magnitude). How a game passes an amount it worked out -- a hit's
+    /// damage after falloff and armour -- through an effect asset: it sets a meta attribute
+    /// (`incoming_damage`) and applies an effect whose modifier reads it. Read once, when the
+    /// effect is applied; a missing attribute counts as zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magnitude: Option<String>,
+}
+
+impl Modifier {
+    /// The modifier with its magnitude read from `attributes`: `value` times the magnitude
+    /// attribute's value, and no magnitude left to read. One without a magnitude is as it is.
+    pub fn resolved(&self, attributes: &Attributes) -> Self {
+        match &self.magnitude {
+            None => self.clone(),
+            Some(name) => Self {
+                value: self.value * attributes.value(name).unwrap_or(0.0),
+                magnitude: None,
+                ..self.clone()
+            },
+        }
+    }
 }
 
 /// A modifier in force, from the effect that put it there.
@@ -237,6 +259,7 @@ mod tests {
             op,
             value,
             priority,
+            magnitude: None,
         }
     }
 

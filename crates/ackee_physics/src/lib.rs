@@ -1282,8 +1282,13 @@ impl Physics {
         for terrain in self.terrain_entities() {
             self.remove_terrain(terrain);
         }
-        let entities: Vec<Entity> = self.records.keys().copied().collect();
-        let joints: Vec<Entity> = self.joints.keys().copied().collect();
+        // In entity order, not the maps': the order bodies, colliders and joints leave rapier's
+        // arenas decides the handles the next scene's get, and so the solver's order. In the
+        // maps' order a replay that loads a scene repeats only until it does.
+        let mut entities: Vec<Entity> = self.records.keys().copied().collect();
+        entities.sort_by_key(|e| e.to_bits());
+        let mut joints: Vec<Entity> = self.joints.keys().copied().collect();
+        joints.sort_by_key(|e| e.to_bits());
         for entity in joints {
             self.remove_joint(entity);
         }

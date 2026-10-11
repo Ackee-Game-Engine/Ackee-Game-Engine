@@ -3629,23 +3629,25 @@ drawing this measures. It runs on the fixed step, so at 60 fps it is that every 
 
 ### The night market's crowd (Phase 67)
 
-The 5,000-agent night market (`samples/lights_*`), measured the same day, on the same busy
-machine (**provisional**). The sample's `level.ron` does not load on this branch: its crowd line
-closes the entity before its `components` (`539:335: Expected struct EntityDesc but found
-components`), a Phase 67 bug being fixed alongside. So these runs are of a scratch copy of
-`samples/lights_assets` with that one parenthesis moved, and nothing else changed, through the
-release player and the sample's Rust module:
+The 5,000-agent night market (`samples/lights_*`), on the same busy machine (**provisional**),
+through the release player and the sample's Rust module. On 2026-10-10 the sample's `level.ron`
+did not load (its crowd line closed the entity before its `components`), so the first runs are
+of a scratch copy with that one parenthesis moved; the scene has since been regenerated with the
+fix, and the 2026-10-11 runs are of the sample as it ships:
 
 ```bash
-target/release/ackee_player --module target/release/lights_rust.dll --scene <copy>/level.ron \
+target/release/ackee_player --module target/release/lights_rust.dll \
+    --scene samples/lights_assets/level.ron \
     --mute --headless-size 1920x1080 --frames 900 --frame-times 600 --screenshot market.png
 ```
 
 | Run | Resolution | Mean | Median | 99th percentile |
 |---|---|---|---|---|
-| as the sample ships (three runs) | 1080p | 32.75–40.01 ms (25–31 fps) | 32.82–36.78 ms | 38.43–106.85 ms |
-| as the sample ships | 4K | 49.01 ms (20 fps) | 48.74 ms | 53.46 ms |
-| with a `lod` section (within 20 m every frame, to 40 m every second, impostors from 50 m over 6 m) | 1080p | 33.76 ms (30 fps) | 33.81 ms | 37.11 ms |
+| the sample as it ships, 2026-10-11 (two runs) | 1080p | 31.26–31.56 ms (32 fps) | 31.27–31.57 ms | 33.88–46.20 ms |
+| the same, 2026-10-11 | 4K | 48.66 ms (21 fps) | 49.06 ms | 59.92 ms |
+| the scratch copy, 2026-10-10 (three runs) | 1080p | 32.75–40.01 ms (25–31 fps) | 32.82–36.78 ms | 38.43–106.85 ms |
+| the scratch copy, 2026-10-10 | 4K | 49.01 ms (20 fps) | 48.74 ms | 53.46 ms |
+| the scratch copy with a `lod` section (within 20 m every frame, to 40 m every second, impostors from 50 m over 6 m) | 1080p | 33.76 ms (30 fps) | 33.81 ms | 37.11 ms |
 | the same | 4K | 55.47 ms (18 fps) | 55.40 ms | 61.68 ms |
 
 A profile of 400 frames (`--profile`) says where the time goes, at 1080p: the crowd's fixed step

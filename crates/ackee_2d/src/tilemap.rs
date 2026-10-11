@@ -1,5 +1,6 @@
 //! Tilemaps: layers of tiles from one tile set, stored in square chunks so a map of a
-//! million cells keeps only the chunks it has and draws them as instanced batches.
+//! million cells keeps only the chunks it has; the chunks on screen are drawn as sprites,
+//! in the same sorted, texture-batched list as every other sprite (ADR 0093).
 //!
 //! Cells are addressed by integer `(x, y)`, y down as rows are, and may be negative. A
 //! layer's cell `(x, y)` covers `x * cell_size[0]` to `(x + 1) * cell_size[0]` across, and

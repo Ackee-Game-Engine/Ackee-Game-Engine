@@ -913,7 +913,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         return Ok(());
     }
     if args.require_deterministic && !ackee_engine::physics::DETERMINISTIC {
-        return Err("this game needs deterministic physics, but this player was built without                     it (build with `--features deterministic`)"
+        return Err("this game needs deterministic physics, but this player was built without it (build with `--features deterministic`)"
             .into());
     }
     if let Some(path) = launcher_path(&args) {

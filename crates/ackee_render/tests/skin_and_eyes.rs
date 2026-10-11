@@ -515,7 +515,7 @@ fn the_iris_shifts_with_the_view_angle_by_the_refraction_formula() {
         let flat = SIZE as f32 / 2.0 + (centre_u - 0.5) * QUAD_SIZE * quad_scale(SIZE);
         assert!(
             (measured - predicted).abs() <= 2.0,
-            "iris at u = {centre_u}: the pupil is at {measured:.2} px, the refraction formula              puts it at {predicted:.2}, and a flat iris would be at {flat:.2}",
+            "iris at u = {centre_u}: the pupil is at {measured:.2} px, the refraction formula puts it at {predicted:.2}, and a flat iris would be at {flat:.2}",
         );
     }
 }

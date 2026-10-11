@@ -388,7 +388,7 @@ pub const TOOLS: &[ToolDesc] = &[
             Param::optional(
                 "rotation",
                 VEC3,
-                "Euler angles in degrees, as the scene file writes them: [x, y, z] applied                  Y, then X, then Z",
+                "Euler angles in degrees, as the scene file writes them: [x, y, z] applied Y, then X, then Z",
             ),
             Param::optional("scale", VEC3, "Scale along each axis"),
             Param::optional("world", ParamType::Bool, "Read the values as world space"),

@@ -302,7 +302,7 @@ impl Preset {
                 "A box that loads sub-levels while the player or the camera is in it"
             }
             Self::Room => {
-                "A room of an interior: what is inside it is drawn only while the camera can                  see into it"
+                "A room of an interior: what is inside it is drawn only while the camera can see into it"
             }
             Self::Portal => "A doorway, window or stairwell between rooms, open or shut",
             Self::TriggerBox => "A box that reports what enters and leaves it, and blocks nothing",
@@ -2623,7 +2623,7 @@ impl Editor {
         };
         let Some(probes) = renderer.read_probes(0) else {
             return Err(
-                "the dynamic probes are not running: turn on Dynamic GI, on a GPU that has the                  full tier"
+                "the dynamic probes are not running: turn on Dynamic GI, on a GPU that has the full tier"
                     .into(),
             );
         };

@@ -2048,7 +2048,7 @@ fn ragdoll_ui(
         ui.add(egui::Slider::new(&mut ragdoll.strength, 0.0..=1.0));
         ui.end_row();
         ui.label("On clients").on_hover_text(
-            "Cosmetic: clients simulate their own from the server's hits and mode changes.              Replicated: clients show the server's pose.",
+            "Cosmetic: clients simulate their own from the server's hits and mode changes. Replicated: clients show the server's pose.",
         );
         egui::ComboBox::from_id_salt("ragdoll_network")
             .selected_text(match ragdoll.network {

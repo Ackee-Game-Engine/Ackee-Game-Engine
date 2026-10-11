@@ -967,7 +967,7 @@ fn exercise(gpu: &Gpu, upscaled: Layout, native: Layout) {
     eprintln!("  flat-plate mean: truth {truth_mean:.4}, Ray Reconstruction {rr_mean:.4}");
     assert!(
         (rr_mean - truth_mean).abs() < 0.05 * truth_mean,
-        "Ray Reconstruction should keep the plate's brightness ({rr_mean:.4} against the truth's          {truth_mean:.4})"
+        "Ray Reconstruction should keep the plate's brightness ({rr_mean:.4} against the truth's {truth_mean:.4})"
     );
     assert!(
         rr_ssim > sr_ssim,

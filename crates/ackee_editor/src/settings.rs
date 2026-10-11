@@ -184,7 +184,7 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
         crate::sky::preset_strip(ui, editor, state);
         egui::Grid::new("exposure").num_columns(2).show(ui, |ui| {
             ui.label("Exposure").on_hover_text(
-                "The multiplier above, the camera's own aperture and shutter, or metered from                  the frame",
+                "The multiplier above, the camera's own aperture and shutter, or metered from the frame",
             );
             let mut mode = match environment.exposure_mode {
                 None => 0,

@@ -2282,7 +2282,7 @@ impl EditorApp {
             if ui
                 .add_enabled(!baking, egui::Button::new("Bake from Dynamic GI"))
                 .on_hover_text(
-                    "Fill the scene's light probe volumes from the probes the viewport is                      already tracing, so WebGL2-class GPUs see the same light",
+                    "Fill the scene's light probe volumes from the probes the viewport is already tracing, so WebGL2-class GPUs see the same light",
                 )
                 .clicked()
             {

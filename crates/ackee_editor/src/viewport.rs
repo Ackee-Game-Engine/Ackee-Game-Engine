@@ -400,14 +400,14 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             }
             ui.checkbox(&mut state.rooms_overlay, "Rooms")
                 .on_hover_text(
-                    "Rooms and portals: rooms the last frame reached in green, culled ones in                      grey; portals blue when open, red when shut, cyan where the view went                      through",
+                    "Rooms and portals: rooms the last frame reached in green, culled ones in grey; portals blue when open, red when shut, cyan where the view went through",
                 );
             ui.checkbox(&mut show.axes, "World Axes");
         });
         ui.separator();
         ui.checkbox(&mut state.room_culling, "Room Culling")
             .on_hover_text(
-                "Leave out what is in rooms the view cannot see into, as the game does. Off                  draws every room",
+                "Leave out what is in rooms the view cannot see into, as the game does. Off draws every room",
             );
         ui.checkbox(&mut show.stats, "Stats")
             .on_hover_text("Frame rate, draws, lights and entities in the corner of the view");

@@ -1139,7 +1139,7 @@ mod vulkan {
         let wanted = super::TRACED_STORAGE_BUFFERS;
         if adapter.limits().max_storage_buffers_per_shader_stage < wanted {
             tracing::info!(
-                "RTX Mega Geometry was asked for; the adapter binds too few storage buffers,                  creating the usual device"
+                "RTX Mega Geometry was asked for; the adapter binds too few storage buffers, creating the usual device"
             );
             return None;
         }

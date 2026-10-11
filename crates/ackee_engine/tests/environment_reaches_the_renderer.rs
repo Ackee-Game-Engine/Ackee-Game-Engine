@@ -121,7 +121,7 @@ fn a_scenes_toon_shading_and_outlines_reach_the_renderer() {
 
     load(
         &mut world,
-        "toon: Some((bands: 4, shadow_floor: 0.4, rim: 0.5)),          outline: Some((thickness: 2.5, color: (0.1, 0.05, 0.02), fade_end: 90.0))",
+        "toon: Some((bands: 4, shadow_floor: 0.4, rim: 0.5)), outline: Some((thickness: 2.5, color: (0.1, 0.05, 0.02), fade_end: 90.0))",
     );
     let renderer = world.resource::<Renderer>().expect("a renderer");
     let toon = renderer
@@ -191,7 +191,7 @@ fn the_weathers_fog_density_is_added_to_the_scenes_on_the_renderer() {
 
     load(
         &mut world,
-        "fog: (density: 0.045, height: 1.2, falloff: 0.22, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55),          weather: Some((fog_density: 0.03))",
+        "fog: (density: 0.045, height: 1.2, falloff: 0.22, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55), weather: Some((fog_density: 0.03))",
     );
     let fog = world.resource::<Renderer>().expect("a renderer").fog();
     assert_eq!(fog.density, 0.045 + 0.03, "the two, summed");
@@ -201,7 +201,7 @@ fn the_weathers_fog_density_is_added_to_the_scenes_on_the_renderer() {
     // And a weather with no fog of its own leaves the scene's exactly as it was.
     load(
         &mut world,
-        "fog: (density: 0.045, height: 1.2, falloff: 0.22, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55),          weather: Some(())",
+        "fog: (density: 0.045, height: 1.2, falloff: 0.22, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55), weather: Some(())",
     );
     let fog = world.resource::<Renderer>().expect("a renderer").fog();
     assert_eq!(fog.density.to_bits(), 0.045f32.to_bits());

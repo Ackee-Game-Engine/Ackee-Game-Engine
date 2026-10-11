@@ -306,7 +306,7 @@ fn the_weather_is_read_and_set_through_the_scene() {
     assert_eq!(storm["state"]["time_of_day"], 6.5, "the clock is kept");
     assert!(
         storm["state"].get("preset_applied").is_none(),
-        "the scene names the preset and the load applies it, which is what an absent          `preset_applied` means: {storm}"
+        "the scene names the preset and the load applies it, which is what an absent `preset_applied` means: {storm}"
     );
     let read = ok(&harness.call("scene.weather_get", json!({}))).clone();
     assert_eq!(read, storm, "reading it back says the same thing");

@@ -2118,7 +2118,7 @@ impl ScriptHost {
             if self.warned_parallel.insert(name.clone()) {
                 ackee_core::log::warn!(
                     component = %name,
-                    "a parallel component reached for something a parallel tick may not do                      (another entity, or a change to the world's shape); the call returned its                      default. Remove `parallel` from the type, or move the work into a request."
+                    "a parallel component reached for something a parallel tick may not do (another entity, or a change to the world's shape); the call returned its default. Remove `parallel` from the type, or move the work into a request."
                 );
             }
         }

@@ -944,7 +944,7 @@ fn splicing_matches_submitting(gpu: &Gpu) {
         if spliced.submits() {
             // Only D3D12 with an interface-5 or older shim lands here.
             eprintln!(
-                "{:?}: this ackee_ngx.dll records no D3D12 evaluation into a list; the                  spliced path is the submitting one",
+                "{:?}: this ackee_ngx.dll records no D3D12 evaluation into a list; the spliced path is the submitting one",
                 gpu.info.backend
             );
             assert_ne!(gpu.info.backend, wgpu::Backend::Vulkan);

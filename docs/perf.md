@@ -3168,9 +3168,15 @@ whole and the bake decides all but 2,363 of the card's 32,768 micro-triangles, l
   (D3D12), and the time saved is within the noise on Vulkan and 4% on D3D12. Baking finer than
   the alpha test reads would change what rays see; that waits for the alpha test itself to read a
   finer level (ADR 0077, *Alternatives*).
-- **D3D12 hands the shader far fewer candidates than Vulkan for the same micromaps** — 3,758
-  against 29,081 at full detail, with identical hits. The traversal order is the driver's; the
-  layout proof passes on both at every level.
+- **The Vulkan rows with micromaps were measured with stale pipelines** (found 2026-10-12).
+  NVIDIA's Vulkan driver keeps compiled pipelines on disk per executable, keyed without the
+  device's extensions, and gave the micromap renderer the ray-query pipelines the probe's first
+  two renderers had compiled, which read most micro-triangles as unknown: that, not the
+  traversal order, is why Vulkan showed 55,661 and 29,081 candidates where D3D12 showed 48,558
+  and 3,758. With the ray-query shaders built as modules of their own on a device with
+  micromaps (ADR 0077, amended), Vulkan hands the shader exactly D3D12's counts, 48,558 and
+  3,758, with the same hits. The Vulkan times of those two rows, and the Vulkan figures in the
+  bullet above, are to be measured again on a quiet machine.
 - **Step 0 is a few percent of the candidates and no measurable time here**: the opaque
   geometry in this scene is a floor and 48 trunks, and its candidates were confirmed by the
   shader at once. It changes no frame.

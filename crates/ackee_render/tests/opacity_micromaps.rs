@@ -275,6 +275,47 @@ fn the_traversal_reads_every_level_the_bake_writes() {
     layout_proof(&[4, 5, 6, 7, 8, 9]);
 }
 
+/// The layout proof after a renderer made without micromaps has traced in the same process,
+/// so the ray pipelines were compiled for a device without `VK_EXT_opacity_micromap` first.
+/// NVIDIA's Vulkan driver keeps compiled pipelines on disk, one cache per executable, keyed
+/// without the device's extensions, and handed those to the device with micromaps, whose
+/// traversal then read all but a few micro-triangles as unknown (driver 617.14): this file's
+/// tests passed or failed by which of them had compiled a shader first. The renderer now builds
+/// a device's ray-query shaders as modules of their own where it has micromaps
+/// (`OPACITY_MICROMAPS`, `tests/shaders.rs`). Where the driver already holds the shaders from a
+/// device with micromaps this passes either way; from a cold cache it is the order that failed.
+#[test]
+fn the_traversal_reads_the_states_after_a_renderer_without_micromaps() {
+    {
+        let _lock = lock();
+        let Some(mut plain) = renderer(false) else {
+            return;
+        };
+        let quad = MeshData::plane(2.0, 1.0);
+        let mesh = plain.upload_mesh(&quad);
+        let masked = plain.create_material(MaterialDesc {
+            template: MaterialTemplate::Masked,
+            double_sided: true,
+            ..Default::default()
+        });
+        let mut world = stage(Transform::from_xyz(0.0, 3.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y));
+        world.spawn_bundle((
+            Transform::default(),
+            MeshRenderer {
+                mesh,
+                material: masked,
+            },
+        ));
+        plain.set_post_settings(traced());
+        render(&mut plain, &world, 2);
+        let hits = plain
+            .trace_rays(&[ray_down_at(&quad, Vec3::ZERO, 0, 0.25, 0.25)])
+            .expect("the renderer traces");
+        assert!(hits[0].is_hit() && hits[0].candidates == 1, "{:?}", hits[0]);
+    }
+    layout_proof(&[0, 1, 2, 3]);
+}
+
 /// An opaque material's geometry is marked opaque (step 0): a ray at it gives the shader no
 /// candidate, where a masked one's does.
 #[test]

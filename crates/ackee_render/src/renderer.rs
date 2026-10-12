@@ -21737,6 +21737,13 @@ fn shader_defines(caps: &RenderCaps) -> Vec<&'static str> {
     if caps.mega_geometry {
         define_list.push("MEGA_GEOMETRY");
     }
+    // A device made with opacity micromaps traces with ray-query shaders that are modules of
+    // their own (`common/ray_scene.wgsl` says why): NVIDIA's driver would otherwise hand it the
+    // pipelines it compiled, and kept on disk, for a device made without them, which read the
+    // micromaps as all but unknown.
+    if caps.opacity_micromaps {
+        define_list.push("OPACITY_MICROMAPS");
+    }
     if caps.mesh_shaders {
         define_list.push("MESH_SHADERS");
     }
@@ -23780,6 +23787,24 @@ fn newest_modification(dir: &std::path::Path) -> Option<std::time::SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A renderer whose device builds opacity micromaps builds its shaders with
+    /// `OPACITY_MICROMAPS`, which makes its ray-query shaders modules of their own
+    /// (`tests/shaders.rs` checks they are), and one without builds them as before.
+    #[test]
+    fn a_device_with_micromaps_builds_its_ray_shaders_apart() {
+        let mut caps = RenderCaps::from_parts(
+            &wgpu::DownlevelCapabilities::default(),
+            &wgpu::Limits::default(),
+            RenderCaps::RAY_QUERY_FEATURES | RenderCaps::BINDLESS_FEATURES,
+            wgpu::Backend::Vulkan,
+            Some("full"),
+        );
+        assert!(caps.ray_query, "the parts make a renderer that traces");
+        assert!(!shader_defines(&caps).contains(&"OPACITY_MICROMAPS"));
+        caps.opacity_micromaps = true;
+        assert!(shader_defines(&caps).contains(&"OPACITY_MICROMAPS"));
+    }
 
     /// Where a frame's own work spans half the interval, the copies go by place: the first
     /// place for the generated frame that leaves one for the real frame nearly half the

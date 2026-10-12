@@ -416,11 +416,16 @@ pub fn feed_surface_state(world: &mut World, camera: Vec3) {
         None => true,
     };
     if due {
-        let image = grid.pack(snapped, extent, resolution);
-        let exposure = grid.pack_exposure(&image);
-        // The grid's own hash, which is what lets the renderer skip an upload of an image it
-        // already holds. Asked for only when a pack happens, because it walks the whole grid.
-        let version = grid.hash();
+        let (image, exposure) = grid.pack_with_exposure(snapped, extent, resolution);
+        // What lets the renderer skip an upload of an image it already holds: the last pack's
+        // version where the picture is byte for byte the last one (settled weather, a still
+        // camera), the grid's own otherwise. It was the grid's hash, an FNV over up to a
+        // megabyte of planes every pack; this compares the 320 KB just packed instead, so a
+        // still scene in settled weather still uploads nothing.
+        let version = match world.resource::<SurfaceFeed>() {
+            Some(last) if last.image == image && last.exposure == exposure => last.version,
+            _ => grid.version(),
+        };
         world.insert_resource(SurfaceFeed {
             frame: 0,
             centre: [snapped.x, snapped.z],
@@ -455,7 +460,8 @@ struct SurfaceFeed {
     frame: u64,
     /// The snapped centre the window was packed around.
     centre: [f32; 2],
-    /// The grid's hash when it was packed, which is what tells the renderer whether to upload.
+    /// The grid's version when it was packed, which is what tells the renderer whether to
+    /// upload.
     version: u64,
     image: crate::surface::SurfaceImage,
     /// The baked sky exposure over the same square, one byte a texel.

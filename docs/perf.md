@@ -34,6 +34,104 @@ each fragment only loops over its cluster's list. The Downlevel tier shades at m
 passes use the simpler SSAO path. The GL numbers use the native NVIDIA driver, not a software
 rasterizer.
 
+### Where the 1.8 ms went (2026-10-12)
+
+On 2026-10-11 the same line took 3.97 ms instead of 2.16 (*Lights at scale*, below), so the
+history between the two was bisected. Measured 2026-10-12 on the reference machine (Windows 11,
+Ryzen 5 7600, RTX 4070 with driver 617.14, Vulkan, release builds). The final figures were taken
+**on a quiet machine**: no build or benchmark running (checked before every run) and the GPU
+idle. Three interleaved rounds of every binary, each 600 frames after 60 of warm-up (the Phase 7
+defaults); each figure is the median of the three runs' medians, with their range. The Phase 7
+binary is commit 37a9161b0 rebuilt today, so the driver and the machine are the same for all
+three.
+
+```bash
+cargo run --release -p ackee_render --example many_lights                          # 1080p
+cargo run --release -p ackee_render --example many_lights -- --width 3840 --height 2160
+ACKEE_GPU_DRIVEN=0 cargo run --release -p ackee_render --example many_lights        # vertex path
+```
+
+| Build | 1920×1080 | GPU forward | 3840×2160 | GPU forward |
+|---|---:|---:|---:|---:|
+| Phase 7 (37a9161b0, 2026-09-14), rebuilt | **2.15 ms (465 fps;** 2.15–2.16) | — | **6.95 ms (144 fps;** 6.94–6.97) | — |
+| Before the fix (ecf0e8a2) | 3.91 ms (256 fps; 3.90–3.94) | 2.264 ms | 11.66 ms (86 fps; 11.65–11.69) | 8.368 ms |
+| After the fix | **3.73 ms (268 fps;** 3.72–3.75) | **2.096 ms** | **11.07 ms (90 fps;** 11.07–11.09) | **7.783 ms** |
+| Before the fix, `ACKEE_GPU_DRIVEN=0` | 3.65 ms (274 fps; 3.63–3.65) | 2.262 ms | | |
+| After the fix, `ACKEE_GPU_DRIVEN=0` | 3.47 ms (288 fps; 3.47–3.47) | 2.093 ms | | |
+
+**It is a genuine regression, not the example measuring more.** The scene and the post settings
+are Phase 7's; the example's only changes are flags (`--shadowed`, `--warmup`) that default to
+what it did before, and the profiler it now turns on for the timed frames costs nothing
+measurable (3.86 ms with it, 3.88 without, one run each). What *is* on by default now and was
+not then is the GPU-driven meshlet path (Phase 17, on wherever the device can drive itself, which
+culls and draws the example's boxes): its cull, depth pyramid and recovery passes cost 0.26 ms of the 1080p frame, which `ACKEE_GPU_DRIVEN=0` takes back with
+the forward pass unchanged. Most of the remaining 1.5 ms at 1080p is the forward pass, which on
+its own is now longer than the whole Phase 7 frame was (2.26 ms against 2.15 at 1080p, 8.37
+against 6.95 at 4K).
+
+**The bisection.** `git bisect run` over the history of `ackee_render` and the crates it pulls
+in, each step a release build of the example in a target directory of its own and one run of 300
+frames at 1080p; these runs were taken while another agent was building, so they are good to a
+tenth of a millisecond and are shown for their shape, not as measurements:
+
+| Commit | 1080p median |
+|---|---:|
+| 37a9161b0 Phase 7n (the line's own) | 2.21 ms |
+| 91f498382 Phase 15 | 2.22 ms |
+| bc45e395f Phase 17h, the eight storage buffers | 2.37 ms |
+| c3116ea32 Phase 17h, the caps stop assuming ray tracing | 2.47 ms |
+| 40f2573eb Phase 18a | 2.54 ms |
+| 413095186 Phase 19a | 2.67 ms |
+| e98aa82c4 Phase 19g | 2.82 ms |
+| **c3abc71eb Phase 19h, the lamp gets a shape and a size** | **3.22 ms** |
+| d11a2fd06 Phase 20g | 3.17 ms |
+| **15a71ba60 Phase 20f, layered lamps** | **3.60 ms** |
+| 8eb088919 the Phase 22 merge (#121) | 3.68 ms |
+| 6a9c448d8, 597ab06e9 Phase 28g | 3.84, 3.87 ms |
+| f7d627866 Phase 43e | 3.99 ms |
+
+Most of it is a slope rather than a step -- the photoreal renderer of Phase 19 added a tenth of a
+millisecond at a time -- with two steps of about 0.4 ms each, both in the clustered light loop:
+
+- **Phase 19h** gave every point and spot light a radius (a sphere light's representative point),
+  spot lights a photometric profile, and the loop an area-light branch, and grew the light record
+  from 64 to 96 bytes. All of that is shader code inside the per-light loop, run or not.
+- **Phase 20f** made local lights see layered materials (skin, clearcoat, sheen) by putting
+  `if layered { layered_local_light_contribution } else { local_light_contribution }` *inside*
+  the loop. `layered` is per material, so the branch never diverges, but with both paths in one
+  loop body the layered surface (about twenty more values) stayed live across every light of every
+  plain material.
+
+**The fix** (`forward_shading.wgsl`): the `layered` branch is taken once, outside the loop, with a
+loop on each side. The arithmetic is the same in the same order; the storm's screenshot below is
+byte-identical before and after. It takes 0.17 ms off the 1080p forward pass (2.264 → 2.096 ms)
+and 0.59 ms off the 4K one (8.368 → 7.783 ms): 3.91 → 3.73 ms (256 → 268 fps) at 1080p and
+11.66 → 11.07 ms (86 → 90 fps) at 4K.
+
+**What the rest is, and a proposal.** The forward pass behaves like a shader limited by its
+registers, not by its arithmetic. On top of the fix, one run each at 1080p (under the same build
+load as the bisection), taking out any *one* of Phase 19h's three features from the loop gives
+about the same saving, and taking out all three gives hardly more:
+
+| Forward pass at 1080p, on top of the fix | GPU forward |
+|---|---:|
+| As built | 2.10 ms |
+| Without the photometric profile lookup | 1.94 ms |
+| Without the sphere light's representative point | 1.93 ms |
+| Without the call to `local_shadow` (no light here is shadowed) | 1.95 ms |
+| Without all three | 1.92–1.94 ms |
+| Without the area-light branch | 2.25 ms (slower) |
+
+None of these is a fix -- each removes a feature -- but together they say where the remaining
+cost lives: the loop is sized for its most demanding light, and every fragment pays for it in
+occupancy whether any such light is in view or not. The contained way to get it back is a
+specialisation of the forward pipeline on what the frame's lights use -- any photometric profile,
+any light with a radius, any area light, any shadowed local light -- as WGSL `override` constants
+(or preprocessor variants) the renderer picks per frame from the light list it already builds.
+The cost of that is up to sixteen pipeline variants per material pipeline and a compile the first
+time a scene turns a feature on, which wants the pipeline cache warmed at load. It is a change to
+how the forward pipelines are keyed rather than to a shader, and it is left as the proposal.
+
 ## Graph event dispatch (Phase 10)
 
 Target: a graph component's event dispatch costs no more than 10× the same component written in
@@ -3679,7 +3777,7 @@ cargo run --release -p ackee_render --example many_lights -- --lights 1000 --sha
   2.16 ms (median) on 2026-09-14 and takes 3.97 ms now, its forward pass alone 2.31 ms. The scene
   is the same; the renderer has gained passes and work in the forward shader since. The
   60 fps target is still met with room, but the frame is 1.8 ms (84%) dearer than when the line
-  was written.
+  was written. Bisected and partly fixed 2026-10-12: see *Where the 1.8 ms went*, under Phase 7.
 
 ## Crowds from vertex animation textures, with and without bands (Phases 63b and 67c)
 
@@ -3975,12 +4073,85 @@ the median of the three runs', with their range.
 - **The frame is 1.2 ms dearer on the CPU**, and it is mostly the surface state: its fixed-tick
   system took 0.35 ms a frame in Phase 21 and takes **0.92 ms** (0.91–0.97) now; Phase 53's
   sampling of the ground and the weather per cell (for the second region) is the likely change,
-  not profiled further here. Lightning's schedule is 0.022–0.027 ms,
+  not profiled further here. (Profiled and made cheaper 2026-10-12: below.) Lightning's schedule is 0.022–0.027 ms,
   the weather field (`weather_map`) 0.006 ms and the wind field 0.005 ms.
 - **The 99th percentile is close to the line**: 15.28–16.35 ms against 16.6 ms, where Phase 21
   had 2.7 ms to spare. One run's single worst frame (21.86 ms) was over it. The budget holds;
   another CPU millisecond in the storm's frames would break it at the tail.
 - The storm is the CPU's frame, as it was in Phase 21: the GPU's 4.0 ms against a 10.9 ms frame.
+
+### The surface state made cheaper (2026-10-12)
+
+The same run (the settled storm, frame 660, timed over frames 511-660 with the profiler
+recording), before and after the change below. Measured 2026-10-12 on the reference machine
+(Windows 11, Ryzen 5 7600, RTX 4070 with driver 617.14, Vulkan, release build) **on a quiet
+machine**: no build or benchmark running (checked before every run) and the GPU idle. Three runs
+of each; each figure is the median of the three runs', with their range. The scopes are the
+profiler's, per frame over the timed frames.
+
+| | Before (ecf0e8a2) | After | Budget |
+|---|---:|---:|---:|
+| frame, mean | 10.40 ms (96 fps; 10.40–10.66) | **9.19 ms (109 fps;** 9.14–9.24) | 16.6 ms |
+| frame, median | 9.47 ms (106 fps; 9.46–9.74) | 9.08 ms (110 fps; 9.03–9.14) | |
+| frame, 99th percentile | 15.40 ms (65 fps; 14.57–16.52) | **10.76 ms (93 fps;** 10.65–11.00) | 16.6 ms |
+| worst frame | 16.11 ms (62 fps; 15.76–16.71) | 11.23 ms (89 fps; 11.23–12.05) | |
+| the CPU's `frame` scope, mean | 6.11 ms (6.10–6.32) | 4.90 ms (4.86–4.95) | |
+| `surface state` (the fixed-tick system) | 0.918 ms (0.905–0.919) | **0.641 ms** (0.636–0.654) | |
+| `terrain foliage`, which packs the surface image every fourth frame | 1.025 ms (1.008–1.047) | **0.144 ms** (0.143–0.147) | |
+| ... on a frame that packs | 4.6 ms (4.6–6.1) | 0.58 ms (0.58–0.60) | |
+| GPU forward pass | 1.10 ms | 1.10 ms | |
+
+**Where the time was.** Profiled with scopes added for the purpose and not kept (one run each):
+
+- **The tick, 0.93 ms**: re-reading a band of the window (16 rows, 4,096 cells: the terrain, the
+  sky-exposure map and the water under each, then the weather field at the ground's height)
+  0.59 ms, and stepping all 65,536 cells 0.33 ms. Phase 21's 0.35 ms was the same two things
+  before the cells read their height and their water (Phase 52d), sampled the weather field (Phase
+  53, 0.14 ms of the band) and worked out their own rates from it every tick (Phase 53, about a
+  tenth of a millisecond of the step).
+- **The pack, about 4 ms every fourth frame** on the main thread, inside `terrain foliage`: the
+  256-square image 2.5 ms (six bilinear samples a texel, each finding its four cells again), the
+  exposure plane 0.65 ms (a seventh), and `SurfaceGrid::hash` 0.72 ms -- an FNV over a megabyte of
+  planes, asked for only as the version that tells the renderer whether to upload. That was most of the
+  99th percentile: a quarter of the frames carry it.
+
+**What changed**, none of it a change to a single bit of the state:
+
+- Each cell's rates are worked out when its weather is sampled (its band, or the window taking it
+  in) and kept beside it, rather than for all 65,536 cells every tick (step 0.33 → 0.22 ms).
+- The ground probe finds each terrain's stream once a tick rather than once a cell, reads the
+  height and the normal from one lookup of the terrain cell (`TerrainQuery::height_and_normal_at`)
+  rather than two, and `ground_water` walks a lake's or a river's edge once rather than twice
+  (`edge`, then `contains`, which walked it again) (band 0.59 → 0.44 ms).
+- The pack works out each texel's four cells and weights once and reads every plane through them,
+  makes the exposure plane in the same walk (`SurfaceGrid::pack_with_exposure`), and does its rows
+  in bands across the engine's threads. The version the renderer compares is no longer the hash
+  (which stays what the report carries) but the last pack's where the new image is byte for byte
+  the last one -- so a still scene in settled weather still uploads nothing -- and otherwise a
+  counter the grid draws afresh whenever a tick, a track or a rebase may have changed it
+  (`SurfaceGrid::version`) (pack frame 4.6 → 0.58 ms).
+- The window moves its planes in place when the camera crosses a cell, where it allocated ten new
+  ones (3.4 MB) each time. The settled storm's camera does not cross one in the timed frames, so
+  this is not in the numbers above; it is a hitch taken out of walking.
+
+**The same results:** the seasons report of a 1800- and a 2400-frame simulated run (`ackee_player
+--simulate --report`) is byte-identical before and after, the storm's screenshot at frame 660 is
+byte-identical in every run, and `the_pack_is_the_bytes_the_per_sample_pack_made` and
+`shifting_in_place_is_shifting_into_a_new_plane` (`surface.rs`) hold the new pack and the new
+shift to the code they replaced.
+
+**The 21.9 ms frame.** In all seven runs of the build before the change (the three above and four
+more, looking for it) **frame 569** is the worst CPU frame or, once, the second worst: 11.1-12.4
+ms of CPU, where the runs' worst frames end to end were 15.4-17.1 ms. It is the timed window's first lightning strike, whose bolt costs `lightning` 1.8-2.2
+ms -- nearly all of it the renderer's upload of the bolt's mesh (`upload_mesh`, which also grows
+the bolt pool on its first use) -- landing on a frame that packs the surface image (4 ms) and
+ticks the grid (1-1.4 ms). It is not a shader compile or a GPU hitch: the GPU's passes add up to
+4.0-4.7 ms on every timed frame, that one included. The 21.86 ms of 2026-10-11 did not come back
+in seven runs; it is most likely the same frame with a slower pack (one pack in these runs took
+6.1 ms) or the OS taking the main thread. After the change frame 569 is still each run's worst CPU frame,
+at 6.9-7.7 ms, and the worst frame end to end is 11.2-12.1 ms; and what is left of it is the bolt's upload: uploading the
+pool's meshes when the weather is inserted, rather than on the first strike, would take that
+off the frame too.
 
 ## A 1,000 × 1,000 tilemap (Phase 58a)
 

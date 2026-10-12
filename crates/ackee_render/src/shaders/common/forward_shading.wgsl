@@ -584,13 +584,21 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     }
     if frame.light_counts.y > 0u && !toon {
         let range = cluster_range(cluster_of(in.clip_position, in.world_position));
-        for (var i = 0u; i < range.y; i++) {
-            let light = local_light(cluster_light(range.x + i));
-            // The same branch the directional lights took: a lamp or a panel has to see the
-            // layers too, or a portrait lit by a softbox is shaded as though it had none.
-            if layered {
+        // The same branch the directional lights took: a lamp or a panel has to see the
+        // layers too, or a portrait lit by a softbox is shaded as though it had none.
+        //
+        // Taken once, outside the loop, rather than once a light. Inside it, both paths shared
+        // one loop body and the layered surface stayed live across every light of every plain
+        // material: the forward pass of `many_lights`, which has no layered material, was
+        // 0.17 ms dearer at 1080p for it (docs/perf.md, *Many lights at 1080p*).
+        if layered {
+            for (var i = 0u; i < range.y; i++) {
+                let light = local_light(cluster_light(range.x + i));
                 direct += layered_local_light_contribution(surface, light, in.world_position, v);
-            } else {
+            }
+        } else {
+            for (var i = 0u; i < range.y; i++) {
+                let light = local_light(cluster_light(range.x + i));
                 direct += local_light_contribution(light, in.world_position, n, v, albedo.rgb, metallic, shading_roughness, f0);
             }
         }

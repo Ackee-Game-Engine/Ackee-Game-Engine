@@ -264,6 +264,50 @@ fn holes_and_unloaded_tiles_have_no_ground() {
     assert_eq!(query.height_at(1.0, 0.0), None);
 }
 
+/// The surface grid reads both at once from one lookup of the cell; what it reads has to be
+/// what the two calls answer, to the bit, on rough ground, off it and over a hole.
+#[test]
+fn height_and_normal_at_is_the_two_calls() {
+    let mut terrain = TerrainAsset::from_heights((2, 2), layers(), |x, z| {
+        ((x * 7919 + z * 104_729) % 4093 * 13) as u16
+    });
+    terrain.tile_mut(1, 0).set_hole(40, 50, true);
+    let layout = TerrainLayout {
+        tiles: (2, 2),
+        world_size: 300.0,
+        height_scale: 250.0,
+    };
+    let query = TerrainQuery::new(layout, &terrain);
+    let [width, depth] = layout.extent();
+    let mut rng = Rng(11);
+    let (mut on, mut off) = (0, 0);
+    for _ in 0..20_000 {
+        let x = (rng.next() - 0.5) * width * 1.1;
+        let z = (rng.next() - 0.5) * depth * 1.1;
+        let both = query.height_and_normal_at(x, z);
+        match (query.height_at(x, z), query.normal_at(x, z)) {
+            (Some(height), Some(normal)) => {
+                let (h, n) = both.expect("ground under both calls");
+                assert_eq!(h.to_bits(), height.to_bits(), "{x}, {z}");
+                assert_eq!(
+                    n.to_array().map(f32::to_bits),
+                    normal.to_array().map(f32::to_bits)
+                );
+                on += 1;
+            }
+            (None, None) => {
+                assert_eq!(both, None, "{x}, {z}");
+                off += 1;
+            }
+            other => panic!("{x}, {z}: the two calls disagree, {other:?}"),
+        }
+    }
+    assert!(
+        on > 15_000 && off > 1_000,
+        "{on} on the ground, {off} off it"
+    );
+}
+
 #[test]
 fn layers_blend_between_vertices() {
     let mut terrain = TerrainAsset::new((1, 1), layers());

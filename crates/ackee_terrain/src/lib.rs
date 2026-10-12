@@ -304,6 +304,26 @@ impl<'a, S: TileSource + ?Sized> TerrainQuery<'a, S> {
         Some(normal.normalize())
     }
 
+    /// [`TerrainQuery::height_at`] and [`TerrainQuery::normal_at`] at once, from one lookup of
+    /// the cell: each is exactly what the call of its own would answer, for half the lookups.
+    pub fn height_and_normal_at(&self, x: f32, z: f32) -> Option<(f32, Vec3)> {
+        let (Location { u, v, .. }, _, [h00, h10, h01, h11]) = self.cell(x, z)?;
+        let lower = u + v <= 1.0;
+        let height = if lower {
+            h00 + u * (h01 - h00) + v * (h10 - h00)
+        } else {
+            h11 + (1.0 - u) * (h10 - h11) + (1.0 - v) * (h01 - h11)
+        };
+        let (dx, dz) = if lower {
+            (h01 - h00, h10 - h00)
+        } else {
+            (h11 - h10, h11 - h01)
+        };
+        let cell = f64::from(self.layout.cell_size());
+        let normal = Vec3::new((-dx / cell) as f32, 1.0, (-dz / cell) as f32);
+        Some((height as f32, normal.normalize()))
+    }
+
     /// The layer weights under a point, blended from the cell's corners and scaled to add up
     /// to 1. Unpainted ground is the first layer.
     pub fn layer_weights_at(&self, x: f32, z: f32) -> Option<[f32; MAX_LAYERS]> {

@@ -227,13 +227,15 @@ pub fn ground_water(field: &WaterField, x: f32, z: f32, ground: f32) -> f32 {
     for placed in &field.bodies {
         let (lx, lz) = (x - placed.origin.x, z - placed.origin.z);
         let reach = placed.waves.significant_height() * 0.5 + 0.2;
-        let level = match placed.body.edge(lx, lz) {
+        let edge = placed.body.edge(lx, lz);
+        let level = match edge {
             None => placed.body.level,
             Some((d, level)) if d > -3.0 => level,
             Some(_) => continue,
         };
         let above = ground - (placed.origin.y + level);
-        let inside = placed.body.contains(lx, lz);
+        // `WaterBody::contains`, from the edge already found rather than a second walk of it.
+        let inside = edge.is_none_or(|(d, _)| d >= 0.0);
         let here = if above < 0.0 && inside {
             1.0
         } else {

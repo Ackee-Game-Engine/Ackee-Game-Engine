@@ -8,7 +8,9 @@ use ackee_engine::game::spawn_scene;
 use ackee_engine::prelude::*;
 use ackee_engine::scene::Name;
 use ackee_engine::scene::format::SceneFile;
-use ackee_engine::two_d::{Occluder2d, Physics2d, TilemapRender, step_physics_2d, update_2d};
+use ackee_engine::two_d::{
+    Occluder2d, Physics2d, Tilemap2d, TilemapDrawCache, TilemapRender, step_physics_2d, update_2d,
+};
 
 const TILES: &str = r#"(
     sheet: "tiles.png",
@@ -77,4 +79,29 @@ fn a_2d_scene_draws_collides_and_repeats() {
         .y;
     assert!((y - 0.25).abs() < 0.02, "the crate rests on the tiles: {y}");
     assert_eq!(play().1, hash, "the same bits every run");
+}
+
+#[test]
+fn a_painted_tile_draws_its_chunk_and_the_outline_again() {
+    let (mut world, _) = play();
+    let map = find(&world, "Map");
+    // A solid tile in a chunk of its own, painted as a script paints: the cell touched.
+    let state = world.get_mut::<Tilemap2d>(map).unwrap();
+    state.map.layers[0].set(40, 3, 1);
+    state.touch(0, (40, 3), (40, 3));
+    update_2d(&mut world);
+    let state = world.get::<Tilemap2d>(map).unwrap();
+    assert!(!state.changed());
+    assert_eq!(
+        world.get::<TilemapRender>(map).unwrap(),
+        &state.render(0.0),
+        "drawn as from scratch"
+    );
+    assert_eq!(world.get::<TilemapDrawCache>(map).unwrap().chunks(), 2);
+    let occluder = world.get::<Occluder2d>(map).unwrap();
+    assert_eq!(
+        occluder.segments.len(),
+        8,
+        "the row's rectangle and the new tile's"
+    );
 }

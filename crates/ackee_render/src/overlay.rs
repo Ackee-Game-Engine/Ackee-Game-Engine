@@ -68,6 +68,9 @@ pub(crate) struct Overlay {
     no_depth: wgpu::TextureView,
     pub(crate) sprite_buffer: wgpu::Buffer,
     sprite_capacity: usize,
+    /// The last frame's sprite vertices, kept so the next frame builds into the same memory
+    /// ([`build_sprites`]) instead of a new allocation as large.
+    pub(crate) sprite_vertices: Vec<SpriteVertex>,
     pub(crate) particle_buffer: wgpu::Buffer,
     particle_capacity: usize,
     /// Bumped when the particle buffer is replaced (the compute pass writes into it).
@@ -308,6 +311,7 @@ impl Overlay {
                 256 * size_of::<SpriteVertex>(),
             ),
             sprite_capacity: 256,
+            sprite_vertices: Vec::new(),
             particle_buffer: buffer(
                 device,
                 "ackee particle instances",
@@ -448,18 +452,20 @@ fn buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buffer {
 }
 
 /// World-space vertices for sprites, sorted by layer and then back to front along Z, and
-/// batched by texture. With 2D lighting, each vertex's colour is multiplied by the light
-/// reaching it.
+/// batched by texture, into `vertices` (cleared first, so a frame reuses the last one's
+/// memory). With 2D lighting, each vertex's colour is multiplied by the light reaching it.
 pub(crate) fn build_sprites(
     sprites: &mut [(Mat4, Sprite)],
     lighting: Option<&crate::two_d::Lighting2d>,
-) -> (Vec<SpriteVertex>, Vec<SpriteBatch>) {
+    vertices: &mut Vec<SpriteVertex>,
+) -> Vec<SpriteBatch> {
     sprites.sort_by(|a, b| {
         a.1.layer
             .cmp(&b.1.layer)
             .then(a.0.w_axis.z.total_cmp(&b.0.w_axis.z))
     });
-    let mut vertices = Vec::with_capacity(sprites.len() * 6);
+    vertices.clear();
+    vertices.reserve(sprites.len() * 6);
     let mut batches: Vec<SpriteBatch> = Vec::new();
     for (matrix, sprite) in sprites.iter() {
         let [w, h] = sprite.size;
@@ -480,9 +486,8 @@ pub(crate) fn build_sprites(
             (x1, y1, u1, v0),
             (x0, y1, u0, v0),
         ];
-        let start = vertices.len() as u32;
-        for i in [0, 1, 2, 0, 2, 3] {
-            let (x, y, u, v) = corners[i];
+        // Each corner once, then the two triangles from them.
+        let corners = corners.map(|(x, y, u, v)| {
             let position = matrix.transform_point3(Vec3::new(x, y, 0.0));
             let color = match lighting {
                 Some(lighting) => {
@@ -496,11 +501,15 @@ pub(crate) fn build_sprites(
                 }
                 None => sprite.color,
             };
-            vertices.push(SpriteVertex {
+            SpriteVertex {
                 position: position.to_array(),
                 uv: [u, v],
                 color,
-            });
+            }
+        });
+        let start = vertices.len() as u32;
+        for i in [0, 1, 2, 0, 2, 3] {
+            vertices.push(corners[i]);
         }
         let texture = sprite
             .texture
@@ -513,7 +522,7 @@ pub(crate) fn build_sprites(
             }),
         }
     }
-    (vertices, batches)
+    batches
 }
 
 /// The emitters that have particles, blended ones back to front from the camera, then additive
@@ -679,7 +688,8 @@ mod tests {
                 },
             ),
         ];
-        let (vertices, batches) = build_sprites(&mut sprites, None);
+        let mut vertices = Vec::new();
+        let batches = build_sprites(&mut sprites, None, &mut vertices);
         assert_eq!(vertices.len(), 24);
         assert_eq!(sprites[0].1.layer, -1);
         assert_eq!(sprites[1].0.w_axis.z, -5.0, "same layer: far (low z) first");
@@ -700,6 +710,40 @@ mod tests {
         // The flipped sprite's bottom-left corner samples the right edge.
         assert_eq!(vertices[0].uv, [1.0, 1.0]);
         assert_eq!(vertices[0].position, [-0.5, -0.5, 0.0]);
+    }
+
+    #[test]
+    fn a_sprite_is_two_triangles_of_its_four_corners_and_the_memory_is_reused() {
+        let matrix = Mat4::from_scale_rotation_translation(
+            Vec3::new(1.7, 0.6, 1.0),
+            ackee_core::math::Quat::from_rotation_z(0.41),
+            Vec3::new(3.3, -1.9, 0.5),
+        );
+        let sprite = Sprite {
+            size: [1.25, 0.75],
+            anchor: [0.3, 0.6],
+            uv_rect: [0.1, 0.2, 0.4, 0.9],
+            ..Default::default()
+        };
+        let mut vertices = Vec::new();
+        build_sprites(&mut [(matrix, sprite)], None, &mut vertices);
+        // Each vertex transformed on its own, as the triangles list them.
+        let ([w, h], [ax, ay]) = (sprite.size, sprite.anchor);
+        let (x0, x1, y0, y1) = (-ax * w, (1.0 - ax) * w, -ay * h, (1.0 - ay) * h);
+        let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+        let expected: Vec<[f32; 3]> = [0, 1, 2, 0, 2, 3]
+            .iter()
+            .map(|&i| {
+                let (x, y) = corners[i];
+                matrix.transform_point3(Vec3::new(x, y, 0.0)).to_array()
+            })
+            .collect();
+        let got: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+        assert_eq!(got, expected);
+        let memory = vertices.as_ptr();
+        let batches = build_sprites(&mut [(matrix, sprite)], None, &mut vertices);
+        assert_eq!((vertices.len(), batches.len()), (6, 1), "cleared first");
+        assert_eq!(vertices.as_ptr(), memory, "the same memory");
     }
 
     #[test]

@@ -4018,9 +4018,79 @@ cargo run --release -p ackee_engine --example tilemap_bench -- --downlevel
 - **In budget at a game's zoom**: 1.8 ms (549 fps) at 1080p and 5.3 ms (188 fps) at 4K, on both
   tiers. The GPU's part is a twentieth of a millisecond; the rest is the CPU turning the visible
   chunks into sprites and batching them, 0.13–0.16 µs a visible tile.
-- **Not in budget zoomed out**: at 4 px a tile, 130,000 tiles on screen, the median is the
-  16.67 ms frame and the 99th percentile 2.3 ms over it, all of it the CPU's sprite expansion.
-  ADR 0093 named this as the point at which an instanced chunk pipeline would pay.
-- **A changed map is drawn again whole**: painting one tile, or an animated tile turning a frame,
-  makes `update_2d` rebuild the drawing of all million tiles, 30–33 ms, a dropped frame each
-  time. Rebuilding only the chunks that changed would make it a few microseconds.
+- **Not in budget zoomed out** (as first measured): at 4 px a tile, 130,000 tiles on screen, the
+  median is the 16.67 ms frame and the 99th percentile 2.3 ms over it, all of it the CPU's
+  sprite expansion. ADR 0093 named this as the point at which an instanced chunk pipeline
+  would pay. In budget since 2026-10-12 without one; see below.
+- **A changed map is drawn again whole** (as first measured): painting one tile, or an animated
+  tile turning a frame, makes `update_2d` rebuild the drawing of all million tiles, 30–33 ms, a
+  dropped frame each time. Fixed 2026-10-12; see below.
+
+### Drawing only what changed (2026-10-12)
+
+The drawing now keeps what each chunk was built from (`TilemapDrawCache`, a component beside
+the `TilemapRender`), and `Tilemap2d::redraw` brings it up to date:
+
+- a map marked `dirty` compares every chunk's cells with what it was drawn from and builds again
+  only the chunks that differ (new chunks built, erased ones dropped);
+- `Tilemap2d::touch(layer, from, to)` names the cells that changed, and only their chunks are
+  looked at; the script API's `tile_set` and `tile_paint_terrain` touch the cell (and its
+  neighbours, for the rule-aware eraser and terrain painting) instead of marking the map dirty;
+- an animated tile's turn rewrites only the regions of the quads that show it: each chunk keeps
+  its animated quads, and no chunk is built;
+- a whole build looks each tile's region up in a table by tile instead of in the tile set's map,
+  so it is 2.6 times faster too (31.3 ms to 11.9 ms).
+
+The collision outline is rebuilt when cells change, as before, so 2D physics and the parity
+reports see the same chains at the same times. For the zoomed-out view, three cheap changes in
+the per-frame expansion, none of them a new pipeline: the visible chunks are found first and the
+sprite list grows once for all their tiles; a tile's matrix is the model matrix's first three
+columns, worked out once, and the last column per tile (the same bits as the full product); and
+the sprite vertices are built into the last frame's memory, a sprite's four corners transformed
+once each rather than six times. The output is unchanged: the same sprites in the same order, the
+same vertices and batches (tests compare the redrawn drawing with one built from scratch after
+paints, erases, fills, new layers and animation turns, and the tile matrices bit for bit), and
+the `platformer` parity row's reports are byte-identical before and after.
+
+Measured on the reference machine as above (RTX 4070, Vulkan, Full tier, release), **on a quiet
+machine**: before every run no `cargo`, `rustc` or other benchmark was running and the GPU was
+idle (`nvidia-smi`). The old build's figures are from three runs alternated with an intermediate
+build's; the new build's from three runs of its own straight after, in the same conditions.
+The median of the runs' figures, and their range. `examples/tilemap_bench.rs` gained `--mode`:
+`paint` paints one tile near the screen's centre every frame and marks the map `dirty`,
+`paint-touch` touches the cell instead (as scripts paint), and `animated` makes one cell in
+sixteen the platformer's coin (about 62,500 animated tiles, 8 frames a second on a 60 Hz clock).
+
+| View | Mode | Before: median | Before: 99th | After: median | After: 99th |
+|---|---|---|---|---|---|
+| 1080p, 16 px a tile | still | 1.81 ms (552 fps; 1.79–1.84) | 2.67 ms (375 fps) | **1.53 ms (654 fps;** 1.51–1.55) | 2.03 ms (493 fps) |
+| 4K, 16 px a tile | still | 5.31 ms (188 fps; 5.28–5.99) | 6.29 ms (159 fps) | **3.89 ms (257 fps;** 3.87–3.92) | 4.91 ms (204 fps) |
+| 1080p, 4 px a tile (130,000 tiles) | still | 17.71 ms (56 fps; 17.53–18.19) | 21.97 ms (46 fps) | **10.34 ms (97 fps;** 10.29–10.45) | **11.74 ms (85 fps)** |
+| 1080p, 16 px a tile | paint, `dirty` | 29.97 ms (33 fps; 29.10–31.20) | 35.86 ms (28 fps) | **1.62 ms (617 fps;** 1.59–1.66) | 2.11 ms (474 fps) |
+| 4K, 16 px a tile | paint, `dirty` | 37.80 ms (26 fps; 34.32–38.43) | 45.15 ms (22 fps) | **4.20 ms (238 fps;** 4.15–4.25) | 5.25 ms (190 fps) |
+| 1080p, 16 px a tile | paint, touched | (as `dirty`) | | **1.51 ms (662 fps;** 1.49–1.51) | 2.03 ms (493 fps) |
+| 4K, 16 px a tile | paint, touched | (as `dirty`) | | **3.89 ms (257 fps;** 3.87–3.89) | 4.85 ms (206 fps) |
+| 1080p, 16 px a tile | animated | 2.03 ms (493 fps; 1.99–2.08) | 36.06 ms (28 fps) | **1.50 ms (667 fps;** 1.49–1.54) | 2.19 ms (457 fps) |
+| 4K, 16 px a tile | animated | 5.47 ms (183 fps; 5.46–5.52) | 39.98 ms (25 fps) | **3.96 ms (253 fps;** 3.95–4.01) | 5.16 ms (194 fps) |
+
+| Bringing the drawing up to date (`update_2d`, 1,000 × 1,000 map) | Before | After |
+|---|---:|---:|
+| The whole map, the first time | 31.3 ms | 11.9 ms |
+| The whole map again, the cache gone | 32.5 ms | 13.7 ms |
+| Marked `dirty` with nothing changed (every chunk compared) | 32.5 ms | 0.07–0.15 ms |
+| One tile painted and touched | 32.5 ms (as `dirty`) | 0.005 ms |
+
+- **A painted tile is no longer a dropped frame**: 99th percentiles of 2.1 ms (474 fps) at
+  1080p and 5.3 ms (190 fps) at 4K while a tile is painted every frame, against 36 ms and 45 ms.
+  Touching the cell saves the 0.07–0.15 ms of comparing every chunk.
+- **Animated tiles cost nothing measurable**: the old build's median hid a 30 ms rebuild 8
+  times a second (99th percentile 36 ms, 28 fps); now a turn rewrites about 62,500 quads' regions
+  and the 99th percentile is 2.2 ms (457 fps).
+- **In budget zoomed out**: 10.3 ms median (97 fps) and 11.7 ms at the 99th percentile (85 fps)
+  at 4 px a tile, 4.9 ms under the 16.67 ms frame at the tail. The CPU's `render extract` (the
+  culling and expansion) went from 7.7 ms to 2.7 ms and `render objects` (sorting the sprites,
+  building and uploading their vertices) from 7.9 ms to 6.5 ms. The old build measured 17.7 ms
+  here today against 16.7 ms on 2026-10-11, the same build on the same machine: the spread
+  between days on this view is about a millisecond.
+- **The ordinary view gained too**: 1.53 ms (654 fps) at 1080p and 3.89 ms (257 fps) at 4K,
+  against 1.81 ms and 5.31 ms.

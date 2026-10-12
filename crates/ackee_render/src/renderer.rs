@@ -17305,8 +17305,12 @@ impl RenderFrame {
             mega_geometry: Default::default(),
             opacity_micromaps: Default::default(),
         };
-        let (sprite_vertices, sprite_batches) =
-            crate::overlay::build_sprites(&mut content.sprites, content.lighting_2d.as_ref());
+        let mut sprite_vertices = std::mem::take(&mut self.overlay.sprite_vertices);
+        let sprite_batches = crate::overlay::build_sprites(
+            &mut content.sprites,
+            content.lighting_2d.as_ref(),
+            &mut sprite_vertices,
+        );
         // Precipitation, before the particles: on the Downlevel tier its drops go down the
         // tier's own particle path and have to be there when the instances are built.
         self.precipitation.poll_occlusion(&self.device);
@@ -17380,6 +17384,8 @@ impl RenderFrame {
                 .upload(&self.device, &self.queue, &sprite_vertices, &instances);
             batches
         };
+        // Uploaded: the memory is the next frame's to build into.
+        self.overlay.sprite_vertices = sprite_vertices;
         // Trails (Phase 41e): built on the CPU on both tiers.
         self.overlay
             .upload_trails(&self.device, &self.queue, &content.trails.segments);

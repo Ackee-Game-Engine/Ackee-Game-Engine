@@ -119,7 +119,7 @@ pub fn check_two_d(host: &mut ScriptHost, world: &mut World, type_name: &str) {
     assert_eq!(get("lit"), PropertyValue::Bool(true), "{type_name}");
     let state = world.get::<Tilemap2d>(entity).unwrap();
     assert_eq!(state.map.layer("ground").unwrap().get(1, 0), 2);
-    assert!(state.dirty, "{type_name}: the map is drawn again");
+    assert!(state.changed(), "{type_name}: the map is drawn again");
     assert_eq!(
         world.get::<Skeleton2d>(entity).unwrap().clip.as_deref(),
         Some("walk")

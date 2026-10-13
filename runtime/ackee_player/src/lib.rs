@@ -24,6 +24,8 @@
 //!              [--physics-debug]       (draw collider shapes and joints; F3 toggles)
 //!              [--connect host:port]   (join a server started with ackee_server or --listen)
 //!              [--listen addr:port]    (host the game: a listen server with a local player)
+//!              [--locale TAG | -language STEAM_NAME]   (the string tables' locale; Steam
+//!                                       passes `-language <name>` when the player chose one)
 //!
 //! ackee_player --module spinner_cpp.dll --component Spinner      (no scene: demo cube)
 //!
@@ -63,7 +65,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -347,6 +349,18 @@ fn parse_args() -> Result<Args, String> {
             }
             "--require-deterministic" => args.require_deterministic = true,
             "--build-features" => args.build_features = true,
+            // The locale the string tables use: a tag, or the language name Steam passes
+            // (`-language german`). The strings read them from the command line themselves
+            // (`ackee_engine::strings::install`); here they only have to be let through.
+            "--locale" => {
+                value("--locale")?;
+            }
+            "-language" | "--language" => {
+                let name = value(&arg)?;
+                if ackee_engine::scene::strings::steam_locale(&name).is_none() {
+                    eprintln!("warning: `{arg} {name}` is not a language Steam names; ignored");
+                }
+            }
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }

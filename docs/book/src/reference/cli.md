@@ -267,6 +267,7 @@ builds.
 
 | Variable | |
 |---|---|
+| `ACKEE_FAKE_DLC` | DLC app ids, separated by commas, that a run owns on any platform services backend, with store pages opening without a store: for tests and screenshots of what a buyer sees (see [Platform services](../platform-services.md#dlc)) |
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at and `ackee package --static` builds against (default: the tree `ackee` was built from) |
 | `ACKEE_LOG` | What the engine, the player, the editor and `ackee mcp` log, in `tracing`'s filter syntax: `debug`, or `warn,ackee_render=debug` for one crate in detail (default: `info`). `RUST_LOG` is read when `ACKEE_LOG` is not set; a filter that does not parse is reported and ignored |
 | `ACKEE_PLAYER` | The player `ackee run` and `ackee package` use (default: `ackee_player` next to `ackee`) |
@@ -294,9 +295,14 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--listen addr:port | --connect host:port]
              [--crash-test panic|native|stack-overflow] [--crash-dsn DSN]
              [--telemetry-endpoint URL] [--game-asks-consent]
+             [--locale TAG | -language STEAM_NAME]
 ackee_player [--game game.toml] [options]
 ackee_player --build-features
 ```
+
+`--locale pt-BR` picks the string tables' locale, and `-language brazilian` does the same with
+the language name Steam passes a game started from it when the player chose a language (see
+[Accessibility](../accessibility.md)); a name Steam does not use is warned about and ignored.
 
 `--graph name=dir` loads a graph module after the module libraries. `--component` names the
 components of the demo cube and is only used without `--scene`. `--require-deterministic`

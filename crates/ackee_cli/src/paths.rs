@@ -189,6 +189,13 @@ fn names_library(bytes: &[u8], library: &str) -> bool {
         .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
+pub use ackee_project::normalize;
+
+/// Path with forward slashes, for embedding in TOML and CMake files.
+pub fn forward_slashes(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,11 +211,4 @@ mod tests {
             "libsteam_api.so"
         ));
     }
-}
-
-pub use ackee_project::normalize;
-
-/// Path with forward slashes, for embedding in TOML and CMake files.
-pub fn forward_slashes(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
 }

@@ -19,7 +19,13 @@ fn steams_language_and_a_locale_tag_are_accepted() {
     for args in [
         &["-language", "german", "--build-features"][..],
         &["--build-features", "--locale", "pt-BR"],
-        &["--locale", "fr", "-language", "schinese", "--build-features"],
+        &[
+            "--locale",
+            "fr",
+            "-language",
+            "schinese",
+            "--build-features",
+        ],
     ] {
         let output = player(args);
         assert!(

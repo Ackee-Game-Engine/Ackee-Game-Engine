@@ -648,6 +648,19 @@ mod tests {
     fn a_game_without_an_app_id_or_a_shim_runs_on_the_null_backend_and_says_why() {
         let services = load(&ServicesConfig::default());
         assert_eq!(services.backend(), "null");
+        // A shim built against the SDK beside the test binary (`cargo build -p ackee_steam`
+        // with STEAMWORKS_SDK set) would be found and would start Steam as app 480 on whoever
+        // is logged in: a test never does that.
+        let exe = std::env::current_exe().unwrap();
+        if exe
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .any(|dir| dir.join(steam::library_name()).is_file())
+        {
+            eprintln!("an ackee_steam is beside the tests; Steam's fallback is not tried");
+            return;
+        }
         let services = load(&ServicesConfig {
             steam_app_id: Some(480),
             shim_dir: Some(std::env::temp_dir().join("ackee-no-steam-here")),

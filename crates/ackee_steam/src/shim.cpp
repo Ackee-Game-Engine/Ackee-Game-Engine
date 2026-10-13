@@ -511,7 +511,16 @@ size_t ackee_steam_impl_input_glyph(uint64_t controller, const char* action, cha
     return path == nullptr ? 0 : copy_out(path, out, len);
 }
 
-int32_t ackee_steam_impl_input_on_deck(void) { return SteamUtils()->IsSteamRunningOnSteamDeck() ? 1 : 0; }
+int32_t ackee_steam_impl_input_on_deck(void) {
+#ifdef ACKEE_STEAM_HARDWARE_TYPE
+    // SDK 1.65 replaced IsSteamRunningOnSteamDeck with the kind of Steam hardware.
+    return SteamUtils()->IsRunningOnSteamHardware() == k_ESteamHardwareTypeSteamDeck ? 1 : 0;
+#else
+    return SteamUtils()->IsSteamRunningOnSteamDeck() ? 1 : 0;
+#endif
+}
+
+uint32_t ackee_steam_impl_input_capabilities(uint64_t controller);
 
 int32_t ackee_steam_impl_input_motion(uint64_t controller, float* out6) {
     if ((ackee_steam_impl_input_capabilities(controller) & 1) == 0) {

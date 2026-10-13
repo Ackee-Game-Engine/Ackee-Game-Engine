@@ -59,6 +59,13 @@ fn main() {
     if target_env == "msvc" {
         build.flag("/EHsc").flag("/utf-8");
     }
+    // SDK 1.65 replaced ISteamUtils::IsSteamRunningOnSteamDeck with IsRunningOnSteamHardware;
+    // the shim asks whichever the SDK has.
+    let utils =
+        std::fs::read_to_string(include.join("steam").join("isteamutils.h")).unwrap_or_default();
+    if utils.contains("IsRunningOnSteamHardware") {
+        build.define("ACKEE_STEAM_HARDWARE_TYPE", None);
+    }
     build.compile("ackee_steam_shim");
     println!("cargo::rustc-link-search=native={}", lib_path.display());
     println!("cargo::rustc-link-lib={lib}");

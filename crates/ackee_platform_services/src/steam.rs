@@ -21,8 +21,9 @@ use crate::{
     PlatformServices, TriggerFeel,
 };
 
-/// The shim interface this engine speaks; a shim reporting another is not used.
-pub const INTERFACE: u32 = 1;
+/// The shim interface this engine speaks; a shim reporting another is not used. Interface 2
+/// added the DLC functions (ADR 0098).
+pub const INTERFACE: u32 = 2;
 
 /// The shim's file name on this platform.
 pub fn library_name() -> String {
@@ -73,6 +74,9 @@ struct Api {
     cloud_name: unsafe extern "C" fn(u32, *mut c_char, usize) -> usize,
     overlay_active: unsafe extern "C" fn() -> i32,
     overlay_open: unsafe extern "C" fn(Text) -> i32,
+    dlc_installed: unsafe extern "C" fn(u32) -> i32,
+    store_open: unsafe extern "C" fn(u32, i32) -> i32,
+    dlc_take_installed: unsafe extern "C" fn() -> u32,
     lobby_create: unsafe extern "C" fn(u32, i32) -> u64,
     lobby_join: unsafe extern "C" fn(u64) -> i32,
     lobby_leave: unsafe extern "C" fn(),
@@ -212,6 +216,9 @@ impl SteamServices {
             cloud_name: symbol!("cloud_name"),
             overlay_active: symbol!("overlay_active"),
             overlay_open: symbol!("overlay_open"),
+            dlc_installed: symbol!("dlc_installed"),
+            store_open: symbol!("store_open"),
+            dlc_take_installed: symbol!("dlc_take_installed"),
             lobby_create: symbol!("lobby_create"),
             lobby_join: symbol!("lobby_join"),
             lobby_leave: symbol!("lobby_leave"),
@@ -557,6 +564,19 @@ impl PlatformServices for SteamServices {
     fn open_overlay(&mut self, page: OverlayPage) -> bool {
         // SAFETY: as above.
         unsafe { (self.shim.api.overlay_open)(c(page.steam_name()).as_ptr()) == 1 }
+    }
+    fn dlc_owned(&self, app_id: u32) -> bool {
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.dlc_installed)(app_id) == 1 }
+    }
+    fn open_store(&mut self, app_id: u32, add_to_cart: bool) -> bool {
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.store_open)(app_id, i32::from(add_to_cart)) == 1 }
+    }
+    fn take_dlc_installed(&mut self) -> Option<u32> {
+        // SAFETY: a plain call.
+        let app_id = unsafe { (self.shim.api.dlc_take_installed)() };
+        (app_id != 0).then_some(app_id)
     }
     fn create_lobby(&mut self, max_members: u32, public: bool) -> Option<u64> {
         // SAFETY: a plain call; the shim waits for Steam's answer.

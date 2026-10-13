@@ -2225,6 +2225,27 @@ bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius)
     return true;
 }
 
+// ABI 1.44: DLC.
+struct DlcProbe : ackee::Component {
+    using ackee::Component::dlc_owned;
+    using ackee::Component::has_dlc;
+    using ackee::Component::open_store;
+    using ackee::Component::take_dlc_installed;
+};
+
+std::string g_dlc_calls;
+std::uint32_t g_dlc_installed = 1002;
+bool fake_dlc_owned(void*, std::uint32_t app_id) { return app_id == 1001; }
+bool fake_store_open(void*, std::uint32_t app_id, bool add_to_cart) {
+    g_dlc_calls += std::format("store {} {};", app_id, add_to_cart ? "cart" : "page");
+    return true;
+}
+std::uint32_t fake_dlc_take_installed(void*) {
+    const std::uint32_t app_id = g_dlc_installed;
+    g_dlc_installed = 0;
+    return app_id;
+}
+
 // ABI 1.43: destruction and soft bodies.
 struct DestructionProbe : ackee::Component {
     using ackee::Component::destructible_damage;
@@ -3179,6 +3200,9 @@ const AckeeApi g_api{
     fake_soft_body_impulse,
     fake_soft_body_volume,
     fake_soft_body_set_compliance,
+    fake_dlc_owned,
+    fake_store_open,
+    fake_dlc_take_installed,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -3996,6 +4020,30 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.44: DLC, here and on 1.43.
+    {
+        DlcProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_dlc_calls.clear();
+        check(probe.has_dlc() && probe.dlc_owned(1001) && !probe.dlc_owned(1002), "owned DLC");
+        check(probe.open_store(1002, true) && probe.open_store(1003, false), "the store's pages");
+        check(probe.take_dlc_installed() == 1002u && !probe.take_dlc_installed(), "a DLC installed, once");
+        check(g_dlc_calls == "store 1002 cart;store 1003 page;", std::format("the calls: {}", g_dlc_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_DLC_MINOR - 1;
+        old_api.dlc_owned = nullptr;
+        old_api.store_open = nullptr;
+        old_api.dlc_take_installed = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        g_dlc_installed = 1004;
+        check(!probe.has_dlc() && !probe.dlc_owned(1001) && !probe.open_store(1002, true) &&
+                  !probe.take_dlc_installed(),
+              "an older host owns nothing");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

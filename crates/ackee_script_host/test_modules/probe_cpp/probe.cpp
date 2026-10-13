@@ -741,6 +741,31 @@ public:
 };
 ACKEE_REGISTER(CppStorefront);
 
+// Every ABI 1.44 call from gameplay code, like `Stall` in the Rust probe.
+class CppStall : public ackee::Component {
+    ACKEE_COMPONENT(CppStall)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, owned) = false;
+    ACKEE_PROPERTY(bool, not_owned) = false;
+    ACKEE_PROPERTY(bool, opened) = false;
+    ACKEE_PROPERTY(std::int32_t, installed) = 0;
+    ACKEE_PROPERTY(bool, none_left) = false;
+
+    void shop() {
+        has = has_dlc();
+        owned = dlc_owned(1001);
+        not_owned = !dlc_owned(1002);
+        opened = open_store(1002, true);
+        const auto first = take_dlc_installed();
+        installed = first ? static_cast<std::int32_t>(*first) : -1;
+        none_left = !take_dlc_installed().has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(shop))
+};
+ACKEE_REGISTER(CppStall);
+
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.
 class CppAgent : public ackee::Component {
     ACKEE_COMPONENT(CppAgent)

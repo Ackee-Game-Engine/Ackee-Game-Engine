@@ -74,4 +74,6 @@ frame and message.
 
 A test runs on the null platform services, whose record of achievements and stats it reads
 back with `achievement_unlocked` and `stat`, so a test checks what the game unlocks without a
-store.
+store. It owns no DLC; run it under `ACKEE_FAKE_DLC=<id>,<id>` (`ACKEE_FAKE_DLC=2460010 ackee
+test`) for a player who bought those, and `open_store` succeeds without a store (see
+[Platform services](platform-services.md#dlc)).

@@ -341,11 +341,14 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.achievement_unlocked` (pure) | `id`: string | `Result`: bool | `achievement_unlocked` |
+| `native.dlc_owned` (pure) | `app_id`: u32 | `Result`: bool | `dlc_owned` |
 | `native.get_stat` (pure) | `name`: string | `Result`: f64 | `stat_get` |
+| `native.open_store` | `app_id`: u32, `add_to_cart`: bool | `Result`: bool | `store_open` |
 | `native.overlay_active` (pure) |  | `Result`: bool | `overlay_active` |
 | `native.set_presence` | `key`: string, `value`: string |  | `presence_set` |
 | `native.set_stat` | `name`: string, `value`: f64 | `Result`: bool | `stat_set` |
 | `native.submit_score` | `board`: string, `score`: i64 |  | `leaderboard_submit` |
+| `native.take_dlc_installed` |  | `Result`: u32 | `dlc_take_installed` |
 | `native.unlock_achievement` | `id`: string | `Result`: bool | `achievement_unlock` |
 
 ## Game / Saves

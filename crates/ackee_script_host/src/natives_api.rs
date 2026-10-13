@@ -4066,6 +4066,43 @@ fn storefront() -> Vec<Native> {
         )
         .at("Game|Platform", &["overlay_active"]),
         context(
+            "dlc_owned",
+            PURE,
+            &[("app_id", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let owned = unsafe { (HOST_API.dlc_owned)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(owned)))
+            },
+        )
+        .at("Game|Platform", &["dlc_owned"]),
+        context(
+            "open_store",
+            IMPURE,
+            &[("app_id", TypeDesc::U32), ("add_to_cart", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let cart = boolean(&args[1]);
+                // SAFETY: context function contract.
+                let opened = unsafe { (HOST_API.store_open)(host, unsigned(&args[0]), cart) };
+                Ok(Some(PropertyValue::Bool(opened)))
+            },
+        )
+        .at("Game|Platform", &["store_open"]),
+        context(
+            "take_dlc_installed",
+            IMPURE,
+            &[],
+            Some(TypeDesc::U32),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                let app_id = unsafe { (HOST_API.dlc_take_installed)(host) };
+                Ok(Some(PropertyValue::U32(app_id)))
+            },
+        )
+        .at("Game|Platform", &["dlc_take_installed"]),
+        context(
             "create_lobby",
             IMPURE,
             &[("max_members", TypeDesc::U32), ("public", TypeDesc::Bool)],

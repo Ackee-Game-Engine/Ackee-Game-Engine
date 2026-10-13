@@ -8,7 +8,12 @@
 //! A test component (`#[ackee::test]`) reports with [`Context::test_fail`], [`Context::check`]
 //! and [`Context::test_pass`].
 //!
-//! On an engine older than 1.30 every call does nothing and answers `false` or `None`.
+//! DLC (ABI 1.44, Phase 44f): [`Context::dlc_owned`], [`Context::open_store`] and
+//! [`Context::take_dlc_installed`]. Without a store (`ackee run`, tests) nothing is owned,
+//! unless `ACKEE_FAKE_DLC=<id>,<id>` names it.
+//!
+//! On an engine older than 1.30 every call does nothing and answers `false` or `None`, and on
+//! one older than 1.44 the DLC calls do.
 
 use ackee_script_api::*;
 
@@ -148,6 +153,39 @@ impl Context<'_> {
     pub fn join_over_relay(&mut self) -> bool {
         // SAFETY: a plain call.
         self.has_storefront() && unsafe { (self.api().net_join_relay)(self.raw.host) } == ACKEE_OK
+    }
+
+    /// Whether the host has the ABI 1.44 DLC calls.
+    pub fn has_dlc(&self) -> bool {
+        self.api().abi_minor >= ACKEE_DLC_MINOR
+    }
+
+    /// Whether the player owns and has installed DLC `app_id` (SteamApps::BIsDlcInstalled).
+    /// False without platform services (`ackee run`, tests), unless `ACKEE_FAKE_DLC` names it.
+    /// The question and its answer go into the game report.
+    pub fn dlc_owned(&self, app_id: u32) -> bool {
+        // SAFETY: a plain call.
+        self.has_dlc() && unsafe { (self.api().dlc_owned)(self.raw.host, app_id) }
+    }
+
+    /// Opens the Steam overlay on DLC `app_id`'s store page (SteamFriends::
+    /// ActivateGameOverlayToStore, with k_EOverlayToStoreFlag_None, or _AddToCartAndShow when
+    /// `add_to_cart`). False when it could not (no Steam, overlay disabled), so the game can say
+    /// "open the Steam store" instead. Under `ACKEE_FAKE_DLC` it opens nothing and says it did.
+    pub fn open_store(&mut self, app_id: u32, add_to_cart: bool) -> bool {
+        // SAFETY: a plain call.
+        self.has_dlc() && unsafe { (self.api().store_open)(self.raw.host, app_id, add_to_cart) }
+    }
+
+    /// A DLC that finished installing since the last call (the DlcInstalled_t callback), so the
+    /// game can unlock it without a restart. None when nothing new.
+    pub fn take_dlc_installed(&mut self) -> Option<u32> {
+        if !self.has_dlc() {
+            return None;
+        }
+        // SAFETY: a plain call.
+        let app_id = unsafe { (self.api().dlc_take_installed)(self.raw.host) };
+        (app_id != 0).then_some(app_id)
     }
 
     /// Fails the test running now with `message`; the first failure is the test's.

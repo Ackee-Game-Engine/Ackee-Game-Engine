@@ -1,4 +1,7 @@
-/* ackee_steam: a C shim over Valve's Steamworks (Phase 44b, ADR 0082), interface 1.
+/* ackee_steam: a C shim over Valve's Steamworks (Phase 44b, ADR 0082), interface 2.
+ *
+ * Interface 2 added the DLC functions (ADR 0098); an engine refuses a shim that speaks another
+ * interface than its own, with the reason in the log, rather than calling what is not there.
  *
  * Loaded at run time by ackee_platform_services. Every function is called from the game's main
  * thread. Strings are NUL-terminated UTF-8. Functions that write a string into a buffer return
@@ -18,7 +21,7 @@
 extern "C" {
 #endif
 
-/* The interface this shim speaks: 1, or 0 for a stub built without the SDK. */
+/* The interface this shim speaks: 2, or 0 for a stub built without the SDK. */
 uint32_t ackee_steam_interface(void);
 /* Starts Steam for the game `app_id`; on failure writes why into `error`. */
 int32_t ackee_steam_init(uint32_t app_id, char* error, size_t error_len);
@@ -52,6 +55,14 @@ size_t ackee_steam_cloud_name(uint32_t index, char* out, size_t len);
 /* The overlay. */
 int32_t ackee_steam_overlay_active(void);
 int32_t ackee_steam_overlay_open(const char* page);
+
+/* DLC (interface 2). `dlc_installed` is SteamApps' BIsDlcInstalled: owned and installed.
+ * `store_open` opens the overlay on the DLC's store page (put in the cart and the cart shown
+ * when `add_to_cart`), and returns 0 where the overlay is off. `dlc_take_installed` is a DLC
+ * whose DlcInstalled_t callback came since the last call, oldest first; 0 for none. */
+int32_t ackee_steam_dlc_installed(uint32_t app_id);
+int32_t ackee_steam_store_open(uint32_t app_id, int32_t add_to_cart);
+uint32_t ackee_steam_dlc_take_installed(void);
 
 /* Lobbies (Phase 44c). `lobby_create` and `lobby_join` wait for Steam's answer; 0 is no lobby. */
 uint64_t ackee_steam_lobby_create(uint32_t max_members, int32_t is_public);

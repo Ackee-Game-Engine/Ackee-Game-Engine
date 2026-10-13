@@ -69,6 +69,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppScreener",
             "probe_cpp20.CppShipper",
             "probe_cpp20.CppSkywatcher",
+            "probe_cpp20.CppStall",
             "probe_cpp20.CppSteward",
             "probe_cpp20.CppStorefront",
             "probe_cpp20.CppStreamer",
@@ -110,6 +111,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppScreener",
             "probe_cpp23.CppShipper",
             "probe_cpp23.CppSkywatcher",
+            "probe_cpp23.CppStall",
             "probe_cpp23.CppSteward",
             "probe_cpp23.CppStorefront",
             "probe_cpp23.CppStreamer",
@@ -762,6 +764,21 @@ fn cpp_vehicles_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_vehicles(&mut host, &mut world, &format!("{target}.CppMechanic"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.44: DLC from C++ gameplay code, through the same check the Rust probe runs
+/// (`dlc_from_gameplay_code`).
+#[test]
+fn cpp_dlc_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_dlc(&mut host, &mut world, &format!("{target}.CppStall"));
         host.unload_all(&mut world);
     }
 }

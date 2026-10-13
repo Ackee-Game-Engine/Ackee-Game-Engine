@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 43;
+pub const ACKEE_API_VERSION_MINOR: u32 = 44;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -178,6 +178,9 @@ pub const ACKEE_STAYING_CONNECTED_MINOR: u32 = 42;
 /// The first minor version with destruction and soft bodies, [`AckeeApi::destruction_damage_at`]
 /// to [`AckeeApi::soft_body_set_compliance`] (Phase 62).
 pub const ACKEE_DESTRUCTION_MINOR: u32 = 43;
+/// The first minor version with DLC, [`AckeeApi::dlc_owned`], [`AckeeApi::store_open`] and
+/// [`AckeeApi::dlc_take_installed`] (Phase 44f).
+pub const ACKEE_DLC_MINOR: u32 = 44;
 /// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
 /// threshold, and a moment after.
 pub const ACKEE_TALK_VOICE_ACTIVITY: u32 = 0;
@@ -3831,6 +3834,19 @@ pub struct AckeeApi {
         edge: f32,
         volume: f32,
     ) -> bool,
+
+    // ----- ABI 1.44 -------------------------------------------------------------------------
+    // DLC (Phase 44f): what the player owns of the game's DLC, the store's page for one, and
+    // one bought while the game runs. `ACKEE_FAKE_DLC=<id>,<id>` makes `dlc_owned` true for
+    // those app ids on any backend and `store_open` succeed without a store. The DLC asked
+    // about and the pages opened are written into the game report.
+    /// Whether the player owns DLC `app_id` and has it installed. False without a store.
+    pub dlc_owned: unsafe extern "C" fn(host: *mut c_void, app_id: u32) -> bool,
+    /// Opens the store's overlay on DLC `app_id`'s page, put in the cart when `add_to_cart`.
+    /// False when it could not (no store, or the overlay is off).
+    pub store_open: unsafe extern "C" fn(host: *mut c_void, app_id: u32, add_to_cart: bool) -> bool,
+    /// A DLC that finished installing since the last call, one at a time; 0 for none.
+    pub dlc_take_installed: unsafe extern "C" fn(host: *mut c_void) -> u32,
 }
 
 /// How broken a destructible is (ABI 1.43).
@@ -4420,7 +4436,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, voice_set_mode) == ACKEE_API_1_41_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, destruction_damage_at) == ACKEE_API_1_41_SIZE + 10 * 8);
     assert!(std::mem::offset_of!(AckeeApi, destruction_damage_at) == ACKEE_API_1_42_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_42_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_42_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_43_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_43_SIZE + 3 * 8);
     assert!(size_of::<AckeeDestructibleState>() == 16);
     assert!(size_of::<AckeeConnectionEvent>() == 12);
     assert!(size_of::<AckeePlayerInfo>() == 12);
@@ -4544,6 +4562,10 @@ pub const ACKEE_API_1_41_SIZE: usize = 2872;
 /// The size of [`AckeeApi`] as ABI 1.42 laid it out, which is where the 1.43 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_42_SIZE: usize = 2952;
+
+/// The size of [`AckeeApi`] as ABI 1.43 laid it out, which is where the 1.44 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_43_SIZE: usize = 3016;
 
 #[cfg(test)]
 mod tests {

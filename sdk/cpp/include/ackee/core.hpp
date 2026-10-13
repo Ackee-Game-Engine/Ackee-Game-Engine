@@ -2181,6 +2181,35 @@ protected:
     bool host_over_relay() { return has_storefront() && api().net_host_relay(context().host) == ACKEE_OK; }
     /// Joins the lobby's host over the store's relay.
     bool join_over_relay() { return has_storefront() && api().net_join_relay(context().host) == ACKEE_OK; }
+    // ----- ABI 1.44: DLC ---------------------------------------------------------------------
+    //
+    // Without a store (ackee run, tests) nothing is owned, unless ACKEE_FAKE_DLC=<id>,<id> names
+    // it; then open_store opens nothing and says it did. On an older host: false and empty, as
+    // the Rust SDK.
+
+    /// Whether the host has the ABI 1.44 DLC calls.
+    [[nodiscard]] bool has_dlc() const { return api().abi_minor >= ACKEE_DLC_MINOR; }
+    /// Whether the player owns and has installed DLC `app_id` (SteamApps::BIsDlcInstalled).
+    [[nodiscard]] bool dlc_owned(std::uint32_t app_id) const {
+        return has_dlc() && api().dlc_owned(context().host, app_id);
+    }
+    /// Opens the store's overlay on DLC `app_id`'s page, put in the cart and the cart shown when
+    /// `add_to_cart`. False when it could not (no Steam, overlay disabled).
+    bool open_store(std::uint32_t app_id, bool add_to_cart) {
+        return has_dlc() && api().store_open(context().host, app_id, add_to_cart);
+    }
+    /// A DLC that finished installing since the last call; empty when nothing new.
+    std::optional<std::uint32_t> take_dlc_installed() {
+        if (!has_dlc()) {
+            return std::nullopt;
+        }
+        const std::uint32_t app_id = api().dlc_take_installed(context().host);
+        if (app_id == 0) {
+            return std::nullopt;
+        }
+        return app_id;
+    }
+
     /// Fails the test running now with `message`; the first failure is the test's.
     void test_fail(std::string_view message) {
         if (has_storefront()) {

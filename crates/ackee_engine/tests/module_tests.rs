@@ -191,3 +191,46 @@ fn breachline_unlocks_its_achievements_against_the_recording_backend() {
     // The ring's two machines.
     assert!(services.stats["kills"] >= 2.0);
 }
+
+/// Phase 44f: `ACKEE_FAKE_DLC` reaches a module's test as it reaches `ackee test`'s: the probe's
+/// `owns_the_faked_dlc` finds DLC 1001 owned on the null backend a test runs on, and the DLC it
+/// asked about and the store page it opened are in its report. The variable is the process's, so
+/// the test runs again in a child process with it set, as `ackee test` runs each test.
+#[test]
+fn a_test_owns_the_dlc_ackee_fake_dlc_names() {
+    const NAME: &str = "a_test_owns_the_dlc_ackee_fake_dlc_names";
+    if std::env::var("ACKEE_FAKE_DLC").as_deref() != Ok("1001") {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([NAME, "--exact", "--nocapture", "--test-threads", "1"])
+            .env("ACKEE_FAKE_DLC", "1001")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && out.contains("1 passed"),
+            "{out}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let module = support::rust_module("probe_rust");
+    let assets = assets("fake_dlc");
+    let setup = setup(&module, &assets);
+    let tests = list_tests(&setup).unwrap();
+    let test = tests
+        .iter()
+        .find(|t| t.name == "owns_the_faked_dlc")
+        .unwrap();
+    let result = run_test(&setup, test, &assets.join("saves")).unwrap();
+    assert!(result.passed(), "{}", result.summary());
+    assert!(
+        result.report.contains("\"1001\": true") && result.report.contains("\"1002\": false"),
+        "{}",
+        result.report
+    );
+    assert!(
+        result.report.contains("\"store\": [\"1002\"]"),
+        "{}",
+        result.report
+    );
+}

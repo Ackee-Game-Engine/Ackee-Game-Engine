@@ -376,6 +376,8 @@ uint64_t ackee_steam_impl_lobby_owner_id(void) {
     return lobby == 0 ? 0 : SteamMatchmaking()->GetLobbyOwner(CSteamID(lobby)).ConvertToUint64();
 }
 
+}  // extern "C"
+
 // ----- Steam Input (Phase 60b and 60c) ------------------------------------------------------
 
 namespace {

@@ -114,7 +114,9 @@ files = ["music/**"]
 steam_app_id = 480           # Steam, where the shim and Steam are there (480: Valve's test app)
 ```
 
-See [Packaging](../packaging.md) and [Platform services](../platform-services.md).
+With a `steam_app_id`, `ackee package` also carries the Steam shim and Valve's library when
+`STEAMWORKS_SDK` names the SDK. See [Packaging](../packaging.md) and
+[Platform services](../platform-services.md#backends).
 
 ### `[tools]`
 

@@ -32,6 +32,21 @@ a shim built from an older engine is refused, with the reason, rather than calle
 lacks, so rebuild `ackee_steam` with the engine. It is built against Steamworks SDK 1.65; it
 asks for the Deck the way the SDK in hand does, so earlier SDKs are meant to build too.
 
+**Packaging for Steam.** Build the shim beside the tools you package with, then package; for a
+game with a `steam_app_id`, `ackee package` puts `ackee_steam.dll` and Valve's `steam_api64.dll`
+(`libackee_steam.so` and `libsteam_api.so` on Linux, where the shim finds Valve's library beside
+itself through an rpath of `$ORIGIN`) beside the executable:
+
+```sh
+export STEAMWORKS_SDK=/path/to/steamworks/sdk     # the folder with public/steam/steam_api.h
+cargo build --release -p ackee_cli -p ackee_player -p ackee_steam
+target/release/ackee package my_game              # "with Steam (ackee_steam.dll, steam_api64.dll)"
+```
+
+The shim is taken from `ACKEE_STEAM_DIR` or beside `ackee`, Valve's library from the SDK's
+`redistributable_bin`. Without `STEAMWORKS_SDK`, or with only the stub shim, the package has
+neither and `ackee package` says so: the game runs, without Steam.
+
 ## The run's record
 
 What gameplay unlocks, the stats it sets and the scores it submits are recorded by the engine

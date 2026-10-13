@@ -69,5 +69,10 @@ fn main() {
     build.compile("ackee_steam_shim");
     println!("cargo::rustc-link-search=native={}", lib_path.display());
     println!("cargo::rustc-link-lib={lib}");
+    // On Linux the shim finds Valve's libsteam_api.so beside itself, where `ackee package` puts
+    // both, rather than on the system's library path (Windows looks beside the executable).
+    if target_os == "linux" {
+        println!("cargo::rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN");
+    }
     println!("cargo::rustc-cfg=ackee_steam_sdk");
 }

@@ -1166,6 +1166,22 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     if let Some(icon) = &packaged.icon {
         println!("  with the icon {}", icon.display());
     }
+    // A game with a Steam app id runs without Steam when the libraries are missing, which is
+    // worth a note before it is uploaded.
+    if !packaged.steam.is_empty() {
+        let names: Vec<String> = packaged
+            .steam
+            .iter()
+            .filter_map(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        println!("  with Steam ({})", names.join(", "));
+    } else if let Some(why) = &packaged.no_steam {
+        println!(
+            "note: the game has a Steam app id but no Steam libraries were packaged ({why}); \
+             it will run without Steam"
+        );
+    }
     if let Some(symbols) = &packaged.symbols {
         println!(
             "  debug symbols kept in {} (not shipped; upload them for crash reports)",

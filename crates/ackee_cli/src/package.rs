@@ -8,6 +8,10 @@
 //!                          `[package] icon` written into it on Windows (see [`crate::icon`])
 //!   blaster_rust.dll       the gameplay module, built in release mode
 //!   blaster_rust.ackpak    the cooked assets
+//!   ackee_steam.dll        with `[platform] steam_app_id`, when this installation has a shim
+//!   steam_api64.dll        built against the Steamworks SDK and STEAMWORKS_SDK names it: the
+//!                          shim and Valve's library (`libackee_steam.so`, `libsteam_api.so`
+//!                          on Linux; see [`crate::paths::steam_libraries`])
 //!   graphs/<name>/         each graph module's `*.graph.ron` files, if the project has any
 //!   game.toml              how the player starts the game
 //!   THIRD-PARTY-NOTICES.txt
@@ -142,6 +146,10 @@ pub struct Packaged {
     pub patch: Option<PatchWritten>,
     /// The `[package] icon` written into the executable (Windows only).
     pub icon: Option<PathBuf>,
+    /// The Steam shim and Valve's library, copied in for a game with a Steam app id.
+    pub steam: Vec<PathBuf>,
+    /// Why a game with a Steam app id got no Steam libraries.
+    pub no_steam: Option<String>,
 }
 
 /// How [`package_layered`] lays the content out (Phase 44a).
@@ -264,6 +272,7 @@ pub fn package_layered(
     let dxc = dxc(out)?;
     let agility = agility(out)?;
     let dlss = dlss(out)?;
+    let (steam, no_steam) = steam(project, out)?;
     let graphs = copy_graph_modules(project, out)?;
     let notices = out.join(NOTICES_FILE);
     std::fs::write(&notices, NOTICES)
@@ -346,7 +355,33 @@ pub fn package_layered(
         chunks,
         patch,
         icon,
+        steam,
+        no_steam,
     })
+}
+
+/// Copies the Steam shim and Valve's library into the package of a game with a Steam app id
+/// (see [`crate::paths::steam_libraries`]), so the packaged game finds Steam. What was copied,
+/// or why nothing was, for a game with an app id; nothing at all for a game without one.
+fn steam(project: &Project, out: &Path) -> Result<(Vec<PathBuf>, Option<String>), String> {
+    if project.manifest.platform.steam_app_id.is_none() {
+        return Ok((Vec::new(), None));
+    }
+    let libraries = match crate::paths::steam_libraries() {
+        Ok(libraries) => libraries,
+        Err(why) => return Ok((Vec::new(), Some(why))),
+    };
+    let mut copied = Vec::new();
+    for library in libraries {
+        let to = out.join(
+            library
+                .file_name()
+                .ok_or("a Steam library has no file name")?,
+        );
+        copy(&library, &to)?;
+        copied.push(to);
+    }
+    Ok((copied, None))
 }
 
 /// Writes the project's `[package] icon` into the executable on Windows (see

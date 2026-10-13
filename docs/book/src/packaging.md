@@ -90,6 +90,14 @@ target/release/ackee package my_game
 C++ modules built with MSVC need the Microsoft Visual C++ Redistributable on players' machines,
 as with any MSVC program.
 
+**No console window.** On Windows a release build of the player -- and every `--static` player --
+is a windowed program, so the game opens its own window and nothing else. What it logs goes to
+its log file (`logs/` beside the save directory). Started by `ackee run`, a script or a test
+that hands it a console or a pipe, whatever it prints still arrives there; started from a
+terminal by hand, the terminal does not wait for it and shows nothing, so read the log file or
+redirect its output (`my_game.exe --report r.json > out.txt`). Debug builds stay console
+programs.
+
 ## Linking the module into the executable
 
 ```bash

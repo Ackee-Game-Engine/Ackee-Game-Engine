@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! dist/blaster_rust/
-//!   blaster_rust(.exe)     the player, renamed after the project
+//!   blaster_rust(.exe)     the player, renamed after the project, with the project's
+//!                          `[package] icon` written into it on Windows (see [`crate::icon`])
 //!   blaster_rust.dll       the gameplay module, built in release mode
 //!   blaster_rust.ackpak    the cooked assets
 //!   graphs/<name>/         each graph module's `*.graph.ron` files, if the project has any
@@ -139,6 +140,8 @@ pub struct Packaged {
     pub chunks: Vec<PathBuf>,
     /// What `--patch` wrote.
     pub patch: Option<PatchWritten>,
+    /// The `[package] icon` written into the executable (Windows only).
+    pub icon: Option<PathBuf>,
 }
 
 /// How [`package_layered`] lays the content out (Phase 44a).
@@ -256,6 +259,7 @@ pub fn package_layered(
         }
     };
     let symbols = keep_symbols(project, &binaries)?;
+    let icon = embed_icon(project, &executable)?;
 
     let dxc = dxc(out)?;
     let agility = agility(out)?;
@@ -341,7 +345,28 @@ pub fn package_layered(
         symbols,
         chunks,
         patch,
+        icon,
     })
+}
+
+/// Writes the project's `[package] icon` into the executable on Windows (see
+/// [`crate::icon`]). The icon written, if any.
+fn embed_icon(project: &Project, executable: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(icon) = &project.manifest.package.icon else {
+        return Ok(None);
+    };
+    let path = project.dir.join(icon);
+    if !path.is_file() {
+        return Err(format!(
+            "[package] icon `{}` not found (it is relative to ackee.toml)",
+            path.display()
+        ));
+    }
+    if !cfg!(windows) {
+        return Ok(None);
+    }
+    crate::icon::embed(executable, &path)?;
+    Ok(Some(path))
 }
 
 /// Splits the cooked pack by the project's chunk rules: the base keeps what no rule takes and

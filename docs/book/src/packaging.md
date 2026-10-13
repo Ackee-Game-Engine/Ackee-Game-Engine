@@ -65,6 +65,19 @@ lists everything else.
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.
 
+**An icon.** Name a Windows icon file in `ackee.toml` and `ackee package` writes it into the
+executable, so Explorer, the taskbar and shortcuts show it instead of a blank program:
+
+```toml
+[package]
+icon = "art/game.ico"   # relative to ackee.toml
+```
+
+Every image in the `.ico` goes in (give it 16, 32, 48 and 256 pixel ones), with Windows' own
+resource updater, after the player is copied in; the player itself is the same build for every
+game. Packaging on Linux leaves the icon out (a Linux desktop takes its icon from a `.desktop`
+file), and Steam shows the icons uploaded to Steamworks, not this one.
+
 For a networked game, `ackee package --server` adds the dedicated server to the same folder:
 
 ```text

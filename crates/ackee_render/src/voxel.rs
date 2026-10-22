@@ -29,7 +29,7 @@
 //!
 //! A rebuild is kept cheap too. A thread per triangle suits small triangles and is hopeless
 //! for a deck that crosses the cascade — one thread walks 4096 columns while the dispatches
-//! behind it wait — so a mesh remembers its longest triangles ([`VoxelMesh`]) and those get a
+//! behind it wait — so a mesh remembers its longest triangles (`VoxelMesh`) and those get a
 //! thread per row of their footprint instead.
 //!
 //! The Full tier only: the passes need compute shaders and storage buffers. Skinned meshes and

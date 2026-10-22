@@ -20820,7 +20820,8 @@ pub fn read_texture_async(
 
 /// Reads an `Rgba16Float` texture (created with `COPY_SRC`) back to the CPU as floats,
 /// blocking until the GPU finishes: the scene target before post-processing, for a captured
-/// reflection probe (Phase 50f) and the tests. Its width, height and texels row by row.
+/// reflection probe (Phase 50f) and the tests. Its width, height and texels row by row. Not
+/// available in browsers, which cannot block on the GPU.
 pub fn read_texture_rgba16f(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -20964,7 +20965,6 @@ const LARGE_BUFFER: u64 = 1 << 31;
 pub(crate) const CLASSIC_STORAGE_BINDING: u64 = 128 << 20;
 
 /// How long a blocking readback waits for the GPU before giving up on that copy.
-#[cfg(not(target_arch = "wasm32"))]
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 async fn request_adapter(

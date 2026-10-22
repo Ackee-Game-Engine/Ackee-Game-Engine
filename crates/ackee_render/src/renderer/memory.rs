@@ -42,7 +42,7 @@ pub struct KindUsage {
     pub bytes: u64,
     pub allocations: usize,
     /// Its largest allocations by label (summed over allocations sharing one), largest first;
-    /// at most [`LARGEST`].
+    /// at most `LARGEST`.
     pub largest: Vec<(String, u64)>,
 }
 

@@ -80,7 +80,7 @@ impl ImpostorSettings {
         self.frames.max(2) * self.resolution.max(8)
     }
 
-    /// Mip levels of the atlas: down to [`SMALLEST_MIP`] pixels a view.
+    /// Mip levels of the atlas: down to `SMALLEST_MIP` pixels a view.
     pub fn mip_levels(&self) -> u32 {
         let mut levels = 1;
         let mut size = self.resolution.max(8);

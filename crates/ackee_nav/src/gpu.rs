@@ -458,7 +458,7 @@ pub fn rasterize_tiles_gpu(
         .collect())
 }
 
-/// [`crate::bake`] with the walking agents' tiles rasterized on a GPU the caller holds: the
+/// [`crate::bake()`] with the walking agents' tiles rasterized on a GPU the caller holds: the
 /// same [`NavData`] to the byte. Everything after the rasterization -- the filters, regions,
 /// contours, polygons and detail, and a flyer's grid -- is the CPU's, on the worker pool.
 pub fn bake_gpu(
@@ -546,7 +546,7 @@ pub fn bake_gpu(
     })
 }
 
-/// [`crate::bake`] on the device asked for (Phase 57e). The GPU's rasterization gives the
+/// [`crate::bake()`] on the device asked for (Phase 57e). The GPU's rasterization gives the
 /// CPU's spans to the byte ([`Equivalence::Identical`]); `verify` bakes on both and fails on
 /// any byte of difference.
 ///

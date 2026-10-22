@@ -12,7 +12,7 @@
 //!
 //! Faces are in the order both formats store them, +X, -X, +Y, -Y, +Z, -Z, and each is used as
 //! it is stored: that is the layout GPUs sample cube maps in, and the layout
-//! [`CubeMap`](crate::environment::CubeMap) keeps, so a cube map that looks right in the tool that
+//! [`CubeMap`] keeps, so a cube map that looks right in the tool that
 //! wrote it looks right here.
 
 use block_compression::half::f16;

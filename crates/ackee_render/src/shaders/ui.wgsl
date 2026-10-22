@@ -8,7 +8,9 @@
 @group(0) @binding(0) var color_texture: texture_2d<f32>;
 @group(0) @binding(1) var color_sampler: sampler;
 
-@group(1) @binding(0) var scene_depth: texture_depth_2d;
+// Bound as an unfilterable float texture rather than a depth texture: wgpu's GL backend cannot
+// load from a depth texture.
+@group(1) @binding(0) var scene_depth: texture_2d<f32>;
 // x, y: the depth buffer's texels per target pixel.
 @group(1) @binding(1) var<uniform> depth_params: vec4<f32>;
 
@@ -47,7 +49,7 @@ fn fs_ui(in: VertexOut) -> @location(0) vec4<f32> {
         );
         // The scene's depth is smaller nearer the camera; a hair of slack lets a canvas on a
         // surface show.
-        if in.depth.x > textureLoad(scene_depth, texel, 0) + 1e-5 {
+        if in.depth.x > textureLoad(scene_depth, texel, 0).r + 1e-5 {
             discard;
         }
     }

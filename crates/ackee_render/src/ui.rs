@@ -1023,8 +1023,11 @@ impl UiRenderer {
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
+                    // The depth buffer as an unfilterable float texture, as the flare pass
+                    // binds it: wgpu's GL backend cannot load from a depth texture, and the
+                    // UI pipeline would not be made at all on the Downlevel GL tier.
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },

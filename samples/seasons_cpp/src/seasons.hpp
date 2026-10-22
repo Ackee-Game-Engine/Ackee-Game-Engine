@@ -43,6 +43,11 @@ inline constexpr float pier_ramp = 1.6f;
 /// that costs and why it is good enough here.
 inline constexpr float snow_underfoot = 0.5f;
 
+/// How near and how far a footstep is heard: full within twelve metres, gone at eighty. The
+/// camera watches from about twenty-five.
+inline constexpr float footstep_near = 12.0f;
+inline constexpr float footstep_far = 80.0f;
+
 /// One step of the forecast: the second it happens at, the preset, how long the change takes,
 /// and the strikes a minute to ask for once it has arrived (zero leaves the preset's own alone).
 struct Step {

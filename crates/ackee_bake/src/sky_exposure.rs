@@ -132,81 +132,126 @@ pub fn bake_over<S: TileSource + ?Sized>(
     terrain: &TerrainTarget<'_, S>,
     settings: &SkyExposureSettings,
 ) -> SkyExposure {
-    let layout = terrain.layout;
-    let [width, depth] = layout.extent();
-    let cell_size = match settings.cell_size {
-        size if size > 0.0 => size,
-        _ if width.max(depth) > COARSE_ABOVE_EXTENT => COARSE_CELL_SIZE,
-        _ => DEFAULT_CELL_SIZE,
-    };
-    let cells = |extent: f32| ((extent / cell_size).ceil() as u32).clamp(1, MAX_SKY_EXPOSURE_CELLS);
-    let size = (cells(width), cells(depth));
-    let origin = [
-        terrain.origin.x - width / 2.0,
-        terrain.origin.z - depth / 2.0,
-    ];
-    let query = TerrainQuery::new(layout, terrain.source);
-    let count = size.0 as usize * size.1 as usize;
-    // Copied out of the target so the ray loop below borrows numbers rather than the tile
-    // source, which then needs no `Sync` bound of its own.
-    let terrain_origin = terrain.origin;
-
-    // The ground under every cell first: the heights the rays start from and the slopes the
-    // puddle mask reads, in one pass, so neither has to query the terrain twice.
-    let ground: Vec<Option<(f32, f32)>> = (0..count)
-        .map(|index| {
-            let (x, z) = (index as u32 % size.0, index as u32 / size.0);
-            let (px, pz) = cell_centre(origin, cell_size, x, z);
-            let (lx, lz) = (px - terrain.origin.x, pz - terrain.origin.z);
-            let height = query.height_at(lx, lz)?;
-            let up = query.normal_at(lx, lz).map_or(1.0, |n| n.y);
-            Some((height, up))
-        })
-        .collect();
-
+    let cells = Cells::of(terrain, settings);
     // On the engine's pool rather than rayon's global one, and seeded per cell, so the map is
     // the same however many threads bake it (the same bargain `tracer` strikes).
     let rays = settings.rays.max(1);
     let exposure: Vec<u8> = ackee_core::tasks::install(|| {
-        (0..count)
+        (0..cells.ground.len())
             .into_par_iter()
             .map(|index| {
-                let Some((height, _)) = ground[index] else {
-                    // No ground: nothing to shade, and the map says open sky.
-                    return u8::MAX;
-                };
-                let (x, z) = (index as u32 % size.0, index as u32 / size.0);
-                let (px, pz) = cell_centre(origin, cell_size, x, z);
-                let from = Vec3::new(
-                    px,
-                    terrain_origin.y + height + settings.eye_height.max(0.0),
-                    pz,
-                );
-                let mut rng = Rng::new(
-                    settings.seed ^ (index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15),
-                );
-                let (offset_u, offset_v) = (rng.next_f32(), rng.next_f32());
                 let mut open = 0u32;
-                for ray in 0..rays {
-                    let u = fract((ray as f32 + 0.5) / rays as f32 + offset_u);
-                    let v = fract(radical_inverse_2(ray) + offset_v);
-                    let direction = cosine_hemisphere(Vec3::Y, u, v);
+                let traced = cells.for_each_ray(index, settings, |from, direction| {
                     if !occluders.occluded(from, direction, settings.max_distance) {
                         open += 1;
                     }
+                });
+                match traced {
+                    // No ground: nothing to shade, and the map says open sky.
+                    false => u8::MAX,
+                    true => quantized(open, rays),
                 }
-                ((open as f32 / rays as f32) * 255.0).round() as u8
             })
             .collect()
     });
+    cells.finish(exposure, settings)
+}
 
-    SkyExposure {
-        origin,
-        cell_size,
-        size,
-        exposure,
-        puddle: puddle_mask(&ground, size, settings),
+/// The cells of a bake and the ground under each: what both devices trace from.
+pub(crate) struct Cells {
+    pub(crate) size: (u32, u32),
+    origin: [f32; 2],
+    cell_size: f32,
+    /// The ground's height and its normal's up component under each cell, `None` where there
+    /// is no ground.
+    pub(crate) ground: Vec<Option<(f32, f32)>>,
+    /// The terrain entity's height, which the ground's heights are measured up from.
+    base: f32,
+}
+
+impl Cells {
+    pub(crate) fn of<S: TileSource + ?Sized>(
+        terrain: &TerrainTarget<'_, S>,
+        settings: &SkyExposureSettings,
+    ) -> Self {
+        let layout = terrain.layout;
+        let [width, depth] = layout.extent();
+        let cell_size = match settings.cell_size {
+            size if size > 0.0 => size,
+            _ if width.max(depth) > COARSE_ABOVE_EXTENT => COARSE_CELL_SIZE,
+            _ => DEFAULT_CELL_SIZE,
+        };
+        let cells =
+            |extent: f32| ((extent / cell_size).ceil() as u32).clamp(1, MAX_SKY_EXPOSURE_CELLS);
+        let size = (cells(width), cells(depth));
+        let origin = [
+            terrain.origin.x - width / 2.0,
+            terrain.origin.z - depth / 2.0,
+        ];
+        let query = TerrainQuery::new(layout, terrain.source);
+        let count = size.0 as usize * size.1 as usize;
+        // The ground under every cell first: the heights the rays start from and the slopes the
+        // puddle mask reads, in one pass, so neither has to query the terrain twice.
+        let ground: Vec<Option<(f32, f32)>> = (0..count)
+            .map(|index| {
+                let (x, z) = (index as u32 % size.0, index as u32 / size.0);
+                let (px, pz) = cell_centre(origin, cell_size, x, z);
+                let (lx, lz) = (px - terrain.origin.x, pz - terrain.origin.z);
+                let height = query.height_at(lx, lz)?;
+                let up = query.normal_at(lx, lz).map_or(1.0, |n| n.y);
+                Some((height, up))
+            })
+            .collect();
+        Self {
+            size,
+            origin,
+            cell_size,
+            ground,
+            base: terrain.origin.y,
+        }
     }
+
+    /// Calls `ray` with the point a cell's rays start from and each ray's direction, in order:
+    /// `false`, and no rays, for a cell with no ground under it.
+    pub(crate) fn for_each_ray(
+        &self,
+        index: usize,
+        settings: &SkyExposureSettings,
+        mut ray: impl FnMut(Vec3, Vec3),
+    ) -> bool {
+        let Some((height, _)) = self.ground[index] else {
+            return false;
+        };
+        let (x, z) = (index as u32 % self.size.0, index as u32 / self.size.0);
+        let (px, pz) = cell_centre(self.origin, self.cell_size, x, z);
+        let from = Vec3::new(px, self.base + height + settings.eye_height.max(0.0), pz);
+        let mut rng =
+            Rng::new(settings.seed ^ (index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let (offset_u, offset_v) = (rng.next_f32(), rng.next_f32());
+        let rays = settings.rays.max(1);
+        for i in 0..rays {
+            let u = fract((i as f32 + 0.5) / rays as f32 + offset_u);
+            let v = fract(radical_inverse_2(i) + offset_v);
+            ray(from, cosine_hemisphere(Vec3::Y, u, v));
+        }
+        true
+    }
+
+    /// The map, from each cell's exposure.
+    pub(crate) fn finish(self, exposure: Vec<u8>, settings: &SkyExposureSettings) -> SkyExposure {
+        SkyExposure {
+            origin: self.origin,
+            cell_size: self.cell_size,
+            size: self.size,
+            exposure,
+            puddle: puddle_mask(&self.ground, self.size, settings),
+        }
+    }
+}
+
+/// A cell's exposure byte from how many of its rays reached the sky.
+pub(crate) fn quantized(open: u32, rays: u32) -> u8 {
+    ((open as f32 / rays as f32) * 255.0).round() as u8
 }
 
 /// Where cell `(x, z)` is centred in the world, on the ground plane.

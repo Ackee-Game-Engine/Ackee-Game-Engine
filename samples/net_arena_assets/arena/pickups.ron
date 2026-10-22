@@ -1,0 +1,10 @@
+// The pickups of the net arena, a sub-level of level_split.ron (Phase 43e). Asset paths are
+// relative to the asset directory.
+(
+    entities: [
+        // ----- Pickups ------------------------------------------------------------------
+        (id: Some(201), name: Some("Pickup1"), prefab: Some("prefabs/pickup.ron"), transform: (translation: (8.0, 0.8, 6.0))),
+        (id: Some(202), name: Some("Pickup2"), prefab: Some("prefabs/pickup.ron"), transform: (translation: (-8.0, 0.8, -6.0))),
+        (id: Some(203), name: Some("Pickup3"), prefab: Some("prefabs/pickup.ron"), transform: (translation: (0.0, 0.8, -10.0))),
+    ],
+)

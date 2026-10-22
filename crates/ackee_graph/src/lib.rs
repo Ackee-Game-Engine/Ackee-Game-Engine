@@ -28,11 +28,16 @@
 //! calls and the engine evaluates only what the output pose reaches. See
 //! [`registry::animation_nodes`] for the pose nodes and [`vm::evaluate`] for running one.
 //!
+//! Phase 45 adds behaviour graphs ([`GraphKind::Behaviour`], `*.behaviour.ron`): a
+//! [`behaviour::TreeNode`] of composites, decorators and tasks over the asset's functions,
+//! run by a [`behaviour::TreeRunner`] once a fixed step.
+//!
 //! The crate has no UI and no `unsafe`, and builds for the web.
 
 #![forbid(unsafe_code)]
 
 pub mod asset;
+pub mod behaviour;
 pub mod compile;
 pub mod diagnostic;
 pub mod fuzzing;
@@ -44,18 +49,19 @@ mod validate;
 
 pub use ackee_scene::format::PropertyLiteral;
 pub use asset::{
-    ANIMATION_GRAPH_EXTENSION, Comment, EventGraph, Function, FunctionFlag, GRAPH_EXTENSION,
-    GRAPH_VERSION, GraphAsset, GraphBody, GraphError, GraphKind, Link, Local, Macro, Node, NodeId,
-    Param, PinRef, QuantizationDesc, State, StateMachine, Transition, TransitionBlend, Variable,
-    VariableFlag,
+    ANIMATION_GRAPH_EXTENSION, Comment, EnumDecl, EventDecl, EventGraph, FieldDecl, Function,
+    FunctionFlag, GRAPH_EXTENSION, GRAPH_VERSION, GraphAsset, GraphBody, GraphError, GraphKind,
+    Link, Local, Macro, Node, NodeId, Param, PinRef, QuantizationDesc, SYNTH_GRAPH_EXTENSION,
+    State, StateMachine, StructDecl, Transition, TransitionBlend, Variable, VariableFlag,
 };
 pub use compile::{CompileOutput, CompiledGraph, compile};
 pub use diagnostic::{Diagnostic, Location, Section, Severity};
 pub use registry::{
-    Accepts, AnimOp, AnimPin, AnimSetting, AnimValue, AnimationNode, CatalogEntry, ComponentDesc,
-    CustomEvent, EventOp, FlowOp, GraphContext, LatentOp, MathFn, MathOp, NetQuery, NodeDef,
-    NodeKind, NodeOp, NodeRegistry, PinDef, PinDir, PinKind, ResolveError, RpcKind, SettingKind,
-    Wildcard, animation_nodes, custom_events,
+    Accepts, AnimOp, AnimPin, AnimSetting, AnimValue, AnimationNode, AssetType, CatalogEntry,
+    ComponentDesc, CustomEvent, EventOp, FlowOp, GraphContext, LatentOp, MathFn, MathOp,
+    NativeNode, NetQuery, NodeDef, NodeKind, NodeOp, NodeRegistry, Part, PinDef, PinDir, PinKind,
+    ResolveError, RpcKind, SettingKind, SynthNode, SynthSetting, SynthSettingKind, Wildcard,
+    animation_nodes, custom_events, latent_cancel_name, latent_poll_name, synth_node, synth_nodes,
 };
 pub use types::{POSE, PinType, TypeError, TypeExpr, is_identifier};
 pub use vm::{Host, Instance, Program, RuntimeError, Value};

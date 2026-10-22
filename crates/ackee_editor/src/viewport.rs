@@ -39,6 +39,12 @@ pub struct ShowFlags {
     pub axes: bool,
     /// The scene as the game draws it, with none of the above (G).
     pub game_view: bool,
+    /// The baker's path tracer accumulating over the view, for checking lighting (Phase 48b).
+    pub path_traced: bool,
+    /// The scene view as a colour-vision deficiency sees it (Phase 59e): 0 as it is, 1
+    /// protanopia, 2 deuteranopia, 3 tritanopia -- the game's own `accessibility.color_vision`
+    /// numbers, simulated at full strength, so a designer checks that what matters still reads.
+    pub color_vision: u8,
 }
 
 impl Default for ShowFlags {
@@ -52,6 +58,8 @@ impl Default for ShowFlags {
             stats: false,
             axes: true,
             game_view: false,
+            path_traced: false,
+            color_vision: 0,
         }
     }
 }
@@ -357,6 +365,26 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         let show = &mut state.show;
         ui.checkbox(&mut show.game_view, "Game View (G)")
             .on_hover_text("The scene as the game draws it: nothing of the editor's over it");
+        ui.checkbox(&mut show.path_traced, "Path Traced Reference")
+            .on_hover_text(
+                "The light baker's path tracer, converging while nothing moves: ground truth \
+                 to check the lighting against",
+            );
+        ui.menu_button("Colour Vision", |ui| {
+            for (value, label) in [
+                (0, "As Is"),
+                (1, "Protanopia (simulated)"),
+                (2, "Deuteranopia (simulated)"),
+                (3, "Tritanopia (simulated)"),
+            ] {
+                ui.radio_value(&mut show.color_vision, value, label);
+            }
+        })
+        .response
+        .on_hover_text(
+            "See the scene and its UI as a player with a colour-vision deficiency does, by the \
+             same filter the game's accessibility settings use",
+        );
         ui.separator();
         ui.add_enabled_ui(!show.game_view, |ui| {
             ui.checkbox(&mut show.grid, "Grid");
@@ -392,14 +420,14 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             }
             ui.checkbox(&mut state.rooms_overlay, "Rooms")
                 .on_hover_text(
-                    "Rooms and portals: rooms the last frame reached in green, culled ones in                      grey; portals blue when open, red when shut, cyan where the view went                      through",
+                    "Rooms and portals: rooms the last frame reached in green, culled ones in grey; portals blue when open, red when shut, cyan where the view went through",
                 );
             ui.checkbox(&mut show.axes, "World Axes");
         });
         ui.separator();
         ui.checkbox(&mut state.room_culling, "Room Culling")
             .on_hover_text(
-                "Leave out what is in rooms the view cannot see into, as the game does. Off                  draws every room",
+                "Leave out what is in rooms the view cannot see into, as the game does. Off draws every room",
             );
         ui.checkbox(&mut show.stats, "Stats")
             .on_hover_text("Frame rate, draws, lights and entities in the corner of the view");
@@ -645,11 +673,17 @@ fn scene_pane(
     }
     let show = state.show;
     let overlays = !show.game_view;
+    if main && show.path_traced {
+        draw_path_traced(ui, &painter, editor, rect);
+    } else if main {
+        editor.close_reference_view();
+    }
     if overlays && show.grid {
         draw_grid(&painter, &editor.camera, rect, show.grid_size);
     }
     if overlays {
         draw_day_arc(&painter, editor, state, rect);
+        draw_extension_gizmos(&painter, editor, rect);
     }
     if overlays && show.icons {
         draw_markers(&painter, editor, rect);
@@ -1570,14 +1604,96 @@ pub(crate) fn gizmo_stroke(shape: GizmoShape) -> Stroke {
         GizmoShape::MoonNow => Stroke::new(1.8, Color32::from_rgb(180, 200, 240)),
         GizmoShape::Horizon => Stroke::new(1.0, Color32::from_white_alpha(60)),
         GizmoShape::NavLink => Stroke::new(1.8, Color32::from_rgb(255, 215, 60)),
+        GizmoShape::WaterOutline => Stroke::new(1.6, Color32::from_rgb(80, 180, 255)),
+        GizmoShape::WaterHandle => Stroke::new(2.0, Color32::from_rgb(200, 240, 255)),
+        GizmoShape::WeatherVolume => Stroke::new(1.5, Color32::from_rgb(170, 140, 255)),
+        GizmoShape::WeatherVolumeFalloff => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(170, 140, 255, 110))
+        }
+        GizmoShape::StormCell => Stroke::new(1.8, Color32::from_rgb(120, 130, 160)),
+        GizmoShape::WindMotor => Stroke::new(1.5, Color32::from_rgb(140, 230, 200)),
+        GizmoShape::RigBefore => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(170, 170, 190, 140))
+        }
+        GizmoShape::RigAfter => Stroke::new(1.8, Color32::from_rgb(120, 230, 255)),
+        GizmoShape::RigEffector => Stroke::new(1.8, Color32::from_rgb(255, 110, 110)),
+        GizmoShape::RigConstraint => Stroke::new(1.4, Color32::from_rgb(255, 200, 90)),
         GizmoShape::NavArea => Stroke::new(1.4, Color32::from_rgb(70, 150, 255)),
         GizmoShape::ReverbZone => Stroke::new(1.4, Color32::from_rgb(120, 200, 180)),
         GizmoShape::ReverbZoneInner => {
             Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 200, 180, 110))
         }
+        GizmoShape::StreamingVolume => Stroke::new(1.4, Color32::from_rgb(230, 160, 70)),
+        GizmoShape::StreamingMargin => {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(230, 160, 70, 90))
+        }
         GizmoShape::Room => Stroke::new(1.4, Color32::from_rgb(110, 220, 120)),
         GizmoShape::Portal => Stroke::new(1.8, Color32::from_rgb(80, 150, 255)),
         GizmoShape::PortalShut => Stroke::new(1.8, Color32::from_rgb(240, 80, 60)),
+    }
+}
+
+/// The Path Traced view over the scene (Phase 48b): a sample a pixel more each frame.
+fn draw_path_traced(ui: &egui::Ui, painter: &egui::Painter, editor: &mut Editor, rect: Rect) {
+    let id = egui::Id::new("path traced view");
+    match editor.reference_view(rect.width() as u32, rect.height() as u32) {
+        Ok(image) => {
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [image.width as usize, image.height as usize],
+                &image.rgba8,
+            );
+            let mut texture: Option<egui::TextureHandle> = ui.data(|d| d.get_temp(id));
+            match &mut texture {
+                Some(handle) => handle.set(color, egui::TextureOptions::LINEAR),
+                None => {
+                    texture = Some(ui.ctx().load_texture(
+                        "path traced view",
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            let handle = texture.expect("made above");
+            painter.image(
+                handle.id(),
+                rect,
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+            ui.data_mut(|d| d.insert_temp(id, handle));
+            painter.text(
+                rect.left_bottom() + egui::vec2(8.0, -8.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!(
+                    "Path traced: {} samples, exposure {:.3e}",
+                    image.samples, image.exposure
+                ),
+                egui::FontId::proportional(12.0),
+                theme::TEXT,
+            );
+            ui.ctx().request_repaint();
+        }
+        Err(error) => {
+            painter.text(
+                rect.left_bottom() + egui::vec2(8.0, -8.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("Path traced view unavailable: {error}"),
+                egui::FontId::proportional(12.0),
+                theme::STOP,
+            );
+        }
+    }
+}
+
+/// The lines editor extensions' gizmos draw for the selection (Phase 47e).
+fn draw_extension_gizmos(painter: &egui::Painter, editor: &mut Editor, rect: Rect) {
+    for line in editor.extension_gizmos() {
+        let [r, g, b, a] = line.rgba.to_be_bytes();
+        let stroke = Stroke::new(1.5, egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+        let (from, to) = (Vec3::from(line.from), Vec3::from(line.to));
+        if let Some((p, q)) = project_segment(&editor.camera, rect, from, to) {
+            painter.line_segment([p, q], stroke);
+        }
     }
 }
 
@@ -1615,11 +1731,20 @@ fn draw_character_gizmos(
     entity: ackee_engine::ecs::Entity,
     rect: Rect,
 ) {
-    if !state.model.gizmos.any() {
+    let debugging = state
+        .model
+        .rig_debug
+        .is_some_and(|debug| debug.entity == entity);
+    if !state.model.gizmos.any() && !debugging {
         return;
     }
     let joint = state.model.selected_joint;
-    for line in editor.character_lines(entity, joint, state.model.gizmos) {
+    let mut lines = editor.character_lines(entity, joint, state.model.gizmos);
+    // The rig debugger's step, over everything else (Phase 65c).
+    if let Some(debug) = state.model.rig_debug.filter(|debug| debug.entity == entity) {
+        lines.extend(editor.rig_debug_lines(entity, debug.step, debug.view));
+    }
+    for line in lines {
         if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
             painter.line_segment([p, q], gizmo_stroke(line.shape));
         }

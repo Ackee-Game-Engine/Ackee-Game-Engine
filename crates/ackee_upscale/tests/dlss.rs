@@ -887,6 +887,13 @@ fn dlss_and_dlaa_beat_bilinear_on_vulkan() {
 /// work after it (`ACKEE_DLSS_SPLICE=off`): the same output byte for byte, at Quality and as
 /// DLAA, and the spliced one splices once a frame and submits nothing early. Two runs of the
 /// same path are compared first, so a difference is the path's and not DLSS's own.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::drop_non_drop,
+        reason = "off Windows DLSS is a stub with nothing to release; on Windows the drop ends its session"
+    )
+)]
 fn splicing_matches_submitting(gpu: &Gpu) {
     let scene = Scene::new(&gpu.device);
     for (quality, render) in [(Quality::Quality, [1280, 720]), (Quality::Native, OUTPUT)] {
@@ -937,7 +944,7 @@ fn splicing_matches_submitting(gpu: &Gpu) {
         if spliced.submits() {
             // Only D3D12 with an interface-5 or older shim lands here.
             eprintln!(
-                "{:?}: this ackee_ngx.dll records no D3D12 evaluation into a list; the                  spliced path is the submitting one",
+                "{:?}: this ackee_ngx.dll records no D3D12 evaluation into a list; the spliced path is the submitting one",
                 gpu.info.backend
             );
             assert_ne!(gpu.info.backend, wgpu::Backend::Vulkan);
@@ -991,6 +998,13 @@ fn spliced_dlss_draws_what_submitting_dlss_draws_on_vulkan() {
 /// A game names its own NGX project id: a GUID-like one is taken (in any case), anything else
 /// is refused and changes nothing, and NGX initialises with the game's id on a new device.
 #[test]
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::drop_non_drop,
+        reason = "off Windows DLSS is a stub with nothing to release; on Windows the drop ends its session"
+    )
+)]
 fn a_game_names_its_own_project_id() {
     let _turn = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     for bad in [

@@ -205,7 +205,7 @@ impl Physics {
     /// Creates joints for new `Joint` components whose bodies exist, and removes those whose
     /// component or entities are gone.
     pub(crate) fn sync_joints(&mut self, world: &World) {
-        let gone: Vec<Entity> = self
+        let mut gone: Vec<Entity> = self
             .joints
             .iter()
             .filter(|(entity, record)| {
@@ -216,6 +216,9 @@ impl Physics {
             })
             .map(|(entity, _)| *entity)
             .collect();
+        // In entity order, not the map's: the order joints leave rapier's arena decides the
+        // handles the next ones get.
+        gone.sort_by_key(|e| e.to_bits());
         for entity in gone {
             self.remove_joint(entity);
         }
@@ -371,6 +374,9 @@ impl Physics {
                 broken.push((*entity, handle));
             }
         }
+        // In entity order, not the map's, for the handles the arena hands out next and for
+        // the order gameplay hears of the breaks.
+        broken.sort_by_key(|(entity, _): &(Entity, _)| entity.to_bits());
         for (entity, handle) in broken {
             self.world.impulse_joints.remove(handle, true);
             if let Some(record) = self.joints.get_mut(&entity) {

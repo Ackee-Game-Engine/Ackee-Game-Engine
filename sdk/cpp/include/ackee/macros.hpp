@@ -115,6 +115,28 @@ private:
 /// entity and fields and queue engine requests, and nothing else — no statics, no globals, no
 /// other entity's components. Any other engine call returns its default and is logged once for
 /// the type. Nothing can check the promise for you.
+/// Makes a registered component a test (ABI 1.30, Phase 44d), named after it: `ackee test` loads
+/// `scene` headless, spawns an entity with the component and plays at most `frames` frames while
+/// the component checks the world and reports with `test_fail`, `check` and `test_pass`.
+/// `ACKEE_TEST_REPLAY` replays an input recording too.
+#define ACKEE_TEST(Type, scene, frames) ACKEE_TEST_REPLAY(Type, scene, nullptr, frames)
+#define ACKEE_TEST_REPLAY(Type, scene, replay, frames)                                               \
+    [[maybe_unused]] static const ::ackee::detail::TestRegistrar ACKEE_DETAIL_CONCAT(               \
+        ackee_test_, __LINE__){#Type, scene, replay, frames}
+
+/// The components a registered component requires (ABI 1.49), added with their defaults whenever
+/// it is added to an entity without them. Use beside `ACKEE_REGISTER`, at namespace scope:
+///
+///     ACKEE_REGISTER(Ward);
+///     ACKEE_REQUIRE(Ward, "Shield", "Transform");
+///
+/// Each is named as `Component::require_component` names one -- this module's own types by their
+/// names first -- and declared in the module, so they hold from the moment it loads until it
+/// unloads. An older engine ignores them.
+#define ACKEE_REQUIRE(Type, ...)                                                                    \
+    [[maybe_unused]] static const ::ackee::detail::RequireRegistrar<Type> ACKEE_DETAIL_CONCAT(      \
+        ackee_require_, __LINE__){__VA_ARGS__}
+
 #define ACKEE_REGISTER(Type, ...)                                                                   \
     [[maybe_unused]] static const ::ackee::detail::Registrar<Type> ACKEE_DETAIL_CONCAT(             \
         ackee_registrar_, __LINE__){::ackee::detail::component_flags(__VA_ARGS__)}

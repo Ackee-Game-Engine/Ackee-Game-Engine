@@ -142,3 +142,44 @@ execution model that:
   9.9–10.2×, since a graph object's state is spread over several allocations (`docs/perf.md`).
   Superinstructions and registers stored beside the variables are the next steps if needed.
   Keeping the program counter in a local variable made the loop slower and was dropped.
+
+## Addendum: Phase 38e
+
+- **Superinstructions were built, measured and taken out.** `LoadVarMath`, `MathStoreVar` and
+  `MathJump`, the three commonest fusable pairs in the samples (`cargo run -p ackee_script_host
+  --example instruction_pairs`: LoadVar→Math 17 and 15, Math→Math 16, Math→JumpIfNot 12,
+  Math→StoreVar 8 over six graphs), were made by `Program::new` from the compiled code wherever
+  the second of the pair could only be reached from the first (`compile::landings`, which stays).
+  On the VM bench they made the Tick event slower, 103–125 ns against 89–90 ns without them:
+  every arm added to the dispatch `match` moves the loop's hot code apart, and the bench's event
+  runs too few pairs for the saved dispatches to pay for that. Wrapping `run_frame` to time a
+  debugged event cost about 9 ns the same way, so the debugger's timing and data-breakpoint work
+  moved to cold `#[inline(never)]` functions called beside it. With both, the event costs
+  88.4–89.0 ns, what Phase 37 measured on the same machine; Phase 38 adds no speed-up.
+- **Pure nodes of constants are computed when compiled**, with the VM's own maths, and their
+  registers start at the result. Caching other pure nodes per event run was not done: a pure
+  node reading a variable, a component or the world can see a different value after any impure
+  node, and every consumer is one, so a cache would change what graphs compute; for pure nodes
+  of event parameters alone, the flag a cache needs costs about what the node does.
+- **Stale registers are cleared**: an event graph's pure outputs holding strings, arrays or
+  structs are reset when an event ends with no other run of that graph under way, waiting or
+  paused, so a large old value isn't kept alive. Pure nodes run again before anything reads
+  them, so no graph can tell.
+
+## Addendum: the audit of Phases 36-67 (2026-10-10)
+
+- **A suspended latent engine call is cancelled when its instance goes.** A latent node's work
+  can outlive its polls: `move_to` keeps the path it walks in a world resource, keyed by the
+  handle its start answered, and only its poll, on arriving or failing, forgot it. An instance
+  dropped mid-walk (its entity despawned, its component removed, its module hot reloaded or
+  unloaded) took its suspended run with it, so nothing ever polled again and the entry stayed
+  for the rest of the run. `vm::waiting_natives` now reads, from an instance's suspended runs,
+  each latent engine call it waits on and the arguments its poll takes (the instruction a
+  latent node resumes at is its poll, so no new metadata is compiled). The script host takes
+  them when it frees a graph object (`graph::destruct`, which the ECS's drop of a despawned
+  entity's component also reaches, where no callback context exists) and leaves them on the
+  type's runtime; it cancels them through each call's `#cancel` engine function -- the one a
+  behaviour tree's abort already called -- at the start of every update and fixed update, and
+  at once after its own despawns, removals, reloads and unloads. Calls without a cancel
+  (`preload`, `wait_for_animation_event`) simply stop being polled, as before. Neither
+  `Completed` nor `Failed` runs for an instance that went.

@@ -342,6 +342,10 @@ pub struct WeatherState {
     pub preset: Option<String>,
     /// The bolts the sender scheduled since it last sent.
     pub strikes: Vec<LightningStrike>,
+    /// The storm cells over the world and the air's humidity, from the sender's
+    /// [`crate::weather_map::WeatherMap`] (Phase 53): the movers, never a grid.
+    pub storms: Vec<crate::weather_map::StormCell>,
+    pub humidity: f32,
 }
 
 /// A preset in force, and how far into taking effect it is.
@@ -408,6 +412,17 @@ pub struct Weather {
     authority: bool,
     changes: u64,
     pending_strikes: Vec<LightningStrike>,
+    /// The weather where the camera is, when the world's weather varies (Phase 53): what the
+    /// accessors read. `None` while the map has nothing that varies, so a scene of presets
+    /// alone reads and hashes the global fields exactly as before.
+    local: Option<crate::weather_map::WeatherSample>,
+    /// The scene's climate and forecast, kept for its save (the map does the work).
+    climate: Option<ackee_scene::weather_map::ClimateDesc>,
+    forecast: Option<String>,
+    /// What follows the year (Phase 53e).
+    seasons: Option<ackee_scene::weather_map::SeasonsDesc>,
+    /// The sky's events and the storm's variety (Phase 53g).
+    sky_events: Option<ackee_scene::weather_map::SkyEventsDesc>,
 }
 
 impl Default for Weather {
@@ -460,6 +475,11 @@ impl Weather {
             authority: true,
             changes: 0,
             pending_strikes: Vec::new(),
+            local: None,
+            climate: desc.climate,
+            forecast: desc.forecast.clone(),
+            seasons: desc.seasons.clone(),
+            sky_events: desc.sky_events.clone(),
         };
         // A save writes down what it caught in flight, so a storm that was still rolling in
         // goes on rolling in rather than arriving on load.
@@ -478,7 +498,7 @@ impl Weather {
             advance_time: self.advance_time,
             latitude: self.latitude,
             date: self.date,
-            cloud_cover: self.cloud_cover(),
+            cloud_cover: self.field(WeatherField::CloudCover),
             precipitation: PrecipitationDesc {
                 kind: self.precipitation_kind,
                 // The field, not [`Weather::precipitation_intensity`]: a save caught in the
@@ -488,16 +508,16 @@ impl Weather {
             },
             wetness: self.wetness(),
             snow_cover: self.snow_cover(),
-            fog_density: self.fog_density(),
+            fog_density: self.field(WeatherField::FogDensity),
             wind: WindDesc {
-                direction: self.wind_direction(),
-                speed: self.wind_speed(),
+                direction: self.field(WeatherField::WindDirection).rem_euclid(360.0),
+                speed: self.field(WeatherField::WindSpeed),
                 gustiness: self.wind_gustiness(),
             },
             storm: StormDesc {
-                lightning_rate: self.lightning_rate(),
+                lightning_rate: self.field(WeatherField::LightningRate),
             },
-            temperature: self.temperature(),
+            temperature: self.field(WeatherField::Temperature),
             cloud_base: self.cloud_base,
             bolt_frames: self.bolt_frames,
             flash_frames: self.flash_frames,
@@ -508,6 +528,10 @@ impl Weather {
                 .iter()
                 .filter_map(|&field| self.fields[index(field)].to_desc(field))
                 .collect(),
+            climate: self.climate,
+            forecast: self.forecast.clone(),
+            seasons: self.seasons.clone(),
+            sky_events: self.sky_events.clone(),
         }
     }
 
@@ -598,8 +622,94 @@ impl Weather {
         self.changed();
     }
 
+    /// Whether the scene has a climate (Phase 53): temperature that follows the clock, the
+    /// season and the height, and puddles that fill on their own.
+    pub fn has_climate(&self) -> bool {
+        self.climate.is_some()
+    }
+
+    /// The sky's events, if the scene asks for them (Phase 53g).
+    pub fn sky_events(&self) -> Option<&ackee_scene::weather_map::SkyEventsDesc> {
+        self.sky_events.as_ref()
+    }
+
+    /// The thunder a bolt `distance` metres off with `seed` plays: one of the sky events'
+    /// lists, chosen by the seed, or the weather's one sound.
+    pub fn thunder_for(&self, distance: f32, seed: u64) -> Option<String> {
+        self.sky_events
+            .as_ref()
+            .and_then(|sky| sky.thunder(distance, seed))
+            .map(str::to_owned)
+            .or_else(|| self.thunder.clone())
+    }
+
+    /// What follows the year, if the scene says (Phase 53e).
+    pub fn seasons(&self) -> Option<&ackee_scene::weather_map::SeasonsDesc> {
+        self.seasons.as_ref()
+    }
+
+    /// Where in the year it is, as [`ackee_scene::weather_map::SeasonalTintDesc::at`] takes
+    /// it: 0 mid-spring to 3 mid-winter, pinned or from the date and the latitude.
+    pub fn season_position(&self) -> f32 {
+        if let Some(pinned) = self.seasons.as_ref().and_then(|s| s.pinned) {
+            return pinned.rem_euclid(4.0);
+        }
+        let (index, progress) = crate::weather_map::season(self.date, self.latitude);
+        (index as f32 + progress - 0.5).rem_euclid(4.0)
+    }
+
+    /// The weather where the camera is, when the world's varies; `None` when it is the same
+    /// everywhere.
+    pub fn local(&self) -> Option<&crate::weather_map::WeatherSample> {
+        self.local.as_ref()
+    }
+
+    /// Sets the weather at the camera from the map ([`crate::weather_map`]); `None` puts the
+    /// accessors back on the global fields.
+    pub fn set_local(&mut self, local: Option<crate::weather_map::WeatherSample>) {
+        self.local = local;
+    }
+
+    /// The weather everywhere, before volumes, storms and the climate: the global fields.
+    pub fn base_sample(&self) -> crate::weather_map::WeatherSample {
+        let temperature = self.field(WeatherField::Temperature);
+        crate::weather_map::WeatherSample {
+            cloud_cover: self.field(WeatherField::CloudCover),
+            cloud_type: 1.0,
+            precipitation: self.field(WeatherField::PrecipitationIntensity),
+            kind: self.precipitation_kind,
+            temperature,
+            humidity: 0.0,
+            wind_direction: self.field(WeatherField::WindDirection).rem_euclid(360.0),
+            wind_speed: self.field(WeatherField::WindSpeed),
+            fog_density: self.field(WeatherField::FogDensity),
+            lightning_rate: self.field(WeatherField::LightningRate),
+        }
+    }
+
+    /// What is falling where the camera is: the kind, or for `Auto` what the temperature makes
+    /// of it (Phase 53c).
+    pub fn falling_kind(&self) -> PrecipitationKind {
+        match &self.local {
+            Some(local) => local.kind.at_temperature(local.temperature),
+            None => self.precipitation_kind.at_temperature(self.temperature()),
+        }
+    }
+
+    /// The air's humidity where the camera is, 0 to 1; 0 without a climate.
+    pub fn humidity(&self) -> f32 {
+        self.local.as_ref().map_or(0.0, |l| l.humidity)
+    }
+
+    /// The kind of cloud overhead: 0 stratus, 1 cumulus, 2 cumulonimbus, blended between.
+    pub fn cloud_type(&self) -> f32 {
+        self.local.as_ref().map_or(1.0, |l| l.cloud_type)
+    }
+
     pub fn cloud_cover(&self) -> f32 {
-        self.field(WeatherField::CloudCover)
+        self.local
+            .as_ref()
+            .map_or_else(|| self.field(WeatherField::CloudCover), |l| l.cloud_cover)
     }
 
     /// How hard it is coming down this tick, 0 to 1, including the pulse a bolt brings.
@@ -609,7 +719,17 @@ impl Weather {
     /// the intensity it was sent to while the squall rides on top and the cap at 1 means a
     /// storm already at full does not get a pulse it has no room for.
     pub fn precipitation_intensity(&self) -> f32 {
-        (self.field(WeatherField::PrecipitationIntensity) + self.rain_pulse).clamp(0.0, 1.0)
+        let base = self.local.as_ref().map_or_else(
+            || self.field(WeatherField::PrecipitationIntensity),
+            |l| l.precipitation,
+        );
+        (base + self.rain_pulse).clamp(0.0, 1.0)
+    }
+
+    /// What the last bolt still adds to the precipitation everywhere, 0 to [`STRIKE_RAIN`]:
+    /// the part of [`Weather::precipitation_intensity`] that is not the field's.
+    pub fn rain_pulse(&self) -> f32 {
+        self.rain_pulse
     }
 
     pub fn wetness(&self) -> f32 {
@@ -621,17 +741,27 @@ impl Weather {
     }
 
     pub fn fog_density(&self) -> f32 {
-        self.field(WeatherField::FogDensity)
+        self.local
+            .as_ref()
+            .map_or_else(|| self.field(WeatherField::FogDensity), |l| l.fog_density)
     }
 
     /// Degrees clockwise from north of where the wind blows *towards*, wrapped to 0..360.
     pub fn wind_direction(&self) -> f32 {
-        self.field(WeatherField::WindDirection).rem_euclid(360.0)
+        self.local
+            .as_ref()
+            .map_or_else(
+                || self.field(WeatherField::WindDirection),
+                |l| l.wind_direction,
+            )
+            .rem_euclid(360.0)
     }
 
     /// The steady wind, in metres a second, before the gust.
     pub fn wind_speed(&self) -> f32 {
-        self.field(WeatherField::WindSpeed)
+        self.local
+            .as_ref()
+            .map_or_else(|| self.field(WeatherField::WindSpeed), |l| l.wind_speed)
     }
 
     pub fn wind_gustiness(&self) -> f32 {
@@ -639,11 +769,16 @@ impl Weather {
     }
 
     pub fn lightning_rate(&self) -> f32 {
-        self.field(WeatherField::LightningRate)
+        self.local.as_ref().map_or_else(
+            || self.field(WeatherField::LightningRate),
+            |l| l.lightning_rate,
+        )
     }
 
     pub fn temperature(&self) -> f32 {
-        self.field(WeatherField::Temperature)
+        self.local
+            .as_ref()
+            .map_or_else(|| self.field(WeatherField::Temperature), |l| l.temperature)
     }
 
     /// What this tick's gust adds to the speed, in metres a second. Never negative: a gust is
@@ -962,6 +1097,8 @@ impl Weather {
             fields: self.fields,
             preset: self.preset_name.clone(),
             strikes: self.strikes.clone(),
+            storms: Vec::new(),
+            humidity: 0.0,
         }
     }
 
@@ -1075,10 +1212,7 @@ impl Weather {
         eat(u64::from(self.latitude.to_bits()));
         eat(u64::from(self.date));
         eat(u64::from(self.advance_time));
-        eat(match self.precipitation_kind {
-            PrecipitationKind::Rain => 0,
-            PrecipitationKind::Snow => 1,
-        });
+        eat(u64::from(self.precipitation_kind.index()));
         eat(u64::from(self.gust.to_bits()));
         // What the last bolt left behind. These outlive the tick they were set on, so a run
         // that struck a bolt and a run that did not go on differing for three seconds after
@@ -1096,6 +1230,14 @@ impl Weather {
             ] {
                 eat(u64::from(value.to_bits()));
             }
+        }
+        // The weather at the camera, when the world's varies: absent, as it is in every scene
+        // of presets alone, it adds nothing and the hash is the one it always was.
+        if let Some(local) = &self.local {
+            for value in local.values() {
+                eat(u64::from(value.to_bits()));
+            }
+            eat(u64::from(local.kind.index()));
         }
         // This tick's bolts, so that lightning is part of parity rather than beside it.
         for strike in &self.strikes {
@@ -1139,16 +1281,28 @@ fn gust_at(seed: u64, tick: u64) -> f32 {
     a + (b - a) * smoothstep(t)
 }
 
+/// The gust at a fractional tick, 0 to 1: [`gust_at`] between ticks, so a gust front can be
+/// read where it is between two ticks' worth of travel. Equal to [`gust_at`] on whole ticks.
+pub(crate) fn gust_at_time(seed: u64, tick: f64) -> f32 {
+    let tick = tick.max(0.0);
+    let period = GUST_PERIOD_TICKS as f64;
+    let step = (tick / period).floor();
+    let t = ((tick - step * period) / period) as f32;
+    let at = |index: u64| Mix::new(&[seed, DOMAIN_GUST, index]).unit();
+    let (a, b) = (at(step as u64), at(step as u64 + 1));
+    a + (b - a) * smoothstep(t)
+}
+
 /// SplitMix64: a small, well-mixed generator whose sequence depends only on its seed.
 ///
 /// A copy of the one `ackee_terrain::foliage` uses rather than a shared one, and deliberately
 /// so: the two are separate streams whose sequences must never change, and sharing an
 /// implementation would mean a tuning change to one silently reshuffling the other.
 #[derive(Debug, Clone)]
-struct Mix(u64);
+pub(crate) struct Mix(u64);
 
 impl Mix {
-    fn new(parts: &[u64]) -> Self {
+    pub(crate) fn new(parts: &[u64]) -> Self {
         let mut state = 0x243f_6a88_85a3_08d3u64;
         for &part in parts {
             state = split_mix(state ^ part);
@@ -1162,7 +1316,7 @@ impl Mix {
     }
 
     /// A float in [0, 1).
-    fn unit(&mut self) -> f32 {
+    pub(crate) fn unit(&mut self) -> f32 {
         (self.next() >> 40) as f32 / (1u64 << 24) as f32
     }
 }
@@ -1243,10 +1397,9 @@ pub fn update_weather(view: &mut impl WorldView) {
 /// falling, so a change from rain to snow crossfades the two rather than playing both.
 pub fn ambience_inputs(weather: &Weather) -> crate::audio::AmbienceInputs {
     let intensity = weather.precipitation_intensity().clamp(0.0, 1.0);
-    let (rain, snow) = match weather.precipitation_kind {
-        PrecipitationKind::Rain => (intensity, 0.0),
-        PrecipitationKind::Snow => (0.0, intensity),
-    };
+    // What wets plays the rain bed and what settles the snow bed; dust and ash neither.
+    let (wet, settle) = weather.falling_kind().wet_and_settle();
+    let (rain, snow) = (intensity * wet, intensity * settle);
     crate::audio::AmbienceInputs {
         wind: (weather.wind_speed() / AMBIENCE_FULL_WIND).clamp(0.0, 1.0),
         rain,
@@ -1559,6 +1712,104 @@ impl ackee_script_host::WeatherApi for EngineWeather {
     fn stop_loop(&self, world: &mut World, handle: u32, seconds: f32) {
         crate::audio::stop(world, crate::audio::SoundHandle(handle), seconds);
     }
+
+    fn weather_at(
+        &self,
+        world: &World,
+        at: [f32; 3],
+    ) -> Option<ackee_script_host::WeatherSampleValues> {
+        let sample = crate::weather_map::weather_at(world, Vec3::from_array(at))?;
+        let v = sample.values();
+        Some(ackee_script_host::WeatherSampleValues {
+            values: [
+                v[0],
+                v[1],
+                v[2],
+                v[3],
+                v[4],
+                v[5],
+                v[6],
+                v[7],
+                v[8],
+                sample.visibility(),
+            ],
+            kind: u32::from(sample.falling().index()),
+        })
+    }
+
+    fn storm_spawn(
+        &self,
+        world: &mut World,
+        x: f32,
+        z: f32,
+        cell: ackee_scene::weather_map::StormCellDesc,
+    ) -> u64 {
+        if !may_set(world, "a storm") {
+            return 0;
+        }
+        world
+            .resource_mut::<crate::weather_map::WeatherMap>()
+            .map_or(0, |map| map.spawn_storm(x, z, cell))
+    }
+
+    fn storms(&self, world: &World) -> Vec<ackee_script_host::StormValues> {
+        world
+            .resource::<crate::weather_map::WeatherMap>()
+            .map(|map| {
+                map.storms
+                    .iter()
+                    .map(|s| ackee_script_host::StormValues {
+                        id: s.id,
+                        x: s.position[0],
+                        z: s.position[1],
+                        age: s.age,
+                        strength: s.desc.strength(s.age),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn forecast_set(&self, world: &mut World, path: &str) -> bool {
+        if !may_set(world, "the forecast") {
+            return false;
+        }
+        if path.is_empty() {
+            if let Some(map) = world.resource_mut::<crate::weather_map::WeatherMap>() {
+                map.forecast = None;
+            }
+            return true;
+        }
+        let root = world
+            .resource::<crate::game::GameAssets>()
+            .map(|assets| assets.root.clone())
+            .unwrap_or_default();
+        match crate::weather_map::start_forecast(world, &root, path) {
+            Ok(()) => true,
+            Err(error) => {
+                ackee_core::log::warn!(%error, %path, "the forecast did not load");
+                false
+            }
+        }
+    }
+
+    fn season(&self, world: &World) -> Option<ackee_script_host::SeasonValues> {
+        let weather = world.resource::<Weather>()?;
+        let (season, progress) = crate::weather_map::season(weather.date, weather.latitude);
+        Some(ackee_script_host::SeasonValues {
+            season,
+            progress,
+            warmth: crate::weather_map::season_warmth(weather.date, weather.latitude),
+        })
+    }
+
+    fn set_lens_drops(&self, world: &mut World, enabled: bool) {
+        crate::weather_map::set_lens_drops(world, enabled);
+    }
+
+    fn lens_drops(&self, world: &World) -> bool {
+        crate::weather_map::lens_drops_enabled(world)
+    }
 }
 
 /// The sun's own intensity and colour, kept for as long as a flash is overriding them.
@@ -1670,6 +1921,16 @@ pub fn apply_preset_named(world: &mut World, name: &str, seconds: f32) -> Result
     Ok(())
 }
 
+/// Applies a preset by name over its own `transition` (a forecast entry that names none).
+pub fn apply_preset_named_own(world: &mut World, name: &str) -> Result<(), String> {
+    let root = world
+        .resource::<crate::game::GameAssets>()
+        .map(|assets| assets.root.clone())
+        .unwrap_or_default();
+    let preset = ackee_scene::weather::load_preset(&root, name)?;
+    apply_preset_named(world, name, preset.transition)
+}
+
 /// Puts the weather a scene described into the world, with the scene's seed and asset root.
 ///
 /// Also the wind: the weather owns it from here, and the resource has to exist before the
@@ -1690,6 +1951,13 @@ pub fn insert_weather(world: &mut World, desc: &WeatherDesc, seed: u32, asset_ro
     let wind = weather.wind_vector();
     world.insert_resource(weather);
     crate::simulation::set_wind(world, wind);
+    // The map over it (Phase 53): a climate if the scene has one, and its forecast.
+    world.insert_resource(crate::weather_map::WeatherMap::new(desc.climate));
+    if let Some(path) = desc.forecast.as_deref()
+        && let Err(error) = crate::weather_map::start_forecast(world, asset_root, path)
+    {
+        ackee_core::log::error!(%error, "cannot load the scene's forecast");
+    }
 }
 
 #[cfg(test)]

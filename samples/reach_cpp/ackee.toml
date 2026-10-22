@@ -1,0 +1,10 @@
+[project]
+name = "reach_cpp"
+language = "cpp"
+
+[game]
+scene = "../reach_assets/level.ron"
+input = "../reach_assets/input.ron"
+
+[window]
+title = "Ackee Reach Probe (C++)"

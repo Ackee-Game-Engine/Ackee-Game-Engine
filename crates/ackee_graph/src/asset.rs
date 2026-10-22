@@ -11,7 +11,7 @@
 //! depends on the node registry, so a node whose key no build knows survives loading and
 //! saving untouched (see [`GraphAsset::unknown_keys`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -32,6 +32,10 @@ pub const GRAPH_EXTENSION: &str = ".graph.ron";
 /// The file name suffix of animation graphs. They are assets the engine loads for an
 /// animator, not module components, so they are deliberately not `*.graph.ron`.
 pub const ANIMATION_GRAPH_EXTENSION: &str = ".animgraph.ron";
+
+/// The file name suffix of synth graphs (Phase 64): sound graphs the engine runs on the audio
+/// thread, not module components.
+pub const SYNTH_GRAPH_EXTENSION: &str = ".synth.ron";
 
 /// Identifies a node or comment within one graph (an event graph, function or macro). Ids
 /// are never reused while the graph is edited, so undo, links and breakpoints can hold them.
@@ -60,6 +64,16 @@ pub enum GraphKind {
     /// An animation graph (`*.animgraph.ron`): parameters in, one pose out, evaluated once
     /// per animator per fixed tick.
     Animation,
+    /// Structs and enums (Phase 37g) that the module's graphs, and every other module's code,
+    /// use as they use a C++ or Rust module's; nothing else.
+    Types,
+    /// A behaviour graph (`*.behaviour.ron`, Phase 45): a tree of composites, decorators and
+    /// tasks, and the functions its conditions and tasks call, run once per agent per fixed
+    /// tick.
+    Behaviour,
+    /// A synth graph (`*.synth.ron`, Phase 64): signal nodes wired output to input, which
+    /// `ackee_synth` runs on the audio thread. Never compiled to bytecode.
+    Synth,
 }
 
 impl GraphKind {
@@ -67,6 +81,8 @@ impl GraphKind {
     pub const fn extension(self) -> &'static str {
         match self {
             Self::Animation => ANIMATION_GRAPH_EXTENSION,
+            Self::Behaviour => crate::behaviour::BEHAVIOUR_GRAPH_EXTENSION,
+            Self::Synth => SYNTH_GRAPH_EXTENSION,
             _ => GRAPH_EXTENSION,
         }
     }
@@ -75,6 +91,10 @@ impl GraphKind {
     pub fn of_file(name: &str) -> Option<Self> {
         if name.ends_with(ANIMATION_GRAPH_EXTENSION) {
             Some(Self::Animation)
+        } else if name.ends_with(crate::behaviour::BEHAVIOUR_GRAPH_EXTENSION) {
+            Some(Self::Behaviour)
+        } else if name.ends_with(SYNTH_GRAPH_EXTENSION) {
+            Some(Self::Synth)
         } else if name.ends_with(GRAPH_EXTENSION) {
             Some(Self::Component)
         } else {
@@ -96,12 +116,74 @@ pub struct GraphAsset {
     /// canonical bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub state_machines: Vec<StateMachine>,
+    /// Behaviour graphs only: the tree they run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree: Option<crate::behaviour::TreeNode>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub event_graphs: Vec<EventGraph>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub functions: Vec<Function>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<Macro>,
+    /// Component graphs (Phase 37f): the events the component emits (`event.Emit.<name>`),
+    /// which C++, Rust and other graphs hear as they hear a module component's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<EventDecl>,
+    /// Component graphs (Phase 66a, ABI 1.49): the components this one requires, added with
+    /// their defaults whenever it is added to an entity without them. Named as gameplay names
+    /// components: `module.Type`, a short name only one module uses (this graph module's own
+    /// first), or an engine component's name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    /// `Types` assets (Phase 37g): the structs they declare.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub structs: Vec<StructDecl>,
+    /// `Types` assets (Phase 37g): the enums they declare.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub enums: Vec<EnumDecl>,
+}
+
+/// A named, typed slot: an event's parameter or a struct's field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldDecl {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: TypeExpr,
+}
+
+impl FieldDecl {
+    pub fn new(name: impl Into<String>, ty: TypeExpr) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+        }
+    }
+}
+
+/// An event a component graph emits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventDecl {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<FieldDecl>,
+}
+
+/// A struct a `Types` asset declares: its fields in order, laid out as C lays them out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StructDecl {
+    pub name: String,
+    pub fields: Vec<FieldDecl>,
+}
+
+/// An enum a `Types` asset declares: its values' names and numbers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnumDecl {
+    pub name: String,
+    pub values: Vec<(String, i32)>,
 }
 
 /// A state machine of an animation graph: states holding a pose, and the transitions between
@@ -433,6 +515,16 @@ pub struct Node {
     /// A note shown above the node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// Struct outputs the canvas shows split into a pin per field (`Value` shown as
+    /// `Value.x`, `Value.y`, ...). Only how the node is drawn: a wire from `Value.x` takes the
+    /// field whether or not the pin is split.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub split: BTreeSet<String>,
+    /// Struct inputs split into a pin per field (Phase 38c): `Value.x` takes a wire or a value
+    /// of its own, and the compiler makes the struct from the fields (a field with neither
+    /// takes its type's default). A split input takes no wire or value of its own.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub split_inputs: BTreeSet<String>,
 }
 
 impl Node {
@@ -444,6 +536,8 @@ impl Node {
             pins: BTreeMap::new(),
             settings: BTreeMap::new(),
             comment: None,
+            split: BTreeSet::new(),
+            split_inputs: BTreeSet::new(),
         }
     }
 }
@@ -789,6 +883,28 @@ impl Writer {
         self.close("],");
     }
 
+    /// A behaviour tree node, one line per field, with its children indented under it.
+    fn tree(&mut self, opening: &str, node: &crate::behaviour::TreeNode) {
+        self.open(opening);
+        self.value("id", &node.id);
+        if !node.name.is_empty() {
+            self.value("name", &node.name);
+        }
+        self.value("kind", &node.kind);
+        self.inline_list("decorators", &node.decorators);
+        if !node.completed.is_empty() {
+            self.value("completed", &node.completed);
+        }
+        if !node.children.is_empty() {
+            self.open("children: [");
+            for child in &node.children {
+                self.tree("(", child);
+            }
+            self.close("],");
+        }
+        self.close("),");
+    }
+
     fn body(&mut self, body: &dyn GraphBody) {
         self.list("nodes", body.nodes());
         self.list("links", body.links());
@@ -851,7 +967,11 @@ impl GraphAsset {
             }
             _ => {}
         }
-        let mut asset: Self = ron::from_str(text).map_err(parse_error)?;
+        // `tree: (...)` as `to_ron` writes a behaviour graph's tree, not `tree: Some((...))`.
+        let mut asset: Self = ron::Options::default()
+            .with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
+            .from_str(text)
+            .map_err(parse_error)?;
         asset.normalize();
         Ok(asset)
     }
@@ -894,6 +1014,13 @@ impl GraphAsset {
             w.option("category", &def.category);
             w.body(def);
         });
+        w.list("events", &asset.events);
+        w.inline_list("requires", &asset.requires);
+        w.list("structs", &asset.structs);
+        w.list("enums", &asset.enums);
+        if let Some(tree) = &asset.tree {
+            w.tree("tree: (", tree);
+        }
         w.close(")");
         w.text
     }
@@ -944,6 +1071,14 @@ impl GraphAsset {
 
     pub fn is_animation(&self) -> bool {
         self.kind == GraphKind::Animation
+    }
+
+    pub fn is_behaviour(&self) -> bool {
+        self.kind == GraphKind::Behaviour
+    }
+
+    pub fn is_synth(&self) -> bool {
+        self.kind == GraphKind::Synth
     }
 
     /// Every event graph, function and macro, with the section that names it.

@@ -3,21 +3,33 @@ resolver = "3"
 members = [
     "crates/ackee_core",
     "crates/ackee_ecs",
+    "crates/ackee_voice",
+    "crates/ackee_destruction",
+    "crates/ackee_synth",
+    "crates/ackee_crowd",
     "crates/ackee_reflect",
     "crates/ackee_reflect_derive",
     "crates/ackee_platform",
     "crates/ackee_render",
     "crates/ackee_upscale",
     "crates/ackee_ngx",
+    "crates/ackee_platform_services",
+    "crates/ackee_steam",
     "crates/ackee_asset",
     "crates/ackee_anim",
     "crates/ackee_character",
     "crates/ackee_geometry",
     "crates/ackee_bake",
+    "crates/ackee_gpu_jobs",
+    "crates/ackee_2d",
+    "crates/ackee_physics2d",
     "crates/ackee_scene",
     "crates/ackee_physics",
     "crates/ackee_ragdoll",
     "crates/ackee_terrain",
+    "crates/ackee_terragen",
+    "crates/ackee_water",
+    "crates/ackee_gameplay",
     "crates/ackee_nav",
     "crates/ackee_net",
     "crates/ackee_graph",
@@ -30,6 +42,7 @@ members = [
     "crates/ackee_project",
     "crates/ackee_editor_core",
     "crates/ackee_editor",
+    "crates/ackee_editor_api",
     "crates/ackee_mcp",
     "crates/ackee_import",
     "crates/ackee_cli",
@@ -38,8 +51,10 @@ members = [
     "runtime/ackee_player",
     "runtime/ackee_server",
     "samples/spinner_rust",
+    "samples/level_tools_extension",
     "samples/demo_rust",
     "samples/blaster_rust",
+    "samples/platformer_rust",
     "samples/lights_rust",
     "samples/ragdoll_playground_rust",
     "samples/net_arena_rust",
@@ -56,11 +71,41 @@ members = [
     "samples/import_gallery_rust",
     "samples/breachline_rust",
     "samples/nav_tower_rust",
+    "samples/reach_rust",
+    "samples/hound_rust",
+    "samples/buggy_rust",
+    "samples/highlands_rust",
+    "samples/harbour_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
     "crates/ackee_script_host/test_modules/probe_abi_1_21",
     "crates/ackee_script_host/test_modules/probe_abi_1_22",
     "crates/ackee_script_host/test_modules/probe_abi_1_23",
+    "crates/ackee_script_host/test_modules/probe_abi_1_24",
+    "crates/ackee_script_host/test_modules/probe_abi_1_25",
+    "crates/ackee_script_host/test_modules/probe_abi_1_26",
+    "crates/ackee_script_host/test_modules/probe_abi_1_27",
+    "crates/ackee_script_host/test_modules/probe_abi_1_28",
+    "crates/ackee_script_host/test_modules/probe_abi_1_29",
+    "crates/ackee_script_host/test_modules/probe_abi_1_30",
+    "crates/ackee_script_host/test_modules/probe_abi_1_31",
+    "crates/ackee_script_host/test_modules/probe_abi_1_32",
+    "crates/ackee_script_host/test_modules/probe_abi_1_33",
+    "crates/ackee_script_host/test_modules/probe_abi_1_34",
+    "crates/ackee_script_host/test_modules/probe_abi_1_35",
+    "crates/ackee_script_host/test_modules/probe_abi_1_36",
+    "crates/ackee_script_host/test_modules/probe_abi_1_37",
+    "crates/ackee_script_host/test_modules/probe_abi_1_38",
+    "crates/ackee_script_host/test_modules/probe_abi_1_39",
+    "crates/ackee_script_host/test_modules/probe_abi_1_40",
+    "crates/ackee_script_host/test_modules/probe_abi_1_41",
+    "crates/ackee_script_host/test_modules/probe_abi_1_42",
+    "crates/ackee_script_host/test_modules/probe_abi_1_43",
+    "crates/ackee_script_host/test_modules/probe_abi_1_44",
+    "crates/ackee_script_host/test_modules/probe_abi_1_45",
+    "crates/ackee_script_host/test_modules/probe_abi_1_46",
+    "crates/ackee_script_host/test_modules/probe_abi_1_47",
+    "crates/ackee_script_host/test_modules/probe_abi_1_48",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.
@@ -76,6 +121,11 @@ authors = ["Ackee Engine contributors"]
 
 [workspace.dependencies]
 ackee_core = { path = "crates/ackee_core" }
+ackee_voice = { path = "crates/ackee_voice" }
+ackee_destruction = { path = "crates/ackee_destruction" }
+ackee_synth = { path = "crates/ackee_synth" }
+ackee_crowd = { path = "crates/ackee_crowd" }
+ackee_platform_services = { path = "crates/ackee_platform_services" }
 ackee_ecs = { path = "crates/ackee_ecs" }
 ackee_reflect = { path = "crates/ackee_reflect" }
 ackee_reflect_derive = { path = "crates/ackee_reflect_derive" }
@@ -87,10 +137,16 @@ ackee_anim = { path = "crates/ackee_anim" }
 ackee_character = { path = "crates/ackee_character" }
 ackee_geometry = { path = "crates/ackee_geometry" }
 ackee_bake = { path = "crates/ackee_bake" }
+ackee_gpu_jobs = { path = "crates/ackee_gpu_jobs" }
+ackee_2d = { path = "crates/ackee_2d" }
+ackee_physics2d = { path = "crates/ackee_physics2d" }
 ackee_scene = { path = "crates/ackee_scene" }
 ackee_physics = { path = "crates/ackee_physics" }
 ackee_ragdoll = { path = "crates/ackee_ragdoll" }
 ackee_terrain = { path = "crates/ackee_terrain" }
+ackee_terragen = { path = "crates/ackee_terragen" }
+ackee_water = { path = "crates/ackee_water" }
+ackee_gameplay = { path = "crates/ackee_gameplay" }
 ackee_nav = { path = "crates/ackee_nav" }
 ackee_net = { path = "crates/ackee_net" }
 ackee_graph = { path = "crates/ackee_graph" }
@@ -102,6 +158,7 @@ ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee_project = { path = "crates/ackee_project" }
 ackee_editor_core = { path = "crates/ackee_editor_core" }
+ackee_editor_api = { path = "crates/ackee_editor_api" }
 ackee_import = { path = "crates/ackee_import" }
 ackee_mcp = { path = "crates/ackee_mcp" }
 ackee = { path = "sdk/rust/ackee" }
@@ -135,15 +192,23 @@ gltf = { version = "1.4", features = [
     "KHR_texture_transform",
 ] }
 # `ogg` is the container and `vorbis` the codec inside it; a long ambience bed is an .ogg, so
-# both are needed to decode one.
+# both are needed to decode one. `mp3` and `flac` (Phase 39b) are symphonia's decoders, under
+# the MPL-2.0 the licence gate already admits for symphonia.
 kira = { version = "0.12", default-features = false, features = [
     "cpal",
     "wav",
     "pcm",
     "ogg",
     "vorbis",
+    "mp3",
+    "flac",
 ] }
+# A sound that streams decodes from the virtual file system a piece at a time (Phase 39b), which
+# kira takes as symphonia's `MediaSource`: the version kira's own symphonia depends on.
+symphonia-core = { version = "0.6", default-features = false }
 libloading = "0.8.9"
+# Voice chat (Phase 61c): libopus, BSD-3-Clause, built from source by opusic-sys with CMake.
+opus = "0.4.0"
 # Builds ackee_ngx's C++ shim against the DLSS SDK when one is configured.
 cc = "1.4"
 # The raw D3D12 and Vulkan handles behind wgpu's objects, for DLSS (ackee_upscale). These are
@@ -165,6 +230,11 @@ image = { version = "0.25", default-features = false, features = [
     "webp",
     "dds",
 ] }
+libm = "0.2"
+# Heightmaps in and out as TIFF of any sample type (Phase 51f): Gaea, World Machine and World
+# Creator write 32-bit float greyscale, which the image crate cannot read. The version image
+# itself uses.
+tiff = "0.10"
 # MakeHuman ships its morph target library gzipped, and the character importer reads it.
 flate2 = "1.1"
 pollster = "1.0"
@@ -173,9 +243,14 @@ rayon = "1.11"
 # std::time::Instant on native targets, performance.now() in browsers.
 web-time = "1.1"
 rapier3d = "0.35"
+rapier2d = "0.35"
 # Networking channels (reliability, ordering, slicing) and netcode-style UDP connections.
 renet2 = "0.16"
 renet2_netcode = { version = "0.16", default-features = false, features = ["native_transport"] }
+# Rejoin tokens (Phase 61a): drawn from the operating system's random source and kept as a
+# SHA-256 hash. Both were already in the tree through renet2's netcode and rand_core.
+getrandom = "0.2"
+hmac-sha256 = "1.1"
 # Native crash reports (ackee_report, Phase 29b): the handler in the game, the minidump
 # writer in the monitor process, and a reader for the tests. Embark Studios', MIT or Apache-2.0
 # (minidump-writer MIT).
@@ -220,6 +295,12 @@ naga = { path = "third_party/naga" }
 [profile.dev]
 # Keep engine code debuggable but make dependencies (renderer, physics) fast.
 opt-level = 1
+
+# Terrain generation (erosion, hydrology, scattering) runs when a stacked terrain's tiles are
+# built, which a debug player does at load for a sample like the highlands: at opt-level 1 that
+# is minutes rather than seconds.
+[profile.dev.package.ackee_terragen]
+opt-level = 3
 
 [profile.dev.package."*"]
 opt-level = 3

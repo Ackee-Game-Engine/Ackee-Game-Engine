@@ -482,6 +482,13 @@ fn dlss_renderer(
 /// output's size, close to native TAA; then DLAA at Native. The GPU timer is on for part of it,
 /// since DLSS swaps the frame's encoder in the middle of the graph and the timer's closing
 /// timestamp for the pass goes into the new one.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::drop_non_drop,
+        reason = "off Windows DLSS is a stub with nothing to release; on Windows the drop ends its session"
+    )
+)]
 fn dlss_draws_the_frames(backends: ackee_render::wgpu::Backends, backend_name: &str) {
     let _gpu = one_at_a_time();
     let _dlss = DlssAllowed::new();

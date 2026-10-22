@@ -1,0 +1,15 @@
+[package]
+name = "ackee_platform_services"
+description = "Achievements, stats, leaderboards, rich presence, cloud saves, the overlay and lobbies behind one trait, with a null backend, a recording backend and Steamworks through a shim loaded at run time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+libloading.workspace = true
+
+[lints]
+workspace = true

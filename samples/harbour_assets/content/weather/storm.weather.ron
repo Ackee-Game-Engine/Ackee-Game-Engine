@@ -1,0 +1,20 @@
+// A storm off the sea, for the harbour (Phase 52j). It comes in over a few seconds rather than
+// the engine storm's ninety, so the replay sees the sea rise: the sea's waves follow the
+// weather, and a gale of 22 m/s over waves made for 9 m/s swells them to four times their
+// height (the most `follow_weather` allows). No lightning: the sample is about the water.
+(
+    transition: 4.0,
+    cloud_cover: Some(1.0),
+    precipitation: Some((kind: Rain, intensity: 0.8)),
+    wetness: Some(1.0),
+    fog_density: Some(0.015),
+    wind: Some((direction: 20.0, speed: 22.0, gustiness: 0.6)),
+    storm: Some((lightning_rate: 0.0)),
+    temperature: Some(12.0),
+    profile: (
+        sky_intensity: Some(0.35),
+        exposure: Some(0.75),
+        bloom_intensity: Some(0.45),
+        fog: Some((density: 0.004, height: 10.0, falloff: 0.1, albedo: (0.45, 0.48, 0.52), anisotropy: 0.4)),
+    ),
+)

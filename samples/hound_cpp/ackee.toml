@@ -1,0 +1,10 @@
+[project]
+name = "hound_cpp"
+language = "cpp"
+
+[game]
+scene = "../hound_assets/level.ron"
+input = "../hound_assets/input.ron"
+
+[window]
+title = "Ackee Hound (C++)"

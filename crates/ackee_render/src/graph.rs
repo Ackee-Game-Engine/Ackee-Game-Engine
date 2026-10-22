@@ -50,6 +50,31 @@ pub struct TextureDesc {
     pub usage: wgpu::TextureUsages,
 }
 
+/// Whether a texture of `format` can be copied whole, to inspect it: not one with a stencil
+/// aspect, nor a depth format with no defined layout (`Depth24Plus`).
+pub fn copyable(format: wgpu::TextureFormat) -> bool {
+    if format.has_stencil_aspect() {
+        return false;
+    }
+    let aspect = format
+        .has_depth_aspect()
+        .then_some(wgpu::TextureAspect::DepthOnly);
+    format.block_copy_size(aspect).is_some()
+}
+
+/// What a transient texture of `desc` takes on the GPU.
+pub fn texture_desc_bytes(desc: &TextureDesc) -> u64 {
+    let texel = desc
+        .format
+        .block_copy_size(None)
+        .or_else(|| {
+            desc.format
+                .block_copy_size(Some(wgpu::TextureAspect::DepthOnly))
+        })
+        .unwrap_or(4);
+    u64::from(desc.width) * u64::from(desc.height) * u64::from(texel)
+}
+
 impl TextureDesc {
     /// Whether a texture made for `self` can serve `other` (the label doesn't matter).
     fn compatible(&self, other: &Self) -> bool {
@@ -95,19 +120,41 @@ enum Texture<'a> {
         view: Option<&'a wgpu::TextureView>,
     },
     Transient(TextureDesc),
-    /// Not a texture: a buffer or other data that passes share.
+    /// Not a texture: a buffer or other data that passes share. With the buffer, the frame
+    /// debugger can show it ([`RenderGraph::declare_buffer`]).
     Declared {
         name: &'static str,
+        buffer: Option<&'a wgpu::Buffer>,
     },
 }
 
 impl Texture<'_> {
     fn name(&self) -> &'static str {
         match self {
-            Self::Imported { name, .. } | Self::Declared { name } => name,
+            Self::Imported { name, .. } | Self::Declared { name, .. } => name,
             Self::Transient(desc) => desc.label,
         }
     }
+}
+
+/// How many bytes of a buffer the frame debugger copies out at most.
+pub const BUFFER_CAPTURE_LIMIT: u64 = 1 << 20;
+
+/// Whether an imported texture can be copied out after a pass, or why not: it must allow
+/// copies, hold one sample and have a format with a defined copy layout. Its first layer and
+/// first mip are what is copied.
+fn imported_copyable(view: &wgpu::TextureView) -> Result<(), &'static str> {
+    let texture = view.texture();
+    if !texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+        return Err("made without COPY_SRC, so it can't be copied out");
+    }
+    if texture.sample_count() != 1 {
+        return Err("multisampled, so it can't be copied out");
+    }
+    if !copyable(texture.format()) {
+        return Err("its format has no copy layout (a stencil aspect, or Depth24Plus)");
+    }
+    Ok(())
 }
 
 /// `Send` on native targets, where a pass may be recorded on a worker, and nothing on wasm32,
@@ -285,6 +332,8 @@ pub struct RenderGraph<'a> {
     passes: Vec<Pass<'a>>,
     /// The groups named so far; passes join the last.
     groups: Vec<RecordingGroup>,
+    /// A texture to copy out after a pass, for the frame debugger (Phase 47c).
+    inspect: Option<PassInspect>,
 }
 
 impl Default for RenderGraph<'_> {
@@ -293,6 +342,7 @@ impl Default for RenderGraph<'_> {
             textures: Vec::new(),
             passes: Vec::new(),
             groups: vec![FIRST_GROUP],
+            inspect: None,
         }
     }
 }
@@ -315,6 +365,84 @@ pub struct Recorded {
     pub commands: Vec<wgpu::CommandBuffer>,
     /// Whether a submitting group made the graph submit what came before it.
     pub submitted_early: bool,
+    /// The passes that ran, in order ([`RenderGraph::describe`]).
+    pub passes: Vec<PassInfo>,
+    /// The texture [`RenderGraph::inspect`] asked for, copied after its pass, once the
+    /// commands are submitted; `None` when nothing was asked or the pass did not run.
+    pub capture: Option<PassCapture>,
+}
+
+/// What a resource a pass reads or writes is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResourceKind {
+    /// A texture the graph made from its pool for the frame.
+    Transient,
+    /// A long-lived texture the frame imported (the output, a shadow map, the depth buffer).
+    Imported,
+    /// A buffer a pass fills, declared with it ([`RenderGraph::declare_buffer`]).
+    Buffer,
+    /// Data passes share for ordering only, with nothing to show.
+    Declared,
+}
+
+/// A texture or buffer a pass reads or writes, as the frame debugger lists it (Phase 47c).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassTexture {
+    pub name: &'static str,
+    pub kind: ResourceKind,
+    /// Whether it can be copied out after the pass ([`RenderGraph::inspect`]): a transient or
+    /// imported texture of a copyable format (an imported one made to allow copies), or a
+    /// buffer that allows copies.
+    pub inspectable: bool,
+    /// Why it can't be, when it can't.
+    pub why_not: Option<&'static str>,
+}
+
+/// One pass that ran: its name, its recording group and what it reads and writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassInfo {
+    pub name: &'static str,
+    pub group: &'static str,
+    pub reads: Vec<PassTexture>,
+    pub writes: Vec<PassTexture>,
+}
+
+/// Which texture to copy out, after which pass.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PassInspect {
+    pub pass: String,
+    pub texture: String,
+}
+
+/// A texture or buffer as a pass left it: a copy, ready to read back once the frame's commands
+/// are submitted.
+#[derive(Debug)]
+pub struct PassCapture {
+    pub inspect: PassInspect,
+    pub content: CaptureContent,
+}
+
+/// What a capture copied.
+#[derive(Debug)]
+pub enum CaptureContent {
+    /// A texture's first layer and mip, in its own format.
+    Texture {
+        desc: TextureDesc,
+        texture: wgpu::Texture,
+    },
+    /// A buffer's first bytes (at most [`BUFFER_CAPTURE_LIMIT`]), and how large it is.
+    Buffer {
+        buffer: wgpu::Buffer,
+        copied: u64,
+        size: u64,
+    },
+}
+
+/// Where a capture copies from, after which pass.
+#[derive(Clone, Copy)]
+enum CaptureSource<'r> {
+    Texture(&'r wgpu::Texture),
+    Buffer(&'r wgpu::Buffer),
 }
 
 /// A run of kept passes of one group: one encoder.
@@ -331,6 +459,69 @@ impl<'a> RenderGraph<'a> {
 
     /// Puts the passes added from here on in `group`, until another is begun. Groups record in
     /// the order they were begun, and a group begun again later is a separate encoder.
+    /// Copies `inspect.texture` out after `inspect.pass` runs ([`Recorded::capture`]). The
+    /// frame is drawn as without it: the copy reads the texture after the pass and nothing
+    /// reads the copy.
+    pub fn inspect(&mut self, inspect: Option<PassInspect>) {
+        self.inspect = inspect;
+    }
+
+    /// The passes that run, in order, with what they read and write.
+    pub fn describe(&self, compiled: &CompiledGraph) -> Vec<PassInfo> {
+        let texture = |id: &TextureId| {
+            let (kind, why_not) = match &self.textures[id.0] {
+                Texture::Transient(desc) => (
+                    ResourceKind::Transient,
+                    if !copyable(desc.format) {
+                        Some("its format has no copy layout (a stencil aspect, or Depth24Plus)")
+                    } else if compiled.slots[id.0].is_none() {
+                        Some("no kept pass uses it")
+                    } else {
+                        None
+                    },
+                ),
+                Texture::Imported { view, .. } => (
+                    ResourceKind::Imported,
+                    match view {
+                        Some(view) => imported_copyable(view).err(),
+                        None => Some("bound to nothing (a test graph)"),
+                    },
+                ),
+                Texture::Declared {
+                    buffer: Some(buffer),
+                    ..
+                } => (
+                    ResourceKind::Buffer,
+                    (!buffer.usage().contains(wgpu::BufferUsages::COPY_SRC))
+                        .then_some("made without COPY_SRC, so it can't be copied out"),
+                ),
+                Texture::Declared { buffer: None, .. } => (
+                    ResourceKind::Declared,
+                    Some("declared for ordering only, with no buffer to show"),
+                ),
+            };
+            PassTexture {
+                name: self.textures[id.0].name(),
+                kind,
+                inspectable: why_not.is_none(),
+                why_not,
+            }
+        };
+        compiled
+            .order
+            .iter()
+            .map(|&index| {
+                let pass = &self.passes[index];
+                PassInfo {
+                    name: pass.name,
+                    group: self.groups[pass.group].name,
+                    reads: pass.reads.iter().map(texture).collect(),
+                    writes: pass.writes.iter().map(texture).collect(),
+                }
+            })
+            .collect()
+    }
+
     pub fn begin_group(&mut self, group: RecordingGroup) {
         self.groups.push(group);
     }
@@ -370,7 +561,17 @@ impl<'a> RenderGraph<'a> {
     /// Adds a resource that isn't a texture (a buffer that compute passes fill, say), so
     /// passes can declare they read or write it. Its view in a pass is a placeholder.
     pub fn declare(&mut self, name: &'static str) -> TextureId {
-        self.textures.push(Texture::Declared { name });
+        self.textures.push(Texture::Declared { name, buffer: None });
+        TextureId(self.textures.len() - 1)
+    }
+
+    /// Declares data passes share, as [`RenderGraph::declare`] does, with the buffer that holds
+    /// it, so the frame debugger can copy it out after a pass (Phase 47c).
+    pub fn declare_buffer(&mut self, name: &'static str, buffer: &'a wgpu::Buffer) -> TextureId {
+        self.textures.push(Texture::Declared {
+            name,
+            buffer: Some(buffer),
+        });
         TextureId(self.textures.len() - 1)
     }
 
@@ -522,10 +723,124 @@ impl<'a> RenderGraph<'a> {
         before: Vec<wgpu::CommandBuffer>,
         submit: &mut dyn FnMut(Vec<wgpu::CommandBuffer>),
     ) -> Result<Recorded, GraphError> {
-        let compiled = self.compile()?;
-        pool.prepare(device, &compiled.slot_descs);
+        let mut compiled = self.compile()?;
+        let passes_run = self.describe(&compiled);
+        // The inspected resource: its pass and what it is. A pool texture's slot is made
+        // copyable; an imported texture or a buffer is copied as it is, when it allows copies.
+        enum Inspected<'b> {
+            Slot(usize),
+            Imported(&'b wgpu::Texture),
+            Buffer(&'b wgpu::Buffer),
+        }
+        let inspect = self.inspect.as_ref().and_then(|inspect| {
+            let pass = compiled
+                .order
+                .iter()
+                .map(|&index| &self.passes[index])
+                .find(|pass| pass.name == inspect.pass)?;
+            let id = pass
+                .writes
+                .iter()
+                .chain(&pass.reads)
+                .find(|id| self.textures[id.0].name() == inspect.texture)?;
+            let what = match &self.textures[id.0] {
+                Texture::Transient(_) => {
+                    let slot = compiled.slots[id.0]?;
+                    copyable(compiled.slot_descs[slot].format).then_some(Inspected::Slot(slot))?
+                }
+                Texture::Imported {
+                    view: Some(view), ..
+                } => {
+                    imported_copyable(view).ok()?;
+                    Inspected::Imported(view.texture())
+                }
+                Texture::Declared {
+                    buffer: Some(buffer),
+                    ..
+                } if buffer.usage().contains(wgpu::BufferUsages::COPY_SRC) => {
+                    Inspected::Buffer(buffer)
+                }
+                _ => return None,
+            };
+            Some((inspect.clone(), pass.name, what))
+        });
+        let mut slot_descs = compiled.slot_descs.clone();
+        if let Some((_, _, Inspected::Slot(slot))) = &inspect {
+            slot_descs[*slot].usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+        pool.prepare(device, &slot_descs);
+        compiled.slot_descs = slot_descs;
         pool.ensure_placeholder(device);
+        let copy_of = |desc: &TextureDesc| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ackee pass capture"),
+                size: wgpu::Extent3d {
+                    width: desc.width,
+                    height: desc.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: desc.format,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
         let pool = &*pool;
+        let capture = inspect.map(|(inspect, pass, what)| match what {
+            Inspected::Slot(slot) => {
+                let desc = compiled.slot_descs[slot];
+                let texture = copy_of(&desc);
+                (
+                    pass,
+                    CaptureSource::Texture(&pool.slots[slot].texture),
+                    PassCapture {
+                        inspect,
+                        content: CaptureContent::Texture { desc, texture },
+                    },
+                )
+            }
+            Inspected::Imported(source) => {
+                let desc = TextureDesc {
+                    label: "ackee pass capture",
+                    width: source.width(),
+                    height: source.height(),
+                    format: source.format(),
+                    usage: source.usage(),
+                };
+                let texture = copy_of(&desc);
+                (
+                    pass,
+                    CaptureSource::Texture(source),
+                    PassCapture {
+                        inspect,
+                        content: CaptureContent::Texture { desc, texture },
+                    },
+                )
+            }
+            Inspected::Buffer(source) => {
+                let copied = source.size().min(BUFFER_CAPTURE_LIMIT) & !3;
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ackee pass capture"),
+                    size: copied.max(4),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                (
+                    pass,
+                    CaptureSource::Buffer(source),
+                    PassCapture {
+                        inspect,
+                        content: CaptureContent::Buffer {
+                            buffer,
+                            copied,
+                            size: source.size(),
+                        },
+                    },
+                )
+            }
+        });
         let placeholder = pool.placeholder.as_ref().expect("created above");
         let views: Vec<&wgpu::TextureView> = self
             .textures
@@ -538,6 +853,13 @@ impl<'a> RenderGraph<'a> {
             })
             .collect();
         let RenderGraph { passes, groups, .. } = self;
+        let capture_copy = capture.as_ref().map(|(pass, source, capture)| {
+            let target = match &capture.content {
+                CaptureContent::Texture { texture, .. } => CaptureSource::Texture(texture),
+                CaptureContent::Buffer { buffer, .. } => CaptureSource::Buffer(buffer),
+            };
+            (*pass, *source, target)
+        });
         let mut passes: Vec<Option<Pass<'a>>> = passes.into_iter().map(Some).collect();
         // The timer's slots, laid out before anything records: a pass's slot is its place in
         // the run order, whichever thread records it.
@@ -570,6 +892,7 @@ impl<'a> RenderGraph<'a> {
             views: &views,
             timer,
             filed: ackee_core::profile::filed_under(),
+            capture: capture_copy,
         };
         // From the first group that submits on, everything records into one encoder on this
         // thread, as the frame did before it had groups: a pass that submits its encoder then
@@ -614,6 +937,8 @@ impl<'a> RenderGraph<'a> {
             compiled,
             commands,
             submitted_early,
+            passes: passes_run,
+            capture: capture.map(|(_, _, capture)| capture),
         })
     }
 }
@@ -625,6 +950,8 @@ struct Recorder<'r> {
     timer: Option<&'r dyn PassTimer>,
     /// The profiler frame the graph's thread files under, which its workers file under too.
     filed: Option<u64>,
+    /// The pass after which to copy a texture or buffer into the frame debugger's capture.
+    capture: Option<(&'static str, CaptureSource<'r>, CaptureSource<'r>)>,
 }
 
 impl Recorder<'_> {
@@ -681,9 +1008,28 @@ impl Recorder<'_> {
             if let Some(timer) = self.timer {
                 timer.begin(context.encoder, slot);
             }
+            let name = pass.name;
             pass.run.run(&mut context);
             if let Some(timer) = self.timer {
                 timer.end(context.encoder, slot);
+            }
+            match self.capture.filter(|(after, ..)| *after == name) {
+                Some((_, CaptureSource::Texture(source), CaptureSource::Texture(copy))) => {
+                    context.encoder.copy_texture_to_texture(
+                        source.as_image_copy(),
+                        copy.as_image_copy(),
+                        copy.size(),
+                    );
+                }
+                Some((_, CaptureSource::Buffer(source), CaptureSource::Buffer(copy))) => {
+                    let bytes = copy.size().min(source.size()) & !3;
+                    if bytes > 0 {
+                        context
+                            .encoder
+                            .copy_buffer_to_buffer(source, 0, copy, 0, bytes);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -761,6 +1107,7 @@ pub struct TexturePool {
 
 struct PooledTexture {
     desc: TextureDesc,
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     last_used: u64,
 }
@@ -817,6 +1164,7 @@ impl TexturePool {
                     let pooled = PooledTexture {
                         desc: *desc,
                         view: texture.create_view(&Default::default()),
+                        texture,
                         last_used: self.frame,
                     };
                     self.slots.push(pooled);
@@ -837,6 +1185,20 @@ impl TexturePool {
 
     fn view(&self, slot: usize) -> &wgpu::TextureView {
         &self.slots[slot].view
+    }
+
+    /// What the held textures take on the GPU (Phase 47b), the placeholder aside.
+    pub fn bytes(&self) -> u64 {
+        self.slots
+            .iter()
+            .map(|slot| texture_desc_bytes(&slot.desc))
+            .sum()
+    }
+
+    /// The labels the held textures were made under, which the GPU allocator files them by
+    /// (Phase 47b).
+    pub fn labels(&self) -> Vec<&'static str> {
+        self.slots.iter().map(|slot| slot.desc.label).collect()
     }
 
     /// A 1×1 texture standing in for transients no kept pass uses.

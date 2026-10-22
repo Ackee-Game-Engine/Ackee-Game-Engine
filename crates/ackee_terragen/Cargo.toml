@@ -1,0 +1,31 @@
+[package]
+name = "ackee_terragen"
+description = "Procedural terrain (Phase 51): generator graphs, erosion, hydrology, splines, rules, scattering and layer stacks, written as the tiles the runtime streams."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_asset.workspace = true
+ackee_core.workspace = true
+ackee_ecs.workspace = true
+ackee_gpu_jobs.workspace = true
+ackee_scene.workspace = true
+ackee_terrain.workspace = true
+ackee_vfs.workspace = true
+ackee_water.workspace = true
+bytemuck.workspace = true
+image.workspace = true
+libm.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+ron.workspace = true
+serde.workspace = true
+tiff.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

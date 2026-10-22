@@ -284,12 +284,37 @@ impl TerrainDocument {
     }
 
     /// Loads a tile from its file, if it isn't loaded yet.
-    fn load(&mut self, x: u32, z: u32) -> Result<(), String> {
+    pub(crate) fn load(&mut self, x: u32, z: u32) -> Result<(), String> {
         if !self.tiles.contains_key(&(x, z)) {
             let tile = load_tile(&self.path, &self.manifest, x, z).map_err(|e| e.to_string())?;
             self.tiles.insert((x, z), tile);
         }
         Ok(())
+    }
+
+    /// The manifest's full path.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// A loaded tile.
+    pub(crate) fn tile(&self, tile: (u32, u32)) -> &TileData {
+        &self.tiles[&tile]
+    }
+
+    /// Replaces a tile (rebuilt from the stack), marking it edited.
+    pub(crate) fn replace_tile(&mut self, tile: (u32, u32), data: TileData) {
+        self.tiles.insert(tile, data);
+        self.edited.insert(tile);
+    }
+
+    /// Replaces the layer stack; saving writes it into the manifest.
+    pub(crate) fn set_stack(&mut self, stack: Vec<ackee_engine::terrain::StackLayer>) {
+        self.manifest.stack = stack;
+    }
+
+    pub(crate) fn load_all_tiles(&mut self) -> Result<(), String> {
+        self.load_all()
     }
 
     fn load_all(&mut self) -> Result<(), String> {
@@ -355,6 +380,7 @@ impl TerrainDocument {
             _ => self.manifest.clone(),
         };
         manifest.hashes.clone_from(&self.manifest.hashes);
+        manifest.stack.clone_from(&self.manifest.stack);
         let text = manifest.to_ron();
         if std::fs::read_to_string(&self.path).ok().as_deref() != Some(text.as_str()) {
             std::fs::write(&self.path, text)
@@ -394,9 +420,9 @@ fn containing(g: u32, tiles: u32) -> Vec<(u32, u32)> {
 /// Where a terrain entity's vertex grid is in the world.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Placement {
-    layout: TerrainLayout,
+    pub(crate) layout: TerrainLayout,
     /// The terrain entity's world translation.
-    origin: Vec3,
+    pub(crate) origin: Vec3,
 }
 
 impl Placement {
@@ -441,6 +467,8 @@ pub struct TerrainStroke {
     before: BTreeMap<(u32, u32), (TileData, TileRect)>,
     /// Tiles whose trees the stroke changed.
     trees: BTreeSet<(u32, u32)>,
+    /// Where its height dabs run (the editor's tool device when the stroke began).
+    device: ackee_gpu_jobs::ToolDevice,
 }
 
 impl TerrainStroke {
@@ -488,6 +516,86 @@ pub fn value_noise(x: f32, z: f32, seed: u64) -> f32 {
         top + (bottom - top) * sz
     };
     0.65 * octave(x, z, seed) + 0.35 * octave(x * 2.0 + 17.3, z * 2.0 - 9.1, seed ^ 0x5bd1)
+}
+
+/// One dab of a height brush (raise, lower, smooth, flatten, noise) over a rectangle of the
+/// terrain's vertices: what it reads and what it writes, apart from the tiles, so the dab can
+/// run on the CPU ([`height_dab`]) or as a compute dab on the GPU (Phase 57f,
+/// `terrain_gpu::height_dab_gpu`) to the same heights.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeightDab {
+    pub brush: Brush,
+    /// The brush's centre in grid coordinates (vertices).
+    pub center: (f32, f32),
+    /// Metres between vertices.
+    pub cell: f32,
+    /// The dab's strength times its amount, at most one.
+    pub rate: f32,
+    /// Height samples a metre.
+    pub samples_per_meter: f32,
+    /// The ground height (in samples) where the stroke started, for flattening.
+    pub start_height: f32,
+    /// The terrain's vertices along X and Z, for smoothing's neighbours.
+    pub vertices: (u32, u32),
+    /// The vertices the dab may change: first X, first Z, last X, last Z, inclusive.
+    pub rect: [u32; 4],
+}
+
+/// The heights a height brush's dab gives the vertices it changes, from the heights before it
+/// (`height`, which smoothing reads a vertex beyond the rectangle): each vertex with its new
+/// height, in row order. The CPU's dab, and the reference the GPU's is held to.
+pub fn height_dab(dab: &HeightDab, height: impl Fn(u32, u32) -> u16) -> Vec<(u32, u32, u16)> {
+    let brush = &dab.brush;
+    let (center, cell, rate, samples_per_meter) =
+        (dab.center, dab.cell, dab.rate, dab.samples_per_meter);
+    let (vertices_x, vertices_z) = dab.vertices;
+    let [gx0, gz0, gx1, gz1] = dab.rect;
+    let distance = |gx: f32, gz: f32, to: (f32, f32)| {
+        ((gx - to.0).powi(2) + (gz - to.1).powi(2)).sqrt() * cell
+    };
+    let mut updates = Vec::new();
+    for gz in gz0..=gz1 {
+        for gx in gx0..=gx1 {
+            let w = brush.weight(distance(gx as f32, gz as f32, center));
+            if w <= 0.0 {
+                continue;
+            }
+            let h = f32::from(height(gx, gz));
+            let new = match brush.tool {
+                BrushTool::Raise => h + w * rate * RAISE_METERS * samples_per_meter,
+                BrushTool::Lower => h - w * rate * RAISE_METERS * samples_per_meter,
+                BrushTool::Smooth => {
+                    let mut sum = 0.0;
+                    let mut count = 0.0;
+                    for dz in -1i64..=1 {
+                        for dx in -1i64..=1 {
+                            let (nx, nz) = (i64::from(gx) + dx, i64::from(gz) + dz);
+                            if nx >= 0
+                                && nz >= 0
+                                && nx < i64::from(vertices_x)
+                                && nz < i64::from(vertices_z)
+                            {
+                                sum += f32::from(height(nx as u32, nz as u32));
+                                count += 1.0;
+                            }
+                        }
+                    }
+                    h + (sum / count - h) * (w * rate).min(1.0)
+                }
+                BrushTool::Flatten => h + (dab.start_height - h) * (w * rate).min(1.0),
+                _ => {
+                    let n = value_noise(
+                        gx as f32 * cell / brush.noise_size.max(1e-3),
+                        gz as f32 * cell / brush.noise_size.max(1e-3),
+                        brush.seed,
+                    );
+                    h + n * w * rate * RAISE_METERS * samples_per_meter
+                }
+            };
+            updates.push((gx, gz, new.round().clamp(0.0, 65535.0) as u16));
+        }
+    }
+    updates
 }
 
 /// Tiles with the rectangle changed in each.
@@ -583,46 +691,23 @@ fn dab(
         | BrushTool::Smooth
         | BrushTool::Flatten
         | BrushTool::Noise => {
-            let mut updates = Vec::new();
-            for (gx, gz) in vertices() {
-                let w = brush.weight(distance(gx as f32, gz as f32, center));
-                if w <= 0.0 {
-                    continue;
+            let height_dab = HeightDab {
+                brush: *brush,
+                center,
+                cell,
+                rate,
+                samples_per_meter,
+                start_height: stroke.start_height,
+                vertices: (vertices_x, vertices_z),
+                rect: [gx0 as u32, gz0 as u32, gx1 as u32, gz1 as u32],
+            };
+            let height = |gx: u32, gz: u32| doc.vertex_height(gx, gz);
+            let updates = match stroke.device {
+                ackee_gpu_jobs::ToolDevice::Gpu => {
+                    crate::terrain_gpu::height_dab_on(&height_dab, height)
                 }
-                let h = f32::from(doc.vertex_height(gx, gz));
-                let new = match brush.tool {
-                    BrushTool::Raise => h + w * rate * RAISE_METERS * samples_per_meter,
-                    BrushTool::Lower => h - w * rate * RAISE_METERS * samples_per_meter,
-                    BrushTool::Smooth => {
-                        let mut sum = 0.0;
-                        let mut count = 0.0;
-                        for dz in -1i64..=1 {
-                            for dx in -1i64..=1 {
-                                let (nx, nz) = (i64::from(gx) + dx, i64::from(gz) + dz);
-                                if nx >= 0
-                                    && nz >= 0
-                                    && nx < i64::from(vertices_x)
-                                    && nz < i64::from(vertices_z)
-                                {
-                                    sum += f32::from(doc.vertex_height(nx as u32, nz as u32));
-                                    count += 1.0;
-                                }
-                            }
-                        }
-                        h + (sum / count - h) * (w * rate).min(1.0)
-                    }
-                    BrushTool::Flatten => h + (stroke.start_height - h) * (w * rate).min(1.0),
-                    _ => {
-                        let n = value_noise(
-                            gx as f32 * cell / brush.noise_size.max(1e-3),
-                            gz as f32 * cell / brush.noise_size.max(1e-3),
-                            brush.seed,
-                        );
-                        h + n * w * rate * RAISE_METERS * samples_per_meter
-                    }
-                };
-                updates.push((gx, gz, new.round().clamp(0.0, 65535.0) as u16));
-            }
+                _ => self::height_dab(&height_dab, height),
+            };
             for (gx, gz, height) in updates {
                 doc.set_vertex(gx, gz, |tile, c, r| tile.set_height(c, r, height));
             }
@@ -983,6 +1068,7 @@ impl Editor {
                     start_height: f32::from(doc.vertex_height(gx, gz)),
                     before: BTreeMap::new(),
                     trees: BTreeSet::new(),
+                    device: self.tool_device,
                 }
             }
         };
@@ -1003,28 +1089,70 @@ impl Editor {
         let Some(doc) = self.terrains.get_mut(&stroke.asset) else {
             return;
         };
+        let touched: Vec<((u32, u32), TileData)> = stroke
+            .before
+            .iter()
+            .filter(|(tile, (original, rect))| !rect.is_empty() && doc.tiles[*tile] != *original)
+            .map(|(tile, (original, _))| (*tile, original.clone()))
+            .collect();
+        // On a stacked terrain the stroke also goes into the selected paint layer, and the
+        // tiles round it become the stack's evaluation (which they already are unless a layer
+        // above the selected one changes the same ground).
+        let (stack_edit, evaluated) = if touched.is_empty() {
+            (None, Vec::new())
+        } else {
+            self.record_stroke_in_layer(&stroke.asset, &touched)
+        };
+        let Some(doc) = self.terrains.get_mut(&stroke.asset) else {
+            return;
+        };
         let mut patches = Vec::new();
         let mut tiles = Vec::new();
         for (&tile, (original, rect)) in &stroke.before {
             if rect.is_empty() {
                 continue;
             }
-            let trees = stroke.trees.contains(&tile);
+            // A tile the stack's evaluation changed again changed anywhere.
+            let rect = if evaluated.iter().any(|(t, _)| *t == tile) {
+                TileRect::FULL
+            } else {
+                *rect
+            };
+            let trees = stroke.trees.contains(&tile) || rect == TileRect::FULL;
             let current = &doc.tiles[&tile];
             let edit = Edit::TerrainPatch {
                 terrain: stroke.asset.clone(),
                 tile,
-                rect: *rect,
-                before: TerrainPatchData::capture(original, *rect, trees),
-                after: TerrainPatchData::capture(current, *rect, trees),
+                rect,
+                before: TerrainPatchData::capture(original, rect, trees),
+                after: TerrainPatchData::capture(current, rect, trees),
             };
             if !edit.is_noop() {
                 doc.edited.insert(tile);
-                tiles.push((tile, *rect));
+                tiles.push((tile, rect));
                 patches.push(edit);
             }
         }
+        // Neighbours the stroke did not touch whose edges the evaluation changed.
+        for (tile, old) in &evaluated {
+            if stroke.before.contains_key(tile) {
+                continue;
+            }
+            let current = &doc.tiles[tile];
+            patches.push(Edit::TerrainPatch {
+                terrain: stroke.asset.clone(),
+                tile: *tile,
+                rect: TileRect::FULL,
+                before: TerrainPatchData::capture(old, TileRect::FULL, true),
+                after: TerrainPatchData::capture(current, TileRect::FULL, true),
+            });
+            doc.edited.insert(*tile);
+            tiles.push((*tile, TileRect::FULL));
+        }
         self.refresh_terrain_tiles(&stroke.asset, &tiles, false);
+        if let Some(edit) = stack_edit {
+            patches.push(edit);
+        }
         let label = stroke.tool.label();
         match patches.len() {
             0 => {}
@@ -1126,6 +1254,11 @@ impl Editor {
             }
             ackee_engine::terrain_foliage::regrow_tiles(world, entity, &coords);
         }
+    }
+
+    /// Gives streamed copies, the GPU, physics and foliage a terrain's rebuilt tiles.
+    pub(crate) fn refresh_terrain(&mut self, asset: &Path, tiles: &[((u32, u32), TileRect)]) {
+        self.refresh_terrain_tiles(asset, tiles, true);
     }
 
     /// Writes every terrain's edited tiles that differ from their files (run by saving the

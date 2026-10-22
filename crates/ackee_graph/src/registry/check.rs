@@ -4,11 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ackee_reflect::FunctionFlags;
+use ackee_reflect::{FunctionFlags, TypeDesc};
 
 use super::{
-    EventOp, GraphContext, NodeDef, NodeKind, NodeOp, NodeRegistry, PinDir, PinKind, ResolveError,
-    animation, custom_events,
+    EventOp, GraphContext, NodeDef, NodeKind, NodeOp, NodeRegistry, PinDef, PinDir, PinKind,
+    ResolveError, animation, custom_events,
 };
 use crate::asset::{GraphAsset, GraphBody, GraphKind, NodeId, literal_value};
 use crate::diagnostic::{Diagnostic, Location, Section};
@@ -70,8 +70,37 @@ impl GraphAsset {
                         ));
                     }
                 }
+                for name in &node.split_inputs {
+                    match def.pin_at(name, PinDir::In).map(|p| &p.kind) {
+                        Some(PinKind::Value(TypeDesc::Struct(_))) => {}
+                        _ => out.push(Diagnostic::error(
+                            here().pin(name.clone()),
+                            format!("`{}` has no struct input `{name}` to split", def.title),
+                        )),
+                    }
+                }
                 for (pin, literal) in &node.pins {
                     let there = || here().pin(pin.clone());
+                    if node.split_inputs.contains(pin) {
+                        out.push(Diagnostic::warning(
+                            there(),
+                            "the input is split, so its fields' values are used and this one is ignored",
+                        ));
+                        continue;
+                    }
+                    // A field of a split struct input takes a value of the field's type.
+                    if let Some((_, _, ty)) = def.split_input(pin).filter(|_| {
+                        pin.split_once('.')
+                            .is_some_and(|(whole, _)| node.split_inputs.contains(whole))
+                    }) {
+                        if literal_value(Some(literal), &ty).is_none() {
+                            out.push(Diagnostic::error(
+                                there(),
+                                format!("the value is not of type `{ty}`"),
+                            ));
+                        }
+                        continue;
+                    }
                     match def.pin_at(pin, PinDir::In) {
                         Some(p) => match &p.kind {
                             PinKind::Exec => out
@@ -271,8 +300,10 @@ fn check_links(
                 .node(end.node())
                 .pin(end.pin())
         };
-        let from = match from_def.pin_at(link.from.pin(), PinDir::Out) {
-            Some(pin) => pin,
+        let from_exec = match from_def.pin_at(link.from.pin(), PinDir::Out) {
+            Some(pin) => pin.kind.is_exec(),
+            // One field of a struct output, split.
+            None if from_def.split_output(link.from.pin()).is_some() => false,
             None if from_def.pin_at(link.from.pin(), PinDir::In).is_some() => {
                 out.push(Diagnostic::error(
                     at(&link.from),
@@ -288,7 +319,32 @@ fn check_links(
                 continue;
             }
         };
-        let to = match to_def.pin_at(link.to.pin(), PinDir::In) {
+        let to_node = body.node(link.to.node());
+        let split_inputs = to_node.map(|n| &n.split_inputs);
+        if split_inputs.is_some_and(|split| split.contains(link.to.pin())) {
+            out.push(Diagnostic::error(
+                at(&link.to),
+                format!(
+                    "`{}` is split: wire its fields (`{}.<field>`) instead",
+                    link.to.pin(),
+                    link.to.pin()
+                ),
+            ));
+            continue;
+        }
+        // One field of a split struct input.
+        let field_pin = to_def
+            .split_input(link.to.pin())
+            .filter(|_| {
+                link.to.pin().split_once('.').is_some_and(|(whole, _)| {
+                    split_inputs.is_some_and(|split| split.contains(whole))
+                })
+            })
+            .map(|(_, _, ty)| PinDef::input(link.to.pin(), ty));
+        let to = match to_def
+            .pin_at(link.to.pin(), PinDir::In)
+            .or(field_pin.as_ref())
+        {
             Some(pin) => pin,
             None if to_def.pin_at(link.to.pin(), PinDir::Out).is_some() => {
                 out.push(Diagnostic::error(
@@ -305,7 +361,7 @@ fn check_links(
                 continue;
             }
         };
-        if from.kind.is_exec() != to.kind.is_exec() {
+        if from_exec != to.kind.is_exec() {
             out.push(Diagnostic::error(
                 at(&link.to),
                 "a link joins an execution pin to a value pin",

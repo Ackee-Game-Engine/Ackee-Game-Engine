@@ -1152,7 +1152,7 @@ fn the_mesh_raster_draws_what_the_vertex_raster_draws() {
         // the ids and 0.05 levels, and the rasters came out identical, so that is what is held.
         assert!(
             ids == vertex_ids,
-            "{raster:?}: only {:.3}% of the visibility buffer matches the vertex raster's              ({coverage} pixels drawn by one raster and empty in the other)",
+            "{raster:?}: only {:.3}% of the visibility buffer matches the vertex raster's ({coverage} pixels drawn by one raster and empty in the other)",
             same * 100.0
         );
         assert!(

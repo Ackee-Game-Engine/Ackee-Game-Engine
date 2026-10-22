@@ -37,14 +37,54 @@ pub struct SceneFile {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub globals: BTreeMap<String, f64>,
     pub entities: Vec<EntityDesc>,
+    /// Scenes added to this one while playing (Phase 43a), in the order they were added: what
+    /// a save records so that loading it adds them back. A scene file written by hand has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub added_scenes: Vec<AddedSceneDesc>,
+    /// Sub-levels (Phase 43b): other scene files that are parts of this one, edited together
+    /// with it in the editor and each saved to its own file. At run time the ones `loaded`
+    /// arrive with this scene as added scenes; the others wait for a streaming volume or for
+    /// gameplay to add them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sub_levels: Vec<SubLevelDesc>,
+    /// Where the world's origin had moved to when a save was written (Phase 55c): its
+    /// entities' positions are relative to it. Left out, the origin never moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_origin: Option<[f64; 3]>,
+}
+
+/// A sub-level of a persistent scene.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubLevelDesc {
+    /// Its scene file, relative to the asset directory.
+    pub path: String,
+    /// Whether it arrives with the persistent scene.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub loaded: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A scene added to the world, as a save records it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddedSceneDesc {
+    /// Its file, relative to the asset directory.
+    pub path: String,
+    /// The namespace its entities' ids are in ([`crate::ids::NAMESPACE_SHIFT`]).
+    pub namespace: u64,
+    /// The handle gameplay was given for it.
+    pub handle: u32,
 }
 
 /// Scene-wide settings: sky, post-processing and physics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct EnvironmentDesc {
-    /// An equirectangular HDR image (`.hdr`, relative to the asset directory) shown as the sky
-    /// and lighting the scene (image-based lighting).
+    /// The sky image (relative to the asset directory) shown as the sky and lighting the scene
+    /// (image-based lighting): an equirectangular `.hdr` or `.exr`, or a `*.sky.ron` sky asset
+    /// that turns, tints, exposes and grounds one (Phase 50).
     #[reflect(asset, label = "Sky")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skybox: Option<String>,
@@ -52,6 +92,20 @@ pub struct EnvironmentDesc {
     #[reflect(range(0.0, 4.0))]
     #[serde(skip_serializing_if = "is_one_f32")]
     pub sky_intensity: f32,
+    /// How much of the sky image shows, and lights the scene, over a computed sky
+    /// (`sky_atmosphere`) when the scene has both (Phase 50d): 0 is the computed sky alone, as
+    /// a scene with both always drew, 1 the image with the computed sky's clouds, haze and fog
+    /// over it. A render volume or a weather preset can fade it, into the computed sky at dusk.
+    #[reflect(range(0.0, 1.0), label = "Image over computed sky")]
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub image_sky_weight: f32,
+    /// A star catalogue (the Yale Bright Star Catalogue's `catalog` text, relative to the
+    /// asset directory) whose stars the computed sky draws at night in place of its hashed
+    /// field, turned by the latitude and the weather's clock (Phase 50e). The engine ships
+    /// none: the catalogue is public domain, and a project puts it in its own content.
+    #[reflect(asset)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub star_catalogue: Option<String>,
     /// The manual exposure multiplier, and what `exposure_mode: None` means. Every scene
     /// written before the physical camera has only this, and renders exactly as it did.
     #[reflect(range(0.1, 4.0), label = "Exposure multiplier")]
@@ -188,8 +242,53 @@ pub struct EnvironmentDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub navigation: Option<crate::navigation::NavigationDesc>,
+    /// A floating origin (Phase 55c): the world is moved under the camera when it strays this
+    /// far from the origin, so that what is near the camera is always near `(0, 0, 0)` and
+    /// `f32` is as fine there as anywhere. Left out, the world never moves, which is what every
+    /// scene written before there was one is.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub floating_origin: Option<FloatingOriginDesc>,
+    /// The scene simulates 2D physics (Phase 58b) with this gravity; 3D physics is still there
+    /// for anything that asks for it.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physics_2d: Option<ackee_2d::physics::Physics2dSettings>,
+    /// The scene's sprites are lit by 2D lights (Phase 58c), on top of this ambient light
+    /// (linear RGB).
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ambient_2d: Option<[f32; 3]>,
+    /// The game's own post effects (Phase 63c): `*.post.ron` files, relative to the asset
+    /// directory, each named by its file's stem.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub post_effects: Vec<String>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
+}
+
+/// When and by how much the world moves under the camera (Phase 55c).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FloatingOriginDesc {
+    /// How far (metres, along X or Z) the camera goes from the origin before the world moves.
+    pub threshold: f32,
+    /// The world moves by whole multiples of this (metres), so grids snapped to it — the
+    /// surface grid, the ripples, the voxel and probe cascades — stay snapped.
+    pub step: f32,
+    /// Moves the height too, for flight and space.
+    pub vertical: bool,
+}
+
+impl Default for FloatingOriginDesc {
+    fn default() -> Self {
+        Self {
+            threshold: 2048.0,
+            step: 1024.0,
+            vertical: false,
+        }
+    }
 }
 
 /// Scene-wide settings for virtual geometry ([`MeshDesc::Virtual`]).
@@ -454,6 +553,77 @@ pub enum PrecipitationKindDesc {
     #[default]
     Rain,
     Snow,
+    /// Whatever the temperature makes of it (Phase 53c): rain above 2 °C, sleet down to 0 °C,
+    /// snow below.
+    Auto,
+    /// Half-melted snow: wets the ground and settles a little.
+    Sleet,
+    /// Ice from a storm tower: bounces, gathers briefly and melts.
+    Hail,
+    /// Dust or sand on the wind: nothing settles, and the fog says how far one can see.
+    Dust,
+    /// Volcanic ash: falls slowly and greys the ground.
+    Ash,
+}
+
+impl PrecipitationKindDesc {
+    /// What falls at `temperature` degrees: the kind itself, or for `Auto` rain, sleet or snow.
+    pub fn at_temperature(self, temperature: f32) -> Self {
+        match self {
+            Self::Auto if temperature > 2.0 => Self::Rain,
+            Self::Auto if temperature > 0.0 => Self::Sleet,
+            Self::Auto => Self::Snow,
+            kind => kind,
+        }
+    }
+
+    /// The kind's number in hashes and on the wire. Rain and snow keep the numbers they always
+    /// had, so a hash from before the other kinds is the hash it was.
+    pub fn index(self) -> u8 {
+        match self {
+            Self::Rain => 0,
+            Self::Snow => 1,
+            Self::Auto => 2,
+            Self::Sleet => 3,
+            Self::Hail => 4,
+            Self::Dust => 5,
+            Self::Ash => 6,
+        }
+    }
+
+    /// The kind with that number; rain for one that is none.
+    pub fn from_index(index: u8) -> Self {
+        match index {
+            1 => Self::Snow,
+            2 => Self::Auto,
+            3 => Self::Sleet,
+            4 => Self::Hail,
+            5 => Self::Dust,
+            6 => Self::Ash,
+            _ => Self::Rain,
+        }
+    }
+
+    /// How much of it wets the ground and how much settles as snow, each 0 to 1.
+    pub fn wet_and_settle(self) -> (f32, f32) {
+        match self {
+            Self::Rain | Self::Auto => (1.0, 0.0),
+            Self::Snow => (0.0, 1.0),
+            Self::Sleet => (0.7, 0.3),
+            Self::Hail => (0.4, 0.6),
+            Self::Dust | Self::Ash => (0.0, 0.0),
+        }
+    }
+}
+
+/// How far one can see through fog of this density, metres: where the contrast of a dark object
+/// against the sky has fallen to 2 % (Koschmieder's 3.912 over the extinction).
+pub fn visibility(fog_density: f32) -> f32 {
+    if fog_density <= 0.0 {
+        f32::INFINITY
+    } else {
+        3.912 / fog_density
+    }
 }
 
 /// How hard it is raining or snowing.
@@ -826,6 +996,25 @@ pub struct WeatherDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub transitions: Vec<WeatherTransitionDesc>,
+    /// How temperature and humidity vary with the clock, the season and the height (Phase 53).
+    /// Without it the temperature is the preset's everywhere.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub climate: Option<crate::weather_map::ClimateDesc>,
+    /// A `*.forecast.ron` that drives the weather over days (Phase 53), under the asset
+    /// directory.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<String>,
+    /// Colours and particles that follow the year (Phase 53e). Without it nothing does.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seasons: Option<crate::weather_map::SeasonsDesc>,
+    /// Rainbows, cirrus, the horizon band, lens drops, storm towers and varied thunder (Phase
+    /// 53g). Without it the sky is the sky it was.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sky_events: Option<crate::weather_map::SkyEventsDesc>,
 }
 
 impl Default for WeatherDesc {
@@ -854,6 +1043,10 @@ impl Default for WeatherDesc {
             preset: None,
             preset_applied: false,
             transitions: Vec::new(),
+            climate: None,
+            forecast: None,
+            seasons: None,
+            sky_events: None,
         }
     }
 }
@@ -869,6 +1062,8 @@ impl Default for EnvironmentDesc {
         Self {
             skybox: None,
             sky_intensity: 1.0,
+            image_sky_weight: 0.0,
+            star_catalogue: None,
             exposure: 1.0,
             exposure_mode: None,
             bloom_threshold: 1.0,
@@ -896,6 +1091,10 @@ impl Default for EnvironmentDesc {
             volumetric_clouds: None,
             parameters: BTreeMap::new(),
             navigation: None,
+            floating_origin: None,
+            physics_2d: None,
+            ambient_2d: None,
+            post_effects: Vec::new(),
             seed: 1,
         }
     }
@@ -962,6 +1161,11 @@ pub struct EntityDesc {
     /// within the scene; the editor assigns one to every entity it creates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
+    /// Which of a scene's files a top-level entity is saved to while the editor holds a
+    /// persistent scene and its sub-levels together (Phase 43b): 0 the persistent scene, `k`
+    /// its `k`th sub-level. Never written to a file: the file an entity is in says it.
+    #[serde(skip)]
+    pub level: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Prefab file. Like every asset path in scenes and prefabs, relative to the game's
@@ -1029,6 +1233,13 @@ pub struct EntityDesc {
     pub camera_2d: Option<Camera2dDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub particles: Option<ParticlesDesc>,
+    /// A ribbon left behind where the entity has been: a sword's swing, a car's lights
+    /// (Phase 41e).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trail: Option<TrailDesc>,
+    /// A property clip the entity plays: a door's swing, a light's flicker (Phase 42a).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub property_animation: Option<PropertyAnimationDesc>,
     /// Plays the skeletal animations of a skinned glTF mesh.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animator: Option<AnimatorDesc>,
@@ -1070,12 +1281,93 @@ pub struct EntityDesc {
     /// [`ReverbZoneDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reverb_zone: Option<ReverbZoneDesc>,
+    /// A box that keeps sub-levels in the world while a streaming source is inside it (see
+    /// [`StreamingVolumeDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streaming_volume: Option<StreamingVolumeDesc>,
+    /// An agent's memory: typed keys (Phase 45, see [`crate::ai::BlackboardDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blackboard: Option<crate::ai::BlackboardDesc>,
+    /// The behaviour tree the agent runs (see [`crate::ai::BehaviourDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behaviour: Option<crate::ai::BehaviourDesc>,
+    /// What the agent sees, hears and feels (see [`crate::ai::PerceptionDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perception: Option<crate::ai::PerceptionDesc>,
+    /// What agents' sight can find (see [`crate::ai::PerceivableDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perceivable: Option<crate::ai::PerceivableDesc>,
+    /// Wheels, an engine and brakes on a dynamic chassis (see [`crate::vehicle::VehicleDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vehicle: Option<crate::vehicle::VehicleDesc>,
+    /// A body of water placed here (see [`crate::water::WaterBodyDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub water_body: Option<crate::water::WaterBodyDesc>,
+    /// Floats a dynamic body on the water (see [`crate::water::BuoyancyDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buoyancy: Option<crate::water::BuoyancyDesc>,
+    /// Lets a character swim (see [`crate::water::SwimmerDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swimmer: Option<crate::water::SwimmerDesc>,
+    /// The weather inside a shape (see [`crate::weather_map::WeatherVolumeDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weather_volume: Option<crate::weather_map::WeatherVolumeDesc>,
+    /// A storm cell that starts here and drifts with the wind (see
+    /// [`crate::weather_map::StormCellDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storm_cell: Option<crate::weather_map::StormCellDesc>,
+    /// A source of wind round the entity (see [`crate::weather_map::WindMotorDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wind_motor: Option<crate::weather_map::WindMotorDesc>,
+    /// Gameplay tags the entity carries (Phase 54a): dotted names from the project's
+    /// `tags.ron`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    /// Attributes (Phase 54b), by name: their base and bounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes:
+        Option<std::collections::BTreeMap<String, ackee_gameplay::attributes::AttributeDesc>>,
+    /// Interactions the entity offers agents and the player (Phase 54e).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smart_object: Option<ackee_gameplay::smart_objects::SmartObjectDesc>,
     /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomDesc>,
     /// An opening between rooms, or between a room and the outside (see [`PortalDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub portal: Option<PortalDesc>,
+    /// A tilemap (Phase 58a): layers of tiles from a tile set, drawn in chunks, its collision
+    /// layers made into 2D chains and light occluders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tilemap: Option<ackee_2d::tilemap::Tilemap>,
+    /// 2D physics (Phase 58b): a body, a collider, a joint and a character, in the XY plane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physics_2d: Option<ackee_2d::physics::Physics2dDesc>,
+    /// A 2D light (Phase 58c).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_2d: Option<ackee_2d::light::Light2dDesc>,
+    /// A 2D skeleton from DragonBones JSON (Phase 58d).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skeleton_2d: Option<ackee_2d::skeleton::Skeleton2dDesc>,
+    /// A UI canvas on a quad in the scene (Phase 59c): gameplay draws into it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_canvas: Option<crate::ui::WorldCanvasDesc>,
+    /// The body breaks into pieces (see [`crate::destruction::DestructibleDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destructible: Option<crate::destruction::DestructibleDesc>,
+    /// The mesh squashes and springs back (see [`crate::destruction::SoftBodyDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_body: Option<crate::destruction::SoftBodyDesc>,
+    /// The light flares in the camera's lens (see [`crate::render_extras::LensFlareDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lens_flare: Option<crate::render_extras::LensFlareDesc>,
+    /// A crowd of a baked mesh (see [`crate::render_extras::VatCrowdDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vat_crowd: Option<crate::render_extras::VatCrowdDesc>,
+    /// The model drawn as an impostor in the distance (see
+    /// [`crate::render_extras::ImpostorDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impostor: Option<crate::render_extras::ImpostorDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -2645,6 +2937,20 @@ pub struct AtmosphereDesc {
     /// How wide the moon looks, in degrees. The second directional light is the moon, and it
     /// gets a flat disc of this size; zero draws none.
     pub moon_angular_diameter: f32,
+    /// How bright the Milky Way is drawn at night, 0 for none (Phase 50e). A band along the
+    /// galactic plane, turned with the stars by the latitude and the weather's clock.
+    #[reflect(range(0.0, 4.0))]
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub milky_way: f32,
+    /// Draw the moon as a sphere lit for the weather's date, with its phase and a textured
+    /// face, rather than a flat disc (Phase 50e).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub moon_phase: bool,
+    /// How bright the moon's dark side is with the Earth's light on it, as a fraction of the
+    /// lit side's light, strongest at new moon. About 0.02 on Earth.
+    #[reflect(range(0.0, 0.2))]
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub earthshine: f32,
 }
 
 impl Default for AtmosphereDesc {
@@ -2666,6 +2972,9 @@ impl Default for AtmosphereDesc {
             sun_angular_diameter: 0.545,
             limb_darkening: 0.6,
             moon_angular_diameter: 0.52,
+            milky_way: 0.0,
+            moon_phase: false,
+            earthshine: 0.0,
         }
     }
 }
@@ -2948,6 +3257,13 @@ pub struct ReflectionProbeDesc {
     /// How far inside the box's edge it fades into whatever is behind it, in meters.
     #[reflect(step = 0.1, range(0.0, 50.0))]
     pub blend: f32,
+    /// Where the cube captured from it at bake time is kept, relative to the asset directory
+    /// (Phase 50f): `ackee bake --reflections` (or the editor's Capture Reflections) draws the
+    /// scene from the probe's centre into it, and the Downlevel tier, which cannot trace
+    /// probes, lights a camera inside the box from it. The Full tier traces its own.
+    #[reflect(asset)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captured: Option<String>,
 }
 
 impl Default for ReflectionProbeDesc {
@@ -2955,6 +3271,7 @@ impl Default for ReflectionProbeDesc {
         Self {
             size: [10.0, 6.0, 10.0],
             blend: 1.0,
+            captured: None,
         }
     }
 }
@@ -3118,6 +3435,38 @@ impl Default for TerrainDesc {
             layer_friction: Vec::new(),
             load_radius: 500.0,
             tile_budget: 36,
+        }
+    }
+}
+
+/// A `streaming_volume` entity section (Phase 43c): a box that keeps scenes in the world
+/// while a streaming source -- an entity with a `streaming_source`, or the active camera -- is
+/// inside it.
+///
+/// Its `levels` (scene files, usually sub-levels the scene lists with `loaded: false`) start
+/// preloading on the I/O workers once a source comes within `margin` metres of the box, are
+/// added when it is inside, and are removed once every source is more than `margin` metres out
+/// of every volume naming them, so walking along a face does not load and unload them by turns.
+/// An add waits for its preload, so what a frame holds never depends on how fast the disk was.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct StreamingVolumeDesc {
+    /// Half-extents in metres, in the entity's local frame (so its scale scales the box).
+    pub half_extents: [f32; 3],
+    /// The scenes it keeps in the world, relative to the asset directory.
+    pub levels: Vec<String>,
+    /// Metres around the box in which its levels preload, and that a source must leave
+    /// before they go.
+    #[reflect(range(0.0, 1000.0), step = 1.0)]
+    pub margin: f32,
+}
+
+impl Default for StreamingVolumeDesc {
+    fn default() -> Self {
+        Self {
+            half_extents: [10.0, 10.0, 10.0],
+            levels: Vec::new(),
+            margin: 20.0,
         }
     }
 }
@@ -3333,6 +3682,11 @@ pub struct SpriteDesc {
     /// Animation to start with.
     #[reflect(label = "Plays at start")]
     pub play: Option<String>,
+    /// A nine-slice (Phase 58d): borders in texels of a frame (left, top, right, bottom) that
+    /// keep their size as the sprite stretches.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nine_slice: Option<[f32; 4]>,
 }
 
 impl Default for SpriteDesc {
@@ -3349,6 +3703,7 @@ impl Default for SpriteDesc {
             frame: 0,
             animations: Vec::new(),
             play: None,
+            nine_slice: None,
         }
     }
 }
@@ -3453,6 +3808,417 @@ pub struct ParticlesDesc {
     pub duration: Option<f32>,
     /// Remove the entity once it has stopped emitting and all particles died.
     pub despawn_when_done: bool,
+    /// Size over the particle's life (Phase 41a), in place of `size`'s straight line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_curve: Option<CurveDesc>,
+    /// Linear RGBA over the particle's life, in place of `color_start` to `color_end`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_gradient: Option<GradientDesc>,
+    /// Multiplies the alpha over the particle's life.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha_curve: Option<CurveDesc>,
+    /// Multiplies the particle's velocity over its life: 1 as it is, 0 stopped. An emitter
+    /// with this or `drag_curve` is stepped on the CPU rather than placed in closed form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed_curve: Option<CurveDesc>,
+    /// Multiplies `drag` over the particle's life.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drag_curve: Option<CurveDesc>,
+    /// The billboard's turn at birth, drawn between the two, in degrees.
+    #[serde(skip_serializing_if = "is_zero_range")]
+    pub rotation: [f32; 2],
+    /// Degrees added to the turn at birth over the particle's life.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation_curve: Option<CurveDesc>,
+    /// The texture as a sprite sheet the particle plays through (Phase 41b).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flipbook: Option<FlipbookDesc>,
+    /// Metres over which a particle fades out where it meets the scene behind it, so smoke
+    /// does not show a hard line on the ground (Phase 41b); 0 for none.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    #[reflect(range(0.0, 10.0))]
+    pub soft: f32,
+    /// What particles do where they meet something (Phase 41c).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collision: Option<ParticleCollisionDesc>,
+    /// Other emitters fired by this one's particles' births, deaths and collisions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sub_emitters: Vec<SubEmitterDesc>,
+    /// Each particle drawn as a mesh rather than a billboard (Phase 41d): debris, leaves,
+    /// shell casings.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<ParticleMeshDesc>,
+    /// Seconds of its velocity a billboard is stretched along (Phase 41d): its length grows
+    /// by its speed times this, trailing behind it, so sparks and rain streak. 0 for none.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    #[reflect(range(0.0, 1.0))]
+    pub stretch: f32,
+    /// A ribbon each particle leaves behind it (Phase 41e).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trail: Option<TrailDesc>,
+}
+
+/// A trail (Phase 41e): a camera-facing ribbon through the points something has passed,
+/// each kept for `lifetime` seconds. Its width and colour run from its head (0, where the
+/// thing is now) to its tail (1, the oldest point).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct TrailDesc {
+    /// Seconds a point of the trail lasts: how far back in time the tail is.
+    #[reflect(range(0.01, 10.0))]
+    pub lifetime: f32,
+    /// Metres the head moves before it leaves a point behind.
+    #[reflect(range(0.001, 2.0))]
+    pub min_distance: f32,
+    /// The most points a trail keeps; the oldest go first.
+    #[reflect(range(2.0, 256.0))]
+    pub max_points: u32,
+    /// Width in metres at the head and at the tail.
+    pub width: [f32; 2],
+    /// Width along the trail, replacing `width`'s straight line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width_curve: Option<CurveDesc>,
+    #[reflect(color)]
+    pub color_start: [f32; 4],
+    #[reflect(color)]
+    pub color_end: [f32; 4],
+    /// Colour along the trail, replacing `color_start` and `color_end`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_gradient: Option<GradientDesc>,
+    /// Alpha along the trail, multiplying the colour's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha_curve: Option<CurveDesc>,
+    /// Stretched along the trail, head to tail, and across it; without one the ribbon is
+    /// solid down the middle and soft at its edges.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+    pub additive: bool,
+    /// A particle's trail takes the particle's colour too.
+    pub inherit_color: bool,
+}
+
+impl Default for TrailDesc {
+    fn default() -> Self {
+        Self {
+            lifetime: 0.5,
+            min_distance: 0.05,
+            max_points: 64,
+            width: [0.1, 0.0],
+            width_curve: None,
+            color_start: [1.0, 1.0, 1.0, 1.0],
+            color_end: [1.0, 1.0, 1.0, 0.0],
+            color_gradient: None,
+            alpha_curve: None,
+            texture: None,
+            additive: true,
+            inherit_color: true,
+        }
+    }
+}
+
+impl TrailDesc {
+    /// The width and colour at `t` along the trail, 0 at its head and 1 at its tail.
+    pub fn sample(&self, t: f32) -> (f32, [f32; 4]) {
+        let t = t.clamp(0.0, 1.0);
+        let width = self
+            .width_curve
+            .as_ref()
+            .map_or(self.width[0] + (self.width[1] - self.width[0]) * t, |c| {
+                c.sample(t)
+            });
+        let mut color = match &self.color_gradient {
+            Some(gradient) => gradient.sample(t),
+            None => std::array::from_fn(|c| {
+                self.color_start[c] + (self.color_end[c] - self.color_start[c]) * t
+            }),
+        };
+        if let Some(alpha) = &self.alpha_curve {
+            color[3] *= alpha.sample(t);
+        }
+        (width.max(0.0), color)
+    }
+}
+
+/// Particles drawn as meshes (Phase 41d): each live particle an instance of `mesh` in
+/// `material`, through the vertex path, scaled by its size, tinted by its colour and faded by
+/// its alpha as an appearance override fades a model (ADR 0070).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParticleMeshDesc {
+    pub mesh: MeshDesc,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<MaterialDesc>,
+    /// How each mesh is turned.
+    #[serde(default)]
+    pub orient: ParticleOrient,
+}
+
+/// How a mesh particle is turned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParticleOrient {
+    /// By its turn ([`ParticlesDesc::rotation`] and its curve), about an axis across the way
+    /// it was thrown: a tumble.
+    #[default]
+    Tumble,
+    /// Its +Y along its velocity: arrows, shell casings, streaks.
+    Velocity,
+}
+
+/// What a particle does where it meets a surface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum CollisionResponse {
+    /// Reflects off it, losing what `bounce` and `friction` say.
+    #[default]
+    Bounce,
+    /// Stays where it hit for the rest of its life.
+    Stick,
+    /// Dies there.
+    Die,
+}
+
+/// Collision for an emitter's particles (Phase 41c): against the physics scene, on every tier
+/// and with events (`physics`), and against the frame's depth buffer on the Full tier, which
+/// changes only what is drawn (`depth`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ParticleCollisionDesc {
+    pub response: CollisionResponse,
+    /// How much of the speed into the surface a bounce keeps, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    pub bounce: f32,
+    /// How much of the speed along the surface a bounce loses, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    pub friction: f32,
+    /// Test against the physics scene's colliders (on the CPU, every tier).
+    pub physics: bool,
+    /// The collision layers the physics test hits; empty for every layer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
+    /// Test against the frame's depth on the Full tier: what is drawn only.
+    pub depth: bool,
+}
+
+impl Default for ParticleCollisionDesc {
+    fn default() -> Self {
+        Self {
+            response: CollisionResponse::Bounce,
+            bounce: 0.4,
+            friction: 0.2,
+            physics: true,
+            layers: Vec::new(),
+            depth: false,
+        }
+    }
+}
+
+/// What fires a sub-emitter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub enum SubEmitterEvent {
+    Birth,
+    #[default]
+    Death,
+    Collision,
+}
+
+/// Another emitter fired at a particle's birth, death or collision (Phase 41c): `count` of its
+/// particles where the event was, given `inherit_velocity` of the particle's velocity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct SubEmitterDesc {
+    pub on: SubEmitterEvent,
+    /// A `*.particles.ron` file holding the sub-emitter's own description, relative to the asset
+    /// directory. A file rather than a description inside this one, so effects can share it.
+    #[reflect(asset)]
+    pub particles: String,
+    pub count: u32,
+    #[reflect(range(0.0, 1.0))]
+    pub inherit_velocity: f32,
+}
+
+impl Default for SubEmitterDesc {
+    fn default() -> Self {
+        Self {
+            on: SubEmitterEvent::Death,
+            particles: String::new(),
+            count: 4,
+            inherit_velocity: 0.0,
+        }
+    }
+}
+
+/// A sprite sheet a particle plays through: `columns` by `rows` frames, left to right and top to
+/// bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct FlipbookDesc {
+    #[reflect(range(1.0, 255.0))]
+    pub columns: u32,
+    #[reflect(range(1.0, 255.0))]
+    pub rows: u32,
+    /// Frames used, from the first; 0 for every cell.
+    pub frames: u32,
+    /// Frames a second, looping; 0 plays the frames once over the particle's life.
+    pub fps: f32,
+    /// Crossfade from each frame to the next, rather than step.
+    pub blend: bool,
+}
+
+impl Default for FlipbookDesc {
+    fn default() -> Self {
+        Self {
+            columns: 4,
+            rows: 4,
+            frames: 0,
+            fps: 0.0,
+            blend: true,
+        }
+    }
+}
+
+impl FlipbookDesc {
+    /// Frames played: `frames`, or every cell, never more than there are cells.
+    pub fn frame_count(&self) -> u32 {
+        let cells = self.columns.clamp(1, 255) * self.rows.clamp(1, 255);
+        match self.frames {
+            0 => cells,
+            n => n.min(cells),
+        }
+    }
+
+    /// The frame shown `age` seconds into a life `t` of the way through: its whole part is the
+    /// frame, its fraction how far the crossfade to the next has gone (0 without blending).
+    pub fn frame(&self, age: f32, t: f32) -> f32 {
+        let n = self.frame_count() as f32;
+        let frame = if self.fps > 0.0 {
+            let x = age * self.fps;
+            x - n * (x / n).floor()
+        } else {
+            (t.clamp(0.0, 1.0) * n).min(n - 1.0)
+        };
+        if self.blend { frame } else { frame.floor() }
+    }
+
+    /// The sheet as instances carry it: columns and rows in one number (`columns * 256 +
+    /// rows`), and the frame count, negative when it loops.
+    pub fn sheet(&self) -> [f32; 2] {
+        let packed = (self.columns.clamp(1, 255) * 256 + self.rows.clamp(1, 255)) as f32;
+        let n = self.frame_count() as f32;
+        [packed, if self.fps > 0.0 { -n } else { n }]
+    }
+}
+
+fn is_zero_range(range: &[f32; 2]) -> bool {
+    *range == [0.0, 0.0]
+}
+
+/// One point of a [`CurveDesc`]: a value at a fraction of a particle's life.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct CurveKey {
+    /// 0 at birth, 1 at death.
+    #[reflect(range(0.0, 1.0))]
+    pub t: f32,
+    pub value: f32,
+}
+
+/// A number over a particle's life (Phase 41a): straight lines between its keys, the first
+/// key's value before it and the last's after.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct CurveDesc {
+    pub keys: Vec<CurveKey>,
+}
+
+impl CurveDesc {
+    /// A curve through `keys` (`(t, value)` pairs).
+    pub fn new(keys: &[(f32, f32)]) -> Self {
+        Self {
+            keys: keys
+                .iter()
+                .map(|&(t, value)| CurveKey { t, value })
+                .collect(),
+        }
+    }
+
+    /// The value at `t` (keys in any order; sorted by `t` here).
+    pub fn sample(&self, t: f32) -> f32 {
+        let mut keys: Vec<CurveKey> = self
+            .keys
+            .iter()
+            .copied()
+            .filter(|k| k.t.is_finite() && k.value.is_finite())
+            .collect();
+        keys.sort_by(|a, b| a.t.total_cmp(&b.t));
+        sample_keys(&keys, t, |k| k.t, |k| k.value, |a, b, f| a + (b - a) * f).unwrap_or(1.0)
+    }
+}
+
+/// One point of a [`GradientDesc`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct GradientKey {
+    #[reflect(range(0.0, 1.0))]
+    pub t: f32,
+    /// Linear RGBA.
+    #[reflect(color)]
+    pub color: [f32; 4],
+}
+
+/// A colour over a particle's life (Phase 41a), in straight lines between its keys.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct GradientDesc {
+    pub keys: Vec<GradientKey>,
+}
+
+impl GradientDesc {
+    /// A gradient through `keys` (`(t, rgba)` pairs).
+    pub fn new(keys: &[(f32, [f32; 4])]) -> Self {
+        Self {
+            keys: keys
+                .iter()
+                .map(|&(t, color)| GradientKey { t, color })
+                .collect(),
+        }
+    }
+
+    /// The colour at `t`.
+    pub fn sample(&self, t: f32) -> [f32; 4] {
+        let mut keys: Vec<GradientKey> = self
+            .keys
+            .iter()
+            .copied()
+            .filter(|k| k.t.is_finite() && k.color.iter().all(|c| c.is_finite()))
+            .collect();
+        keys.sort_by(|a, b| a.t.total_cmp(&b.t));
+        sample_keys(
+            &keys,
+            t,
+            |k| k.t,
+            |k| k.color,
+            |a, b, f| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f),
+        )
+        .unwrap_or([1.0; 4])
+    }
+}
+
+/// Straight lines between sorted keys; `None` with no keys.
+fn sample_keys<K, V: Copy>(
+    keys: &[K],
+    t: f32,
+    at: impl Fn(&K) -> f32,
+    value: impl Fn(&K) -> V,
+    lerp: impl Fn(V, V, f32) -> V,
+) -> Option<V> {
+    let first = keys.first()?;
+    if t <= at(first) {
+        return Some(value(first));
+    }
+    for pair in keys.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if t <= at(b) {
+            let span = at(b) - at(a);
+            let f = if span > 0.0 { (t - at(a)) / span } else { 1.0 };
+            return Some(lerp(value(a), value(b), f));
+        }
+    }
+    keys.last().map(value)
 }
 
 impl Default for ParticlesDesc {
@@ -3479,8 +4245,294 @@ impl Default for ParticlesDesc {
             emitting: true,
             duration: None,
             despawn_when_done: false,
+            size_curve: None,
+            color_gradient: None,
+            alpha_curve: None,
+            speed_curve: None,
+            drag_curve: None,
+            rotation: [0.0, 0.0],
+            rotation_curve: None,
+            flipbook: None,
+            soft: 0.0,
+            collision: None,
+            sub_emitters: Vec::new(),
+            mesh: None,
+            stretch: 0.0,
+            trail: None,
         }
     }
+}
+
+/// What a property clip file is called: `<name>.propclip.ron` (Phase 42a).
+pub const PROPERTY_CLIP_SUFFIX: &str = ".propclip.ron";
+
+/// A property clip (Phase 42a): tracks that key reflected fields over time -- a door's hinge
+/// turning, a light's intensity flickering, a material-free colour fading -- evaluated on the
+/// fixed tick. Engine components are named as ADR 0013 names them (`Transform`, `PointLight`);
+/// a gameplay component by its type name, short or qualified.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PropertyClip {
+    /// Seconds; 0 for as long as the last key.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub length: f32,
+    pub looping: bool,
+    pub tracks: Vec<PropertyTrack>,
+}
+
+impl PropertyClip {
+    /// How long the clip is: its `length`, or its last key's time.
+    pub fn duration(&self) -> f32 {
+        if self.length > 0.0 {
+            return self.length;
+        }
+        self.tracks
+            .iter()
+            .flat_map(|t| t.keys.iter().map(|k| k.time))
+            .fold(0.0, f32::max)
+    }
+
+    /// Reads a clip file.
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let text =
+            ackee_vfs::read_to_string(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        ron::from_str(&text).map_err(|e| format!("`{}`: {e}", path.display()))
+    }
+}
+
+/// One keyed field.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PropertyTrack {
+    /// Which entity: names of children down from the clip's own entity, joined by `/`
+    /// (`"Hinge"`, `"Door/Hinge"`); empty for the entity itself.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    pub component: String,
+    pub field: String,
+    /// In time order (sorted when the clip is played).
+    pub keys: Vec<PropertyKey>,
+}
+
+/// A field's value at a time, and how it eases to the next key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PropertyKey {
+    /// Seconds from the start of the clip.
+    pub time: f32,
+    /// As a scene writes a property ([`PropertyLiteral`]): a number, a list of numbers for a
+    /// vector, colour or quaternion, `true`/`false`, a string.
+    pub value: PropertyLiteral,
+    #[serde(default, skip_serializing_if = "Ease::is_linear")]
+    pub ease: Ease,
+}
+
+/// How a key eases to the next one. Values that cannot be blended (a bool, a string, an enum,
+/// an entity) step whatever this says.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum Ease {
+    #[default]
+    Linear,
+    /// Holds the key's value until the next key.
+    Step,
+    /// Slow out of the key and into the next (smoothstep).
+    Smooth,
+    /// By a curve from 0 to 1 over the gap: the editor's curve widget (Phase 41f).
+    Curve(CurveDesc),
+}
+
+impl Ease {
+    pub fn is_linear(&self) -> bool {
+        matches!(self, Self::Linear)
+    }
+
+    /// How far toward the next key a fraction `f` of the gap is.
+    pub fn apply(&self, f: f32) -> f32 {
+        let f = f.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => f,
+            Self::Step => 0.0,
+            Self::Smooth => f * f * (3.0 - 2.0 * f),
+            Self::Curve(curve) if curve.keys.is_empty() => f,
+            Self::Curve(curve) => curve.sample(f),
+        }
+    }
+}
+
+/// An entity playing a property clip (Phase 42a).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct PropertyAnimationDesc {
+    /// The `*.propclip.ron` file, relative to the asset directory.
+    #[reflect(asset)]
+    pub clip: String,
+    /// Whether it plays from the start of the scene.
+    pub playing: bool,
+    #[reflect(range(0.0, 4.0))]
+    pub speed: f32,
+}
+
+impl Default for PropertyAnimationDesc {
+    fn default() -> Self {
+        Self {
+            clip: String::new(),
+            playing: true,
+            speed: 1.0,
+        }
+    }
+}
+
+/// What a sequence file is called: `<name>.sequence.ron` (Phase 42b).
+pub const SEQUENCE_SUFFIX: &str = ".sequence.ron";
+
+/// A sequence (Phase 42b): a cutscene, a door opening with its light and its sound, a camera
+/// move -- tracks of the scene's entities, named by path from a top-level entity
+/// (`"Villa/Front door/Hinge"`), keyed in seconds from the start.
+///
+/// Every key that is a moment rather than a value (a cut, a clip started, a sound, a burst, an
+/// event) happens once, on the fixed tick whose step reaches its time, in the order of the
+/// tracks below and then of the keys within a track.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SequenceDesc {
+    /// Seconds; 0 for as long as its last key.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub length: f32,
+    /// What its properties, transforms and cameras are left as when it stops, at its end or
+    /// part way.
+    pub stop: SequenceStop,
+    /// Fields keyed over time, transforms among them (`component: "Transform"`), as a
+    /// property clip's tracks are; their `target` is a path from the scene's top.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<PropertyTrack>,
+    /// Which camera the frame is drawn from.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub camera: Vec<CameraCut>,
+    /// Clips started on characters' animators.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub animation: Vec<AnimationKey>,
+    /// Sounds played.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<SoundKey>,
+    /// Emitters burst, started or stopped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub particles: Vec<ParticleKey>,
+    /// Functions of gameplay components -- Rust, C++ or graphs -- called.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<EventKey>,
+    /// Captions shown (Phase 59e): who speaks, what, and for how long, as gameplay's
+    /// `caption_show` shows them, so a cutscene's lines are captioned with its sounds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub captions: Vec<CaptionKey>,
+}
+
+/// A caption a sequence shows (Phase 59e).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaptionKey {
+    pub time: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    /// A string key in the run's locale, or the line itself.
+    pub text: String,
+    /// How long it shows.
+    pub seconds: f32,
+}
+
+impl SequenceDesc {
+    /// How long the sequence is: its `length`, or its last key's time.
+    pub fn duration(&self) -> f32 {
+        if self.length > 0.0 {
+            return self.length;
+        }
+        let keys = self
+            .properties
+            .iter()
+            .flat_map(|t| t.keys.iter().map(|k| k.time))
+            .chain(self.camera.iter().map(|k| k.time + k.blend.max(0.0)))
+            .chain(self.animation.iter().map(|k| k.time))
+            .chain(self.audio.iter().map(|k| k.time))
+            .chain(self.particles.iter().map(|k| k.time))
+            .chain(self.events.iter().map(|k| k.time))
+            .chain(self.captions.iter().map(|k| k.time));
+        keys.fold(0.0, f32::max)
+    }
+
+    /// Reads a sequence file.
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let text =
+            ackee_vfs::read_to_string(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        ron::from_str(&text).map_err(|e| format!("`{}`: {e}", path.display()))
+    }
+}
+
+/// What a sequence leaves behind when it stops.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SequenceStop {
+    /// Everything as the sequence last set it.
+    #[default]
+    Keep,
+    /// Every field and camera it touched as it was before it started.
+    Restore,
+}
+
+/// A cut to a camera, or a blend to it over `blend` seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraCut {
+    pub time: f32,
+    /// The camera entity, by path.
+    pub camera: String,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub blend: f32,
+}
+
+/// A clip started on a character.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimationKey {
+    pub time: f32,
+    pub target: String,
+    pub clip: String,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub blend: f32,
+    #[serde(default)]
+    pub looping: bool,
+}
+
+/// A sound played, from the asset directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SoundKey {
+    pub time: f32,
+    pub sound: String,
+    #[serde(default = "one_f32")]
+    pub volume: f32,
+}
+
+fn one_f32() -> f32 {
+    1.0
+}
+
+/// Something done to an emitter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParticleKey {
+    pub time: f32,
+    pub target: String,
+    pub action: ParticleAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParticleAction {
+    Burst(u32),
+    Start,
+    Stop,
+}
+
+/// A function of a gameplay component called: a module's (Rust or C++) or a graph's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventKey {
+    pub time: f32,
+    pub target: String,
+    pub component: String,
+    pub function: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<PropertyLiteral>,
 }
 
 /// A ragdoll for a skinned glTF mesh: physics bodies for its bones, from a `*.ragdoll.ron`
@@ -4698,14 +5750,27 @@ impl SceneFile {
         ron::ser::to_string_pretty(self, config).expect("scene data always serializes")
     }
 
+    /// Writes the scene, through a temporary file renamed over `path`, so a crash while
+    /// writing leaves the old file whole. Save slots go through [`crate::save_slot`], which
+    /// adds a backup, a version and a checksum.
     pub fn save(&self, path: &Path) -> Result<(), SceneError> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        std::fs::write(path, self.to_ron()).map_err(|e| SceneError::Write {
+        let error = |e: std::io::Error| SceneError::Write {
             path: path.into(),
             message: e.to_string(),
-        })
+        };
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".tmp");
+        let temp = path.with_file_name(name);
+        {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&temp).map_err(error)?;
+            file.write_all(self.to_ron().as_bytes()).map_err(error)?;
+            file.sync_all().map_err(error)?;
+        }
+        std::fs::rename(&temp, path).map_err(error)
     }
 
     /// Replaces every `prefab` reference with the merged prefab contents, so the result
@@ -4718,6 +5783,7 @@ impl SceneFile {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             entities,
+            added_scenes: self.added_scenes.clone(),
             ..self.clone_settings()
         })
     }
@@ -4760,6 +5826,9 @@ impl SceneFile {
             environment: self.environment.clone(),
             globals: self.globals.clone(),
             entities: Vec::new(),
+            added_scenes: Vec::new(),
+            sub_levels: self.sub_levels.clone(),
+            world_origin: self.world_origin,
         }
     }
 }
@@ -4832,6 +5901,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
                 transform: _,
                 components: _,
                 children: _,
+                level: _,
                 $($field),*
             } = instance;
             $( if $field.is_some() { merged.$field.clone_from($field); } )*
@@ -4861,6 +5931,8 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         sprite,
         camera_2d,
         particles,
+        trail,
+        property_animation,
         animator,
         character,
         socket,
@@ -4872,8 +5944,33 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         nav_link,
         nav_area,
         reverb_zone,
+        streaming_volume,
+        blackboard,
+        behaviour,
+        perception,
+        perceivable,
+        vehicle,
+        water_body,
+        buoyancy,
+        swimmer,
+        weather_volume,
+        storm_cell,
+        wind_motor,
+        tags,
+        attributes,
+        smart_object,
         room,
-        portal
+        portal,
+        tilemap,
+        physics_2d,
+        light_2d,
+        skeleton_2d,
+        world_canvas,
+        destructible,
+        soft_body,
+        lens_flare,
+        vat_crowd,
+        impostor
     );
     for component in &instance.components {
         match merged
@@ -4891,6 +5988,40 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_flipbook_plays_its_frames_once_over_life_or_loops_at_its_rate() {
+        let once = FlipbookDesc {
+            columns: 4,
+            rows: 2,
+            frames: 6,
+            fps: 0.0,
+            blend: false,
+        };
+        assert_eq!(once.frame_count(), 6);
+        assert_eq!(once.frame(0.0, 0.0), 0.0);
+        assert_eq!(once.frame(0.0, 0.5), 3.0);
+        assert_eq!(
+            once.frame(0.0, 1.0),
+            5.0,
+            "the last frame at death, not past it"
+        );
+        assert_eq!(once.sheet(), [4.0 * 256.0 + 2.0, 6.0]);
+        let looping = FlipbookDesc {
+            fps: 10.0,
+            blend: true,
+            frames: 0,
+            ..once
+        };
+        assert_eq!(looping.frame_count(), 8);
+        assert!(
+            (looping.frame(0.95, 0.0) - 1.5).abs() < 1e-5,
+            "9.5 frames in wraps to 1.5"
+        );
+        assert_eq!(looping.sheet()[1], -8.0, "negative when it loops");
+        let too_many = FlipbookDesc { frames: 99, ..once };
+        assert_eq!(too_many.frame_count(), 8);
+    }
     use super::*;
 
     /// `follow` is read where it is written and left out where it is false, so scenes written
@@ -4935,6 +6066,8 @@ mod tests {
             [
                 "skybox",
                 "sky_intensity",
+                "image_sky_weight",
+                "star_catalogue",
                 "exposure",
                 "bloom_threshold",
                 "bloom_intensity",
@@ -6279,8 +7412,33 @@ mod tests {
             nav_link: Some(crate::navigation::NavLinkDesc::default()),
             nav_area: Some(crate::navigation::NavAreaDesc::default()),
             reverb_zone: Some(ReverbZoneDesc::default()),
+            streaming_volume: Some(StreamingVolumeDesc::default()),
+            blackboard: Some(crate::ai::BlackboardDesc::default()),
+            behaviour: Some(crate::ai::BehaviourDesc::default()),
+            perception: Some(crate::ai::PerceptionDesc::default()),
+            perceivable: Some(crate::ai::PerceivableDesc::default()),
+            vehicle: Some(crate::vehicle::VehicleDesc::default()),
+            water_body: Some(crate::water::WaterBodyDesc::default()),
+            buoyancy: Some(crate::water::BuoyancyDesc::default()),
+            swimmer: Some(crate::water::SwimmerDesc::default()),
+            weather_volume: Some(crate::weather_map::WeatherVolumeDesc::default()),
+            storm_cell: Some(crate::weather_map::StormCellDesc::default()),
+            wind_motor: Some(crate::weather_map::WindMotorDesc::default()),
+            tags: Some(vec!["Status.Burning".into()]),
+            attributes: Some(Default::default()),
+            smart_object: Some(Default::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
+            tilemap: Some(ackee_2d::tilemap::Tilemap::new("tiles.tileset.ron")),
+            physics_2d: Some(Default::default()),
+            light_2d: Some(Default::default()),
+            skeleton_2d: Some(Default::default()),
+            world_canvas: Some(Default::default()),
+            destructible: Some(Default::default()),
+            soft_body: Some(Default::default()),
+            lens_flare: Some(Default::default()),
+            vat_crowd: Some(Default::default()),
+            impostor: Some(Default::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

@@ -2,7 +2,8 @@
 //! `*.graph.ron` with its own undo history (of [`Edit::Graph`]s), and every change the graph
 //! editor makes goes through it: nodes, wires, pin values and settings, reroutes, comment
 //! boxes, copy and paste as RON, collapsing a selection into a function, variables,
-//! functions and event graphs, references, compiling, and searching the node registry.
+//! functions and event graphs, the events a component declares and the structs and enums a
+//! `Types` asset declares, references, compiling, and searching the node registry.
 //!
 //! An animation graph (`*.animgraph.ron`) is the same document with pose pins, which join
 //! pose pins only, and state machines, whose states and transitions are edited through the
@@ -17,9 +18,10 @@ use std::path::{Path, PathBuf};
 
 use ackee_engine::graph::compile::implicit_conversion;
 use ackee_engine::graph::{
-    CatalogEntry, Comment, Diagnostic, EventGraph, Function, GraphAsset, GraphBody, GraphContext,
-    GraphKind, Link, Node, NodeDef, NodeId, NodeKind, NodeRegistry, Param, PinDir, PinKind, PinRef,
-    PinType, PropertyLiteral, Section, State, StateMachine, Transition, TypeExpr, Variable,
+    CatalogEntry, Comment, Diagnostic, EnumDecl, EventDecl, EventGraph, FieldDecl, Function,
+    GraphAsset, GraphBody, GraphContext, GraphKind, Link, Local, Macro, Node, NodeDef, NodeId,
+    NodeKind, NodeRegistry, Param, PinDir, PinKind, PinRef, PinType, PropertyLiteral, Section,
+    State, StateMachine, StructDecl, Transition, TypeExpr, Variable, is_identifier,
 };
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +64,10 @@ struct Clipboard {
     comments: Vec<Comment>,
 }
 
-fn body<'a>(asset: &'a GraphAsset, section: &Section) -> Result<&'a dyn GraphBody, String> {
+pub(crate) fn body<'a>(
+    asset: &'a GraphAsset,
+    section: &Section,
+) -> Result<&'a dyn GraphBody, String> {
     let found: Option<&dyn GraphBody> = match section {
         Section::EventGraph(name) => asset.event_graph(name).map(|b| b as &dyn GraphBody),
         Section::Function(name) => asset.function(name).map(|b| b as &dyn GraphBody),
@@ -72,7 +77,7 @@ fn body<'a>(asset: &'a GraphAsset, section: &Section) -> Result<&'a dyn GraphBod
     found.ok_or_else(|| format!("the graph has no {}", section_name(section)))
 }
 
-fn body_mut<'a>(
+pub(crate) fn body_mut<'a>(
     asset: &'a mut GraphAsset,
     section: &Section,
 ) -> Result<&'a mut dyn GraphBody, String> {
@@ -428,12 +433,28 @@ impl GraphDocument {
             let def = self
                 .resolve(registry, section, pin.node())
                 .ok_or_else(|| format!("node {} is unknown", pin.node()))?;
-            let pins: Vec<_> = def
+            let mut pins: Vec<_> = def
                 .pins
                 .iter()
                 .filter(|p| p.name == pin.pin())
                 .cloned()
                 .collect();
+            // A field of a struct output (`Value.x`), wired whether or not the pin is split.
+            if pins.is_empty()
+                && let Some((_, _, ty)) = def.split_output(pin.pin())
+            {
+                pins.push(ackee_engine::graph::PinDef::output(pin.pin(), ty));
+            }
+            // A field of a split struct input (Phase 38c).
+            if let Some((_, _, ty)) = def.split_input(pin.pin())
+                && let Some((whole, _)) = pin.pin().split_once('.')
+                && body(self.asset(), section)
+                    .ok()
+                    .and_then(|b| b.node(pin.node()))
+                    .is_some_and(|n| n.split_inputs.contains(whole))
+            {
+                pins.push(ackee_engine::graph::PinDef::input(pin.pin(), ty));
+            }
             if pins.is_empty() {
                 return Err(format!("`{}` has no pin `{}`", def.title, pin.pin()));
             }
@@ -459,6 +480,16 @@ impl GraphDocument {
             return Err(format!(
                 "`{}` ({}) can't connect to `{}` ({})",
                 from_pin.name, from_pin.kind, to_pin.name, to_pin.kind
+            ));
+        }
+        if body(self.asset(), section)
+            .ok()
+            .and_then(|b| b.node(to.node()))
+            .is_some_and(|n| n.split_inputs.contains(to.pin()))
+        {
+            return Err(format!(
+                "`{}` is split: wire one of its fields instead",
+                to.pin()
             ));
         }
         Ok((Link::new(from, to), from_pin.kind.is_exec()))
@@ -545,6 +576,86 @@ impl GraphDocument {
             }
             Ok(())
         })
+    }
+
+    /// Names a custom event node and gives it parameters (its `name` and `params` settings, as
+    /// the file writes them): what the graph panel's Name and Parameters fields do, so a
+    /// designer never writes the settings' text.
+    pub fn set_custom_event(
+        &mut self,
+        section: &Section,
+        node: NodeId,
+        name: &str,
+        params: &[FieldDecl],
+    ) -> Result<(), String> {
+        if !is_identifier(name) {
+            return Err(format!("`{name}` may only use letters, digits and `_`"));
+        }
+        check_fields(params, "parameter")?;
+        let key = format!("custom event {node}");
+        self.edit("Edit Custom Event", Some(&key), |asset| {
+            let node = body_mut(asset, section)?
+                .node_mut(node)
+                .ok_or("no such node")?;
+            if node.key != "event.Custom" {
+                return Err("the node is not a custom event".into());
+            }
+            node.settings
+                .insert("name".into(), PropertyLiteral::Text(name.to_owned()));
+            if params.is_empty() {
+                node.settings.remove("params");
+            } else {
+                node.settings.insert(
+                    "params".into(),
+                    PropertyLiteral::List(
+                        params
+                            .iter()
+                            .map(|p| {
+                                PropertyLiteral::Map(BTreeMap::from([
+                                    ("name".to_owned(), PropertyLiteral::Text(p.name.clone())),
+                                    ("type".to_owned(), PropertyLiteral::Text(p.ty.to_string())),
+                                ]))
+                            })
+                            .collect(),
+                    ),
+                );
+            }
+            Ok(())
+        })
+    }
+
+    /// A custom event node's name and parameters, read back from its settings.
+    pub fn custom_event(
+        &self,
+        section: &Section,
+        node: NodeId,
+    ) -> Option<(String, Vec<FieldDecl>)> {
+        let node = body(&self.asset, section).ok()?.node(node)?;
+        if node.key != "event.Custom" {
+            return None;
+        }
+        let name = match node.settings.get("name") {
+            Some(PropertyLiteral::Text(name)) => name.clone(),
+            _ => String::new(),
+        };
+        let params = match node.settings.get("params") {
+            Some(PropertyLiteral::List(items)) => items
+                .iter()
+                .filter_map(|item| {
+                    let PropertyLiteral::Map(entries) = item else {
+                        return None;
+                    };
+                    let (Some(PropertyLiteral::Text(name)), Some(PropertyLiteral::Text(ty))) =
+                        (entries.get("name"), entries.get("type"))
+                    else {
+                        return None;
+                    };
+                    Some(FieldDecl::new(name, TypeExpr::parse(ty).ok()?))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Some((name, params))
     }
 
     /// Sets (or clears) a node setting, such as a Sequence's `outputs`.
@@ -739,9 +850,20 @@ impl GraphDocument {
         text: &str,
         at: [f32; 2],
     ) -> Result<Vec<NodeId>, String> {
+        self.paste_as("Paste", section, text, at)
+    }
+
+    /// [`Self::paste`], recorded under `label`.
+    pub(crate) fn paste_as(
+        &mut self,
+        label: &str,
+        section: &Section,
+        text: &str,
+        at: [f32; 2],
+    ) -> Result<Vec<NodeId>, String> {
         let clipboard: Clipboard =
             ron::from_str(text).map_err(|e| format!("the clipboard holds no graph nodes: {e}"))?;
-        self.edit("Paste", None, |asset| {
+        self.edit(label, None, |asset| {
             let body = body_mut(asset, section)?;
             let origin = clipboard
                 .nodes
@@ -794,6 +916,30 @@ impl GraphDocument {
         ids: &[NodeId],
         name: &str,
     ) -> Result<NodeId, String> {
+        self.collapse(registry, section, ids, name, false)
+    }
+
+    /// Moves the selected nodes into a new macro `name` and puts the macro in their place
+    /// (Phase 38a). As [`GraphDocument::collapse_to_function`], except that a macro may wait,
+    /// and its execution wires become pins named `exec` and `then`.
+    pub fn collapse_to_macro(
+        &mut self,
+        registry: &NodeRegistry,
+        section: &Section,
+        ids: &[NodeId],
+        name: &str,
+    ) -> Result<NodeId, String> {
+        self.collapse(registry, section, ids, name, true)
+    }
+
+    fn collapse(
+        &mut self,
+        registry: &NodeRegistry,
+        section: &Section,
+        ids: &[NodeId],
+        name: &str,
+        into_macro: bool,
+    ) -> Result<NodeId, String> {
         if !matches!(section, Section::EventGraph(_) | Section::Function(_)) {
             return Err("only event graphs and functions can be collapsed".into());
         }
@@ -826,7 +972,7 @@ impl GraphDocument {
                 NodeKind::Entry => {
                     return Err(format!("`{}` can't move into a function", def.title));
                 }
-                NodeKind::Latent => {
+                NodeKind::Latent if !into_macro => {
                     return Err(format!("`{}` waits, and functions can't", def.title));
                 }
                 _ => {}
@@ -882,8 +1028,13 @@ impl GraphDocument {
                 b.pin()
             ))
         };
-        // One function input per outside pin that feeds the selection.
-        let mut taken = BTreeSet::new();
+        // One input per outside pin that feeds the selection (a macro's execution pins keep
+        // their names free).
+        let mut taken: BTreeSet<String> = if into_macro {
+            BTreeSet::from(["exec".to_owned(), "then".to_owned()])
+        } else {
+            BTreeSet::new()
+        };
         let mut inputs: Vec<(PinRef, Param)> = Vec::new();
         for link in crossing_in.iter().filter(|l| !is_exec(l)) {
             if inputs.iter().any(|(from, _)| from == &link.from) {
@@ -896,8 +1047,12 @@ impl GraphDocument {
                 Param::new(param, value_type(&link.from, &link.to)?),
             ));
         }
-        // One function output per selected pin read outside.
-        let mut taken = BTreeSet::new();
+        // One output per selected pin read outside.
+        let mut taken: BTreeSet<String> = if into_macro {
+            BTreeSet::from(["exec".to_owned(), "then".to_owned()])
+        } else {
+            BTreeSet::new()
+        };
         let mut outputs: Vec<(PinRef, Param)> = Vec::new();
         for link in crossing_out.iter().filter(|l| !is_exec(l)) {
             if outputs.iter().any(|(from, _)| from == &link.from) {
@@ -932,6 +1087,79 @@ impl GraphDocument {
         let highest = selected.iter().map(|id| id.0).max().unwrap_or(0);
         let entry = NodeId(highest + 1);
         let ret = NodeId(highest + 2);
+        let inner_links: Vec<Link> = links
+            .iter()
+            .filter(|l| inside(&l.from) && inside(&l.to))
+            .cloned()
+            .collect();
+        if into_macro {
+            let mut def = Macro {
+                name: name.to_owned(),
+                ..Macro::default()
+            };
+            if !exec_in.is_empty() {
+                def.inputs.push(Param::new("exec", PinType::Exec));
+            }
+            def.inputs.extend(inputs.iter().map(|(_, p)| p.clone()));
+            if !exec_out.is_empty() {
+                def.outputs.push(Param::new("then", PinType::Exec));
+            }
+            def.outputs.extend(outputs.iter().map(|(_, p)| p.clone()));
+            def.nodes = nodes;
+            def.nodes
+                .push(Node::new(entry, "macro.Entry", [min[0] - 300.0, min[1]]));
+            def.nodes
+                .push(Node::new(ret, "macro.Exit", [max[0] + 300.0, min[1]]));
+            def.links = inner_links;
+            if let Some(target) = exec_in.first() {
+                def.links
+                    .push(Link::new(PinRef::new(entry, "exec"), (*target).clone()));
+            }
+            if let Some(source_pin) = exec_out.first() {
+                def.links
+                    .push(Link::new((*source_pin).clone(), PinRef::new(ret, "then")));
+            }
+            for (outside, param) in &inputs {
+                for link in crossing_in.iter().filter(|l| &l.from == outside) {
+                    def.links
+                        .push(Link::new(PinRef::new(entry, &param.name), link.to.clone()));
+                }
+            }
+            for (inner, param) in &outputs {
+                def.links
+                    .push(Link::new(inner.clone(), PinRef::new(ret, &param.name)));
+            }
+            let key = format!("self.macro.{name}");
+            return self.edit("Collapse to Macro", None, |asset| {
+                asset.macros.push(def);
+                let body = body_mut(asset, section)?;
+                let call = body.next_id();
+                body.links_mut()
+                    .retain(|l| !inside(&l.from) && !inside(&l.to));
+                body.nodes_mut().retain(|n| !selected.contains(&n.id));
+                body.nodes_mut().push(Node::new(
+                    call,
+                    key.as_str(),
+                    [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0],
+                ));
+                let links = body.links_mut();
+                for link in crossing_in.iter().filter(|l| is_exec(l)) {
+                    links.push(Link::new(link.from.clone(), PinRef::new(call, "exec")));
+                }
+                for link in crossing_out.iter().filter(|l| is_exec(l)) {
+                    links.push(Link::new(PinRef::new(call, "then"), link.to.clone()));
+                }
+                for (outside, param) in &inputs {
+                    links.push(Link::new(outside.clone(), PinRef::new(call, &param.name)));
+                }
+                for (inner, param) in &outputs {
+                    for link in crossing_out.iter().filter(|l| &l.from == inner) {
+                        links.push(Link::new(PinRef::new(call, &param.name), link.to.clone()));
+                    }
+                }
+                Ok(call)
+            });
+        }
 
         let mut function = Function {
             name: name.to_owned(),
@@ -952,11 +1180,7 @@ impl GraphDocument {
                 .nodes
                 .push(Node::new(ret, "function.Return", [max[0] + 300.0, min[1]]));
         }
-        function.links = links
-            .iter()
-            .filter(|l| inside(&l.from) && inside(&l.to))
-            .cloned()
-            .collect();
+        function.links = inner_links;
         if let Some(target) = exec_in.first() {
             function
                 .links
@@ -1175,6 +1399,168 @@ impl GraphDocument {
         })
     }
 
+    // ----- Macros and locals (Phase 38a) -------------------------------------------------
+
+    /// Adds a macro that passes execution straight through (`exec` in, `then` out), and
+    /// returns its section.
+    pub fn add_macro(&mut self, name: &str) -> Result<Section, String> {
+        check_name(&self.asset, name)?;
+        if matches!(self.asset.kind, GraphKind::Types) {
+            return Err("a types asset holds only structs and enums".into());
+        }
+        self.edit("Add Macro", None, |asset| {
+            asset.macros.push(Macro {
+                name: name.to_owned(),
+                inputs: vec![Param::new("exec", PinType::Exec)],
+                outputs: vec![Param::new("then", PinType::Exec)],
+                nodes: vec![
+                    Node::new(NodeId(1), "macro.Entry", [0.0, 0.0]),
+                    Node::new(NodeId(2), "macro.Exit", [400.0, 0.0]),
+                ],
+                links: vec![Link::new(
+                    PinRef::new(NodeId(1), "exec"),
+                    PinRef::new(NodeId(2), "then"),
+                )],
+                ..Macro::default()
+            });
+            Ok(Section::Macro(name.to_owned()))
+        })
+    }
+
+    /// Replaces a macro's inputs and outputs (execution, wildcard and typed pins), tooltip
+    /// and category, keeping its body. A pin's wires inside the macro go with it when it is
+    /// removed or renamed.
+    pub fn set_macro_signature(
+        &mut self,
+        name: &str,
+        change: impl FnOnce(&mut Macro),
+    ) -> Result<(), String> {
+        let key = format!("macro {name}");
+        self.edit("Edit Macro", Some(&key), |asset| {
+            let def = asset
+                .macros
+                .iter_mut()
+                .find(|m| m.name == name)
+                .ok_or_else(|| format!("no macro `{name}`"))?;
+            let (nodes, links, comments) =
+                (def.nodes.clone(), def.links.clone(), def.comments.clone());
+            change(def);
+            def.name = name.to_owned();
+            let names: BTreeSet<&str> = def
+                .inputs
+                .iter()
+                .chain(&def.outputs)
+                .map(|p| p.name.as_str())
+                .collect();
+            if def
+                .inputs
+                .iter()
+                .chain(&def.outputs)
+                .any(|p| !is_identifier(&p.name))
+            {
+                return Err("a pin name may only use letters, digits and `_`".into());
+            }
+            if names.len() != def.inputs.len() + def.outputs.len() {
+                return Err("two of the macro's pins share a name".into());
+            }
+            (def.nodes, def.links, def.comments) = (nodes, links, comments);
+            // Wires to entry or exit pins that are gone go too.
+            let ends: BTreeMap<NodeId, &str> = def
+                .nodes
+                .iter()
+                .filter(|n| n.key == "macro.Entry" || n.key == "macro.Exit")
+                .map(|n| (n.id, n.key.as_str()))
+                .collect();
+            let inputs: BTreeSet<String> = def.inputs.iter().map(|p| p.name.clone()).collect();
+            let outputs: BTreeSet<String> = def.outputs.iter().map(|p| p.name.clone()).collect();
+            def.links.retain(|l| {
+                let keep = |end: &PinRef| match ends.get(&end.node()) {
+                    Some(&"macro.Entry") => inputs.contains(end.pin()),
+                    Some(_) => outputs.contains(end.pin()),
+                    None => true,
+                };
+                keep(&l.from) && keep(&l.to)
+            });
+            Ok(())
+        })
+    }
+
+    /// Renames a macro and every use of it.
+    pub fn rename_macro(&mut self, old: &str, new: &str) -> Result<(), String> {
+        check_name(&self.asset, new)?;
+        self.edit("Rename Macro", None, |asset| {
+            asset
+                .macros
+                .iter_mut()
+                .find(|m| m.name == old)
+                .ok_or_else(|| format!("no macro `{old}`"))?
+                .name = new.to_owned();
+            rename_keys(
+                asset,
+                &[(format!("self.macro.{old}"), format!("self.macro.{new}"))],
+            );
+            Ok(())
+        })
+    }
+
+    /// Removes a macro nothing uses.
+    pub fn remove_macro(&mut self, name: &str) -> Result<(), String> {
+        let uses = self
+            .find_references(&Reference::Macro(name.to_owned()))
+            .len();
+        if uses > 0 {
+            return Err(format!("`{name}` is used by {uses} node(s)"));
+        }
+        self.edit("Delete Macro", None, |asset| {
+            let before = asset.macros.len();
+            asset.macros.retain(|m| m.name != name);
+            if asset.macros.len() == before {
+                return Err(format!("no macro `{name}`"));
+            }
+            Ok(())
+        })
+    }
+
+    /// Replaces a function's locals. Names must be free in the function (no parameter or
+    /// other local has one) and defaults must be of their type.
+    pub fn set_locals(&mut self, function: &str, locals: Vec<Local>) -> Result<(), String> {
+        let def = self
+            .asset
+            .function(function)
+            .ok_or_else(|| format!("no function `{function}`"))?;
+        let mut names: BTreeSet<&str> = def
+            .inputs
+            .iter()
+            .chain(&def.outputs)
+            .map(|p| p.name.as_str())
+            .collect();
+        for local in &locals {
+            if !is_identifier(&local.name) {
+                return Err(format!(
+                    "`{}` may only use letters, digits and `_`",
+                    local.name
+                ));
+            }
+            if !names.insert(local.name.as_str()) {
+                return Err(format!(
+                    "`{}` is already a name in `{function}`",
+                    local.name
+                ));
+            }
+            if local.ty.names().is_empty()
+                && let Ok(ty) = local.ty.resolve(&|_| None)
+                && let Some(default) = &local.default
+                && default.to_value(&ty).is_none()
+            {
+                return Err(format!(
+                    "the default of `{}` is not of type `{}`",
+                    local.name, local.ty
+                ));
+            }
+        }
+        self.set_function_signature(function, |f| f.locals = locals)
+    }
+
     pub fn add_event_graph(&mut self, name: &str) -> Result<Section, String> {
         if self.asset.kind == GraphKind::Animation {
             return Err("an animation graph has one event graph, Evaluate".into());
@@ -1191,6 +1577,234 @@ impl GraphDocument {
                 ..EventGraph::default()
             });
             Ok(Section::EventGraph(name.to_owned()))
+        })
+    }
+
+    // ----- Declared events (Phase 37f) ----------------------------------------------------
+
+    /// The `event.Emit.<name>` nodes of the graph raising an event.
+    pub fn event_emitters(&self, name: &str) -> Vec<(Section, NodeId)> {
+        self.find_references(&Reference::Key(format!("event.Emit.{name}")))
+    }
+
+    fn check_event_name(&self, name: &str) -> Result<(), String> {
+        if self.asset.kind != GraphKind::Component {
+            return Err("only a component graph declares events".into());
+        }
+        if !is_identifier(name) {
+            return Err(format!("`{name}` may only use letters, digits and `_`"));
+        }
+        if self.asset.events.iter().any(|e| e.name == name) {
+            return Err(format!("the graph already declares an event `{name}`"));
+        }
+        Ok(())
+    }
+
+    /// Declares an event the component emits, with no parameters yet. Other graphs, C++ and
+    /// Rust hear it as they hear a module component's (`event.Bind.<Type>.<name>`).
+    pub fn add_event(&mut self, name: &str) -> Result<(), String> {
+        self.check_event_name(name)?;
+        self.edit("Add Event", None, |asset| {
+            asset.events.push(EventDecl {
+                name: name.to_owned(),
+                params: Vec::new(),
+            });
+            Ok(())
+        })
+    }
+
+    /// Replaces a declared event's parameters, which its Emit nodes then take as inputs.
+    pub fn set_event_params(&mut self, name: &str, params: Vec<FieldDecl>) -> Result<(), String> {
+        check_fields(&params, "parameter")?;
+        if let Some(param) = params.iter().find(|p| p.ty.has_collection()) {
+            return Err(format!(
+                "`{}` is a map or set, which other languages can't take",
+                param.name
+            ));
+        }
+        let key = format!("event {name}");
+        self.edit("Edit Event", Some(&key), |asset| {
+            asset
+                .events
+                .iter_mut()
+                .find(|e| e.name == name)
+                .ok_or_else(|| format!("no event `{name}`"))?
+                .params = params;
+            Ok(())
+        })
+    }
+
+    /// Renames a declared event and the graph's Emit nodes raising it. Graphs that bind to it
+    /// name it too and report the old name when they are compiled.
+    pub fn rename_event(&mut self, old: &str, new: &str) -> Result<(), String> {
+        self.check_event_name(new)?;
+        self.edit("Rename Event", None, |asset| {
+            asset
+                .events
+                .iter_mut()
+                .find(|e| e.name == old)
+                .ok_or_else(|| format!("no event `{old}`"))?
+                .name = new.to_owned();
+            rename_keys(
+                asset,
+                &[(format!("event.Emit.{old}"), format!("event.Emit.{new}"))],
+            );
+            Ok(())
+        })
+    }
+
+    /// Removes a declared event no Emit node raises.
+    pub fn remove_event(&mut self, name: &str) -> Result<(), String> {
+        let uses = self.event_emitters(name).len();
+        if uses > 0 {
+            return Err(format!("`{name}` is raised by {uses} node(s)"));
+        }
+        self.edit("Delete Event", None, |asset| {
+            let before = asset.events.len();
+            asset.events.retain(|e| e.name != name);
+            if asset.events.len() == before {
+                return Err(format!("no event `{name}`"));
+            }
+            Ok(())
+        })
+    }
+
+    // ----- Declared structs and enums (Phase 37g) ------------------------------------------
+
+    fn check_type_name(&self, name: &str) -> Result<(), String> {
+        if self.asset.kind != GraphKind::Types {
+            return Err("only a types asset declares structs and enums".into());
+        }
+        if !is_identifier(name) {
+            return Err(format!("`{name}` may only use letters, digits and `_`"));
+        }
+        if self.asset.structs.iter().any(|s| s.name == name)
+            || self.asset.enums.iter().any(|e| e.name == name)
+        {
+            return Err(format!("the asset already declares a type `{name}`"));
+        }
+        Ok(())
+    }
+
+    /// The fields of this asset's structs whose type names `name`.
+    fn type_uses(&self, name: &str) -> Vec<String> {
+        self.asset
+            .structs
+            .iter()
+            .flat_map(|s| {
+                s.fields
+                    .iter()
+                    .filter(|f| f.ty.names().contains(&name))
+                    .map(move |f| format!("{}.{}", s.name, f.name))
+            })
+            .collect()
+    }
+
+    /// Declares a struct with no fields yet (it needs one before the asset compiles).
+    pub fn add_struct(&mut self, name: &str) -> Result<(), String> {
+        self.check_type_name(name)?;
+        self.edit("Add Struct", None, |asset| {
+            asset.structs.push(StructDecl {
+                name: name.to_owned(),
+                fields: Vec::new(),
+            });
+            Ok(())
+        })
+    }
+
+    /// Replaces a struct's fields, in the order they are laid out.
+    pub fn set_struct_fields(&mut self, name: &str, fields: Vec<FieldDecl>) -> Result<(), String> {
+        check_fields(&fields, "field")?;
+        if let Some(field) = fields.iter().find(|f| f.ty.names().contains(&name)) {
+            return Err(format!(
+                "`{}` can't hold a `{name}` inside a `{name}`",
+                field.name
+            ));
+        }
+        let key = format!("struct {name}");
+        self.edit("Edit Struct", Some(&key), |asset| {
+            asset
+                .structs
+                .iter_mut()
+                .find(|s| s.name == name)
+                .ok_or_else(|| format!("no struct `{name}`"))?
+                .fields = fields;
+            Ok(())
+        })
+    }
+
+    /// Declares an enum with no values yet (it needs one before the asset compiles).
+    pub fn add_enum(&mut self, name: &str) -> Result<(), String> {
+        self.check_type_name(name)?;
+        self.edit("Add Enum", None, |asset| {
+            asset.enums.push(EnumDecl {
+                name: name.to_owned(),
+                values: Vec::new(),
+            });
+            Ok(())
+        })
+    }
+
+    /// Replaces an enum's values: names, each with the number it is saved and sent as.
+    pub fn set_enum_values(
+        &mut self,
+        name: &str,
+        values: Vec<(String, i32)>,
+    ) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
+        for (value, _) in &values {
+            if !is_identifier(value) {
+                return Err(format!("`{value}` may only use letters, digits and `_`"));
+            }
+            if !seen.insert(value.as_str()) {
+                return Err(format!("the value `{value}` is there twice"));
+            }
+        }
+        let key = format!("enum {name}");
+        self.edit("Edit Enum", Some(&key), |asset| {
+            asset
+                .enums
+                .iter_mut()
+                .find(|e| e.name == name)
+                .ok_or_else(|| format!("no enum `{name}`"))?
+                .values = values;
+            Ok(())
+        })
+    }
+
+    /// Renames a struct or enum and the asset's fields of its type. Graphs elsewhere that use
+    /// it name it too and report the old name when they are compiled.
+    pub fn rename_type(&mut self, old: &str, new: &str) -> Result<(), String> {
+        self.check_type_name(new)?;
+        self.edit("Rename Type", None, |asset| {
+            if let Some(decl) = asset.structs.iter_mut().find(|s| s.name == old) {
+                decl.name = new.to_owned();
+            } else if let Some(decl) = asset.enums.iter_mut().find(|e| e.name == old) {
+                decl.name = new.to_owned();
+            } else {
+                return Err(format!("no struct or enum `{old}`"));
+            }
+            for field in asset.structs.iter_mut().flat_map(|s| s.fields.iter_mut()) {
+                rename_named(&mut field.ty, old, new);
+            }
+            Ok(())
+        })
+    }
+
+    /// Removes a struct or enum no field of the asset uses.
+    pub fn remove_type(&mut self, name: &str) -> Result<(), String> {
+        let uses = self.type_uses(name);
+        if !uses.is_empty() {
+            return Err(format!("`{name}` is the type of {}", uses.join(", ")));
+        }
+        self.edit("Delete Type", None, |asset| {
+            let before = asset.structs.len() + asset.enums.len();
+            asset.structs.retain(|s| s.name != name);
+            asset.enums.retain(|e| e.name != name);
+            if asset.structs.len() + asset.enums.len() == before {
+                return Err(format!("no struct or enum `{name}`"));
+            }
+            Ok(())
         })
     }
 
@@ -1459,7 +2073,7 @@ fn state_machine_mut<'a>(
 }
 
 /// A free name for a variable or function of the graph.
-fn check_name(asset: &GraphAsset, name: &str) -> Result<(), String> {
+pub(crate) fn check_name(asset: &GraphAsset, name: &str) -> Result<(), String> {
     if !ackee_engine::graph::is_identifier(name) {
         return Err(format!("`{name}` may only use letters, digits and `_`"));
     }
@@ -1470,6 +2084,164 @@ fn check_name(asset: &GraphAsset, name: &str) -> Result<(), String> {
         return Err(format!("the graph already has something named `{name}`"));
     }
     Ok(())
+}
+
+/// What a new graph of a kind starts as: a component or animation graph with its event graph,
+/// a behaviour graph with a tree that waits (which an agent runs as it is), and the rest empty.
+pub fn starting_asset(kind: GraphKind) -> GraphAsset {
+    let mut asset = GraphAsset::new(kind);
+    if matches!(kind, GraphKind::Component | GraphKind::Animation) {
+        asset.event_graphs.push(EventGraph {
+            name: "EventGraph".into(),
+            ..Default::default()
+        });
+    }
+    if kind == GraphKind::Behaviour {
+        use ackee_engine::graph::behaviour::{Task, TreeNode, TreeNodeKind};
+        asset.tree = Some(
+            TreeNode::new(1, TreeNodeKind::Selector)
+                .with_children(vec![TreeNode::new(2, TreeNodeKind::Task(Task::Wait(1.0)))]),
+        );
+    }
+    asset
+}
+
+/// The name a new graph of a kind is given in the content browser.
+pub fn kind_label(kind: GraphKind) -> &'static str {
+    match kind {
+        GraphKind::Component => "Component Graph",
+        GraphKind::FunctionLibrary => "Function Library",
+        GraphKind::MacroLibrary => "Macro Library",
+        GraphKind::Animation => "Animation Graph",
+        GraphKind::Types => "Types",
+        GraphKind::Behaviour => "Behaviour Graph",
+        GraphKind::Synth => "Synth Graph",
+    }
+}
+
+/// Writes a new graph of `kind` into `dir`, named for its kind (numbered when the name is
+/// taken), and answers its path: what the content browser's New Graph menu does.
+pub fn new_graph_file(dir: &Path, kind: GraphKind) -> Result<PathBuf, String> {
+    let base = kind_label(kind).replace(' ', "");
+    let path = (1..)
+        .map(|n| match n {
+            1 => dir.join(format!("{base}{}", kind.extension())),
+            n => dir.join(format!("{base}{n}{}", kind.extension())),
+        })
+        .find(|p| !p.exists())
+        .expect("some name is free");
+    let mut document = GraphDocument::with_asset(&path, starting_asset(kind));
+    document.save()?;
+    Ok(path)
+}
+
+/// Fields or parameters as one line of text: `name: type, name: type`.
+pub fn fields_text(fields: &[FieldDecl]) -> String {
+    fields
+        .iter()
+        .map(|f| format!("{}: {}", f.name, f.ty))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Fields or parameters from `name: type, ...`, as the graph panel edits them.
+pub fn text_fields(text: &str) -> Result<Vec<FieldDecl>, String> {
+    top_level_parts(text)
+        .into_iter()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (name, ty) = part
+                .split_once(':')
+                .ok_or_else(|| format!("`{part}` needs a type: `name: type`"))?;
+            let ty = TypeExpr::parse(ty.trim()).map_err(|e| format!("`{part}`: {e}"))?;
+            Ok(FieldDecl::new(name.trim(), ty))
+        })
+        .collect()
+}
+
+/// `text` split at its commas outside `<...>`, so `names: map<string, i32>` stays one part.
+fn top_level_parts(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (at, c) in text.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth <= 0 => {
+                parts.push(&text[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// An enum's values as one line of text: `Common = 0, Rare = 5`.
+pub fn enum_values_text(values: &[(String, i32)]) -> String {
+    values
+        .iter()
+        .map(|(name, number)| format!("{name} = {number}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Enum values from `Name = number, ...`; a value written without a number takes the one after
+/// the value before it (the first, 0), as in C.
+pub fn text_enum_values(text: &str) -> Result<Vec<(String, i32)>, String> {
+    let mut next = 0i32;
+    text.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (name, number) = match part.split_once('=') {
+                Some((name, number)) => {
+                    let number: i32 = number
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("`{part}`: the number is not a whole number"))?;
+                    (name.trim(), number)
+                }
+                None => (part, next),
+            };
+            next = number.wrapping_add(1);
+            Ok((name.to_owned(), number))
+        })
+        .collect()
+}
+
+/// Fields or parameters with names that are identifiers, each once.
+fn check_fields(fields: &[FieldDecl], what: &str) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for field in fields {
+        if !is_identifier(&field.name) {
+            return Err(format!(
+                "the {what} `{}` may only use letters, digits and `_`",
+                field.name
+            ));
+        }
+        if !seen.insert(field.name.as_str()) {
+            return Err(format!("the {what} `{}` is there twice", field.name));
+        }
+    }
+    Ok(())
+}
+
+/// Renames an enum or struct wherever a type expression names it.
+fn rename_named(ty: &mut TypeExpr, old: &str, new: &str) {
+    match ty {
+        TypeExpr::Named(name) if name == old => *name = new.to_owned(),
+        TypeExpr::Simple(_) | TypeExpr::Named(_) => {}
+        TypeExpr::Array(inner) | TypeExpr::FixedArray(inner, _) | TypeExpr::Set(inner) => {
+            rename_named(inner, old, new);
+        }
+        TypeExpr::Map(key, value) => {
+            rename_named(key, old, new);
+            rename_named(value, old, new);
+        }
+    }
 }
 
 fn for_each_node(asset: &mut GraphAsset, mut f: impl FnMut(&mut Node)) {

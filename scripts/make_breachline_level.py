@@ -354,6 +354,9 @@ def build_player(scene):
         "transform: (translation: (0.0, 1.0, 3.0))",
         'collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4), layer: "player"))',
         "character_controller: Some((step_height: 0.35, max_slope_degrees: 50.0, snap_to_ground: 0.3))",
+        # Health and shield are attributes (Phase 54b); the game's MAX_HEALTH and MAX_SHIELD.
+        'tags: Some(["Team.Crew"])',
+        'attributes: Some({"health": (base: 100.0, max: 100.0), "shield": (base: 50.0, min: 0.0, max: 50.0)})',
         'components: [(type: "Game")]',
         children([camera]),
     ]))

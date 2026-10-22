@@ -5,26 +5,40 @@
 //! four times coarser and four times wider than the last. A cascade's corner snaps to its own
 //! voxel size, so what a voxel holds doesn't shimmer as the camera moves.
 //!
-//! A frame rebuilds them in three compute passes:
-//! 1. **Clear** empties the atomic buffers a voxel's albedo, normal and emissive light pack
-//!    into.
-//! 2. **Voxelize** ([`voxel_scene.wgsl`](../shaders/voxel_scene.wgsl)) runs once per object
-//!    and cascade the object reaches, a thread per triangle, writing with `atomicMax`. Two
-//!    surfaces in one voxel therefore always leave the same one behind, whatever order the
-//!    threads run in, and two runs of a frame voxelize identically.
-//! 3. **Resolve** unpacks the buffer into the albedo and normal 3D textures. The cascades
+//! A frame fills them in these steps:
+//! 1. **Voxelize** ([`voxel_scene.wgsl`](../shaders/voxel_scene.wgsl)) runs once per object
+//!    and cascade the object reaches, writing with `atomicMax`. Two surfaces in one voxel
+//!    therefore always leave the same one behind, whatever order the threads run in, and two
+//!    runs of a frame voxelize identically.
+//! 2. **Resolve** unpacks the buffer into the albedo and normal 3D textures. The cascades
 //!    stack along Z, so one texture serves all of them.
-//! 4. **Inject** ([`voxel_inject.wgsl`](../shaders/voxel_inject.wgsl)) lights every voxel that
+//! 3. **Inject** ([`voxel_inject.wgsl`](../shaders/voxel_inject.wgsl)) lights every voxel that
 //!    holds a surface like a Lambertian patch of it — the main light through its shadow
 //!    cascades, every point and spot light in range, and what the surface emits — and writes
 //!    the radiance leaving it. That is what rays marched through the clipmap read.
+//!
+//! Most of a scene stands still, and voxelizing it is most of the cost, so step 1 keeps what it
+//! can. A surface given unchanged for [`SETTLE_FRAMES`] frames in a row — the same mesh, in the
+//! same place, the same colour — goes into a second buffer, the *settled layer*, and is not
+//! voxelized again while its cascade stays where it is. A frame copies that layer over the
+//! buffer it fills and voxelizes only what moved on top. A cascade's share of the layer is
+//! rebuilt when the cascade snaps to a new corner or when a surface in it moves or goes, and a
+//! surface that comes to rest is added without one: `atomicMax` only ever adds. Because the
+//! maximum of the settled surfaces and then the moving ones is the maximum of them all, the
+//! voxels are bit for bit what voxelizing everything every frame gave.
+//!
+//! A rebuild is kept cheap too. A thread per triangle suits small triangles and is hopeless
+//! for a deck that crosses the cascade — one thread walks 4096 columns while the dispatches
+//! behind it wait — so a mesh remembers its longest triangles (`VoxelMesh`) and those get a
+//! thread per row of their footprint instead.
 //!
 //! The Full tier only: the passes need compute shaders and storage buffers. Skinned meshes and
 //! textured albedo aren't voxelized yet — a material's base color factor stands for its
 //! surface.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ackee_core::Handle;
 use ackee_core::math::{Mat4, Vec2, Vec3};
@@ -57,6 +71,171 @@ const OBJECT_STRIDE: u64 = 256;
 const VOXEL_CHANNELS: u64 = 3;
 /// Triangles per voxelize workgroup (`@workgroup_size(64)`).
 const TRIANGLES_PER_GROUP: u32 = 64;
+/// Frames in a row a surface has to be given unchanged before it joins the settled layer. One
+/// would do for something that moves every frame; a body the physics steps at 30 Hz under a
+/// 144 Hz display stands still for four frames at a time, and taking it in and out of the
+/// layer would rebuild its cascades each time it moved.
+pub const SETTLE_FRAMES: u32 = 8;
+/// The widest footprint, in voxels, a triangle's own thread rasterizes: at most this many
+/// columns squared. Wider ones get a thread per row. Must leave [`LARGE_MARGIN`] to spare.
+const LARGE_FOOTPRINT: u32 = 16;
+/// How much wider than a triangle's longest edge its footprint can be, in voxels: one for each
+/// end rounding outwards, and the rest for the arithmetic, since the shader measures the
+/// footprint and the CPU only bounds it. Erring high costs a few idle threads; erring low
+/// would lose a triangle.
+const LARGE_MARGIN: f32 = 3.5;
+/// Triangles a mesh lists for the rows pass at most, longest first.
+const LARGE_TRIANGLES_LISTED: usize = 4096;
+
+/// What the voxelizer keeps about a mesh besides its buffers. A copy is the same mesh: the frame
+/// half's copy of the mesh pool carries the same number.
+#[derive(Debug, Clone)]
+pub(crate) struct VoxelMesh {
+    /// Unlike a handle, never reused and never kept across [`Renderer::replace_mesh`]: the
+    /// settled layer knows a surface by it, and new vertices must not pass for the old ones.
+    ///
+    /// [`Renderer::replace_mesh`]: crate::Renderer::replace_mesh
+    id: u64,
+    /// Whether something rewrites the vertices in place (a cloth copy). Such a mesh looks the
+    /// same from one frame to the next and isn't, so it never settles.
+    rewritten: bool,
+    large: Option<LargeTriangles>,
+}
+
+/// A mesh's longest triangles, for the rows pass.
+#[derive(Debug, Clone)]
+struct LargeTriangles {
+    /// Their indices, longest first, as `voxel_scene.wgsl` reads them.
+    buffer: wgpu::Buffer,
+    /// Their longest edges in the mesh's own space, in the same order.
+    edges: Vec<f32>,
+    /// Whether that is every triangle of the mesh.
+    complete: bool,
+}
+
+impl VoxelMesh {
+    /// `storage` is whether the device voxelizes at all; without it the list is left out.
+    pub fn new(
+        device: &wgpu::Device,
+        positions: &[[f32; 3]],
+        indices: &[u32],
+        storage: bool,
+    ) -> Self {
+        let large = storage
+            .then(|| longest_triangles(positions, indices))
+            .filter(|(triangles, ..)| !triangles.is_empty())
+            .map(|(triangles, edges, complete)| LargeTriangles {
+                buffer: wgpu::util::DeviceExt::create_buffer_init(
+                    device,
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some("ackee mesh longest triangles"),
+                        contents: bytemuck::cast_slice(&triangles),
+                        usage: wgpu::BufferUsages::STORAGE,
+                    },
+                ),
+                edges,
+                complete,
+            });
+        Self {
+            id: next_mesh_id(),
+            rewritten: false,
+            large,
+        }
+    }
+
+    /// A mesh with no list of its longest triangles: one the voxelizer only ever reaches
+    /// through another (a Downlevel skin section).
+    pub fn plain() -> Self {
+        Self {
+            id: next_mesh_id(),
+            rewritten: false,
+            large: None,
+        }
+    }
+
+    /// A mesh whose vertices are rewritten in place every frame.
+    pub fn rewritten() -> Self {
+        Self {
+            id: next_mesh_id(),
+            rewritten: true,
+            large: None,
+        }
+    }
+
+    /// How many triangles from the head of the list may have a footprint wider than
+    /// [`LARGE_FOOTPRINT`] voxels of `voxel_size` under `model`, and so go to the rows pass.
+    /// `None` when the list can't say — the mesh has none, or has more large triangles than it
+    /// lists — and every triangle keeps its own thread.
+    fn large_under(&self, model: &Mat4, voxel_size: f32) -> Option<(&wgpu::Buffer, u32)> {
+        let large = self.large.as_ref()?;
+        let count = large_count(&large.edges, large.complete, model, voxel_size)?;
+        Some((&large.buffer, count))
+    }
+}
+
+/// How many of `edges` (a mesh's longest, longest first, in its own space) may span more than
+/// [`LARGE_FOOTPRINT`] voxels of `voxel_size` under `model`. `None` when none do, and when all
+/// of them do and they are not `complete`: the mesh may then have large triangles the list
+/// leaves out, which only a thread of their own would rasterize.
+fn large_count(edges: &[f32], complete: bool, model: &Mat4, voxel_size: f32) -> Option<u32> {
+    // No edge grows by more than the matrix's largest singular value. With the axes at right
+    // angles, as a rotation and a scale leave them, that is the longest axis; where a parent's
+    // scale has sheared them, the Frobenius norm bounds it, at most the square root of three
+    // too high.
+    let axes = [model.x_axis, model.y_axis, model.z_axis].map(|axis| axis.truncate());
+    let lengths = axes.map(Vec3::length);
+    let square = [(0, 1), (1, 2), (2, 0)]
+        .iter()
+        .all(|&(a, b)| axes[a].dot(axes[b]).abs() <= 1e-4 * lengths[a] * lengths[b]);
+    let stretch = match square {
+        true => lengths[0].max(lengths[1]).max(lengths[2]) * 1.0001,
+        false => lengths
+            .iter()
+            .map(|length| length * length)
+            .sum::<f32>()
+            .sqrt(),
+    };
+    let count = edges.partition_point(|edge| {
+        edge * stretch / voxel_size + LARGE_MARGIN > LARGE_FOOTPRINT as f32
+    });
+    let vouched = count < edges.len() || complete;
+    (count > 0 && vouched).then_some(count as u32)
+}
+
+fn next_mesh_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A mesh's triangles by their longest edge, longest first, at most
+/// [`LARGE_TRIANGLES_LISTED`] of them: their indices, those edges, and whether that was all of
+/// them. Equal edges keep the mesh's order, so two uploads list alike.
+fn longest_triangles(positions: &[[f32; 3]], indices: &[u32]) -> (Vec<u32>, Vec<f32>, bool) {
+    let corner = |index: u32| positions.get(index as usize).copied().map(Vec3::from);
+    let mut triangles: Vec<(f32, u32)> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(triangle, &[a, b, c])| {
+            let edge = match (corner(a), corner(b), corner(c)) {
+                (Some(a), Some(b), Some(c)) => a.distance(b).max(b.distance(c)).max(c.distance(a)),
+                _ => 0.0,
+            };
+            // A NaN would sort ahead of everything and then fail every comparison.
+            (if edge.is_nan() { 0.0 } else { edge }, triangle as u32)
+        })
+        .collect();
+    let by_length = |a: &(f32, u32), b: &(f32, u32)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+    let complete = triangles.len() <= LARGE_TRIANGLES_LISTED;
+    if !complete {
+        triangles.select_nth_unstable_by(LARGE_TRIANGLES_LISTED, by_length);
+        triangles.truncate(LARGE_TRIANGLES_LISTED);
+    }
+    triangles.sort_by(by_length);
+    let (edges, order) = triangles.into_iter().unzip();
+    (order, edges, complete)
+}
 
 /// Whether the clipmap is built, and how finely it holds the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -238,7 +417,6 @@ pub(crate) struct VoxelPipelineLayouts<'a> {
 
 /// The compute and debug shaders' preprocessed sources.
 pub(crate) struct VoxelShaders<'a> {
-    pub clear: &'a str,
     pub scene: &'a str,
     pub terrain: &'a str,
     pub resolve: &'a str,
@@ -276,11 +454,56 @@ struct ObjectUniform {
     /// x: triangles, y: the cascade to voxelize into, z: the mesh's first index and w its first
     /// vertex in the buffers bound (the arena's; zero for a mesh's own)
     counts: [u32; 4],
+    /// x: the widest footprint a triangle's own thread rasterizes (0 for any), y: triangles the
+    /// rows pass takes
+    rows: [u32; 4],
+}
+
+/// What makes a surface the one the settled layer already holds: the mesh, where it is, and
+/// what it packs into a voxel. Floats compare by their bits, so a surface that has not moved
+/// is one whose transform is the very same numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct SurfaceKey {
+    mesh: u64,
+    model: [u32; 16],
+    base_color: [u32; 4],
+    emissive: [u32; 3],
+}
+
+impl SurfaceKey {
+    fn new(mesh: &VoxelMesh, object: &VoxelObject) -> Self {
+        Self {
+            mesh: mesh.id,
+            model: object.model.to_cols_array().map(f32::to_bits),
+            base_color: object.base_color.map(f32::to_bits),
+            emissive: object.emissive.map(f32::to_bits),
+        }
+    }
+}
+
+/// A cascade's share of the settled layer: where the cascade sat when it was voxelized, and
+/// the surfaces it holds.
+#[derive(Debug, Default)]
+struct SettledCascade {
+    /// `None` until it is first built, and whenever what the buffer holds can't be trusted.
+    placement: Option<VoxelCascade>,
+    surfaces: HashSet<SurfaceKey>,
+}
+
+/// One voxelize dispatch: a mesh's bind group, its object entry's offset into
+/// [`VoxelClipmap::objects`], and the workgroups it needs.
+struct Dispatch {
+    group: wgpu::BindGroup,
+    offset: u32,
+    workgroups: u32,
+    /// Whether this is the rows pass over the mesh's large triangles.
+    rows: bool,
 }
 
 struct Layouts {
-    clear: wgpu::BindGroupLayout,
     scene: wgpu::BindGroupLayout,
+    /// The same with the mesh's longest triangles, for the rows pass.
+    rows: wgpu::BindGroupLayout,
     resolve: wgpu::BindGroupLayout,
     /// Group 2 of the ground pass; group 1 is a terrain's own bind group.
     ground: wgpu::BindGroupLayout,
@@ -290,8 +513,8 @@ struct Layouts {
 }
 
 struct Pipelines {
-    clear: wgpu::ComputePipeline,
     scene: wgpu::ComputePipeline,
+    rows: wgpu::ComputePipeline,
     /// `None` until a terrain exists to build it against (its bind group layout belongs to
     /// the terrain renderer).
     terrain: Option<wgpu::ComputePipeline>,
@@ -311,6 +534,23 @@ pub(crate) struct VoxelClipmap {
     /// The packed albedo, normals and emissive light the voxelize pass writes with atomics,
     /// one channel after the other in one buffer (a compute stage binds four at most).
     packed: wgpu::Buffer,
+    /// The settled layer: the same buffer again, holding only the surfaces that stand still.
+    /// A frame starts from a copy of it instead of from nothing.
+    settled: wgpu::Buffer,
+    /// What each cascade's share of the settled layer holds.
+    layers: [SettledCascade; VOXEL_CASCADES],
+    /// Frames in a row each surface has been given unchanged, as of the last frame.
+    stillness: HashMap<SurfaceKey, u32>,
+    /// The cascades whose share of the settled layer this frame empties before voxelizing.
+    emptied: [bool; VOXEL_CASCADES],
+    /// Whether large triangles get a thread per row. On but for a test that compares the two.
+    row_threads: bool,
+    /// Whether surfaces at rest go into the settled layer. On but for a test that holds the
+    /// layer against a full rebuild every frame.
+    settles: bool,
+    /// Whether the last frame prepared was recorded. A frame that was not has promised the
+    /// settled layer surfaces it never voxelized.
+    recorded: AtomicBool,
     /// The resolved albedo and the injected radiance, which cascade snapshots read back. The
     /// normal texture stays alive in the bind groups that use it.
     albedo: wgpu::Texture,
@@ -319,13 +559,14 @@ pub(crate) struct VoxelClipmap {
     views: [wgpu::TextureView; 3],
     layouts: Layouts,
     pipelines: Pipelines,
-    clear_group: wgpu::BindGroup,
     resolve_group: wgpu::BindGroup,
     inject_group: wgpu::BindGroup,
     debug_group: wgpu::BindGroup,
-    /// This frame's voxelize dispatches: a mesh's bind group, its object entry's offset into
-    /// [`Self::objects`], and the workgroups its triangles need.
-    dispatches: Vec<(wgpu::BindGroup, u32, u32)>,
+    /// This frame's voxelize dispatches into the settled layer: surfaces that came to rest,
+    /// and everything at rest in a cascade that is being rebuilt.
+    settling: Vec<Dispatch>,
+    /// This frame's voxelize dispatches over the copy of it: whatever is not in the layer.
+    dispatches: Vec<Dispatch>,
     /// This frame's ground dispatches: a terrain's bind group, its entry's offset into
     /// [`Self::grounds`], and the workgroups its columns need.
     ground_dispatches: Vec<(wgpu::BindGroup, u32, [u32; 2])>,
@@ -345,7 +586,16 @@ impl VoxelClipmap {
         let packed = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee voxels"),
             size: voxels * VOXEL_CHANNELS * 4,
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // A cascade's share is emptied with `clear_buffer`, which wants `COPY_DST` as well.
+        let settled = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee settled voxels"),
+            size: voxels * VOXEL_CHANNELS * 4,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
@@ -392,14 +642,6 @@ impl VoxelClipmap {
         let views = [&albedo, &normal, &radiance].map(|t| t.create_view(&Default::default()));
         let own = Layouts::new(device);
         let pipelines = Pipelines::new(device, &own, shaders, layouts, cache);
-        let clear_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ackee voxel clear"),
-            layout: &own.clear,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: packed.as_entire_binding(),
-            }],
-        });
         let resolve_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee voxel resolve"),
             layout: &own.resolve,
@@ -473,15 +715,25 @@ impl VoxelClipmap {
             frame,
             objects,
             packed,
+            settled,
+            layers: Default::default(),
+            stillness: HashMap::new(),
+            emptied: [false; VOXEL_CASCADES],
+            // On, unless `ACKEE_VOXEL_ROWS=0` or `ACKEE_VOXEL_SETTLE=0` asks for the clipmap as
+            // it was before either (every surface every frame, a thread per triangle), which
+            // voxelizes the same and is there to measure what they save (`docs/perf.md`).
+            row_threads: std::env::var("ACKEE_VOXEL_ROWS").map_or(true, |v| v != "0"),
+            settles: std::env::var("ACKEE_VOXEL_SETTLE").map_or(true, |v| v != "0"),
+            recorded: AtomicBool::new(true),
             albedo,
             radiance,
             views,
             layouts: own,
             pipelines,
-            clear_group,
             resolve_group,
             inject_group,
             debug_group,
+            settling: Vec::new(),
             dispatches: Vec::new(),
             ground_dispatches: Vec::new(),
             grounds,
@@ -513,6 +765,22 @@ impl VoxelClipmap {
         self.settings = settings;
     }
 
+    /// Whether large triangles get a thread per row (`true`) or every triangle rasterizes on
+    /// its own thread however large. The settled layer is voxelized again, so that the next
+    /// frame is all one or all the other.
+    pub fn set_row_threads(&mut self, enabled: bool) {
+        self.row_threads = enabled;
+        self.forget_settled();
+    }
+
+    /// Whether surfaces at rest are kept in the settled layer (`true`) or every surface is
+    /// voxelized again every frame, as the clipmap did before the layer. The voxels are the same
+    /// either way; this is for testing that they are.
+    pub fn set_settling(&mut self, enabled: bool) {
+        self.settles = enabled;
+        self.forget_settled();
+    }
+
     /// Rebuilds the pipelines from new shaders. The bind groups outlive them: every layout is
     /// spelled out rather than taken from a pipeline.
     pub fn rebuild_pipelines(
@@ -523,6 +791,16 @@ impl VoxelClipmap {
         cache: Option<&wgpu::PipelineCache>,
     ) {
         self.pipelines = Pipelines::new(device, &self.layouts, shaders, layouts, cache);
+        // What the old shaders voxelized is not what the new ones would.
+        self.forget_settled();
+    }
+
+    /// Empties the settled layer's books, so that the next frame voxelizes every cascade's
+    /// share of it again.
+    fn forget_settled(&mut self) {
+        for layer in &mut self.layers {
+            layer.placement = None;
+        }
     }
 
     /// Places the cascades around the camera and works out what to voxelize. Objects are taken
@@ -557,13 +835,66 @@ impl VoxelClipmap {
                     .map(|c| [c.origin.x, c.origin.y, c.origin.z, c.voxel_size]),
             }),
         );
+        // A frame that was prepared and never recorded left the books ahead of the buffer.
+        if !self.recorded.swap(false, Ordering::Relaxed) {
+            self.forget_settled();
+        }
+        // Every object's surface, and whether it has stood still long enough to settle.
+        let mut stillness = HashMap::with_capacity(objects.len());
+        let surfaces: Vec<Option<(SurfaceKey, bool)>> = objects
+            .iter()
+            .map(|object| {
+                let mesh = meshes.get(object.mesh)?.voxels();
+                let key = SurfaceKey::new(mesh, object);
+                let frames = self
+                    .stillness
+                    .get(&key)
+                    .map_or(1, |frames| frames.saturating_add(1));
+                stillness.insert(key, frames);
+                Some((
+                    key,
+                    self.settles && frames >= SETTLE_FRAMES && !mesh.rewritten,
+                ))
+            })
+            .collect();
+        self.stillness = stillness;
+
+        self.settling.clear();
         self.dispatches.clear();
         let mut entries: Vec<u8> = Vec::new();
-        let mut groups: HashMap<Handle<GpuMesh>, wgpu::BindGroup> = HashMap::new();
+        // A mesh's bind groups this frame, by whether they write the settled layer and whether
+        // they are the rows pass's.
+        let mut groups: HashMap<(Handle<GpuMesh>, bool, bool), wgpu::BindGroup> = HashMap::new();
+        let mut slots = 0;
         for (cascade, placement) in self.cascades.iter().enumerate() {
-            for object in objects {
-                let (min, max) = world_bounds(&object.model, &object.bounds);
-                if !placement.reaches(min, max) {
+            let reaching: Vec<(&VoxelObject, SurfaceKey, bool)> = objects
+                .iter()
+                .zip(&surfaces)
+                .filter_map(|(object, surface)| {
+                    let (key, at_rest) = (*surface)?;
+                    let (min, max) = world_bounds(&object.model, &object.bounds);
+                    placement
+                        .reaches(min, max)
+                        .then_some((object, key, at_rest))
+                })
+                .collect();
+            // The layer stands while the cascade does and everything in it is still here and
+            // still at rest. Anything else empties it: a voxel can't be taken back out.
+            let layer = &mut self.layers[cascade];
+            let at_rest: HashSet<SurfaceKey> = reaching
+                .iter()
+                .filter(|(.., at_rest)| *at_rest)
+                .map(|(_, key, _)| *key)
+                .collect();
+            let stands = layer.placement == Some(*placement) && layer.surfaces.is_subset(&at_rest);
+            self.emptied[cascade] = !stands;
+            if !stands {
+                layer.placement = Some(*placement);
+                layer.surfaces.clear();
+            }
+            for (object, key, at_rest) in reaching {
+                // Already in the layer, or the twin of a surface that just went in.
+                if layer.surfaces.contains(&key) {
                     continue;
                 }
                 // The mesh's own buffers, or the arena's with where the mesh starts in them
@@ -575,42 +906,18 @@ impl VoxelClipmap {
                     continue;
                 };
                 let triangles = buffers.index_count / 3;
-                if triangles == 0 || self.dispatches.len() >= MAX_DISPATCHES {
+                if triangles == 0 || slots >= MAX_DISPATCHES {
                     continue;
                 }
-                let group = groups.entry(object.mesh).or_insert_with(|| {
-                    device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("ackee voxelize"),
-                        layout: &self.layouts.scene,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: self.frame.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer: &self.objects,
-                                    offset: 0,
-                                    size: wgpu::BufferSize::new(size_of::<ObjectUniform>() as u64),
-                                }),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: buffers.vertices.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 3,
-                                resource: buffers.indices.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 4,
-                                resource: self.packed.as_entire_binding(),
-                            },
-                        ],
-                    })
-                });
-                let offset = (self.dispatches.len() as u64 * OBJECT_STRIDE) as u32;
+                let Some(mesh) = meshes.get(object.mesh) else {
+                    continue;
+                };
+                let large = mesh
+                    .voxels()
+                    .large_under(&object.model, placement.voxel_size)
+                    .filter(|_| self.row_threads);
+                let offset = (slots as u64 * OBJECT_STRIDE) as u32;
+                slots += 1;
                 entries.resize(offset as usize, 0);
                 entries.extend_from_slice(bytemuck::bytes_of(&ObjectUniform {
                     model: object.model.to_cols_array_2d(),
@@ -627,12 +934,48 @@ impl VoxelClipmap {
                         buffers.first_index,
                         buffers.first_vertex,
                     ],
+                    rows: [
+                        large.map_or(0, |_| LARGE_FOOTPRINT),
+                        large.map_or(0, |(_, count)| count),
+                        0,
+                        0,
+                    ],
                 }));
-                self.dispatches.push((
-                    group.clone(),
+                let (list, voxels) = match at_rest {
+                    true => (&mut self.settling, &self.settled),
+                    false => (&mut self.dispatches, &self.packed),
+                };
+                let mut group = |rows: Option<&wgpu::Buffer>| {
+                    groups
+                        .entry((object.mesh, at_rest, rows.is_some()))
+                        .or_insert_with(|| {
+                            voxelize_bind_group(
+                                device,
+                                &self.layouts,
+                                [&self.frame, &self.objects, voxels],
+                                [buffers.vertices, buffers.indices],
+                                rows,
+                            )
+                        })
+                        .clone()
+                };
+                list.push(Dispatch {
+                    group: group(None),
                     offset,
-                    triangles.div_ceil(TRIANGLES_PER_GROUP),
-                ));
+                    workgroups: triangles.div_ceil(TRIANGLES_PER_GROUP),
+                    rows: false,
+                });
+                if let Some((longest, count)) = large {
+                    list.push(Dispatch {
+                        group: group(Some(longest)),
+                        offset,
+                        workgroups: count,
+                        rows: true,
+                    });
+                }
+                if at_rest {
+                    layer.surfaces.insert(key);
+                }
             }
         }
         if !entries.is_empty() {
@@ -703,32 +1046,25 @@ impl VoxelClipmap {
         }
     }
 
-    /// Records the clear, voxelize, ground, resolve and injection passes. Runs even with
-    /// nothing to voxelize, so that the clipmap holds this frame's scene and not the last
-    /// one's.
+    /// Records what the settled layer needs, the copy of it the frame starts from, and the
+    /// voxelize, ground, resolve and injection passes over that. Runs even with nothing to
+    /// voxelize, so that the clipmap holds this frame's scene and not the last one's.
     /// `frame` is the renderer's frame bind group, which the injection pass lights from.
     pub fn record(&self, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::BindGroup) {
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("ackee voxel clear"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.pipelines.clear);
-            pass.set_bind_group(0, &self.clear_group, &[]);
-            let voxels = (VOXELS_PER_CASCADE * VOXEL_CASCADES) as u32;
-            pass.dispatch_workgroups((voxels * VOXEL_CHANNELS as u32).div_ceil(64), 1, 1);
-        }
-        if !self.dispatches.is_empty() {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("ackee voxelize"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.pipelines.scene);
-            for (group, offset, workgroups) in &self.dispatches {
-                pass.set_bind_group(0, group, &[*offset]);
-                pass.dispatch_workgroups(*workgroups, 1, 1);
+        self.recorded.store(true, Ordering::Relaxed);
+        // A cascade's share of the settled layer, a channel at a time: the channels follow one
+        // another in the buffer, and the cascades follow one another in each.
+        let share = VOXELS_PER_CASCADE as u64 * 4;
+        for cascade in (0..VOXEL_CASCADES).filter(|cascade| self.emptied[*cascade]) {
+            for channel in 0..VOXEL_CHANNELS {
+                let offset = (channel * VOXEL_CASCADES as u64 + cascade as u64) * share;
+                encoder.clear_buffer(&self.settled, offset, Some(share));
             }
         }
+        self.voxelize(encoder, "ackee voxelize settled", &self.settling);
+        // The frame's voxels start as the settled layer, which is what clears them.
+        encoder.copy_buffer_to_buffer(&self.settled, 0, &self.packed, 0, self.packed.size());
+        self.voxelize(encoder, "ackee voxelize", &self.dispatches);
         if let Some(terrain) = self
             .pipelines
             .terrain
@@ -766,6 +1102,25 @@ impl VoxelClipmap {
             pass.set_bind_group(1, &self.inject_group, &[]);
             let groups = VOXEL_RESOLUTION.div_ceil(4);
             pass.dispatch_workgroups(groups, groups, groups * VOXEL_CASCADES as u32);
+        }
+    }
+
+    /// Runs voxelize dispatches: the threads per triangle, then the threads per row of the
+    /// large ones. The order is free, since the voxels come out the same in any.
+    fn voxelize(&self, encoder: &mut wgpu::CommandEncoder, label: &str, dispatches: &[Dispatch]) {
+        if dispatches.is_empty() {
+            return;
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: None,
+        });
+        for (rows, pipeline) in [(false, &self.pipelines.scene), (true, &self.pipelines.rows)] {
+            pass.set_pipeline(pipeline);
+            for dispatch in dispatches.iter().filter(|dispatch| dispatch.rows == rows) {
+                pass.set_bind_group(0, &dispatch.group, &[dispatch.offset]);
+                pass.dispatch_workgroups(dispatch.workgroups, 1, 1);
+            }
         }
     }
 
@@ -888,6 +1243,58 @@ fn world_bounds(model: &Mat4, bounds: &Aabb) -> (Vec3, Vec3) {
     (center - extent, center + extent)
 }
 
+/// A mesh's bind group for the voxelize pass, or for the rows pass when `rows` is the mesh's
+/// longest triangles. `buffers` are the frame uniform, the object entries and the voxels to
+/// write; `geometry` the vertex and index buffers the mesh is in (its own, or the arena's).
+fn voxelize_bind_group(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    [frame, objects, voxels]: [&wgpu::Buffer; 3],
+    [vertices, indices]: [&wgpu::Buffer; 2],
+    rows: Option<&wgpu::Buffer>,
+) -> wgpu::BindGroup {
+    let mut entries = vec![
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: frame.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: objects,
+                offset: 0,
+                size: wgpu::BufferSize::new(size_of::<ObjectUniform>() as u64),
+            }),
+        },
+        wgpu::BindGroupEntry {
+            binding: 2,
+            resource: vertices.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 3,
+            resource: indices.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 4,
+            resource: voxels.as_entire_binding(),
+        },
+    ];
+    if let Some(longest) = rows {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 5,
+            resource: longest.as_entire_binding(),
+        });
+    }
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ackee voxelize"),
+        layout: match rows {
+            Some(_) => &layouts.rows,
+            None => &layouts.scene,
+        },
+        entries: &entries,
+    })
+}
+
 fn debug_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -964,7 +1371,6 @@ impl Layouts {
             })
         };
         Self {
-            clear: layout("ackee voxel clear", &[storage(0, false)]),
             scene: layout(
                 "ackee voxelize",
                 &[
@@ -973,6 +1379,19 @@ impl Layouts {
                     storage(2, true),
                     storage(3, true),
                     storage(4, false),
+                ],
+            ),
+            // The mesh's longest triangles make four storage buffers, which is as many as a
+            // compute stage is sure to have.
+            rows: layout(
+                "ackee voxelize rows",
+                &[
+                    uniform(0, false, size_of::<FrameUniform>() as u64),
+                    uniform(1, true, size_of::<ObjectUniform>() as u64),
+                    storage(2, true),
+                    storage(3, true),
+                    storage(4, false),
+                    storage(5, true),
                 ],
             ),
             resolve: layout(
@@ -1072,17 +1491,17 @@ impl Pipelines {
             immediate_size: 0,
         });
         Self {
-            clear: compute(
-                "ackee voxel clear",
-                shaders.clear,
-                "cs_clear",
-                &[Some(&layouts.clear)],
-            ),
             scene: compute(
                 "ackee voxelize",
                 shaders.scene,
                 "cs_voxelize",
                 &[Some(&layouts.scene)],
+            ),
+            rows: compute(
+                "ackee voxelize rows",
+                shaders.scene,
+                "cs_voxelize_rows",
+                &[Some(&layouts.rows)],
             ),
             resolve: compute(
                 "ackee voxel resolve",
@@ -1195,6 +1614,63 @@ mod tests {
             Vec3::new(0.0, -half - 5.0, 0.0),
             Vec3::new(1.0, -half - 1.0, 1.0)
         ));
+    }
+
+    #[test]
+    fn a_mesh_lists_its_longest_triangles_first() {
+        // Three triangles along X: 1 m, 5 m and 1 m again, then one with a corner missing.
+        let positions = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.5, 0.0],
+            [5.0, 0.0, 0.0],
+        ];
+        let indices = [0, 1, 2, 0, 3, 2, 2, 1, 0, 0, 1, 9];
+        let (order, edges, complete) = longest_triangles(&positions, &indices);
+        // Equal edges keep the mesh's order, and a triangle that isn't one goes last.
+        assert_eq!(order, [1, 0, 2, 3]);
+        assert_eq!(edges[0], 25.25f32.sqrt());
+        assert_eq!(edges[3], 0.0);
+        assert!(complete);
+
+        // Past the limit the list keeps the longest and says it left some out.
+        let many: Vec<[f32; 3]> = (0..=LARGE_TRIANGLES_LISTED as u32 + 10)
+            .map(|i| [i as f32, 0.0, 0.0])
+            .collect();
+        let fan: Vec<u32> = (1..many.len() as u32).flat_map(|i| [0, i, i]).collect();
+        let (order, edges, complete) = longest_triangles(&many, &fan);
+        assert_eq!(order.len(), LARGE_TRIANGLES_LISTED);
+        assert!(!complete);
+        assert_eq!(order[0], many.len() as u32 - 2);
+        assert!(edges.is_sorted_by(|a, b| a >= b));
+    }
+
+    #[test]
+    fn large_triangles_are_counted_by_the_voxels_they_may_span() {
+        let edges = [40.0, 6.0, 3.5, 0.5];
+        let count = |model: &Mat4, voxel_size| large_count(&edges, true, model, voxel_size);
+        // At 0.25 m a thread of its own takes 16 voxels, which is 4 m: the 40 m and 6 m edges
+        // are over it, and the 3.5 m one is within the margin of it.
+        assert_eq!(count(&Mat4::IDENTITY, 0.25), Some(3));
+        assert_eq!(count(&Mat4::IDENTITY, 1.0), Some(1));
+        assert_eq!(count(&Mat4::IDENTITY, 4.0), None);
+        // A scale stretches every edge by its longest axis, however the mesh is turned.
+        let turned = Mat4::from_scale_rotation_translation(
+            Vec3::new(1.0, 8.0, 1.0),
+            ackee_core::math::Quat::from_rotation_z(0.7),
+            Vec3::new(3.0, -2.0, 50.0),
+        );
+        assert_eq!(count(&turned, 0.25), Some(4));
+        // A sheared matrix gets the looser bound, never a tighter one.
+        let sheared = Mat4::from_cols_array(&[
+            1.0, 0.0, 0.0, 0.0, 0.9, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]);
+        assert_eq!(count(&Mat4::IDENTITY, 0.5), Some(1));
+        assert_eq!(count(&sheared, 0.5), Some(3));
+        // A list that stops short can't vouch for what it left out once all of it counts.
+        assert_eq!(large_count(&edges, false, &turned, 0.25), None);
+        assert_eq!(large_count(&edges, false, &Mat4::IDENTITY, 1.0), Some(1));
+        assert_eq!(large_count(&[], true, &Mat4::IDENTITY, 0.25), None);
     }
 
     #[test]

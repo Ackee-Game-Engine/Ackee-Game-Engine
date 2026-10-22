@@ -7,7 +7,7 @@ use ackee_scene::format::PropertyLiteral;
 
 use super::{
     Accepts, CustomEvent, EventOp, FlowOp, GraphContext, LatentOp, NetQuery, NodeDef, NodeKind,
-    NodeOp, NodeRegistry, PinDef, PinDir, PinKind, ResolveError, RpcKind, Wildcard,
+    NodeOp, NodeRegistry, Part, PinDef, PinDir, PinKind, ResolveError, RpcKind, Wildcard,
     identifier_setting, invalid, setting,
 };
 use crate::types::{PinType, TypeExpr};
@@ -107,6 +107,27 @@ pub(super) fn fixed() -> Vec<NodeDef> {
         physics("ContactForce"),
     ));
 
+    // Every entity's last event, heard by its own graphs before `EndPlay` and by bindings
+    // to it after it has gone; and a server's clients coming and going.
+    nodes.push(event(
+        "Destroyed",
+        Vec::new(),
+        EventOp::Component {
+            component: super::dispatch::ENTITY_COMPONENT.to_owned(),
+            event: "Destroyed".to_owned(),
+        },
+    ));
+    for name in ["ClientConnected", "ClientDisconnected"] {
+        nodes.push(event(
+            name,
+            vec![PinDef::output("Client", TypeDesc::I32)],
+            EventOp::Component {
+                component: super::dispatch::NET_COMPONENT.to_owned(),
+                event: name.to_owned(),
+            },
+        ));
+    }
+
     // The weather's, raised once on the edge rather than every tick. `Distance` is measured
     // from the entity the handler is on, so a bolt a kilometre off is near for whoever is
     // standing under it.
@@ -164,6 +185,7 @@ pub(super) fn fixed() -> Vec<NodeDef> {
         group: 0,
         array: false,
         accepts: Accepts::Blendable,
+        part: Part::Whole,
     });
     nodes.push(def(
         "latent.Delay",
@@ -176,6 +198,30 @@ pub(super) fn fixed() -> Vec<NodeDef> {
             PinDef::exec_out("then"),
         ],
         NodeOp::Latent(LatentOp::Delay),
+    ));
+    nodes.push(def(
+        "latent.RetriggerableDelay",
+        "Retriggerable Delay",
+        "Flow|Latent",
+        NodeKind::Latent,
+        vec![
+            PinDef::exec_in("exec"),
+            f32_in("Duration", 1.0),
+            PinDef::exec_out("then"),
+        ],
+        NodeOp::Latent(LatentOp::RetriggerableDelay),
+    ));
+    nodes.push(def(
+        "latent.WaitUntil",
+        "Wait Until",
+        "Flow|Latent",
+        NodeKind::Latent,
+        vec![
+            PinDef::exec_in("exec"),
+            PinDef::input("Condition", TypeDesc::Bool).with_default(PropertyValue::Bool(false)),
+            PinDef::exec_out("then"),
+        ],
+        NodeOp::Latent(LatentOp::WaitUntil),
     ));
     nodes.push(def(
         "latent.NextTick",
@@ -220,6 +266,12 @@ pub(super) fn parametric_defaults() -> Vec<(&'static str, BTreeMap<String, Prope
         ("flow.Sequence", BTreeMap::new()),
         ("flow.ForLoop", BTreeMap::new()),
         ("flow.ForEach", BTreeMap::new()),
+        ("flow.ForEachWithBreak", BTreeMap::new()),
+        ("flow.ReverseForEach", BTreeMap::new()),
+        ("flow.ForLoopWithBreak", BTreeMap::new()),
+        ("flow.MultiGate", BTreeMap::new()),
+        ("array.Make", BTreeMap::new()),
+        ("string.Format", BTreeMap::new()),
         ("flow.While", BTreeMap::new()),
         ("flow.Gate", BTreeMap::new()),
         ("flow.DoOnce", BTreeMap::new()),
@@ -255,7 +307,7 @@ pub(super) fn parametric_defaults() -> Vec<(&'static str, BTreeMap<String, Prope
     ]
 }
 
-fn count_setting(
+pub(super) fn count_setting(
     settings: &BTreeMap<String, PropertyLiteral>,
     name: &str,
     default: usize,
@@ -312,6 +364,23 @@ pub(super) fn flow(
                 FlowOp::Sequence(outputs),
             )
         }
+        "MultiGate" => {
+            let outputs = count_setting(settings, "outputs", 2, 1)?;
+            let mut pins = vec![
+                exec,
+                PinDef::exec_in("Reset"),
+                flag("IsRandom"),
+                flag("Loop"),
+                int("StartIndex", -1),
+            ];
+            pins.extend((0..outputs).map(|i| PinDef::exec_out(&format!("Out_{i}"))));
+            node(
+                "MultiGate",
+                NodeKind::Impure,
+                pins,
+                FlowOp::MultiGate(outputs),
+            )
+        }
         "ForLoop" => node(
             "For Loop",
             NodeKind::Impure,
@@ -325,6 +394,58 @@ pub(super) fn flow(
             ],
             FlowOp::ForLoop,
         ),
+        "ForLoopWithBreak" => node(
+            "For Loop with Break",
+            NodeKind::Impure,
+            vec![
+                exec,
+                int("First", 0),
+                int("Last", 0),
+                PinDef::exec_in("Break"),
+                PinDef::exec_out("LoopBody"),
+                PinDef::output("Index", TypeDesc::I32),
+                PinDef::exec_out("Completed"),
+            ],
+            FlowOp::ForLoopWithBreak,
+        ),
+        "ForEachWithBreak" | "ReverseForEach" => {
+            let breaks = rest == "ForEachWithBreak";
+            let mut pins = vec![
+                exec,
+                PinDef::new(
+                    "Array",
+                    PinDir::In,
+                    PinKind::Wildcard(Wildcard {
+                        array: true,
+                        ..Wildcard::any(0)
+                    }),
+                ),
+            ];
+            if breaks {
+                pins.push(PinDef::exec_in("Break"));
+            }
+            pins.extend([
+                PinDef::exec_out("LoopBody"),
+                PinDef::new("Element", PinDir::Out, PinKind::Wildcard(Wildcard::any(0))),
+                PinDef::output("Index", TypeDesc::I32),
+                PinDef::exec_out("Completed"),
+            ]);
+            if breaks {
+                node(
+                    "For Each with Break",
+                    NodeKind::Impure,
+                    pins,
+                    FlowOp::ForEachWithBreak,
+                )
+            } else {
+                node(
+                    "Reverse For Each",
+                    NodeKind::Impure,
+                    pins,
+                    FlowOp::ReverseForEach,
+                )
+            }
+        }
         "ForEach" => node(
             "For Each",
             NodeKind::Impure,
@@ -495,6 +616,23 @@ pub(super) fn flow(
                 FlowOp::Reroute { exec: is_exec },
             )
         }
+        _ if rest.starts_with("ForEachEnum.") => {
+            let desc = super::structs::enum_type(registry, &rest["ForEachEnum.".len()..])?;
+            def(
+                &key,
+                &format!("For Each {}", desc.name),
+                "Flow",
+                NodeKind::Impure,
+                vec![
+                    PinDef::exec_in("exec"),
+                    PinDef::exec_out("LoopBody"),
+                    PinDef::output("Element", TypeDesc::Enum(desc.clone())),
+                    PinDef::output("Index", TypeDesc::I32),
+                    PinDef::exec_out("Completed"),
+                ],
+                NodeOp::Flow(FlowOp::ForEachEnum(desc)),
+            )
+        }
         _ => {
             let Some(enum_name) = rest.strip_prefix("SwitchEnum.") else {
                 return Err(ResolveError::Unknown);
@@ -584,6 +722,11 @@ pub(super) fn custom_event_settings(
     })?;
     if reliable && rpc.is_none() {
         return Err(invalid("only RPC events are `reliable`"));
+    }
+    if let Some((param, _)) = params.iter().find(|(_, ty)| ty.has_collection()) {
+        return Err(invalid(format!(
+            "`{param}` is a map or set, which other languages calling the event can't pass"
+        )));
     }
     Ok(CustomEvent {
         name,

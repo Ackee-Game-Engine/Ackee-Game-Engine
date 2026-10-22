@@ -1022,7 +1022,11 @@ mod tests {
             assert_eq!(
                 candidates[2],
                 (
-                    PathBuf::from(r"C:\PF86\Windows Kits\10\Redist\D3D\x64"),
+                    // Joined as `dxc_candidates` joins it, which is the same path on Windows
+                    // and keeps `/` between the parts elsewhere.
+                    Path::new(r"C:\PF86")
+                        .join(r"Windows Kits\10\Redist\D3D")
+                        .join("x64"),
                     DxcSource::WindowsSdk
                 )
             );

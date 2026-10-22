@@ -1,0 +1,135 @@
+(
+    version: 1,
+    kind: Behaviour,
+    functions: [
+        (
+            name: "InReach",
+            outputs: [
+                (name: "Result", type: "bool"),
+            ],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.location", pos: (160.0, 120.0)),
+                (id: 3, key: "native.blackboard_entity", pos: (0.0, 240.0), pins: {"key": "target"}),
+                (id: 4, key: "native.location", pos: (160.0, 240.0)),
+                (id: 5, key: "math.Distance.vec3", pos: (360.0, 180.0)),
+                (id: 6, key: "math.Less.f32", pos: (520.0, 180.0), pins: {"B": 1.9}),
+                (id: 7, key: "function.Return", pos: (720.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (7, "exec")),
+                (from: (2, "Result"), to: (5, "A")),
+                (from: (3, "Result"), to: (4, "entity")),
+                (from: (4, "Result"), to: (5, "B")),
+                (from: (5, "Result"), to: (6, "A")),
+                (from: (6, "Result"), to: (7, "Result")),
+            ],
+        ),
+        (
+            name: "Curious",
+            outputs: [
+                (name: "Result", type: "bool"),
+            ],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.blackboard_is_set", pos: (160.0, 120.0), pins: {"key": "last_sensed"}),
+                (id: 3, key: "function.Return", pos: (400.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Result"), to: (3, "Result")),
+            ],
+        ),
+        (
+            name: "Settle",
+            outputs: [
+                (name: "Result", type: "bool"),
+            ],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.clear_blackboard_key", pos: (200.0, 0.0), pins: {"key": "last_sensed"}),
+                (id: 3, key: "function.Return", pos: (440.0, 0.0), pins: {"Result": true}),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (2, "then"), to: (3, "exec")),
+            ],
+        ),
+    ],
+    tree: (
+        id: 1,
+        name: "Hound",
+        kind: selector,
+        children: [
+            (
+                id: 2,
+                name: "Chase",
+                kind: selector,
+                decorators: [observer(key: "target", aborts: both)],
+                children: [
+                    (
+                        id: 3,
+                        name: "Bite",
+                        kind: sequence,
+                        decorators: [condition(function: "InReach")],
+                        children: [
+                            (id: 4, kind: task(external("bite"))),
+                            (id: 5, name: "Shake it off", kind: task(wait(0.8))),
+                        ],
+                    ),
+                    (
+                        id: 6,
+                        name: "Run",
+                        kind: selector,
+                        children: [
+                            (
+                                id: 7,
+                                name: "Run at it",
+                                kind: task(latent(function: "move_to", args: {"acceptance": value(1.2), "agent": value(0.0), "goal": key("last_sensed"), "speed": value(5.0)})),
+                                decorators: [time_limit(0.5)],
+                            ),
+                            (id: 8, name: "Look again", kind: task(wait(0.0))),
+                        ],
+                    ),
+                ],
+            ),
+            (
+                id: 9,
+                name: "Investigate",
+                kind: sequence,
+                decorators: [observer(key: "last_sensed", aborts: lower), condition(function: "Curious")],
+                children: [
+                    (
+                        id: 10,
+                        name: "Go and look",
+                        kind: task(latent(function: "move_to", args: {"acceptance": value(1.0), "agent": value(0.0), "goal": key("last_sensed"), "speed": value(3.0)})),
+                        decorators: [time_limit(8.0)],
+                    ),
+                    (id: 11, name: "Sniff", kind: task(wait(1.5))),
+                    (id: 12, kind: task(function("Settle"))),
+                ],
+            ),
+            (
+                id: 13,
+                name: "Patrol",
+                kind: sequence,
+                children: [
+                    (
+                        id: 14,
+                        name: "To the first post",
+                        kind: task(latent(function: "move_to", args: {"acceptance": value(0.5), "agent": value(0.0), "goal": key("post_a"), "speed": value(2.5)})),
+                    ),
+                    (id: 15, kind: task(wait(1.0))),
+                    (
+                        id: 16,
+                        name: "To the second post",
+                        kind: task(latent(function: "move_to", args: {"acceptance": value(0.5), "agent": value(0.0), "goal": key("post_b"), "speed": value(2.5)})),
+                    ),
+                    (id: 17, kind: task(wait(1.0))),
+                ],
+            ),
+        ],
+    ),
+)

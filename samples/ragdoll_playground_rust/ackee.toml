@@ -8,3 +8,10 @@ input = "../ragdoll_playground_assets/input.ron"
 
 [window]
 title = "Ackee Ragdoll Playground (Rust)"
+
+# Impact sounds (Phase 40f): anything hitting anything hard enough knocks.
+[[audio.impact]]
+materials = ["*", "*"]
+container = "sounds/thud.sound.ron"
+threshold = 150.0
+min_interval = 0.2

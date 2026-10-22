@@ -102,12 +102,19 @@ impl SoundCache {
     }
 }
 
+impl SoundCache {
+    /// Whether `path` is decoded and kept.
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+}
+
 /// What the tests look at: the budget is an invariant of the cache, not of anything the crate
 /// hands out, so it is checked from inside.
 #[cfg(test)]
 impl SoundCache {
     /// How many bytes of decoded frames the cache is holding.
-    fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }
 
@@ -117,10 +124,6 @@ impl SoundCache {
 
     fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    fn contains(&self, path: &Path) -> bool {
-        self.entries.contains_key(path)
     }
 }
 

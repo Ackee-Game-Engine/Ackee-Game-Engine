@@ -80,6 +80,43 @@ pub struct FoliageLayer {
     /// A capsule collider standing on each (painted) instance, scaled with it.
     #[serde(default)]
     pub collider: Option<FoliageCollider>,
+    /// A global material parameter whose rgb multiplies the layer's colour (Phase 53e): name a
+    /// seasonal tint here and the layer turns with the year.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint_parameter: Option<String>,
+    /// Drawn as an octahedral impostor in the distance (Phase 51g): baked from the last level
+    /// of detail when the layer loads, cross-faded with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impostor: Option<FoliageImpostor>,
+}
+
+/// A foliage layer's impostor: from `distance` out to the cull distance the layer is drawn as
+/// one quad an instance, its last level of detail fading out over the `fade` metres after
+/// `distance` as the impostor fades in.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoliageImpostor {
+    pub distance: f32,
+    #[serde(default = "default_fade")]
+    pub fade: f32,
+    /// Views along each side of the atlas.
+    #[serde(default = "default_frames")]
+    pub frames: u32,
+    /// Pixels along each side of a view.
+    #[serde(default = "default_resolution")]
+    pub resolution: u32,
+}
+
+fn default_fade() -> f32 {
+    20.0
+}
+
+fn default_frames() -> u32 {
+    8
+}
+
+fn default_resolution() -> u32 {
+    128
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,6 +200,8 @@ impl FoliageLayer {
             wind: FoliageWind::default(),
             shadows: false,
             collider: None,
+            tint_parameter: None,
+            impostor: None,
         }
     }
 
@@ -238,6 +277,18 @@ impl FoliageLayer {
         }
         if !positive(self.cull_distance) {
             return Err("cull_distance must be positive".into());
+        }
+        if let Some(impostor) = self.impostor
+            && !(positive(impostor.distance)
+                && impostor.fade.is_finite()
+                && impostor.fade >= 0.0
+                && impostor.frames >= 2
+                && impostor.resolution >= 8)
+        {
+            return Err(
+                "an impostor needs a positive distance, a fade of zero or more, two frames or more and eight pixels a frame or more"
+                    .into(),
+            );
         }
         if !(self.wind.strength.is_finite()
             && self.wind.strength >= 0.0

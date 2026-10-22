@@ -27,8 +27,8 @@ use ackee_engine::platform::Input;
 use ackee_engine::reflect::{FieldMeta, PropertyValue, TypeDesc};
 use ackee_engine::render::{Camera, DirectionalLight, PointLight, SpotLight};
 use ackee_engine::scene::format::{
-    CameraDesc, ComponentDesc, EntityDesc, EnvironmentDesc, LightDesc, MaterialDesc, MeshDesc,
-    PropertyLiteral, SceneFile, TransformDesc, WeatherDesc,
+    CameraDesc, ColliderDesc, ComponentDesc, EntityDesc, EnvironmentDesc, LightDesc, MaterialDesc,
+    MeshDesc, PropertyLiteral, SceneFile, ShapeDesc, TransformDesc, WeatherDesc,
 };
 use ackee_engine::scene::hierarchy;
 use ackee_engine::scene::ids::{self, RUNTIME_IDS_START};
@@ -57,6 +57,8 @@ pub struct EditorOptions {
     pub input_map: Option<PathBuf>,
     /// Play sounds on the audio device in play mode.
     pub audio: bool,
+    /// Editor extensions to load, beside the project's `[editor] extensions` (Phase 47e).
+    pub extensions: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +94,9 @@ pub struct HierarchyRow {
     pub label: String,
     pub prefab: Option<String>,
     pub kind: EntityKind,
+    /// The level the entity is saved to (Phase 43b): 0 the scene itself, `k` its `k`th
+    /// sub-level. Always 0 while playing.
+    pub level: u32,
 }
 
 /// Where entities go when they are moved in the hierarchy.
@@ -157,6 +162,7 @@ pub enum Preset {
     ReflectionProbe,
     WindZone,
     ReverbZone,
+    StreamingVolume,
     Room,
     Portal,
     TriggerBox,
@@ -201,7 +207,7 @@ impl PresetCategory {
 }
 
 impl Preset {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Empty,
         Self::Cube,
         Self::Sphere,
@@ -225,6 +231,7 @@ impl Preset {
         Self::ReflectionProbe,
         Self::WindZone,
         Self::ReverbZone,
+        Self::StreamingVolume,
         Self::Room,
         Self::Portal,
         Self::TriggerBox,
@@ -252,6 +259,7 @@ impl Preset {
             | Self::ReflectionProbe
             | Self::WindZone
             | Self::ReverbZone
+            | Self::StreamingVolume
             | Self::Room
             | Self::Portal
             | Self::TriggerBox
@@ -290,8 +298,11 @@ impl Preset {
             Self::ReflectionProbe => "A captured cube map for reflections inside a box",
             Self::WindZone => "Wind for foliage, cloth, hair and particles",
             Self::ReverbZone => "How the world sounds inside a box or a sphere: a tunnel, a hall",
+            Self::StreamingVolume => {
+                "A box that loads sub-levels while the player or the camera is in it"
+            }
             Self::Room => {
-                "A room of an interior: what is inside it is drawn only while the camera can                  see into it"
+                "A room of an interior: what is inside it is drawn only while the camera can see into it"
             }
             Self::Portal => "A doorway, window or stairwell between rooms, open or shut",
             Self::TriggerBox => "A box that reports what enters and leaves it, and blocks nothing",
@@ -325,6 +336,7 @@ impl Preset {
             Self::ReflectionProbe => "Reflection Probe",
             Self::WindZone => "Wind Zone",
             Self::ReverbZone => "Reverb Zone",
+            Self::StreamingVolume => "Streaming Volume",
             Self::Room => "Room",
             Self::Portal => "Portal",
             Self::TriggerBox => "Trigger Box",
@@ -492,6 +504,10 @@ impl Preset {
                 reverb_zone: Some(ackee_engine::scene::format::ReverbZoneDesc::default()),
                 ..named("Reverb Zone")
             },
+            Self::StreamingVolume => EntityDesc {
+                streaming_volume: Some(ackee_engine::scene::format::StreamingVolumeDesc::default()),
+                ..named("Streaming Volume")
+            },
             Self::Room => EntityDesc {
                 transform: TransformDesc {
                     translation: [0.0, 1.5, 0.0],
@@ -633,11 +649,11 @@ fn remap_selection(old: &Node, new: &Node, selection: &mut [Entity]) {
 pub struct Editor {
     pub(crate) world: World,
     project: Option<Project>,
-    document: SceneFile,
-    path: Option<PathBuf>,
-    asset_root: PathBuf,
+    pub(crate) document: SceneFile,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) asset_root: PathBuf,
     pub(crate) history: History,
-    saved_state: u64,
+    pub(crate) saved_state: u64,
     /// Edit mode: the resolved document's entities.
     nodes: Vec<Node>,
     /// Edit mode: where each entity is in `nodes`.
@@ -653,6 +669,16 @@ pub struct Editor {
     /// Play mode: the gameplay systems (rebuilt when play starts).
     play_schedule: ackee_engine::Schedule,
     pub camera: EditorCamera,
+    /// The open scene's sub-levels (Phase 43b), their entities in the document.
+    pub(crate) sub_level_files: Vec<crate::sub_levels::SubLevelFile>,
+    /// The prefab open on its own (Phase 47a), and the scene to go back to.
+    pub(crate) prefab_edit: Option<crate::prefab_edit::PrefabEdit>,
+    /// Loaded editor extensions (Phase 47e).
+    pub(crate) extensions: crate::extensions::Extensions,
+    /// The Path Traced view's GPU and image (Phase 48b).
+    pub(crate) reference: crate::reference_view::ReferenceState,
+    /// The level new top-level entities go to.
+    pub(crate) active_level: u32,
     /// Models loaded for their skeletons (ragdoll tools), by path; `None` for failures.
     pub(crate) models: HashMap<PathBuf, Option<std::sync::Arc<ackee_engine::asset::ModelData>>>,
     /// How Play plays the scene: alone, or as a server with client worlds.
@@ -671,6 +697,21 @@ pub struct Editor {
     pub(crate) terrains: HashMap<PathBuf, crate::terrain::TerrainDocument>,
     /// The terrain brush stroke in progress.
     pub(crate) terrain_stroke: Option<crate::terrain::TerrainStroke>,
+    /// Where the tools' GPU paths run (Phase 57): `Auto` (the default, as `[tools] device`),
+    /// `Gpu` or `Cpu`. Terrain height brushes run as compute dabs only for `Gpu`: a dab is a
+    /// few thousand vertices, which the CPU does sooner than a GPU's round trip.
+    pub tool_device: ackee_gpu_jobs::ToolDevice,
+    /// The layer of a terrain's stack that sculpting writes into (Phase 51a).
+    pub(crate) terrain_layer: Option<usize>,
+    /// Each stacked terrain's files and prepared graphs, by manifest path in the asset
+    /// directory, kept between edits so a change rebuilds only the tiles it reaches.
+    pub(crate) terrain_contexts: HashMap<PathBuf, ackee_engine::terragen::stack::StackContext>,
+    /// The stack files open for editing (generator graphs, scatters, rules, splines), by
+    /// full path.
+    pub(crate) terrain_files: HashMap<PathBuf, crate::terrain_files::OpenTerrainFile>,
+    /// The brush's decal, while it is shown, and the ring image it paints.
+    pub(crate) terrain_brush_decal: Option<Entity>,
+    pub(crate) terrain_brush_image: Option<u32>,
     /// The model the inspector is previewing, on an entity of its own or on a scene one.
     pub(crate) preview: Option<crate::model_inspector::ModelPreview>,
     /// What the scene view hides and locks in the open scene (see `crate::level_tools`).
@@ -699,6 +740,10 @@ impl Editor {
     /// scene; without one the editor works headless (for tests and tools).
     pub fn new(mut world: World, options: EditorOptions) -> Result<Self, String> {
         let project = options.project.as_deref().map(Project::load).transpose()?;
+        let mut extension_paths = options.extensions.clone();
+        if let Some(project) = &project {
+            extension_paths.extend(project.manifest.editor.extension_paths(&project.dir));
+        }
         if world.resource::<Time>().is_none() {
             world.insert_resource(Time::default());
         }
@@ -741,11 +786,10 @@ impl Editor {
             .map(|p| p.dir.clone())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
 
-        let breakpoints = project
+        let user_file = project
             .as_ref()
             .map(|p| crate::graph_debug::UserFile::load(&p.dir))
-            .unwrap_or_default()
-            .graph_breakpoints;
+            .unwrap_or_default();
         let mut editor = Self {
             world,
             project,
@@ -759,6 +803,11 @@ impl Editor {
             play_entities: Vec::new(),
             selection: Vec::new(),
             state: PlayState::Editing,
+            sub_level_files: Vec::new(),
+            prefab_edit: None,
+            extensions: Default::default(),
+            reference: Default::default(),
+            active_level: 0,
             bounds: MeshBounds::default(),
             audio: options.audio,
             input_map,
@@ -770,12 +819,20 @@ impl Editor {
             modules: options.modules.clone(),
             graphs,
             graph_debug: crate::graph_debug::GraphDebug {
-                breakpoints: breakpoints.into_iter().collect(),
-                instance: None,
+                breakpoints: user_file.graph_breakpoints.into_iter().collect(),
+                options: user_file.graph_breakpoint_options.into_iter().collect(),
+                data: user_file.graph_data_breakpoints.into_iter().collect(),
+                ..Default::default()
             },
             graph_pause: None,
             terrains: HashMap::new(),
             terrain_stroke: None,
+            tool_device: ackee_gpu_jobs::ToolDevice::Auto,
+            terrain_layer: None,
+            terrain_contexts: HashMap::new(),
+            terrain_files: HashMap::new(),
+            terrain_brush_decal: None,
+            terrain_brush_image: None,
             preview: None,
             view_state: Default::default(),
             geometry: Default::default(),
@@ -784,6 +841,12 @@ impl Editor {
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
             None => editor.new_scene(),
+        }
+        // An extension that does not load is reported, not a reason to stay closed.
+        for path in extension_paths {
+            if let Err(error) = editor.load_extension(&path) {
+                editor.extensions.report(error);
+            }
         }
         Ok(editor)
     }
@@ -1185,6 +1248,7 @@ impl Editor {
 
     /// Starts a new, unsaved scene with a light, a camera and a floor.
     pub fn new_scene(&mut self) {
+        self.prefab_edit = None;
         self.stop();
         let floor = EntityDesc {
             name: Some("Floor".into()),
@@ -1199,6 +1263,8 @@ impl Editor {
             ..Default::default()
         };
         self.path = None;
+        self.sub_level_files.clear();
+        self.active_level = 0;
         self.after_document_replaced();
     }
 
@@ -1207,9 +1273,11 @@ impl Editor {
             ackee_project::normalize(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
         let scene = SceneFile::load(&path).map_err(|e| e.to_string())?;
         self.stop();
+        self.prefab_edit = None;
         self.document = scene;
         self.asset_root = path.parent().map(Path::to_path_buf).unwrap_or_default();
         self.path = Some(path);
+        self.merge_sub_levels()?;
         self.after_document_replaced();
         ackee_engine::core::log::info!(scene = %self.scene_title(), "opened scene");
         Ok(())
@@ -1224,7 +1292,7 @@ impl Editor {
         self.saved_state = u64::MAX;
     }
 
-    fn after_document_replaced(&mut self) {
+    pub(crate) fn after_document_replaced(&mut self) {
         // Every authored entity gets an id, so properties can refer to it. Older scenes
         // gain them on their next save.
         self.document.assign_missing_ids();
@@ -1262,6 +1330,24 @@ impl Editor {
             net: self.net_config(),
         }
         .insert_resources(&mut self.world);
+        // The project's `[game] save_version`, as a packaged game writes it.
+        let version = self
+            .project
+            .as_ref()
+            .and_then(|p| p.manifest.game.as_ref())
+            .map_or(0, |game| game.save_version);
+        self.world
+            .insert_resource(ackee_engine::game::SaveSettings { version });
+        let stream_over = self
+            .project
+            .as_ref()
+            .and_then(|p| p.manifest.audio.stream_over_kb);
+        ackee_engine::audio::set_stream_over_kb(&mut self.world, stream_over);
+        if let Some(audio) = self.project.as_ref().map(|p| p.manifest.audio.clone())
+            && let Err(error) = ackee_engine::audio::configure_mix(&mut self.world, &audio)
+        {
+            ackee_engine::core::log::warn!(%error, "the project's [audio] mix is not used");
+        }
         self.apply_collision_layers();
     }
 
@@ -1277,6 +1363,9 @@ impl Editor {
             snapshot_rate: section.snapshot_rate,
             port: section.port,
             max_clients: section.max_clients,
+            rejoin_grace: std::time::Duration::from_secs(u64::from(section.rejoin_grace)),
+            voice_chat: section.voice_chat,
+            host_migration: section.host_migration,
         }
     }
 
@@ -1451,13 +1540,16 @@ impl Editor {
 
     /// Saves to the current path. Fails for a scene that has never been saved.
     pub fn save(&mut self) -> Result<PathBuf, String> {
+        if self.prefab_edit.is_some() {
+            return self.save_prefab();
+        }
         let path = self
             .path
             .clone()
             .ok_or("this scene has no file yet; use Save As")?;
         self.finish_terrain_stroke();
         self.save_terrains()?;
-        self.document.save(&path).map_err(|e| e.to_string())?;
+        self.save_levels(&path)?;
         self.saved_state = self.history.state_id();
         ackee_engine::core::log::info!(path = %path.display(), "saved scene");
         Ok(path)
@@ -1478,7 +1570,7 @@ impl Editor {
         let path = self.asset_root.join(file_name);
         self.finish_terrain_stroke();
         self.save_terrains()?;
-        self.document.save(&path).map_err(|e| e.to_string())?;
+        self.save_levels(&path)?;
         self.path = Some(path.clone());
         self.saved_state = self.history.state_id();
         // Hidden and locked entities follow the scene to its new name.
@@ -1614,6 +1706,9 @@ impl Editor {
         {
             return self.apply_terrain_patch(terrain, *tile, *rect, after);
         }
+        if let Edit::TerrainStack { terrain, after, .. } = edit {
+            return self.apply_terrain_stack(terrain, after);
+        }
         if let Edit::Import { record, present } = edit {
             return self.apply_import(record, *present);
         }
@@ -1634,6 +1729,17 @@ impl Editor {
                             .map_err(|e| format!("cannot remove `{}`: {e}", full.display()))?;
                     }
                 }
+            }
+            if path.to_string_lossy().ends_with(".water.ron") {
+                self.refresh_water(path);
+            }
+            // A sky asset the scene draws is drawn again from what the file now says
+            // (Phase 50g): an edit of it, or the undo of one.
+            let relative = path.to_string_lossy().replace('\\', "/");
+            if relative.ends_with(".sky.ron")
+                && self.environment().skybox.as_deref() == Some(relative.as_str())
+            {
+                self.reload_sky();
             }
             return Ok(());
         }
@@ -1689,7 +1795,8 @@ impl Editor {
             | Edit::Import { .. }
             | Edit::Graph { .. }
             | Edit::Recipe { .. }
-            | Edit::TerrainPatch { .. } => {
+            | Edit::TerrainPatch { .. }
+            | Edit::TerrainStack { .. } => {
                 unreachable!("file, graph, recipe and terrain edits don't reach the world here")
             }
         }
@@ -1995,6 +2102,11 @@ impl Editor {
         };
         let mut desc = EntityDesc {
             name: desc.name.as_deref().map(|n| self.unique_name(n)),
+            level: if parent.is_none() {
+                self.active_level
+            } else {
+                0
+            },
             ..desc
         };
         self.give_fresh_ids(&mut desc);
@@ -2119,7 +2231,8 @@ impl Editor {
     /// Gives an entity tree about to be added new authored ids, moving references between
     /// its entities along (so a copied door still points at its copied switch).
     pub(crate) fn give_fresh_ids(&self, desc: &mut EntityDesc) {
-        let mut next = self.document.next_authored_id();
+        // Free in every level's file, so the entity can go to any of them (Phase 43b).
+        let mut next = self.next_local_id();
         let mut renamed = HashMap::new();
         desc.visit_mut(&mut |e| {
             if let Some(old) = e.id {
@@ -2128,6 +2241,11 @@ impl Editor {
             e.id = Some(next);
             next += 1;
         });
+        self.map_entity_refs(desc, &mut |id| renamed.get(&id).copied().unwrap_or(id));
+    }
+
+    /// Rewrites the ids the entity references in a tree's script properties hold.
+    pub(crate) fn map_entity_refs(&self, desc: &mut EntityDesc, f: &mut dyn FnMut(u64) -> u64) {
         let Some(host) = self.world.resource::<ScriptHost>() else {
             return;
         };
@@ -2139,8 +2257,7 @@ impl Editor {
                 let types = host.property_types(&qualified);
                 for (property, literal) in &mut component.properties {
                     if let Some((_, ty)) = types.iter().find(|(n, _)| n == property) {
-                        literal
-                            .map_entity_ids(ty, &mut |id| renamed.get(&id).copied().unwrap_or(id));
+                        literal.map_entity_ids(ty, f);
                     }
                 }
             }
@@ -2305,6 +2422,153 @@ impl Editor {
         })
     }
 
+    /// The VAT tool (Phase 63b): writes a `crowds/<name>.vat.ron` that bakes `clips` of
+    /// `model` (every clip it has when empty), bakes it once to check it and to say what it
+    /// makes, and makes the entity a crowd of it. One undoable edit.
+    pub fn bake_vat(
+        &mut self,
+        entity: Entity,
+        model: &str,
+        clips: Vec<ackee_engine::scene::render_extras::VatClipDesc>,
+    ) -> Result<VatPreview, String> {
+        use ackee_engine::scene::render_extras::{VatCrowdDesc, VatSourceDesc};
+        let desc = self
+            .description(entity)
+            .ok_or("the entity has no scene description")?;
+        let stem: String = desc
+            .name
+            .clone()
+            .unwrap_or_else(|| "crowd".into())
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let relative = format!("crowds/{stem}.vat.ron");
+        let source = VatSourceDesc {
+            model: model.to_owned(),
+            primitive: None,
+            clips,
+        };
+        let path = self.asset_root.join(&relative);
+        std::fs::create_dir_all(path.parent().expect("under the asset root"))
+            .map_err(|e| format!("cannot write `{relative}`: {e}"))?;
+        let text = ron::ser::to_string_pretty(&source, ron::ser::PrettyConfig::default())
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("cannot write `{relative}`: {e}"))?;
+        let (asset, _, _) = match ackee_engine::render_extras::bake_vat(&self.asset_root, &relative)
+        {
+            Ok(baked) => baked,
+            Err(error) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(error);
+            }
+        };
+        let vat = relative.clone();
+        self.modify(entity, "Bake VAT", None, move |desc| {
+            let mut section = desc.vat_crowd.clone().unwrap_or_default();
+            section.vat = vat;
+            if section.instances.is_empty() && section.grid.is_none() {
+                section.instances = vec![Default::default()];
+            }
+            desc.vat_crowd = Some(VatCrowdDesc { ..section });
+        })?;
+        let (width, height) = asset.texture_size();
+        Ok(VatPreview {
+            asset: relative,
+            vertices: asset.vertex_count,
+            frames: asset.frame_count,
+            clips: asset
+                .clips
+                .iter()
+                .map(|c| (c.name.clone(), c.frames))
+                .collect(),
+            texture: (width, height),
+            bytes: u64::from(width) * u64::from(height) * 32,
+        })
+    }
+
+    /// The fracture tool (Phase 62a): writes a `fractures/<name>.fracture.ron` for the entity's
+    /// shape (its box collider, its cube, or its glTF model) with `settings`, breaks it once to
+    /// check it and to say what it makes, and makes the entity destructible with it (an anchored
+    /// wall if its body is fixed). One undoable edit.
+    pub fn fracture(
+        &mut self,
+        entity: Entity,
+        settings: ackee_engine::scene::destruction::FractureSettings,
+    ) -> Result<FracturePreview, String> {
+        use ackee_engine::scene::destruction::{DestructibleDesc, FractureAsset, FractureMesh};
+        let desc = self
+            .description(entity)
+            .ok_or("the entity has no scene description")?;
+        let mesh = match (&desc.collider, &desc.mesh) {
+            (
+                Some(ColliderDesc {
+                    shape: ShapeDesc::Cuboid { half_extents },
+                    ..
+                }),
+                _,
+            ) => FractureMesh::Box {
+                half_extents: *half_extents,
+            },
+            (_, Some(MeshDesc::Cube)) => FractureMesh::Box {
+                half_extents: [0.5, 0.5, 0.5],
+            },
+            (_, Some(MeshDesc::Gltf(path))) => FractureMesh::Gltf(path.clone()),
+            _ => return Err("only a box collider, a cube or a glTF model can be fractured".into()),
+        };
+        let stem: String = desc
+            .name
+            .clone()
+            .unwrap_or_else(|| "entity".into())
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let relative = format!("fractures/{stem}.fracture.ron");
+        let asset = FractureAsset {
+            mesh,
+            settings,
+            interior_color: Some([0.55, 0.5, 0.45, 1.0]),
+        };
+        let path = self.asset_root.join(&relative);
+        std::fs::create_dir_all(path.parent().expect("under the asset root"))
+            .map_err(|e| format!("cannot write `{relative}`: {e}"))?;
+        let text = ron::ser::to_string_pretty(&asset, ron::ser::PrettyConfig::default())
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("cannot write `{relative}`: {e}"))?;
+        let (_, collection) =
+            ackee_engine::destruction::build_collection(&self.asset_root, &relative)?;
+        let anchored = desc
+            .rigid_body
+            .is_some_and(|b| b.kind == ackee_engine::scene::format::BodyKind::Fixed);
+        let fracture = relative.clone();
+        self.modify(entity, "Fracture", None, move |desc| {
+            let mut section = desc.destructible.clone().unwrap_or_default();
+            section.fracture = fracture;
+            section.anchored = anchored;
+            section.broken.clear();
+            desc.destructible = Some(DestructibleDesc { ..section });
+        })?;
+        Ok(FracturePreview {
+            asset: relative,
+            pieces: collection.pieces.len(),
+            connections: collection.connections.len(),
+            clusters: collection.clusters,
+            volume: collection.source_volume,
+            pieces_volume: collection.pieces_volume(),
+        })
+    }
+
     /// Uses a texture file (inside the asset directory) as the entity's base color.
     pub fn assign_texture(&mut self, entity: Entity, texture: &Path) -> Result<(), String> {
         let relative = ackee_project::relative_to(texture, &self.asset_root)
@@ -2359,7 +2623,7 @@ impl Editor {
         };
         let Some(probes) = renderer.read_probes(0) else {
             return Err(
-                "the dynamic probes are not running: turn on Dynamic GI, on a GPU that has the                  full tier"
+                "the dynamic probes are not running: turn on Dynamic GI, on a GPU that has the full tier"
                     .into(),
             );
         };
@@ -2708,9 +2972,15 @@ impl Editor {
                             [index] => *index as u32,
                             _ => node.entity.index(),
                         };
+                        let level = self
+                            .document
+                            .entities
+                            .get(tree_path[0])
+                            .map_or(0, |d| d.level);
                         rows.push(HierarchyRow {
                             depth: tree_path.len() - 1,
                             has_children: !node.children.is_empty(),
+                            level,
                             ..row(node.entity, path, fallback, &node.resolved, prefab)
                         });
                     });
@@ -2983,7 +3253,7 @@ impl Editor {
             time.update_with_delta(delta);
         }
         // Graph components spawned since the last frame get their breakpoints before they run.
-        if !self.graph_debug.breakpoints.is_empty() || self.graph_debug.instance.is_some() {
+        if self.graph_debug.is_active() {
             self.graph_debug.apply(&mut self.world);
         }
         self.play_schedule.run(&mut self.world);
@@ -3002,6 +3272,37 @@ impl Editor {
 
     /// The graph node registry of everything loaded (engine functions and components, every
     /// module's components, and graph modules' assets).
+    /// The directory graph searches cover: the project's, or the scene's without one.
+    pub fn graph_search_root(&self) -> PathBuf {
+        self.project
+            .as_ref()
+            .map_or_else(|| self.asset_root.clone(), |p| p.dir.clone())
+    }
+
+    /// Every graph under [`Editor::graph_search_root`] searched for `query`, open or not.
+    pub fn search_graphs(&self, query: &str) -> Vec<crate::graph_search::GraphHit> {
+        let registry = self.graph_registry();
+        crate::graph_search::search_project(&self.graph_search_root(), Some(&registry), query)
+    }
+
+    /// The project's user file (bookmarks, favourites, open graphs, breakpoints); an empty
+    /// one without a project.
+    pub fn user_file(&self) -> crate::graph_debug::UserFile {
+        self.project
+            .as_ref()
+            .map(|p| crate::graph_debug::UserFile::load(&p.dir))
+            .unwrap_or_default()
+    }
+
+    /// Changes the project's user file; without a project there is nowhere to keep it.
+    pub fn update_user_file(
+        &self,
+        change: impl FnOnce(&mut crate::graph_debug::UserFile),
+    ) -> Result<(), String> {
+        let project = self.project.as_ref().ok_or("open a project to keep this")?;
+        crate::graph_debug::UserFile::update(&project.dir, change)
+    }
+
     pub fn graph_registry(&self) -> ackee_engine::graph::NodeRegistry {
         self.world
             .resource::<ScriptHost>()
@@ -3102,16 +3403,233 @@ impl Editor {
         if !changed {
             return;
         }
+        self.graph_debug_changed();
+    }
+
+    /// Saves the debugger's settings that last (breakpoints, their options, data
+    /// breakpoints) to the user file, and applies them to a running game.
+    fn graph_debug_changed(&mut self) {
         if let Some(project) = &self.project {
-            // The file holds more than breakpoints: read it rather than replace it.
-            let mut file = crate::graph_debug::UserFile::load(&project.dir);
-            file.graph_breakpoints = self.graph_debug.breakpoints.iter().cloned().collect();
-            if let Err(error) = file.save(&project.dir) {
+            let debug = &self.graph_debug;
+            let result = crate::graph_debug::UserFile::update(&project.dir, |file| {
+                file.graph_breakpoints = debug.breakpoints.iter().cloned().collect();
+                file.graph_breakpoint_options = debug
+                    .options
+                    .iter()
+                    .filter(|(b, o)| debug.breakpoints.contains(b) && !o.is_empty())
+                    .map(|(b, o)| (b.clone(), o.clone()))
+                    .collect();
+                file.graph_data_breakpoints = debug.data.iter().cloned().collect();
+            });
+            if let Err(error) = result {
                 ackee_engine::core::log::error!(%error, "cannot save graph breakpoints");
             }
         }
         if self.state != PlayState::Editing {
             self.graph_debug.apply(&mut self.world);
+        }
+    }
+
+    /// A breakpoint's condition and hit count.
+    pub fn graph_breakpoint_options(
+        &self,
+        breakpoint: &crate::graph_debug::GraphBreakpoint,
+    ) -> crate::graph_debug::BreakpointOptions {
+        self.graph_debug
+            .options
+            .get(breakpoint)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Gives a breakpoint (adding it if needed) a condition and hit count; a condition that
+    /// doesn't parse is refused.
+    pub fn set_graph_breakpoint_options(
+        &mut self,
+        breakpoint: crate::graph_debug::GraphBreakpoint,
+        options: crate::graph_debug::BreakpointOptions,
+    ) -> Result<(), String> {
+        options.to_breakpoint()?;
+        self.graph_debug.breakpoints.insert(breakpoint.clone());
+        if options.is_empty() {
+            self.graph_debug.options.remove(&breakpoint);
+        } else {
+            self.graph_debug.options.insert(breakpoint, options);
+        }
+        self.graph_debug_changed();
+        Ok(())
+    }
+
+    /// How often a breakpoint was reached with its condition holding, over every debugged
+    /// instance of its graph.
+    pub fn graph_breakpoint_hits(
+        &mut self,
+        breakpoint: &crate::graph_debug::GraphBreakpoint,
+    ) -> u64 {
+        let section = breakpoint.section.to_section();
+        let node = ackee_engine::graph::NodeId(breakpoint.node);
+        self.world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.graph_components(world)
+                .into_iter()
+                .filter(|(_, ty)| *ty == breakpoint.graph)
+                .filter_map(|(entity, ty)| {
+                    host.with_graph_instance(world, entity, &ty, |_, instance| {
+                        instance
+                            .debugger()
+                            .and_then(|d| d.breakpoint(&section, node))
+                            .map_or(0, |b| b.hits)
+                    })
+                })
+                .sum::<u64>()
+        })
+    }
+
+    pub fn graph_data_breakpoints(
+        &self,
+    ) -> impl Iterator<Item = &crate::graph_debug::GraphDataBreakpoint> {
+        self.graph_debug.data.iter()
+    }
+
+    /// Stops graph runs right after they write a variable (or no longer).
+    pub fn set_graph_data_breakpoint(
+        &mut self,
+        breakpoint: crate::graph_debug::GraphDataBreakpoint,
+        on: bool,
+    ) {
+        let changed = if on {
+            self.graph_debug.data.insert(breakpoint)
+        } else {
+            self.graph_debug.data.remove(&breakpoint)
+        };
+        if changed {
+            self.graph_debug_changed();
+        }
+    }
+
+    /// Why the paused graph run stopped.
+    pub fn graph_stop_reason(&mut self) -> Option<ackee_engine::graph::vm::StopReason> {
+        let pause = self.graph_pause.clone()?;
+        self.world
+            .resource_scope::<ScriptHost, _>(|world, host| {
+                host.with_graph_instance(world, pause.entity, &pause.type_name, |_, instance| {
+                    instance.debugger().and_then(|d| d.stop_reason().cloned())
+                })
+            })
+            .flatten()
+    }
+
+    /// The watch expressions, from the user file.
+    pub fn graph_watches(&self) -> Vec<String> {
+        self.user_file().graph_watches
+    }
+
+    pub fn set_graph_watches(&self, watches: Vec<String>) -> Result<(), String> {
+        self.update_user_file(|file| file.graph_watches = watches)
+    }
+
+    /// Each watch expression's value in the paused graph run, as text.
+    pub fn graph_watch_values(&mut self) -> Vec<(String, Result<String, String>)> {
+        let watches = self.graph_watches();
+        let Some(pause) = self.graph_pause.clone() else {
+            return watches
+                .into_iter()
+                .map(|w| (w, Err("play is not stopped in a graph".to_owned())))
+                .collect();
+        };
+        let section = pause.stack.first().map(|s| s.section.clone());
+        self.world
+            .resource_scope::<ScriptHost, _>(|world, host| {
+                host.with_graph_instance(
+                    world,
+                    pause.entity,
+                    &pause.type_name,
+                    |program, instance| {
+                        watches
+                            .iter()
+                            .map(|w| {
+                                let value = ackee_engine::graph::vm::watch(
+                                    program,
+                                    instance,
+                                    section.as_ref(),
+                                    w,
+                                )
+                                .map(|v| v.to_string());
+                                (w.clone(), value)
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    /// Adds up each graph node's time while on (the Profiler tab); turning it on starts over.
+    pub fn set_graph_profiling(&mut self, on: bool) {
+        self.graph_debug.profiling = on;
+        if self.state != PlayState::Editing {
+            self.graph_debug.apply(&mut self.world);
+        }
+    }
+
+    pub fn graph_profiling(&self) -> bool {
+        self.graph_debug.profiling
+    }
+
+    /// Each graph node's runs and time since profiling started, summed over the instances
+    /// of its graph, slowest first.
+    pub fn graph_node_times(
+        &mut self,
+    ) -> Vec<(
+        String,
+        ackee_engine::graph::Section,
+        ackee_engine::graph::NodeId,
+        ackee_engine::graph::vm::NodeTime,
+    )> {
+        let mut sums: std::collections::BTreeMap<
+            (
+                String,
+                ackee_engine::graph::Section,
+                ackee_engine::graph::NodeId,
+            ),
+            ackee_engine::graph::vm::NodeTime,
+        > = std::collections::BTreeMap::new();
+        self.world.resource_scope::<ScriptHost, _>(|world, host| {
+            for (entity, ty) in host.graph_components(world) {
+                host.with_graph_instance(world, entity, &ty, |_, instance| {
+                    let Some(debugger) = instance.debugger() else {
+                        return;
+                    };
+                    for ((section, node), time) in debugger.node_times() {
+                        let sum = sums
+                            .entry((ty.clone(), section.clone(), *node))
+                            .or_default();
+                        sum.runs += time.runs;
+                        sum.seconds += time.seconds;
+                    }
+                });
+            }
+        });
+        let mut out: Vec<_> = sums
+            .into_iter()
+            .map(|((ty, section, node), time)| (ty, section, node, time))
+            .collect();
+        out.sort_by(|a, b| b.3.seconds.total_cmp(&a.3.seconds));
+        out
+    }
+
+    /// Stops in graph runs whose caller waited (graph functions called from C++ or Rust),
+    /// oldest first.
+    pub fn graph_held_stops(&self) -> Vec<crate::graph_debug::HeldStop> {
+        self.graph_debug
+            .held
+            .lock()
+            .map(|held| held.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_graph_held_stops(&self) {
+        if let Ok(mut held) = self.graph_debug.held.lock() {
+            held.clear();
         }
     }
 
@@ -3505,6 +4023,7 @@ fn row(
         path,
         depth: 0,
         has_children: false,
+        level: 0,
         label,
         prefab,
         kind,
@@ -3543,6 +4062,33 @@ fn property_changes(
 
 /// The scene description of `transform`, keeping `previous`'s rotation angles (and
 /// `look_at`) when the rotation didn't change, so moving an entity doesn't rewrite them.
+/// What the VAT tool baked (see [`Editor::bake_vat`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VatPreview {
+    /// The VAT source, relative to the asset root.
+    pub asset: String,
+    pub vertices: u32,
+    pub frames: u32,
+    /// Each clip and its frames.
+    pub clips: Vec<(String, u32)>,
+    /// The two textures' size in texels, and what they take on the GPU together.
+    pub texture: (u32, u32),
+    pub bytes: u64,
+}
+
+/// What the fracture tool made (see [`Editor::fracture`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FracturePreview {
+    /// The fracture asset, relative to the asset root.
+    pub asset: String,
+    pub pieces: usize,
+    pub connections: usize,
+    pub clusters: u32,
+    /// The whole mesh's volume and its pieces' added up (they agree).
+    pub volume: f32,
+    pub pieces_volume: f32,
+}
+
 pub fn transform_desc(previous: &TransformDesc, transform: &Transform) -> TransformDesc {
     let round = |v: Vec3| v.to_array().map(|x| (x * 10_000.0).round() / 10_000.0);
     let old_rotation: Quat = previous.to_transform().rotation;

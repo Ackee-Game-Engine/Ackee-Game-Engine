@@ -1,0 +1,174 @@
+// The harbour, shared by samples/harbour_rust and samples/harbour_cpp (Phase 52j).
+//
+// A quay on either side of a river's channel, a breakwater with a mouth in it sixty metres out,
+// and the sea: an ocean body whose waves follow the weather, inside the breakwater and beyond
+// it. Two boats lie moored to bollards on rope; a dinghy floats free. The sailor walks off the
+// quay, swims out to the dinghy and pushes it, while the harbour master calls in a storm that
+// raises the sea.
+//
+// Everything is boxes and water: no model or texture, so the sample is the water and nothing
+// else. Sea level is 0; the bed is seven metres down; the quays stand a metre and a half up.
+(
+    globals: {
+        "camera_yaw": 0.0,
+        "sea": 0.0,
+        "peak": 0.0,
+        "swimming": 0.0,
+        "strokes": 0.0,
+        "dinghy_z": 0.0,
+        "storm": 0.0,
+    },
+    environment: (
+        anti_aliasing: Taa,
+        shadows: (distance: 140.0, soft: true),
+        weather: Some((
+            // A mid-afternoon in late spring, the clock held: the light should not move
+            // between the two languages' screenshots.
+            time_of_day: 15.0,
+            day_length: 0.0,
+            advance_time: false,
+            latitude: 50.0,
+            date: 140,
+            preset: Some("clear"),
+        )),
+    ),
+    entities: [
+        // ----- Environment -------------------------------------------------------------------
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-38.0, 200.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 1.3, ambient: (0.26, 0.31, 0.38))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (18.0, 7.6, 68.0), look_at: Some((18.0, 3.0, 56.0))),
+            camera: Some((fov_degrees: 65.0, far: 6000.0, clear_color: (0.58, 0.7, 0.84, 1.0))),
+            components: [(type: "HarbourCamera")],
+        ),
+        (
+            name: Some("Harbourmaster"),
+            components: [(type: "Harbourmaster")],
+        ),
+
+        // ----- The water -----------------------------------------------------------------------
+        (
+            name: Some("Sea"),
+            water_body: Some((asset: "water/sea.water.ron")),
+        ),
+        (
+            name: Some("River"),
+            water_body: Some((asset: "water/river.water.ron")),
+        ),
+
+        // ----- The ground: the bed, the quays, the river's channel and the breakwater ----------
+        (
+            name: Some("Seabed"),
+            transform: (translation: (0.0, -8.0, 0.0), scale: (600.0, 2.0, 600.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.55, 0.5, 0.38, 1.0), roughness: 0.95)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (300.0, 1.0, 300.0)))),
+        ),
+        (
+            name: Some("QuayWest"),
+            transform: (translation: (-104.5, -2.75, 150.0), scale: (191.0, 8.5, 200.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.52, 0.52, 0.5, 1.0), roughness: 0.85)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (95.5, 4.25, 100.0)))),
+        ),
+        (
+            name: Some("QuayEast"),
+            transform: (translation: (103.5, -2.75, 150.0), scale: (193.0, 8.5, 200.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.52, 0.52, 0.5, 1.0), roughness: 0.85)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (96.5, 4.25, 100.0)))),
+        ),
+        (
+            // The river's bed: a box tilted to fall with the river, a metre and a half under it.
+            name: Some("RiverBed"),
+            transform: (translation: (-1.0, -1.25, 147.5), rotation: (-0.676, 0.0, 0.0), scale: (16.0, 2.0, 197.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.42, 0.38, 0.3, 1.0), roughness: 0.95)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (8.0, 1.0, 98.5)))),
+        ),
+        (
+            name: Some("BreakwaterWest"),
+            transform: (translation: (-87.0, -2.25, -60.0), scale: (146.0, 9.5, 8.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.4, 0.4, 0.42, 1.0), roughness: 0.9)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (73.0, 4.75, 4.0)))),
+        ),
+        (
+            name: Some("BreakwaterEast"),
+            transform: (translation: (87.0, -2.25, -60.0), scale: (146.0, 9.5, 8.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.4, 0.4, 0.42, 1.0), roughness: 0.9)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (73.0, 4.75, 4.0)))),
+        ),
+
+        // ----- Bollards and the boats moored to them --------------------------------------------
+        (
+            id: Some(200), name: Some("BollardWest"),
+            transform: (translation: (-20.0, 2.0, 50.5), scale: (0.4, 1.0, 0.4)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.15, 0.15, 0.16, 1.0), roughness: 0.6, metallic: 0.8)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (0.2, 0.5, 0.2)))),
+        ),
+        (
+            id: Some(201), name: Some("BollardEast"),
+            transform: (translation: (34.0, 2.0, 50.5), scale: (0.4, 1.0, 0.4)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.15, 0.15, 0.16, 1.0), roughness: 0.6, metallic: 0.8)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (0.2, 0.5, 0.2)))),
+        ),
+        (
+            name: Some("BoatWest"),
+            transform: (translation: (-20.0, 0.3, 42.0), scale: (4.0, 1.2, 9.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.75, 0.2, 0.16, 1.0), roughness: 0.6)),
+            rigid_body: Some((mass: Some(10800.0), linear_damping: 0.1, angular_damping: 0.3)),
+            collider: Some((shape: Cuboid(half_extents: (2.0, 0.6, 4.5)))),
+            buoyancy: Some((density: 1000.0, linear_drag: 0.6, angular_drag: 0.8)),
+            joint: Some((other: Some(200), kind: Rope(max: 5.0), anchor: (0.0, 0.4, 4.5))),
+        ),
+        (
+            name: Some("BoatEast"),
+            transform: (translation: (34.0, 0.3, 42.0), scale: (4.0, 1.2, 9.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.2, 0.36, 0.7, 1.0), roughness: 0.6)),
+            rigid_body: Some((mass: Some(10800.0), linear_damping: 0.1, angular_damping: 0.3)),
+            collider: Some((shape: Cuboid(half_extents: (2.0, 0.6, 4.5)))),
+            buoyancy: Some((density: 1000.0, linear_drag: 0.6, angular_drag: 0.8)),
+            joint: Some((other: Some(201), kind: Rope(max: 5.0), anchor: (0.0, 0.4, 4.5))),
+        ),
+        (
+            // Free, and light enough to push: 2.4 × 0.7 × 1.2 m at 300 kg.
+            name: Some("Dinghy"),
+            transform: (translation: (18.0, 0.2, 40.0), scale: (2.4, 0.7, 1.2)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.92, 0.88, 0.78, 1.0), roughness: 0.7)),
+            rigid_body: Some((mass: Some(300.0), linear_damping: 0.1, angular_damping: 0.3)),
+            collider: Some((shape: Cuboid(half_extents: (1.2, 0.35, 0.6)))),
+            buoyancy: Some((density: 1000.0, linear_drag: 0.8, angular_drag: 0.8)),
+        ),
+
+        // ----- The sailor, on the east quay facing the water -------------------------------------
+        (
+            name: Some("Sailor"),
+            transform: (translation: (18.0, 2.5, 56.0)),
+            mesh: Some(Capsule(radius: 0.4, half_height: 0.5)),
+            material: Some((base_color: (0.95, 0.75, 0.2, 1.0), roughness: 0.5)),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+            character_controller: Some((step_height: 0.4, max_slope_degrees: 50.0, snap_to_ground: 0.3, push_strength: 6.0)),
+            swimmer: Some((depth: 0.9, float_depth: 0.6, speed: 0.5)),
+            components: [(type: "Sailor")],
+        ),
+    ],
+)

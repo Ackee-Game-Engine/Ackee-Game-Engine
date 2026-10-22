@@ -287,3 +287,76 @@ fn overridden_tiles_load_from_memory_even_after_eviction() {
         "only the far tile was read"
     );
 }
+
+/// A sparse terrain of 4096 × 4096 tiles (Phase 55b), a thousand kilometres across, with three
+/// tiles: a request near them loads them, and a request where there are none loads nothing.
+#[test]
+fn a_sparse_terrain_streams_only_the_tiles_it_has() {
+    let root = std::env::temp_dir().join(format!("ackee-streaming-sparse-{}", std::process::id()));
+    let tile = TileData::flat(1000).encode();
+    let mut manifest = TerrainManifest::sparse(
+        (4096, 4096),
+        vec![(2048, 2048), (2049, 2048), (2048, 2049)],
+        vec![TerrainLayer::new("ground")],
+    );
+    manifest.hashes = vec![ackee_vfs::content_hash(&tile); 3];
+    manifest.validate().unwrap();
+    let source = Arc::new(MemoryTerrain {
+        tile,
+        broken: None,
+        reads: AtomicUsize::new(0),
+    });
+    #[derive(Debug)]
+    struct Shared(Arc<MemoryTerrain>);
+    impl ackee_vfs::Source for Shared {
+        fn contains(&self, name: &str) -> bool {
+            self.0.contains(name)
+        }
+        fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+            self.0.read(name)
+        }
+    }
+    ackee_vfs::mount_source(&root, Shared(Arc::clone(&source)));
+    let _fixture = Fixture {
+        root: root.clone(),
+        source: Arc::clone(&source),
+    };
+    let layout = TerrainLayout {
+        tiles: (4096, 4096),
+        world_size: 4096.0 * 250.0,
+        height_scale: 100.0,
+    };
+    let mut streamer = TerrainStreamer::new(
+        &root.join("big.terrain.ron"),
+        manifest,
+        layout,
+        StreamingSettings {
+            tile_budget: 16,
+            max_pending_reads: 4,
+        },
+    );
+    // The centre of the grid is the terrain's origin; tile (2048, 2048) starts there.
+    let near = StreamingRequest {
+        position: Vec3::new(250.0, 0.0, 250.0),
+        reach: 600.0,
+        required: 600.0,
+    };
+    let update = streamer.update(&[near]);
+    let mut loaded = update.loaded.clone();
+    loaded.sort_unstable();
+    assert_eq!(loaded, [(2048, 2048), (2048, 2049), (2049, 2048)]);
+    // Far out on the empty part of the grid, nothing is there to load.
+    let empty = StreamingRequest {
+        position: Vec3::new(-300_000.0, 0.0, 200_000.0),
+        reach: 2000.0,
+        required: 2000.0,
+    };
+    let reads = source.reads.load(Ordering::SeqCst);
+    let update = streamer.update(&[empty]);
+    assert!(update.loaded.is_empty());
+    assert_eq!(
+        source.reads.load(Ordering::SeqCst),
+        reads,
+        "no read of an absent tile"
+    );
+}

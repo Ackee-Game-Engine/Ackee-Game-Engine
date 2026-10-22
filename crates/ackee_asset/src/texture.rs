@@ -206,6 +206,12 @@ impl ImageData {
     }
 }
 
+/// The table [`ImageData::downsample`] decodes sRGB bytes with, for the GPU path to use the
+/// same one.
+pub(crate) fn srgb_decode_table() -> &'static [u16; 256] {
+    srgb_to_linear_table()
+}
+
 /// sRGB byte to linear intensity in 16-bit fixed point (0..=65535).
 fn srgb_to_linear_table() -> &'static [u16; 256] {
     static TABLE: OnceLock<[u16; 256]> = OnceLock::new();

@@ -22,6 +22,7 @@
 
 pub(crate) mod random;
 pub mod sky;
+pub mod view;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,7 +36,7 @@ use crate::scene::{BakeScene, Sky};
 use crate::tracer::{BakeSettings, finish_probe};
 use sky::AtmosphereTable;
 
-const SHADER: &str = include_str!("bake.wgsl");
+const SHADER: &str = concat!(include_str!("bake.wgsl"), include_str!("view.wgsl"));
 
 /// How long one dispatch should take. Windows resets a driver whose GPU has been busy with one
 /// packet of work for two seconds (TDR); a tenth of a second leaves room for a GPU several times
@@ -86,6 +87,8 @@ struct Pipelines {
     shade: wgpu::ComputePipeline,
     reduce: wgpu::ComputePipeline,
     random: wgpu::ComputePipeline,
+    /// The reference view's (Phase 48b, `view.rs`).
+    view: wgpu::ComputePipeline,
 }
 
 /// A probe to bake: where it is, how far its distances reach, and its index in its volume
@@ -212,6 +215,7 @@ impl GpuBaker {
             shade: pipeline("shade_pass"),
             reduce: pipeline("reduce_pass"),
             random: pipeline("random_pass"),
+            view: pipeline("view_pass"),
         };
         if let Some(error) = scope.pop().await {
             return Err(format!(
@@ -863,7 +867,10 @@ fn full_tier(adapter: &wgpu::Adapter) -> bool {
     let info = adapter.get_info();
     let downlevel = adapter.get_downlevel_capabilities();
     let limits = adapter.limits();
-    info.device_type != wgpu::DeviceType::Cpu
+    // `ACKEE_BAKE_SOFTWARE=1` lets a software adapter bake, for machines (and CI containers)
+    // with no GPU, where it is slow but checks the shader.
+    let software_allowed = std::env::var_os("ACKEE_BAKE_SOFTWARE").is_some_and(|v| v == "1");
+    (info.device_type != wgpu::DeviceType::Cpu || software_allowed)
         && info.backend != wgpu::Backend::Gl
         && downlevel
             .flags

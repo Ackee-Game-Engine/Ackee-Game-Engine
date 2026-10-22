@@ -6,8 +6,16 @@
 //!
 //! ```text
 //! cargo run --release -p ackee_render --example many_lights -- [--lights 1000] [--width 1920]
-//!     [--height 1080] [--frames 600] [--downlevel]
+//!     [--height 1080] [--frames 600] [--warmup 60] [--downlevel] [--shadowed 1000]
 //! ```
+//!
+//! After `--warmup` frames it times `--frames`, and prints, beside the frame times, how many
+//! lights got a shadow map and, where the device writes timestamps inside encoders, each GPU
+//! pass's mean time.
+//!
+//! `--shadowed` turns shadows on for the first that many lights: Phase 56a's baseline, the
+//! clustered path with shadow maps for every light that asks, against which a stochastic,
+//! ray-traced direct-lighting pass would be measured (`docs/perf.md`, *Lights at scale*).
 //!
 //! `--downlevel` renders on the WebGL2-level tier, whose budget is 256 lights. `WGPU_BACKEND`
 //! picks the backend (`vulkan`, `dx12`, `gl`).
@@ -29,6 +37,8 @@ struct Options {
     height: u32,
     frames: usize,
     downlevel: bool,
+    shadowed: usize,
+    warmup: usize,
 }
 
 fn options() -> Options {
@@ -38,6 +48,8 @@ fn options() -> Options {
         height: 1080,
         frames: 600,
         downlevel: false,
+        shadowed: 0,
+        warmup: 60,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -52,6 +64,8 @@ fn options() -> Options {
             "--height" => options.height = number() as u32,
             "--frames" => options.frames = number(),
             "--downlevel" => options.downlevel = true,
+            "--shadowed" => options.shadowed = number(),
+            "--warmup" => options.warmup = number(),
             other => panic!("unknown argument {other}"),
         }
     }
@@ -70,7 +84,7 @@ impl Random {
     }
 }
 
-fn scene(renderer: &mut Renderer, count: usize) -> World {
+fn scene(renderer: &mut Renderer, count: usize, shadowed: usize) -> World {
     let floor = renderer.upload_mesh(&MeshData::plane(80.0, 1.0));
     let cube = renderer.upload_mesh(&MeshData::cube(1.0));
     let material = renderer.create_material(MaterialDesc {
@@ -140,7 +154,7 @@ fn scene(renderer: &mut Renderer, count: usize) -> World {
                     range,
                     inner_angle: 0.4,
                     outer_angle: 0.7,
-                    shadows: false,
+                    shadows: i < shadowed,
                     ..Default::default()
                 },
             ));
@@ -151,7 +165,7 @@ fn scene(renderer: &mut Renderer, count: usize) -> World {
                     color,
                     intensity: random.range(500.0, 3000.0),
                     range,
-                    shadows: false,
+                    shadows: i < shadowed,
                     ..Default::default()
                 },
             ));
@@ -175,7 +189,7 @@ fn main() {
         ambient_occlusion: Some(AmbientOcclusion::default()),
         ..Default::default()
     });
-    let world = scene(&mut renderer, options.lights);
+    let world = scene(&mut renderer, options.lights, options.shadowed);
     let frame = |renderer: &mut Renderer| {
         let start = Instant::now();
         renderer.render_world(&world).expect("frame renders");
@@ -185,10 +199,20 @@ fn main() {
             .expect("the GPU finishes the frame");
         start.elapsed()
     };
-    for _ in 0..60 {
+    for _ in 0..options.warmup {
         frame(&mut renderer);
     }
-    let mut times: Vec<Duration> = (0..options.frames).map(|_| frame(&mut renderer)).collect();
+    ackee_core::profile::set_capacity(options.frames + 8);
+    ackee_core::profile::set_enabled(true);
+    let mut times: Vec<Duration> = (0..options.frames)
+        .map(|i| {
+            ackee_core::profile::begin_frame(i as u64);
+            let time = frame(&mut renderer);
+            ackee_core::profile::end_frame();
+            time
+        })
+        .collect();
+    ackee_core::profile::set_enabled(false);
     let stats = renderer.stats();
     times.sort();
     let mean = times.iter().sum::<Duration>() / times.len() as u32;
@@ -212,4 +236,34 @@ fn main() {
         ms(percentile(0.99)),
         ms(*times.last().unwrap()),
     );
+    println!(
+        "shadows: {} of {} shadowed lights drew a shadow map, {} cascades",
+        stats.local_shadows, options.shadowed, stats.shadow_cascades
+    );
+    let frames = ackee_core::profile::frames();
+    let mut passes: Vec<(String, Duration, u32)> = Vec::new();
+    for record in &frames {
+        for scope in record
+            .scopes
+            .iter()
+            .filter(|s| s.thread == ackee_core::profile::GPU_THREAD)
+        {
+            match passes.iter_mut().find(|(name, ..)| *name == scope.name) {
+                Some((_, total, count)) => {
+                    *total += scope.duration;
+                    *count += 1;
+                }
+                None => passes.push((scope.name.to_string(), scope.duration, 1)),
+            }
+        }
+    }
+    if passes.is_empty() {
+        println!("no GPU pass timings: this device cannot write timestamps inside encoders");
+        return;
+    }
+    passes.sort_by_key(|(_, total, count)| std::cmp::Reverse(*total / *count));
+    println!("GPU passes, mean over {} timed frames:", frames.len());
+    for (name, total, count) in passes.iter().take(14) {
+        println!("  {:<34} {:.3} ms", name, ms(*total / *count));
+    }
 }

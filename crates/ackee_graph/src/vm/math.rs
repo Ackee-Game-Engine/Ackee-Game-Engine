@@ -12,7 +12,7 @@ use glam::{FloatExt, Mat4, Quat, Vec2, Vec3, Vec4};
 use super::value::Value;
 use crate::registry::MathFn;
 
-fn wrong(func: MathFn, args: &[Value]) -> String {
+pub(super) fn wrong(func: MathFn, args: &[Value]) -> String {
     let kinds: Vec<&str> = args.iter().map(Value::kind_name).collect();
     format!("`{func:?}` can't take ({})", kinds.join(", "))
 }
@@ -217,7 +217,19 @@ pub(super) fn binary(func: MathFn, a: &Value, b: &Value) -> Option<Result<Value,
 }
 
 /// A single-output operation.
-pub(super) fn math(func: MathFn, kind: PropertyType, args: &[Value]) -> Result<Value, String> {
+pub(crate) fn math(func: MathFn, kind: PropertyType, args: &[Value]) -> Result<Value, String> {
+    if let Some(result) = super::arrays::array_op(func, args) {
+        return result;
+    }
+    if let Some(result) = super::mathf::gameplay(func, args) {
+        return result;
+    }
+    if let Some(result) = super::strings::text_op(func, args) {
+        return result;
+    }
+    if let Some(result) = super::collections::collection_op(func, args) {
+        return result;
+    }
     if let [a, b] = args
         && let Some(result) = binary(func, a, b)
     {
@@ -365,6 +377,7 @@ pub(super) fn convert(to: PropertyType, value: &Value) -> Result<Value, String> 
         Value::F32(v) => number!(*v),
         Value::F64(v) => number!(*v),
         Value::Enum(v) if to == PropertyType::I32 => Value::I32(*v),
+        Value::Bool(v) if to == PropertyType::I32 => Value::I32(i32::from(*v)),
         Value::Asset(s) if to == PropertyType::String => Value::String(s.clone()),
         other => return Err(format!("can't convert a {} to {to}", other.kind_name())),
     })
@@ -640,6 +653,10 @@ mod tests {
             convert(PropertyType::String, &Value::Asset("a.png".into())).unwrap(),
             Value::String("a.png".into())
         );
-        assert!(convert(PropertyType::I32, &Value::Bool(true)).is_err());
+        assert_eq!(
+            convert(PropertyType::I32, &Value::Bool(true)).unwrap(),
+            Value::I32(1)
+        );
+        assert!(convert(PropertyType::F32, &Value::Bool(true)).is_err());
     }
 }

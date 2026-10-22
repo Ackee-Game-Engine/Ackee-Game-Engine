@@ -1,0 +1,12 @@
+// The highlands' trees and ferns. Pines stand in the valley forest and a few on the lower
+// moor, on gentle ground; ferns grow under them at runtime around the walker (the game asks for
+// them with `terrain_scatter_near`) and are never stored.
+(
+    seed: 51,
+    cell: 64.0,
+    layers: [
+        (name: "pines", place: Tree(0), radius: 7.0, biomes: [0], slope: Some((0.0, 30.0)), scale: (0.8, 1.3)),
+        (name: "moor pines", place: Tree(0), radius: 22.0, density: 0.35, biomes: [1], slope: Some((0.0, 24.0)), scale: (0.7, 1.0)),
+        (name: "ferns", place: Tree(1), radius: 1.6, biomes: [0, 1], slope: Some((0.0, 32.0)), runtime: true),
+    ],
+)

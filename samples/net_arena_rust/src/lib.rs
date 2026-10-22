@@ -205,6 +205,9 @@ impl Player {
         let direction = direction.normalize();
         self.shots += 1;
         ctx.set_global("shots", ctx.global("shots") + 1.0);
+        // The shot's sound, from the muzzle: a container's voice, occluded by the arena's walls
+        // and ducking the ambience (Phase 40; the project's `[audio]`).
+        ctx.play_container_at("sounds/shot.sound.ron", origin, 1.0);
         let mask = ctx.layer_mask(SHOT_LAYERS);
         let Some(hit) = ctx.raycast_layers(origin, direction, 60.0, Some(me), mask) else {
             return;
@@ -492,13 +495,18 @@ impl Behaviour for Pickup {
     }
 }
 
-/// Follows the local player from behind and above; looks over the arena otherwise.
+/// Follows the local player from behind and above; looks over the arena otherwise. It starts
+/// the arena's ambience bed, which is heard wherever the camera is and which the gunfire ducks
+/// (Phase 40).
 #[derive(Component, Debug)]
 pub struct ArenaCamera {
     #[property]
     distance: f32,
     #[property]
     height: f32,
+    /// The ambience bed's handle; zero before it is started.
+    #[property]
+    hum: u32,
 }
 
 impl Default for ArenaCamera {
@@ -506,12 +514,16 @@ impl Default for ArenaCamera {
         Self {
             distance: 7.0,
             height: 4.0,
+            hum: 0,
         }
     }
 }
 
 impl Behaviour for ArenaCamera {
     fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        if self.hum == 0 && ctx.has_heard() {
+            self.hum = ctx.play_container("sounds/arena_hum.sound.ron", 1.0).0;
+        }
         if ctx.global("has_view") < 0.5 {
             return;
         }

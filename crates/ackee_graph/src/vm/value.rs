@@ -70,6 +70,13 @@ impl Value {
         }
     }
 
+    pub fn as_u64(&self) -> Option<u64> {
+        match self {
+            Self::U64(v) => Some(*v),
+            _ => None,
+        }
+    }
+
     pub fn as_f32(&self) -> Option<f32> {
         match self {
             Self::F32(v) => Some(*v),

@@ -801,7 +801,7 @@ impl GeometryArena {
                             tracing::warn!(
                                 held_mib = held >> 20,
                                 limit_mib = limit >> 20,
-                                "the geometry arena is at this device's buffer limit; meshes                                  past it draw from their own buffers, untraced and outside the                                  GPU-driven cull (lower `mesh_quality` to load fewer levels)",
+                                "the geometry arena is at this device's buffer limit; meshes past it draw from their own buffers, untraced and outside the GPU-driven cull (lower `mesh_quality` to load fewer levels)",
                             );
                         }
                         self.unplaced += 1;

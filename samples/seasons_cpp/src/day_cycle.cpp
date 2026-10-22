@@ -29,9 +29,17 @@ public:
         if (wind_loop == 0u) {
             // Started silent and faded up by the levels below, so that a run that opens clear
             // opens quiet rather than opening on a gale and correcting.
-            wind_loop = play_loop("sounds/wind_bed.wav", 0.0f).handle;
-            rain_loop = play_loop("sounds/rain_bed.wav", 0.0f).handle;
-            snow_loop = play_loop("sounds/snow_bed.wav", 0.0f).handle;
+            // Each bed is a looping sound container on the ambience bus (ABI 1.27), which the
+            // thunder ducks; an older engine plays the files as plain loops.
+            const auto bed = [this](std::string_view name) {
+                if (has_heard()) {
+                    return play_container(std::string("sounds/") + std::string(name) + ".sound.ron", 0.0f).handle;
+                }
+                return play_loop(std::string("sounds/") + std::string(name) + ".wav", 0.0f).handle;
+            };
+            wind_loop = bed("wind_bed");
+            rain_loop = bed("rain_bed");
+            snow_loop = bed("snow_bed");
         }
 
         const auto state = weather();

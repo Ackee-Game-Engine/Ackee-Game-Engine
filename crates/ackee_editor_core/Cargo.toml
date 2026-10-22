@@ -9,13 +9,19 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_2d.workspace = true
 ackee_bake.workspace = true
 ackee_character.workspace = true
+ackee_editor_api.workspace = true
+ackee_core.workspace = true
 ackee_engine.workspace = true
+ackee_gpu_jobs.workspace = true
+bytemuck.workspace = true
 ackee_import.workspace = true
 ackee_project.workspace = true
 ackee_scene.workspace = true
 image.workspace = true
+libloading.workspace = true
 ron.workspace = true
 serde.workspace = true
 serde_json.workspace = true

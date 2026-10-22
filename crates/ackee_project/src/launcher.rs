@@ -66,6 +66,9 @@ pub struct LauncherConfig {
     /// For the dedicated server only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<LauncherServer>,
+    /// The project's `[platform]` (Phase 44b); left out without a store.
+    #[serde(default, skip_serializing_if = "crate::PlatformSection::is_default")]
+    pub platform: crate::PlatformSection,
 }
 
 fn is_default_net(net: &crate::NetSection) -> bool {
@@ -109,6 +112,10 @@ pub struct LauncherGame {
     /// Content pack; without one, `scene` and `input` are files relative to `game.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack: Option<String>,
+    /// More packs mounted over `pack`, in order (Phase 44a): chunks `ackee package --chunk`
+    /// split off and patches `ackee package --patch` wrote. See [`crate::layers`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<String>,
     pub scene: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
@@ -126,6 +133,20 @@ pub struct LauncherGame {
     /// the engine asks, the default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub game_asks_consent: bool,
+    /// The project's `[game] save_version`, written into every save slot.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub save_version: u32,
+    /// The project's `[audio] stream_over_kb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_over_kb: Option<u32>,
+    /// The project's mix: `[[audio.bus]]`, `[[audio.duck]]`, `[audio.snapshots]` and
+    /// `[audio.master]` (Phase 40a). `stream_over_kb` stays above, where older players read it.
+    #[serde(default, skip_serializing_if = "crate::AudioSection::mix_is_default")]
+    pub audio: crate::AudioSection,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -305,12 +326,16 @@ mod tests {
                 linked: Vec::new(),
                 graphs: Vec::new(),
                 pack: Some("blaster.ackpak".into()),
+                packs: Vec::new(),
                 scene: "level.ron".into(),
                 input: None,
                 dlss_project_id: None,
                 crash_dsn: None,
                 telemetry_endpoint: None,
                 game_asks_consent: false,
+                save_version: 3,
+                stream_over_kb: Some(512),
+                audio: Default::default(),
             },
             window: LauncherWindow {
                 title: "Ackee \"Blaster\"".into(),
@@ -321,6 +346,7 @@ mod tests {
             ui: crate::UiSection::default(),
             debug: crate::DebugSection::default(),
             server: None,
+            platform: Default::default(),
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));

@@ -415,13 +415,21 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         .map(|assets| assets.root.clone())
         .unwrap_or_default();
     let grade = Some(crate::game::grading_from(&active.settings.grading, &root));
+    let world_sky_controls = world
+        .resource::<crate::sky::SkyControls>()
+        .copied()
+        .unwrap_or_default();
+    // A profile that names a sky blends to it (Phase 50d).
+    crate::sky::follow_profile(world, active.settings.sky.as_deref());
     if let Some(renderer) = world.resource_mut::<Renderer>() {
         let settings = &active.settings;
         let post = crate::game::post_settings_from(settings);
         if renderer.post_settings() != post {
             renderer.set_post_settings(post);
         }
-        renderer.set_environment_intensity(settings.sky_intensity);
+        let controls = world_sky_controls;
+        renderer.set_environment_intensity(settings.sky_intensity * controls.intensity_scale());
+        renderer.set_image_sky_weight(settings.image_sky_weight);
         renderer.set_shadow_settings(crate::game::shadow_settings_from(&settings.shadows));
         renderer.set_fog(crate::game::fog_from(&settings.fog));
         renderer.set_toon(settings.toon.as_ref().map(toon_from));

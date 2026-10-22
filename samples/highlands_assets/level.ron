@@ -1,0 +1,65 @@
+// The highlands, shared by samples/highlands_rust and samples/highlands_cpp (Phase 51j).
+//
+// The terrain is 8 × 8 km of 8 × 8 tiles, 900 m from its base to its highest sample, centred on
+// the Highlands entity at the origin. Its tiles are not committed: they are built from the
+// layer stack its manifest names (a generator graph, three rivers, a road, painting rules and a
+// forest scatter), by the cook or, for a loose run, when the level loads. The heights below come from
+// `cargo run --release -p ackee_terragen --example make_highlands_assets`.
+(
+    globals: { "camera_yaw": 0.0, "biome": -1.0, "ferns": 0.0, "steps": 0.0 },
+    environment: (
+        anti_aliasing: Taa,
+        shadows: (distance: 120.0, soft: true),
+        fog: (density: 0.0004, height: 60.0, falloff: 0.004, albedo: (0.8, 0.86, 0.92), anisotropy: 0.3),
+    ),
+    entities: [
+        // ----- Environment -------------------------------------------------------------------
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-34.0, 150.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.95, 0.86), intensity: 1.2, ambient: (0.24, 0.29, 0.36))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (37.0, 52.6, 2892.0), look_at: Some((37.0, 47.6, 2880.0))),
+            camera: Some((fov_degrees: 65.0, far: 9000.0, clear_color: (0.58, 0.7, 0.84, 1.0))),
+            components: [(type: "HighlandsCamera")],
+        ),
+
+        // ----- The valley ----------------------------------------------------------------------
+        (
+            name: Some("Highlands"),
+            terrain: Some((
+                asset: "terrain/highlands.terrain.ron",
+                world_size: 8192.0,
+                height_scale: 900.0,
+                friction: 0.9,
+                load_radius: 1800.0,
+                tile_budget: 24,
+            )),
+        ),
+        // The road and the main river, laid along their splines when the level loads; both
+        // are in the terrain's corner frame, so they sit at its -X -Z corner.
+        (
+            name: Some("Road"),
+            transform: (translation: (-4096.0, 0.0, -4096.0)),
+            mesh: Some(Gltf("terrain/road.spline.ron")),
+        ),
+        (
+            name: Some("River"),
+            transform: (translation: (-4096.0, 0.0, -4096.0)),
+            water_body: Some((asset: "terrain/river.water.ron")),
+        ),
+
+        // ----- The walker, on the road near the valley's south end ------------------------------
+        (
+            name: Some("Walker"),
+            transform: (translation: (37.0, 47.1, 2880.0)),
+            mesh: Some(Gltf("models/robot.gltf")),
+            animator: Some((clip: Some("Idle"))),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+            character_controller: Some((step_height: 0.4, max_slope_degrees: 50.0, snap_to_ground: 0.4)),
+            components: [(type: "Walker")],
+        ),
+    ],
+)

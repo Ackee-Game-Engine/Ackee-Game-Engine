@@ -602,7 +602,63 @@ fn terrain_chunk(world: &mut World, entity: Entity, bounds: Option<(Vec3, Vec3)>
     }
     let mut chunk = Chunk::default();
     chunk.add_surface(&v, &t);
+    tree_obstacles(
+        world,
+        &asset,
+        layout,
+        &query,
+        origin,
+        (x0, z0, x1, z1),
+        &mut chunk,
+    );
     (!chunk.triangles.is_empty()).then_some(chunk)
+}
+
+/// The trees stored in a terrain's tiles (painted or scattered, Phase 51e) whose foliage layer
+/// has a collider, as solid prisms standing on the ground, so the navmesh goes around them.
+fn tree_obstacles(
+    world: &World,
+    asset: &ackee_terrain::TerrainAsset,
+    layout: ackee_terrain::TerrainLayout,
+    query: &ackee_terrain::TerrainQuery<'_, ackee_terrain::TerrainAsset>,
+    origin: Vec3,
+    (x0, z0, x1, z1): (f32, f32, f32, f32),
+    chunk: &mut Chunk,
+) {
+    if asset.manifest.trees.is_empty() {
+        return;
+    }
+    let root = world
+        .resource::<crate::game::GameAssets>()
+        .map(|a| a.root.clone())
+        .unwrap_or_default();
+    let foliage = crate::terrain_foliage::load_foliage_layers(&asset.manifest, &root);
+    let [width, depth] = layout.extent();
+    let cell = layout.cell_size();
+    let tile = cell * ackee_terrain::CELL_RESOLUTION as f32;
+    for (tx, tz) in asset.manifest.tile_coords() {
+        for tree in asset.tile(tx, tz).trees() {
+            let Some(Some(layer)) = foliage.trees.get(usize::from(tree.layer)) else {
+                continue;
+            };
+            let Some(collider) = layer.collider else {
+                continue;
+            };
+            let x = -width * 0.5 + tx as f32 * tile + tree.column * cell;
+            let z = -depth * 0.5 + tz as f32 * tile + tree.row * cell;
+            if x < x0 || x > x1 || z < z0 || z > z1 {
+                continue;
+            }
+            let Some(ground) = query.height_at(x, z) else {
+                continue;
+            };
+            let radius = collider.radius * tree.scale;
+            let (mut v, t) = frustum(radius, -0.5, radius, collider.height * tree.scale);
+            let base = origin + Vec3::new(x, ground, z);
+            v.iter_mut().for_each(|p| *p += base);
+            chunk.add_solid(&v, &t);
+        }
+    }
 }
 
 /// Everything the bake reads, collected from the world: the static colliders and terrain as
@@ -754,6 +810,10 @@ pub fn collect_input_in(
             half_extents: Vec3::from(area.size) * transform.scale.abs() * 0.5,
             area: id,
         });
+    }
+    // Water bodies paint the scene's `water` area, when it has one (Phase 52a).
+    if let Some(id) = names.iter().position(|n| n == "water") {
+        volumes.extend(crate::water::nav_volumes(world, id as u8));
     }
     // Later volumes paint over earlier ones, so their order matters: by position, then size.
     volumes.sort_by(|a, b| {

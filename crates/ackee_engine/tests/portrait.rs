@@ -697,7 +697,7 @@ fn the_skirt_is_hashed_the_same_twice_and_keeps_out_of_her_legs() {
 
     assert!(
         observed.hem_clear_of_legs > 0.045,
-        "the hem stays out of the leg capsules while she strolls: {} m from the middle of a          shin at its nearest",
+        "the hem stays out of the leg capsules while she strolls: {} m from the middle of a shin at its nearest",
         observed.hem_clear_of_legs
     );
 }

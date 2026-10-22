@@ -9,9 +9,12 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_2d.workspace = true
 ackee_vfs.workspace = true
 ackee_core.workspace = true
+ackee_destruction.workspace = true
 ackee_ecs.workspace = true
+ackee_gameplay.workspace = true
 ackee_reflect.workspace = true
 ron.workspace = true
 serde.workspace = true

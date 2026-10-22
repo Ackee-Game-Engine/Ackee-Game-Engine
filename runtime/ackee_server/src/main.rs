@@ -49,6 +49,8 @@ struct Args {
     scene: Option<PathBuf>,
     input: Option<PathBuf>,
     pack: Option<PathBuf>,
+    /// Packs mounted over `pack`, in order (Phase 44a).
+    layers: Vec<PathBuf>,
     config: Option<PathBuf>,
     listen: Option<SocketAddr>,
     frames: Option<u64>,
@@ -150,7 +152,15 @@ fn apply_config(args: &mut Args, path: &Path) -> Result<(), String> {
             .collect();
     }
     if args.pack.is_none() {
-        args.pack = config.game.pack.as_ref().map(|pack| base.join(pack));
+        // In layers (Phase 44a): the game's packs and its DLC (a server takes no player's mods).
+        let mods = None::<PathBuf>;
+        let layers = ackee_project::layers::content_layers(base, &config.game, mods.as_deref())?;
+        for warning in &layers.warnings {
+            eprintln!("warning: {warning}");
+        }
+        let mut packs = layers.layers.into_iter().map(|layer| layer.path);
+        args.pack = packs.next();
+        args.layers = packs.collect();
     }
     let resolve = |name: &str| match args.pack {
         Some(_) => PathBuf::from(name),
@@ -188,6 +198,9 @@ fn net_config(section: &ackee_project::NetSection) -> NetConfig {
         snapshot_rate: section.snapshot_rate,
         port: section.port,
         max_clients: section.max_clients,
+        rejoin_grace: std::time::Duration::from_secs(u64::from(section.rejoin_grace)),
+        voice_chat: section.voice_chat,
+        host_migration: section.host_migration,
     }
 }
 
@@ -201,6 +214,17 @@ fn normalize(path: &Path) -> Result<PathBuf, String> {
             None => canonical,
         },
     )
+}
+
+/// Mounts a pack over the content already at `root` (Phase 44a): its files replace theirs and
+/// its removals hide them.
+fn mount_layer(root: &Path, path: &Path) -> Result<(), String> {
+    let path = normalize(path)?;
+    let pack = vfs::Pack::open(&path)
+        .map_err(|e| format!("cannot open pack `{}`: {e}", path.display()))?;
+    vfs::mount(root, pack);
+    println!("mounted {} over {}", path.display(), root.display());
+    Ok(())
 }
 
 /// Mounts a content pack at a directory named after it and returns that directory.
@@ -250,6 +274,11 @@ fn run() -> Result<(), String> {
         }
     }
     let content = args.pack.as_deref().map(mount_pack).transpose()?;
+    if let Some(root) = &content {
+        for layer in &args.layers {
+            mount_layer(root, layer)?;
+        }
+    }
     let in_content = |root: &Path, path: &Path| vfs::lexical_normalize(&root.join(path));
     let scene = match &content {
         Some(root) => in_content(root, &scene),

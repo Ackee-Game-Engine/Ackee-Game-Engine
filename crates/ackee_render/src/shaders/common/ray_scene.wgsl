@@ -276,11 +276,27 @@ fn ray_alpha_passes(object_index: u32, primitive: u32, barycentrics: vec2<f32>) 
 var<private> ray_candidates: u32;
 #endif
 
+// The ray flags every query here starts from: none. On a device made with opacity micromaps
+// (OPACITY_MICROMAPS, Phase 28h) the same zero is read from a private variable rather than
+// written as a constant, which makes every shader that traces a module of its own there.
+// NVIDIA's Vulkan driver keeps the pipelines it compiles on disk, one cache per executable,
+// keyed without the device's extensions: a pipeline it compiled on a device made without
+// `VK_EXT_opacity_micromap` it hands to one made with it, where the traversal reads all but a
+// few micro-triangles as unknown (seen with driver 617.14 on an RTX 4070). Every hit is still
+// right -- the alpha test answers the unknown ones -- but most of what the micromaps take off
+// the shader is back on it, and which process happened to compile a shader first decides it.
+// With modules of their own, the two kinds of device never share a compiled pipeline.
+#ifdef OPACITY_MICROMAPS
+var<private> ray_query_flags: u32 = 0u;
+#else
+const ray_query_flags: u32 = 0u;
+#endif
+
 // Traces the scene. Masked materials are alpha tested at each candidate, which is why the
 // query is driven by hand rather than left to `rayQueryProceed` alone.
 fn ray_trace(origin: vec3<f32>, direction: vec3<f32>, tmin: f32, tmax: f32) -> RayHit {
     var rq: ray_query;
-    rayQueryInitialize(&rq, ray_scene, RayDesc(0u, 0xffu, tmin, tmax, origin, direction));
+    rayQueryInitialize(&rq, ray_scene, RayDesc(ray_query_flags, 0xffu, tmin, tmax, origin, direction));
     loop {
         if !rayQueryProceed(&rq) {
             break;
@@ -326,7 +342,7 @@ fn ray_occluded(origin: vec3<f32>, direction: vec3<f32>, tmin: f32, distance: f3
     rayQueryInitialize(
         &rq,
         ray_scene,
-        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, tmin, distance, origin, direction),
+        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | ray_query_flags, 0xffu, tmin, distance, origin, direction),
     );
     loop {
         if !rayQueryProceed(&rq) {
@@ -586,8 +602,8 @@ fn shade_hit(surface: RaySurface, direction: vec3<f32>) -> vec3<f32> {
     if frame.environment.x > 0.0 {
         let prefiltered = textureSampleLevel(
             environment_specular, environment_sampler,
-            reflect(-v, n), surface.roughness * frame.environment.y,
-        ).rgb;
+            env_dir(reflect(-v, n)), surface.roughness * frame.environment.y,
+        ).rgb * frame.environment_tint.rgb;
         let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, surface.roughness), 0.0).rg;
         specular = prefiltered * (f0 * brdf.x + brdf.y) * frame.environment.x;
     }

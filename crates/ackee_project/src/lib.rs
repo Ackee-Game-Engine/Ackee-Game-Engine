@@ -33,6 +33,7 @@
 //! ```
 
 pub mod launcher;
+pub mod layers;
 pub mod parity;
 
 use std::path::{Path, PathBuf};
@@ -75,6 +76,9 @@ pub struct Manifest {
     pub net: NetSection,
     #[serde(default)]
     pub cook: CookSection,
+    /// `[tools]`: where heavy tool tasks run (Phase 57).
+    #[serde(default)]
+    pub tools: ToolsSection,
     #[serde(default)]
     pub mcp: McpSection,
     #[serde(default)]
@@ -89,10 +93,96 @@ pub struct Manifest {
     /// `[debug]`: gameplay's debug lines and the player's performance overlay (Phase 31).
     #[serde(default)]
     pub debug: DebugSection,
+    /// `[audio]`: which sounds stream (Phase 39b).
+    #[serde(default)]
+    pub audio: AudioSection,
     /// `[[graphs]]`: directories of graph assets loaded as modules after the project's
     /// module, in order.
     #[serde(default)]
     pub graphs: Vec<GraphModuleSection>,
+    /// `[package]`: how `ackee package --chunk` splits the content (Phase 44a).
+    #[serde(default)]
+    pub package: PackageSection,
+    /// `[platform]`: the stores the game is on (Phase 44b).
+    #[serde(default)]
+    pub platform: PlatformSection,
+    /// `[editor]`: the editor extensions the project loads (Phase 47e).
+    #[serde(default)]
+    pub editor: EditorSection,
+}
+
+/// `[editor]` in `ackee.toml` (Phase 47e): editor-only libraries, never packaged.
+///
+/// ```toml
+/// [editor]
+/// extensions = ["tools/target/debug/level_tools"]
+/// ```
+///
+/// Each is a library relative to the project, named without the platform's prefix and
+/// suffix (`lib…so`, `….dll`), which the editor adds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorSection {
+    pub extensions: Vec<String>,
+}
+
+impl EditorSection {
+    /// The extensions' library files on this platform, under the project directory.
+    pub fn extension_paths(&self, project: &Path) -> Vec<PathBuf> {
+        self.extensions
+            .iter()
+            .map(|entry| {
+                let path = project.join(entry);
+                let stem = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                path.with_file_name(format!(
+                    "{}{stem}{}",
+                    std::env::consts::DLL_PREFIX,
+                    std::env::consts::DLL_SUFFIX
+                ))
+            })
+            .collect()
+    }
+}
+
+/// `[platform]` in `ackee.toml` and `game.toml` (Phase 44b): which store's services the game
+/// uses. Without a store, the game runs on the null backend.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlatformSection {
+    /// The game's Steam app id: with one, the game uses Steam where `ackee_steam` and Steam
+    /// are there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_app_id: Option<u32>,
+}
+
+impl PlatformSection {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `[package]` in `ackee.toml` (Phase 44a).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PackageSection {
+    /// `[[package.chunk]]`: packs `ackee package --chunk` splits off the base, in order. A
+    /// file goes to the first chunk with a pattern that matches it, and stays in the base
+    /// when none does.
+    pub chunk: Vec<ChunkRule>,
+}
+
+/// One chunk of a packaged game's content.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChunkRule {
+    /// The chunk's pack is `<project>_<name>.ackpak`.
+    pub name: String,
+    /// Pack paths it takes: `*` matches within one directory name, `**` across directories
+    /// (`music/**`, `textures/*.ktx2`).
+    pub files: Vec<String>,
 }
 
 /// A directory of `*.graph.ron` files loaded as a module (`[[graphs]]` in `ackee.toml`,
@@ -175,6 +265,36 @@ impl Default for CookSection {
     }
 }
 
+/// `[tools]`: where the heavy tool tasks run (Phase 57).
+///
+/// ```toml
+/// [tools]
+/// device = "auto"  # "gpu" or "cpu"
+/// ```
+///
+/// `auto` takes the GPU for a task whose GPU path gives the CPU's bytes (mip chains) and the
+/// CPU for the rest, so a default cook is the same on every machine; `gpu` takes it for every
+/// task with a GPU path, held to the CPU within that task's stated tolerance; `cpu` never.
+/// `--gpu` and `--cpu` on a command override it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ToolsSection {
+    pub device: ToolDeviceSetting,
+    /// Run the GPU paths and the CPU's both and fail where they differ past a task's
+    /// tolerance (`--verify`); what is written is the CPU's.
+    pub verify: bool,
+}
+
+/// `[tools] device`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolDeviceSetting {
+    #[default]
+    Auto,
+    Gpu,
+    Cpu,
+}
+
 /// `[engine]`: engine-wide settings that are not about one subsystem.
 ///
 /// ```toml
@@ -234,6 +354,9 @@ impl PhysicsLayersSection {
 /// snapshot_rate = 30  # snapshots per second sent to each client, at most tick_rate
 /// port = 7777         # the server's UDP port
 /// max_clients = 16
+/// rejoin_grace = 30   # seconds a dropped client's seat is kept for it to rejoin
+/// voice_chat = false  # open players' microphones for voice chat
+/// host_migration = false  # a listen server's clients carry on when its host leaves
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -242,6 +365,14 @@ pub struct NetSection {
     pub snapshot_rate: u32,
     pub port: u16,
     pub max_clients: u32,
+    /// Seconds a server keeps a dropped client's seat for it to rejoin (Phase 61a); 0 lets it
+    /// go at once.
+    pub rejoin_grace: u32,
+    /// Whether players' microphones are opened for voice chat (Phase 61c).
+    pub voice_chat: bool,
+    /// Whether a listen server's clients carry the game on when its host leaves, the one with
+    /// the lowest id taking over (Phase 61b).
+    pub host_migration: bool,
 }
 
 impl Default for NetSection {
@@ -251,6 +382,9 @@ impl Default for NetSection {
             snapshot_rate: 30,
             port: 7777,
             max_clients: 16,
+            rejoin_grace: 30,
+            voice_chat: false,
+            host_migration: false,
         }
     }
 }
@@ -357,6 +491,10 @@ pub struct DebugSection {
     /// The key that opens the player's performance overlay: a key code's name (`F10`, `KeyP`,
     /// `Backquote`), or `none`.
     pub overlay_key: String,
+    /// Whether a packaged build may serve the profiler's stream on localhost when started with
+    /// `--profile-port` (Phase 47d). Off, a packaged game refuses the connection: the switch
+    /// is for a test build, not the one players get. A run from `ackee run` always may.
+    pub profile_stream: bool,
 }
 
 impl Default for DebugSection {
@@ -364,6 +502,7 @@ impl Default for DebugSection {
         Self {
             lines: true,
             overlay_key: "F10".to_owned(),
+            profile_stream: false,
         }
     }
 }
@@ -480,6 +619,223 @@ pub struct GameSection {
     pub scene: String,
     /// Input map, relative to the project directory.
     pub input: Option<String>,
+    /// Written into every save slot; `save_peek(slot, "@version")` reads it back, so a game
+    /// can migrate or refuse a slot from an older version (Phase 39a).
+    #[serde(default)]
+    pub save_version: u32,
+}
+
+/// `[audio]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSection {
+    /// Sounds whose files are larger than this many kilobytes stream (decode as they play)
+    /// instead of being decoded whole; a sound beside a `<sound>.stream` file always streams.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_over_kb: Option<u32>,
+    /// `[[audio.bus]]`: buses beyond `master`, `ambience`, `sfx` and `music`, each playing into
+    /// a parent defined before it (Phase 40a).
+    #[serde(rename = "bus", skip_serializing_if = "Vec::is_empty")]
+    pub buses: Vec<AudioBusSection>,
+    /// `[[audio.duck]]`: a bus that ducks while another is loud.
+    #[serde(rename = "duck", skip_serializing_if = "Vec::is_empty")]
+    pub ducks: Vec<AudioDuckSection>,
+    /// `[audio.snapshots.<name>]`: per bus, what the snapshot does to it.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub snapshots:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, AudioSnapshotBus>>,
+    /// `[audio.master]`: the master bus's compressor and limiter.
+    #[serde(skip_serializing_if = "AudioMasterSection::is_empty")]
+    pub master: AudioMasterSection,
+    /// `[audio.occlusion]`: walls between the listener and a sound (Phase 40b).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occlusion: Option<AudioOcclusionSection>,
+    /// How much of the physical Doppler shift positional sounds get: 1 when left out, 0 for
+    /// none (Phase 40c).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doppler: Option<f32>,
+    /// `[[audio.impact]]`: a sound container per pair of physics materials (Phase 40f).
+    #[serde(rename = "impact", skip_serializing_if = "Vec::is_empty")]
+    pub impacts: Vec<AudioImpactSection>,
+}
+
+/// One `[[audio.impact]]`: what two physics materials sound like hitting each other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioImpactSection {
+    /// The two materials (`*.physmat.ron` paths, as colliders name them), either way round;
+    /// `default` for a collider that names none, `*` for any.
+    pub materials: [String; 2],
+    /// The `*.sound.ron` container played.
+    pub container: String,
+    /// The force in newtons a contact must pass to make a sound.
+    #[serde(default = "impact_threshold")]
+    pub threshold: f32,
+    /// Seconds a body waits before it makes another impact sound.
+    #[serde(default = "impact_interval")]
+    pub min_interval: f32,
+}
+
+fn impact_threshold() -> f32 {
+    50.0
+}
+fn impact_interval() -> f32 {
+    0.15
+}
+
+/// `[audio.occlusion]`: a ray from the listener to each positional sound every fixed tick,
+/// against `layer`; a sound behind a wall is quieter by `attenuation_db` and low-passed at
+/// `low_pass` Hz, eased over `seconds`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioOcclusionSection {
+    /// The collision layer walls are on.
+    pub layer: String,
+    #[serde(default = "occlusion_db")]
+    pub attenuation_db: f32,
+    #[serde(default = "occlusion_low_pass")]
+    pub low_pass: f32,
+    #[serde(default = "occlusion_seconds")]
+    pub seconds: f32,
+}
+
+fn occlusion_db() -> f32 {
+    -12.0
+}
+fn occlusion_low_pass() -> f32 {
+    1_200.0
+}
+fn occlusion_seconds() -> f32 {
+    0.25
+}
+
+/// One `[[audio.bus]]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioBusSection {
+    pub name: String,
+    /// The bus it plays into; `master` when left out.
+    #[serde(default = "master_bus")]
+    pub parent: String,
+}
+
+fn master_bus() -> String {
+    "master".into()
+}
+
+/// One `[[audio.duck]]`: `bus` goes down by `amount_db` while `by` is louder than
+/// `threshold_db`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioDuckSection {
+    pub bus: String,
+    pub by: String,
+    #[serde(default = "duck_amount")]
+    pub amount_db: f32,
+    #[serde(default = "duck_threshold")]
+    pub threshold_db: f32,
+    #[serde(default = "duck_attack")]
+    pub attack: f32,
+    #[serde(default = "duck_release")]
+    pub release: f32,
+}
+
+fn duck_amount() -> f32 {
+    -12.0
+}
+fn duck_threshold() -> f32 {
+    -40.0
+}
+fn duck_attack() -> f32 {
+    0.05
+}
+fn duck_release() -> f32 {
+    0.6
+}
+
+/// What a snapshot does to one bus; what it leaves out it leaves alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSnapshotBus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_pass: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_pass: Option<f32>,
+    /// The bus's three EQ bands (a low shelf, a peak and a high shelf), each blended in by the
+    /// snapshot's weight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_shelf: Option<AudioEqBand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak: Option<AudioEqBand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_shelf: Option<AudioEqBand>,
+}
+
+/// One band of EQ in a snapshot: `{ freq = 250, gain_db = -6 }`, with a Q of 0.707 when left
+/// out.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AudioEqBand {
+    pub freq: f32,
+    pub gain_db: f32,
+    #[serde(default = "eq_q")]
+    pub q: f32,
+}
+
+fn eq_q() -> f32 {
+    std::f32::consts::FRAC_1_SQRT_2
+}
+
+/// `[audio.master]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioMasterSection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compressor: Option<AudioCompressorSection>,
+    /// The limiter's ceiling in dBFS.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limiter_db: Option<f32>,
+}
+
+impl AudioMasterSection {
+    pub fn is_empty(&self) -> bool {
+        self.compressor.is_none() && self.limiter_db.is_none()
+    }
+}
+
+/// `[audio.master.compressor]`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioCompressorSection {
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub knee_db: f32,
+    pub attack: f32,
+    pub release: f32,
+    pub makeup_db: f32,
+}
+
+impl Default for AudioCompressorSection {
+    fn default() -> Self {
+        Self {
+            threshold_db: -18.0,
+            ratio: 4.0,
+            knee_db: 6.0,
+            attack: 0.01,
+            release: 0.2,
+            makeup_db: 0.0,
+        }
+    }
+}
+
+impl AudioSection {
+    /// Whether it says nothing about the mix (only, perhaps, about streaming).
+    pub fn mix_is_default(&self) -> bool {
+        self.buses.is_empty()
+            && self.ducks.is_empty()
+            && self.snapshots.is_empty()
+            && self.master.is_empty()
+            && self.occlusion.is_none()
+            && self.doppler.is_none()
+            && self.impacts.is_empty()
+    }
 }
 
 /// The game window.
@@ -1017,6 +1373,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_tool_device_is_auto_unless_a_project_says() {
+        let plain = Manifest::parse("[project]\nname = \"x\"\nlanguage = \"rust\"\n").unwrap();
+        assert_eq!(plain.tools, ToolsSection::default());
+        assert_eq!(plain.tools.device, ToolDeviceSetting::Auto);
+        let gpu = Manifest::parse(
+            "[project]\nname = \"x\"\nlanguage = \"rust\"\n[tools]\ndevice = \"gpu\"\nverify = true\n",
+        )
+        .unwrap();
+        assert_eq!(gpu.tools.device, ToolDeviceSetting::Gpu);
+        assert!(gpu.tools.verify);
+        assert!(
+            Manifest::parse(
+                "[project]\nname = \"x\"\nlanguage = \"rust\"\n[tools]\ndevice = \"tpu\"\n"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_audio_mix_parses_and_survives_a_launcher_round_trip() {
+        let manifest = Manifest::parse(
+            r#"
+[project]
+name = "x"
+language = "rust"
+
+[audio]
+stream_over_kb = 256
+
+[[audio.bus]]
+name = "dialogue"
+
+[[audio.bus]]
+name = "radio"
+parent = "dialogue"
+
+[[audio.duck]]
+bus = "music"
+by = "dialogue"
+amount_db = -9
+
+[audio.snapshots.underwater]
+sfx = { volume = 0.6, low_pass = 600 }
+ambience = { low_pass = 400, low_shelf = { freq = 150, gain_db = 4 }, peak = { freq = 2500, gain_db = -6, q = 2 } }
+
+[audio.master]
+limiter_db = -1
+compressor = { ratio = 3 }
+"#,
+        )
+        .unwrap();
+        let audio = &manifest.audio;
+        assert_eq!(audio.stream_over_kb, Some(256));
+        assert_eq!(audio.buses[0].parent, "master", "the default parent");
+        assert_eq!(audio.buses[1].parent, "dialogue");
+        assert_eq!(audio.ducks[0].amount_db, -9.0);
+        assert_eq!(audio.ducks[0].release, 0.6, "a default");
+        assert_eq!(audio.snapshots["underwater"]["sfx"].low_pass, Some(600.0));
+        let ambience = audio.snapshots["underwater"]["ambience"];
+        assert_eq!(
+            ambience.low_shelf,
+            Some(AudioEqBand {
+                freq: 150.0,
+                gain_db: 4.0,
+                q: std::f32::consts::FRAC_1_SQRT_2
+            })
+        );
+        assert_eq!(ambience.peak.map(|band| band.q), Some(2.0));
+        assert_eq!(ambience.high_shelf, None);
+        assert_eq!(audio.master.limiter_db, Some(-1.0));
+        assert_eq!(audio.master.compressor.unwrap().ratio, 3.0);
+        assert_eq!(audio.master.compressor.unwrap().threshold_db, -18.0);
+        assert!(!audio.mix_is_default());
+        // A packaged game carries it in game.toml.
+        let text = toml::to_string(audio).unwrap();
+        let back: AudioSection = toml::from_str(&text).unwrap();
+        assert_eq!(&back, audio);
+    }
+
+    #[test]
     fn parses_manifest() {
         let manifest = Manifest::parse(
             "[project]\nname = \"spinner_cpp\"\nlanguage = \"cpp\"\n[demo]\ncomponents = [\"Spinner\"]\n",
@@ -1100,8 +1536,13 @@ mod tests {
                 snapshot_rate: 15,
                 port: 9000,
                 max_clients: 4,
+                rejoin_grace: 30,
+                voice_chat: false,
+                host_migration: false,
             }
         );
+        let migrating = Manifest::parse(&format!("{base}[net]\nhost_migration = true\n")).unwrap();
+        assert!(migrating.net.host_migration);
 
         let error = Manifest::parse(&format!("{base}[net]\nsnapshot_rate = 90\n")).unwrap_err();
         assert!(error.contains("snapshot_rate"), "{error}");

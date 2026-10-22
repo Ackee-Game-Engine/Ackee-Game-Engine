@@ -27,10 +27,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ackee_asset::animation::{AnimationClip, JointMask, Skeleton};
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 use crate::blend_space::{weights_1d, weights_2d};
+use crate::constraints::{ConstraintKind, aim, chain_between, constrain, spline_ik};
+use crate::fbik::{Effector, EffectorGoal, FullBodyRig, Goal};
+use crate::ik::{ModelPose, SpringChain};
 use crate::inertialize::Inertializer;
+use crate::montage::{Montage, MontageEnd, MontageResult};
 use crate::motion_matching::MotionDatabase;
 use crate::pose::{Pose, RootMotion};
 use crate::state_machine::{Blending, MachineState, StateMachineDef};
@@ -85,6 +89,14 @@ pub enum PoseExpr {
         additive: PoseHandle,
         weight: f32,
     },
+    /// Where a montage may play (Phase 42d): `source` passed through, with whatever montage
+    /// gameplay played into the slot `name` layered over it under the subtree of `mask_root`
+    /// (all of the skeleton if empty or unknown).
+    Slot {
+        source: PoseHandle,
+        name: Arc<str>,
+        mask_root: Arc<str>,
+    },
     StateMachine {
         node: u32,
         machine: Arc<str>,
@@ -110,6 +122,73 @@ pub enum PoseExpr {
         /// Seconds a switch inertializes over.
         blend: f32,
     },
+    /// Full-body IK (Phase 65b): `source` corrected so that each effector given (in the
+    /// character's model space, with its weight) is reached, the body moving and the spine
+    /// bending to get there. With `pin_feet`, feet without an effector of their own hold
+    /// where `source` put them.
+    FullBodyIk {
+        node: u32,
+        source: PoseHandle,
+        effectors: Vec<(Effector, Vec3, f32)>,
+        pin_feet: bool,
+    },
+    /// The chain from `root` down to `tip` laid along a curve to `target` (model space).
+    SplineIk {
+        node: u32,
+        source: PoseHandle,
+        root: Arc<str>,
+        tip: Arc<str>,
+        target: Vec3,
+        weight: f32,
+    },
+    /// `joint` turned so that its `axis` (in its own space) points at `target` (model space).
+    Aim {
+        node: u32,
+        source: PoseHandle,
+        joint: Arc<str>,
+        axis: Vec3,
+        target: Vec3,
+        weight: f32,
+    },
+    /// `joint` held to `target` (another joint) as `kind` says.
+    Constraint {
+        node: u32,
+        source: PoseHandle,
+        kind: ConstraintKind,
+        joint: Arc<str>,
+        target: Arc<str>,
+        weight: f32,
+    },
+    /// The chain from `root` down to `tip` swinging on springs: ears, straps, antennae. Its
+    /// motion is kept between ticks under `node`, in world space, so walking and turning swing
+    /// it.
+    Spring {
+        node: u32,
+        source: PoseHandle,
+        root: Arc<str>,
+        tip: Arc<str>,
+        stiffness: f32,
+        damping: f32,
+        /// Metres per second squared, downwards.
+        gravity: f32,
+        weight: f32,
+    },
+}
+
+/// What one rig node did on the last tick (Phase 65c), for the editor's rig debugger: the
+/// pose's joints in model space before and after it, where its effectors were and where they
+/// were going, and the lines between what it constrains.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RigStep {
+    pub node: u32,
+    /// The node's title: `Full Body IK`, `Spline IK`, `Aim`, `Constraint` or `Spring`.
+    pub kind: &'static str,
+    pub before: Vec<Vec3>,
+    pub after: Vec<Vec3>,
+    /// Each effector or target: where its joint ended and where it was asked to be.
+    pub effectors: Vec<(Vec3, Vec3)>,
+    /// Each constraint: from the joint to what holds it.
+    pub lines: Vec<(Vec3, Vec3)>,
 }
 
 /// The expressions one tick of a graph built.
@@ -383,6 +462,25 @@ pub struct GraphState {
     groups: BTreeMap<Arc<str>, GroupPhase>,
     matches: BTreeMap<u32, MatchSlot>,
     tick: u64,
+    /// The montage playing in each slot (Phase 42d).
+    montages: BTreeMap<Arc<str>, crate::montage::MontagePlay>,
+    next_montage: u32,
+    /// Montages that have ended since [`GraphState::take_montage_ends`] was last asked.
+    montage_ends: Vec<crate::montage::MontageEnd>,
+    /// The skeleton's full-body rig, found the first time a Full Body IK node runs (Phase 65b);
+    /// `Some(None)` for a skeleton that is not a humanoid.
+    full_body: Option<Option<Arc<FullBodyRig>>>,
+    /// Each Spring node's chain, with its motion.
+    springs: BTreeMap<u32, SpringSlot>,
+    /// Whether rig nodes write down what they did (Phase 65c's debugger).
+    pub record_rig: bool,
+    rig_steps: Vec<RigStep>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct SpringSlot {
+    chain: SpringChain,
+    seen: u64,
 }
 
 /// What one tick produced besides the pose.
@@ -397,12 +495,15 @@ struct Evaluation<'a> {
     set: &'a ClipSet,
     machines: &'a BTreeMap<String, StateMachineDef>,
     delta: f32,
+    /// Where the character is, for springs that swing in world space.
+    world: Mat4,
     rest: Pose,
     events: Vec<FiredEvent>,
 }
 
 impl GraphState {
-    /// Evaluates the arena's output for a tick of `delta` seconds.
+    /// Evaluates the arena's output for a tick of `delta` seconds, with the character at the
+    /// origin.
     pub fn evaluate(
         &mut self,
         arena: &PoseArena,
@@ -410,12 +511,27 @@ impl GraphState {
         machines: &BTreeMap<String, StateMachineDef>,
         delta: f32,
     ) -> (Pose, TickOutput) {
+        self.evaluate_in(arena, set, machines, delta, Mat4::IDENTITY)
+    }
+
+    /// As [`GraphState::evaluate`], with the character placed by `world`: Spring nodes swing
+    /// in world space, so a character that walks or turns swings its straps.
+    pub fn evaluate_in(
+        &mut self,
+        arena: &PoseArena,
+        set: &ClipSet,
+        machines: &BTreeMap<String, StateMachineDef>,
+        delta: f32,
+        world: Mat4,
+    ) -> (Pose, TickOutput) {
         self.tick += 1;
+        self.rig_steps.clear();
         let mut evaluation = Evaluation {
             arena,
             set,
             machines,
             delta: delta.max(0.0),
+            world,
             rest: Pose::rest(&set.skeleton, set.morphs),
             events: Vec::new(),
         };
@@ -427,6 +543,7 @@ impl GraphState {
         self.machines.retain(|_, slot| slot.seen == tick);
         self.groups.retain(|_, group| group.seen == tick);
         self.matches.retain(|_, slot| slot.seen == tick);
+        self.springs.retain(|_, slot| slot.seen == tick);
         (
             pose,
             TickOutput {
@@ -434,6 +551,113 @@ impl GraphState {
                 events: evaluation.events,
             },
         )
+    }
+
+    /// What each rig node did on the last tick, in the order they ran; empty unless
+    /// [`GraphState::record_rig`] is set.
+    pub fn rig_steps(&self) -> &[RigStep] {
+        &self.rig_steps
+    }
+
+    /// The joints' model-space positions, when rig nodes are being recorded.
+    fn before(&self, skeleton: &Skeleton, pose: &Pose) -> Option<Vec<Vec3>> {
+        self.record_rig
+            .then(|| ModelPose::new(skeleton, &pose.joints).positions)
+    }
+
+    /// The full-body rig of the skeleton, found once.
+    fn full_body(&mut self, skeleton: &Skeleton) -> Option<Arc<FullBodyRig>> {
+        self.full_body
+            .get_or_insert_with(|| FullBodyRig::detect(skeleton).map(Arc::new))
+            .clone()
+    }
+
+    /// Writes down a rig node's work for the debugger.
+    fn record(
+        &mut self,
+        skeleton: &Skeleton,
+        step: RigStep,
+        before: Option<Vec<Vec3>>,
+        after: &Pose,
+    ) {
+        let Some(before) = before else {
+            return;
+        };
+        self.rig_steps.push(RigStep {
+            before,
+            after: ModelPose::new(skeleton, &after.joints).positions,
+            ..step
+        });
+    }
+
+    /// Plays `montage` into the slot `slot`, from `section` (its start if `None` or unknown),
+    /// returning its id. A montage already playing there is interrupted.
+    pub fn play_montage(&mut self, slot: &str, montage: Montage, section: Option<&str>) -> u32 {
+        self.next_montage += 1;
+        let id = self.next_montage;
+        let start = section
+            .and_then(|s| montage.section(s))
+            .unwrap_or(0.0)
+            .max(0.0);
+        let play = crate::montage::MontagePlay {
+            id,
+            montage,
+            time: start,
+            elapsed: 0.0,
+            stopping: None,
+            weight: 0.0,
+        };
+        if let Some(old) = self.montages.insert(Arc::from(slot), play) {
+            self.montage_ends.push(MontageEnd {
+                id: old.id,
+                slot: Arc::from(slot),
+                result: MontageResult::Interrupted,
+            });
+        }
+        id
+    }
+
+    /// Jumps the montage in `slot` to one of its sections. Whether it could.
+    pub fn jump_montage(&mut self, slot: &str, section: &str) -> bool {
+        let Some(play) = self.montages.get_mut(slot) else {
+            return false;
+        };
+        match play.montage.section(section) {
+            Some(time) => {
+                play.time = time.max(0.0);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Eases the montage in `slot` out over `seconds` (at once for 0), ending it as stopped.
+    /// Whether one was playing.
+    pub fn stop_montage(&mut self, slot: &str, seconds: f32) -> bool {
+        let Some(play) = self.montages.get_mut(slot) else {
+            return false;
+        };
+        if play.stopping.is_none() {
+            play.stopping = Some((play.elapsed, seconds.max(0.0), play.weight));
+        }
+        true
+    }
+
+    /// The montage in a slot: its id, seconds into its clip, and the weight it was drawn at.
+    pub fn montage(&self, slot: &str) -> Option<(u32, f32, f32)> {
+        self.montages
+            .get(slot)
+            .map(|play| (play.id, play.time, play.weight))
+    }
+
+    /// Whether the montage `id` is playing in any slot.
+    pub fn montage_playing(&self, id: u32) -> bool {
+        self.montages.values().any(|play| play.id == id)
+    }
+
+    /// The montages that ended since this was last asked, in the order they ended.
+    pub fn take_montage_ends(&mut self) -> Vec<MontageEnd> {
+        std::mem::take(&mut self.montage_ends)
     }
 
     /// The state a machine node is in, for the debugger and the tests.
@@ -607,6 +831,256 @@ impl GraphState {
                 let (mut pose, motion) = self.pose(e, base, weight, depth + 1);
                 let (over, _) = self.pose(e, additive, weight * additive_weight, depth + 1);
                 pose.add(&over, &e.rest, additive_weight);
+                (pose, motion)
+            }
+            PoseExpr::Slot {
+                source,
+                name,
+                mask_root,
+            } => {
+                // What is under the slot runs whatever plays over it: a montage on the upper
+                // body leaves the legs' machine exactly where it would have been.
+                let (mut pose, motion) = self.pose(e, source, weight, depth + 1);
+                let set = e.set;
+                let Some(play) = self.montages.get_mut(&name) else {
+                    return (pose, motion);
+                };
+                let Some(clip) = set.clip(&play.montage.clip) else {
+                    let id = play.id;
+                    self.montages.remove(&name);
+                    self.montage_ends.push(MontageEnd {
+                        id,
+                        slot: name,
+                        result: MontageResult::Completed,
+                    });
+                    return (pose, motion);
+                };
+                let duration = clip.duration.max(0.0);
+                let from = play.time;
+                let to = (from + e.delta * play.montage.speed.max(0.0)).min(duration);
+                play.time = to;
+                play.elapsed += e.delta;
+                let blend = play.weight_at(duration);
+                play.weight = blend;
+                if blend * weight > 0.0 {
+                    let clip_name: Arc<str> = Arc::from(play.montage.clip.as_str());
+                    fire(e, &clip_name, from, to, duration, false);
+                }
+                let over = Pose::sample(&set.skeleton, set.morphs, clip, to);
+                let mask = match set.skeleton.joint_index(&mask_root) {
+                    Some(root) => JointMask::subtree(&set.skeleton, root),
+                    None => JointMask::all(set.skeleton.joints.len()),
+                };
+                pose.blend_masked(&over, blend, &mask);
+                let stopped = play.stopping.is_some() && blend <= 0.0;
+                if to >= duration || stopped {
+                    let id = play.id;
+                    self.montages.remove(&name);
+                    self.montage_ends.push(MontageEnd {
+                        id,
+                        slot: name,
+                        result: match stopped {
+                            true => MontageResult::Stopped,
+                            false => MontageResult::Completed,
+                        },
+                    });
+                }
+                (pose, motion)
+            }
+            PoseExpr::FullBodyIk {
+                node,
+                source,
+                effectors,
+                pin_feet,
+            } => {
+                let (mut pose, motion) = self.pose(e, source, weight, depth + 1);
+                let skeleton = &e.set.skeleton;
+                let before = self.before(skeleton, &pose);
+                let Some(rig) = self.full_body(skeleton) else {
+                    return (pose, motion);
+                };
+                let mut goals = BTreeMap::new();
+                for &(effector, position, share) in &effectors {
+                    if share > 0.0 {
+                        let goal = Goal {
+                            position,
+                            rotation: None,
+                            weight: share,
+                        };
+                        goals.insert(effector, EffectorGoal::Target(goal));
+                    }
+                }
+                if pin_feet {
+                    for foot in [Effector::LeftFoot, Effector::RightFoot] {
+                        goals
+                            .entry(foot)
+                            .or_insert(EffectorGoal::Pin { weight: 1.0 });
+                    }
+                }
+                rig.solve(skeleton, &mut pose.joints, &goals);
+                let model = before
+                    .is_some()
+                    .then(|| ModelPose::new(skeleton, &pose.joints).positions);
+                let reached = effectors
+                    .iter()
+                    .filter(|(_, _, share)| *share > 0.0)
+                    .filter_map(|&(effector, target, _)| {
+                        let joint = rig.joint(effector)?;
+                        Some((model.as_ref()?[joint], target))
+                    })
+                    .collect();
+                let step = RigStep {
+                    node,
+                    kind: "Full Body IK",
+                    effectors: reached,
+                    ..Default::default()
+                };
+                self.record(skeleton, step, before, &pose);
+                (pose, motion)
+            }
+            PoseExpr::SplineIk {
+                node,
+                source,
+                root,
+                tip,
+                target,
+                weight: share,
+            } => {
+                let (mut pose, motion) = self.pose(e, source, weight, depth + 1);
+                let skeleton = &e.set.skeleton;
+                let before = self.before(skeleton, &pose);
+                let chain = skeleton
+                    .joint_index(&root)
+                    .zip(skeleton.joint_index(&tip))
+                    .and_then(|(root, tip)| chain_between(skeleton, root, tip));
+                let Some(chain) = chain else {
+                    return (pose, motion);
+                };
+                spline_ik(
+                    skeleton,
+                    &mut pose.joints,
+                    &chain,
+                    target,
+                    share.clamp(0.0, 1.0),
+                );
+                let tip_at =
+                    ModelPose::new(skeleton, &pose.joints).positions[chain[chain.len() - 1]];
+                let step = RigStep {
+                    node,
+                    kind: "Spline IK",
+                    effectors: vec![(tip_at, target)],
+                    ..Default::default()
+                };
+                self.record(skeleton, step, before, &pose);
+                (pose, motion)
+            }
+            PoseExpr::Aim {
+                node,
+                source,
+                joint,
+                axis,
+                target,
+                weight: share,
+            } => {
+                let (mut pose, motion) = self.pose(e, source, weight, depth + 1);
+                let skeleton = &e.set.skeleton;
+                let before = self.before(skeleton, &pose);
+                let Some(joint) = skeleton.joint_index(&joint) else {
+                    return (pose, motion);
+                };
+                aim(
+                    skeleton,
+                    &mut pose.joints,
+                    joint,
+                    axis,
+                    target,
+                    share.clamp(0.0, 1.0),
+                );
+                let at = ModelPose::new(skeleton, &pose.joints).positions[joint];
+                let step = RigStep {
+                    node,
+                    kind: "Aim",
+                    lines: vec![(at, target)],
+                    ..Default::default()
+                };
+                self.record(skeleton, step, before, &pose);
+                (pose, motion)
+            }
+            PoseExpr::Constraint {
+                node,
+                source,
+                kind,
+                joint,
+                target,
+                weight: share,
+            } => {
+                let (mut pose, motion) = self.pose(e, source, weight, depth + 1);
+                let skeleton = &e.set.skeleton;
+                let before = self.before(skeleton, &pose);
+                let (Some(joint), Some(target)) =
+                    (skeleton.joint_index(&joint), skeleton.joint_index(&target))
+                else {
+                    return (pose, motion);
+                };
+                constrain(skeleton, &mut pose.joints, kind, joint, target, share);
+                let at = ModelPose::new(skeleton, &pose.joints).positions;
+                let step = RigStep {
+                    node,
+                    kind: "Constraint",
+                    lines: vec![(at[joint], at[target])],
+                    ..Default::default()
+                };
+                self.record(skeleton, step, before, &pose);
+                (pose, motion)
+            }
+            PoseExpr::Spring {
+                node,
+                source,
+                root,
+                tip,
+                stiffness,
+                damping,
+                gravity,
+                weight: share,
+            } => {
+                let (mut pose, motion) = self.pose(e, source, weight, depth + 1);
+                let skeleton = &e.set.skeleton;
+                let before = self.before(skeleton, &pose);
+                let chain = skeleton
+                    .joint_index(&root)
+                    .zip(skeleton.joint_index(&tip))
+                    .and_then(|(root, tip)| chain_between(skeleton, root, tip));
+                let Some(chain) = chain else {
+                    return (pose, motion);
+                };
+                let gravity = Vec3::new(0.0, -gravity, 0.0);
+                let tick = self.tick;
+                let slot = self
+                    .springs
+                    .remove(&node)
+                    .filter(|slot| slot.seen + 1 == tick && slot.chain.joints == chain)
+                    .unwrap_or_else(|| SpringSlot {
+                        chain: SpringChain::new(chain.clone(), stiffness, damping, gravity),
+                        seen: tick,
+                    });
+                let mut chain = slot.chain;
+                chain.stiffness = stiffness;
+                chain.damping = damping;
+                chain.gravity = gravity;
+                let animated = pose.clone();
+                chain.step(skeleton, &mut pose.joints, e.world, e.delta);
+                let share = share.clamp(0.0, 1.0);
+                if share < 1.0 {
+                    let swung = std::mem::replace(&mut pose, animated);
+                    pose.blend(&swung, share);
+                }
+                self.springs.insert(node, SpringSlot { chain, seen: tick });
+                let step = RigStep {
+                    node,
+                    kind: "Spring",
+                    ..Default::default()
+                };
+                self.record(skeleton, step, before, &pose);
                 (pose, motion)
             }
             PoseExpr::StateMachine {
@@ -979,6 +1453,12 @@ impl GraphState {
             PoseExpr::Layer { base, .. } | PoseExpr::Additive { base, .. } => {
                 self.remaining(e, *base, depth + 1)
             }
+            PoseExpr::Slot { source, .. }
+            | PoseExpr::FullBodyIk { source, .. }
+            | PoseExpr::SplineIk { source, .. }
+            | PoseExpr::Aim { source, .. }
+            | PoseExpr::Constraint { source, .. }
+            | PoseExpr::Spring { source, .. } => self.remaining(e, *source, depth + 1),
             PoseExpr::StateMachine { node, states, .. } => self
                 .machines
                 .get(node)

@@ -58,8 +58,10 @@ impl Harness {
             repeat: false,
             modifiers,
         };
-        self.run(vec![event(true)]);
-        self.run(vec![event(false)]);
+        // The modifiers held, as egui-winit reports them before the key: what
+        // `modifiers.command` reads.
+        self.run(vec![Event::ModifiersChanged(modifiers), event(true)]);
+        self.run(vec![event(false), Event::ModifiersChanged(Modifiers::NONE)]);
     }
 
     fn button(&mut self, pos: Pos2, pressed: bool) {
@@ -132,7 +134,7 @@ fn the_debugger_panel_follows_a_pause() {
         GraphBreakpoint {
             graph: "demo_graph.ScoreManager".into(),
             section: GraphSection::EventGraph("EventGraph".into()),
-            node: 4,
+            node: 6,
         },
         true,
     );
@@ -169,14 +171,14 @@ fn the_debugger_panel_follows_a_pause() {
         .tab_of_type("demo_graph.ScoreManager")
         .expect("the graph opened");
     assert_eq!(tab.section, Section::EventGraph("EventGraph".into()));
-    assert!(tab.selection.contains(&NodeId(4)), "{:?}", tab.selection);
+    assert!(tab.selection.contains(&NodeId(6)), "{:?}", tab.selection);
 
     h.app.editor.graph_step(StepMode::Continue);
     h.app.editor.set_graph_breakpoint(
         GraphBreakpoint {
             graph: "demo_graph.ScoreManager".into(),
             section: GraphSection::EventGraph("EventGraph".into()),
-            node: 4,
+            node: 6,
         },
         false,
     );
@@ -404,6 +406,22 @@ fn graphs_edit_through_the_editor_ui() {
         "moved from {start:?} to {moved:?} at zoom {zoom}"
     );
     assert!(tab.selection.contains(&tick));
+
+    // Ctrl+D duplicates the selection beside it (Phase 38c) and selects the copy; Ctrl+Z takes
+    // it away again in one step.
+    let count = keys(&h.app, id).len();
+    h.run(vec![Event::PointerMoved(empty)]);
+    h.key(Key::D, Modifiers::COMMAND);
+    let duplicated = keys(&h.app, id);
+    assert_eq!(duplicated.len(), count + 1, "{duplicated:?}");
+    assert_eq!(duplicated.last().map(String::as_str), Some("event.Tick"));
+    let tab = h.app.ui.graphs.tab(id).unwrap();
+    assert!(
+        !tab.selection.contains(&tick) && tab.selection.len() == 1,
+        "the copy is selected, not the original"
+    );
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(keys(&h.app, id).len(), count);
 
     // Ctrl+S saves the graph file.
     h.key(Key::S, Modifiers::COMMAND);

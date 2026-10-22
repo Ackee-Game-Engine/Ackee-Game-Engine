@@ -35,6 +35,12 @@
 //! serial walk would have produced. Anything built from one — draw lists, cull results — is
 //! byte-identical between thread counts.
 //!
+//! # Memory tags
+//!
+//! Work handed to the pool is counted under the memory tag of the thread that handed it over
+//! ([`crate::memory::Inherited`]), so a system's parallel work lands under the system's tag;
+//! work handed over untagged is counted under `tasks` (Phase 47b).
+//!
 //! # Not for blocking work
 //!
 //! Disk reads and decodes belong on the VFS I/O pool (`ackee_vfs::task::spawn_blocking`,
@@ -324,6 +330,7 @@ mod imp {
     use rayon::prelude::*;
 
     use super::{PhantomData, Scope, resolve_thread_count};
+    use crate::memory::{Inherited, TASKS};
 
     pub type ScopeRef<'scope, 'a> = Option<&'a rayon::Scope<'scope>>;
 
@@ -399,7 +406,13 @@ mod imp {
 
     pub fn spawn<'scope>(scope: &ScopeRef<'scope, '_>, body: impl FnOnce() + Send + 'scope) {
         match scope {
-            Some(scope) => scope.spawn(|_| body()),
+            Some(scope) => {
+                let tag = Inherited::here();
+                scope.spawn(move |_| {
+                    let _tag = tag.enter(&TASKS);
+                    body();
+                });
+            }
             None => body(),
         }
     }
@@ -412,7 +425,19 @@ mod imp {
         RB: Send,
     {
         match pool() {
-            Some(pool) => pool.join(a, b),
+            Some(pool) => {
+                let tag = Inherited::here();
+                pool.join(
+                    move || {
+                        let _tag = tag.enter(&TASKS);
+                        a()
+                    },
+                    move || {
+                        let _tag = tag.enter(&TASKS);
+                        b()
+                    },
+                )
+            }
             None => (a(), b()),
         }
     }
@@ -447,7 +472,13 @@ mod imp {
             pool().or_else(lone_pool)
         };
         match pool {
-            Some(pool) => pool.install(body),
+            Some(pool) => {
+                let tag = Inherited::here();
+                pool.install(move || {
+                    let _tag = tag.enter(&TASKS);
+                    body()
+                })
+            }
             None => body(),
         }
     }
@@ -458,7 +489,18 @@ mod imp {
         R: Send,
     {
         match pool() {
-            Some(pool) => pool.install(|| items.into_par_iter().map(body).collect()),
+            Some(pool) => {
+                let tag = Inherited::here();
+                pool.install(|| {
+                    items
+                        .into_par_iter()
+                        .map(|item| {
+                            let _tag = tag.enter(&TASKS);
+                            body(item)
+                        })
+                        .collect()
+                })
+            }
             None => items.into_iter().map(body).collect(),
         }
     }
@@ -473,13 +515,19 @@ mod imp {
         R: Send,
     {
         match pool() {
-            Some(pool) => pool.install(|| {
-                items
-                    .par_chunks(chunk)
-                    .enumerate()
-                    .map(|(i, slice)| body(i * chunk, slice))
-                    .collect()
-            }),
+            Some(pool) => {
+                let tag = Inherited::here();
+                pool.install(|| {
+                    items
+                        .par_chunks(chunk)
+                        .enumerate()
+                        .map(|(i, slice)| {
+                            let _tag = tag.enter(&TASKS);
+                            body(i * chunk, slice)
+                        })
+                        .collect()
+                })
+            }
             None => items
                 .chunks(chunk)
                 .enumerate()
@@ -496,12 +544,18 @@ mod imp {
         T: Send,
     {
         match pool() {
-            Some(pool) => pool.install(|| {
-                items
-                    .par_chunks_mut(chunk)
-                    .enumerate()
-                    .for_each(|(i, slice)| body(i * chunk, slice));
-            }),
+            Some(pool) => {
+                let tag = Inherited::here();
+                pool.install(|| {
+                    items
+                        .par_chunks_mut(chunk)
+                        .enumerate()
+                        .for_each(|(i, slice)| {
+                            let _tag = tag.enter(&TASKS);
+                            body(i * chunk, slice);
+                        });
+                });
+            }
             None => items
                 .chunks_mut(chunk)
                 .enumerate()

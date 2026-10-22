@@ -1,0 +1,22 @@
+[package]
+name = "ackee_physics2d"
+description = "2D physics (Phase 58b, rapier2d): bodies, colliders, joints, the character controller, queries, layers, snapshots and the determinism hash, behind the same component model as 3D."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_2d.workspace = true
+ackee_core.workspace = true
+ackee_ecs.workspace = true
+ackee_scene.workspace = true
+rapier2d.workspace = true
+
+[features]
+deterministic = ["rapier2d/enhanced-determinism"]
+
+[lints]
+workspace = true

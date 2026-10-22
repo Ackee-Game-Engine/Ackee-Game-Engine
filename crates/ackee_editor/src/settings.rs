@@ -179,9 +179,12 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
                 .chain(LOOK_FIELDS)
                 .collect::<Vec<_>>(),
         );
+        // The computed sky's presets (Phase 50e): its air and clouds in one step, each drawn
+        // as a thumbnail of its sky.
+        crate::sky::preset_strip(ui, editor, state);
         egui::Grid::new("exposure").num_columns(2).show(ui, |ui| {
             ui.label("Exposure").on_hover_text(
-                "The multiplier above, the camera's own aperture and shutter, or metered from                  the frame",
+                "The multiplier above, the camera's own aperture and shutter, or metered from the frame",
             );
             let mut mode = match environment.exposure_mode {
                 None => 0,
@@ -254,6 +257,8 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
         }
     });
 
+    // The scene's sky asset, edited with the viewport following (Phase 50g).
+    crate::sky::sky_card(ui, editor, state);
     look_settings(ui, editor, state);
     weather_settings(ui, editor, state);
     upscaling_settings(ui, editor, state);

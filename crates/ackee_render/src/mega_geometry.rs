@@ -58,6 +58,10 @@ pub fn allow_mega_geometry(allowed: bool) {
 }
 
 /// Whether a renderer created now should ask for the extensions.
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "read only by the Windows Vulkan device path")
+)]
 pub(crate) fn asked_for() -> bool {
     match std::env::var("ACKEE_MEGA_GEOMETRY")
         .map(|value| value.to_ascii_lowercase())
@@ -162,6 +166,10 @@ pub fn enabled(device: &wgpu::Device) -> Enabled {
 /// the cluster extension. Returns whether the partitioned TLAS comes too, and the limits the
 /// device is then made with (the traced passes bind two more storage buffers); `None` makes the
 /// device without them. [`crate::vulkan_device`] makes it, with whatever else was asked for.
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "read only by the Windows Vulkan device path")
+)]
 pub(crate) fn wanted(
     adapter: &wgpu::Adapter,
     descriptor: &wgpu::DeviceDescriptor<'_>,
@@ -1131,7 +1139,7 @@ mod vulkan {
         let wanted = super::TRACED_STORAGE_BUFFERS;
         if adapter.limits().max_storage_buffers_per_shader_stage < wanted {
             tracing::info!(
-                "RTX Mega Geometry was asked for; the adapter binds too few storage buffers,                  creating the usual device"
+                "RTX Mega Geometry was asked for; the adapter binds too few storage buffers, creating the usual device"
             );
             return None;
         }

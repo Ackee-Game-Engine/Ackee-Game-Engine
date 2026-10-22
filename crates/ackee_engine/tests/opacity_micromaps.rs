@@ -207,3 +207,43 @@ fn a_loose_masked_model_traces_through_micromaps_baked_at_load() {
         "the masked card traces through its micromap"
     );
 }
+
+/// The cook with the micromaps baked with the GPU looking at the texels (Phase 57g), with
+/// `--verify`: the GPU's bake held to the CPU's byte for byte, and the pack the CPU's cook
+/// gives. Skipped with a message where there is no GPU, unless `ACKEE_REQUIRE_GPU=1`.
+#[test]
+fn a_cook_on_the_gpu_with_verify_gives_the_cpus_pack() {
+    if let Err(reason) = ackee_gpu_jobs::GpuJobs::new_allowing_software() {
+        if std::env::var_os("ACKEE_REQUIRE_GPU").is_some_and(|v| v == "1") {
+            panic!("ACKEE_REQUIRE_GPU=1, but there is no GPU for the tools: {reason}");
+        }
+        eprintln!("skipped: no GPU for the tools ({reason})");
+        return;
+    }
+    let scratch = support::scratch("opacity_micromaps", "gpu");
+    let assets = assets(&scratch);
+    let cpu = scratch.join("cpu.ackpak");
+    let options = |device, verify| CookOptions {
+        root: assets.to_owned(),
+        scene: Some(assets.join("level.ron")),
+        input: None,
+        compress_textures: false,
+        tool_device: device,
+        verify_gpu: verify,
+        ..Default::default()
+    };
+    cook_to_file(&options(ackee_gpu_jobs::ToolDevice::Cpu, false), &cpu).unwrap();
+    let verified = scratch.join("verified.ackpak");
+    cook_to_file(&options(ackee_gpu_jobs::ToolDevice::Gpu, true), &verified).unwrap();
+    assert_eq!(
+        std::fs::read(&cpu).unwrap(),
+        std::fs::read(&verified).unwrap()
+    );
+    let gpu = scratch.join("gpu.ackpak");
+    cook_to_file(&options(ackee_gpu_jobs::ToolDevice::Gpu, false), &gpu).unwrap();
+    assert_eq!(
+        std::fs::read(&cpu).unwrap(),
+        std::fs::read(&gpu).unwrap(),
+        "the GPU's micromaps are the CPU's bytes"
+    );
+}

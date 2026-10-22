@@ -359,6 +359,15 @@ pub(crate) struct FrameGeneration {
 }
 
 impl FrameGeneration {
+    /// Moves last frame's camera with the world (a floating origin's rebase, Phase 55c).
+    pub(crate) fn shift_origin(&mut self, delta: ackee_core::math::Vec3) {
+        if let Some((view, _)) = self.previous_camera.as_mut() {
+            *view *= ackee_core::math::Mat4::from_translation(delta);
+        }
+    }
+}
+
+impl FrameGeneration {
     pub(crate) fn new() -> Self {
         Self {
             enabled: false,

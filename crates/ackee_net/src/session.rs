@@ -25,7 +25,7 @@ use crate::rpc::RateLimiter;
 use crate::transport::{Channel, DisconnectReason, PeerId, Transport, TransportEvent};
 
 /// The version of everything on the wire. Bumped when a message changes shape.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// How long a server waits for a client's hello.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -96,6 +96,23 @@ pub enum SessionEvent {
     /// A connection was turned away before it joined: on a server the peer it refused, on a
     /// client the server that refused it.
     Refused { peer: PeerId, refusal: Refusal },
+    /// On a server: a joined client's connection timed out, and its seat is kept for the
+    /// rejoin grace (Phase 61a). [`SessionEvent::Rejoined`] or, once the grace runs out,
+    /// [`SessionEvent::Left`] follows.
+    Away {
+        peer: PeerId,
+        reason: DisconnectReason,
+    },
+    /// On a server: a client that was away came back as `new`. On a client: this client
+    /// joined in the seat it had as `old`.
+    Rejoined { old: PeerId, new: PeerId },
+}
+
+/// What a client brings to take its seat back: the id it had and the token it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rejoin {
+    pub client_id: u64,
+    pub token: u64,
 }
 
 /// The handshake messages.
@@ -105,12 +122,17 @@ enum Handshake {
         protocol: u32,
         schema_hash: u64,
         terrain_hash: u64,
+        rejoin: Option<Rejoin>,
     },
     Welcome {
         client_id: u64,
         tick: u64,
         tick_rate: u32,
         snapshot_rate: u32,
+        /// What the client brings to rejoin this seat.
+        token: u64,
+        /// The id the client had, when it rejoined its seat; 0 for a new seat.
+        rejoined_from: u64,
     },
     Refused(Refusal),
 }
@@ -125,23 +147,36 @@ impl Handshake {
                 protocol,
                 schema_hash,
                 terrain_hash,
+                rejoin,
             } => {
                 bytes.push(HELLO);
                 bytes.extend_from_slice(&protocol.to_le_bytes());
                 bytes.extend_from_slice(&schema_hash.to_le_bytes());
                 bytes.extend_from_slice(&terrain_hash.to_le_bytes());
+                match rejoin {
+                    Some(rejoin) => {
+                        bytes.push(1);
+                        bytes.extend_from_slice(&rejoin.client_id.to_le_bytes());
+                        bytes.extend_from_slice(&rejoin.token.to_le_bytes());
+                    }
+                    None => bytes.push(0),
+                }
             }
             Handshake::Welcome {
                 client_id,
                 tick,
                 tick_rate,
                 snapshot_rate,
+                token,
+                rejoined_from,
             } => {
                 bytes.push(WELCOME);
                 bytes.extend_from_slice(&client_id.to_le_bytes());
                 bytes.extend_from_slice(&tick.to_le_bytes());
                 bytes.extend_from_slice(&tick_rate.to_le_bytes());
                 bytes.extend_from_slice(&snapshot_rate.to_le_bytes());
+                bytes.extend_from_slice(&token.to_le_bytes());
+                bytes.extend_from_slice(&rejoined_from.to_le_bytes());
             }
             Handshake::Refused(refusal) => {
                 bytes.push(REFUSED);
@@ -171,12 +206,22 @@ impl Handshake {
                 protocol: reader.u32()?,
                 schema_hash: reader.u64()?,
                 terrain_hash: reader.u64()?,
+                rejoin: match reader.u8()? {
+                    0 => None,
+                    1 => Some(Rejoin {
+                        client_id: reader.u64()?,
+                        token: reader.u64()?,
+                    }),
+                    _ => return None,
+                },
             },
             WELCOME => Handshake::Welcome {
                 client_id: reader.u64()?,
                 tick: reader.u64()?,
                 tick_rate: reader.u32()?,
                 snapshot_rate: reader.u32()?,
+                token: reader.u64()?,
+                rejoined_from: reader.u64()?,
             },
             REFUSED => {
                 let code = reader.u8()?;
@@ -218,12 +263,24 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
             protocol: PROTOCOL_VERSION,
             schema_hash: 0x0123_4567_89ab_cdef,
             terrain_hash: 0xfedc_ba98_7654_3210,
+            rejoin: None,
+        },
+        Handshake::Hello {
+            protocol: PROTOCOL_VERSION,
+            schema_hash: 1,
+            terrain_hash: 2,
+            rejoin: Some(Rejoin {
+                client_id: 3,
+                token: 0xdead_beef,
+            }),
         },
         Handshake::Welcome {
             client_id: 7,
             tick: 1234,
             tick_rate: 60,
             snapshot_rate: 30,
+            token: 99,
+            rejoined_from: 0,
         },
         Handshake::Refused(Refusal::Schema {
             server: 1,
@@ -292,6 +349,97 @@ pub struct NetServer {
     events: VecDeque<SessionEvent>,
     tick: u64,
     handshakes: RateLimiter,
+    /// Each joined or away client's seat, by its rejoin token's [`token_hash`] (Phase 61a):
+    /// a seat adopted in a host migration is known only by the hash.
+    seats: HashMap<u64, Seat>,
+    /// Clients this side dropped: they lose their seat rather than keep it.
+    dropped: std::collections::HashSet<PeerId>,
+    /// Where rejoin tokens come from.
+    tokens: TokenSource,
+}
+
+/// Where a server's rejoin tokens come from: a secret key drawn once from the operating
+/// system's random source, and a count, put through HMAC-SHA-256. One token says nothing about
+/// the next, or about any other server's, so a client that knows its own token and the ids the
+/// migration plan names cannot work out another player's and take their seat.
+///
+/// Tokens are outside the simulation: nothing a game does or reports depends on one, so a run
+/// replays the same whatever its tokens were.
+struct TokenSource {
+    key: [u8; 32],
+    count: u64,
+}
+
+impl fmt::Debug for TokenSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The key stays out of logs.
+        f.debug_struct("TokenSource")
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TokenSource {
+    fn new() -> Self {
+        Self {
+            key: Self::secret_key(),
+            count: 0,
+        }
+    }
+
+    /// The operating system's random source.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn secret_key() -> [u8; 32] {
+        let mut key = [0; 32];
+        if let Err(error) = getrandom::getrandom(&mut key) {
+            // Every desktop system has one; a server without it must not hand out tokens
+            // anyone could guess.
+            panic!("no random source for rejoin tokens: {error}");
+        }
+        key
+    }
+
+    /// The web player has no random source without a JavaScript backend (Phase 11): the
+    /// standard library's hasher keys, which its runtime seeds, are the best it has.
+    #[cfg(target_arch = "wasm32")]
+    fn secret_key() -> [u8; 32] {
+        use std::hash::{BuildHasher, Hasher};
+        let mut key = [0; 32];
+        for (i, chunk) in key.chunks_mut(8).enumerate() {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_usize(i);
+            chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+        }
+        key
+    }
+
+    fn next(&mut self) -> u64 {
+        self.count += 1;
+        let mac = hmac_sha256::HMAC::mac(self.count.to_le_bytes(), self.key);
+        u64::from_le_bytes(mac[..8].try_into().expect("eight bytes"))
+    }
+}
+
+/// A client's place in the game, kept while it is away.
+#[derive(Debug, Clone)]
+struct Seat {
+    peer: PeerId,
+    /// The client id a rejoin must name: the peer's own, or for a seat adopted in a host
+    /// migration, the id the client had under the old host.
+    claim: u64,
+    /// Away this long, and why; `None` while connected.
+    away: Option<(Duration, DisconnectReason)>,
+}
+
+/// What a server keeps of a rejoin token: enough to check one, not enough to forge it, so a
+/// host can hand every client's to the one that would succeed it (Phase 61b). A one-way hash
+/// (SHA-256), since every client of a listen server is sent every other's.
+pub fn token_hash(token: u64) -> u64 {
+    let mut input = [0; 20];
+    input[..12].copy_from_slice(b"ackee rejoin");
+    input[12..].copy_from_slice(&token.to_le_bytes());
+    let digest = hmac_sha256::Hash::hash(&input);
+    u64::from_le_bytes(digest[..8].try_into().expect("eight bytes"))
 }
 
 impl NetServer {
@@ -309,7 +457,56 @@ impl NetServer {
             events: VecDeque::new(),
             tick: 0,
             handshakes: RateLimiter::new(HANDSHAKE_RATE, HANDSHAKE_BURST),
+            seats: HashMap::new(),
+            dropped: Default::default(),
+            tokens: TokenSource::new(),
         }
+    }
+
+    /// A rejoin token nobody can guess, from the ones before or anything else
+    /// ([`TokenSource`]).
+    fn next_token(&mut self) -> u64 {
+        self.tokens.next()
+    }
+
+    /// Every joined client's id and its rejoin token's hash, by id: what a listen server
+    /// sends its clients so that one of them can take over (Phase 61b).
+    pub fn seat_hashes(&self) -> Vec<(PeerId, u64)> {
+        let mut seats: Vec<(PeerId, u64)> = self
+            .seats
+            .iter()
+            .filter(|(_, seat)| seat.away.is_none())
+            .map(|(hash, seat)| (seat.peer, *hash))
+            .collect();
+        seats.sort();
+        seats
+    }
+
+    /// Keeps a seat for a client of another server, as if it had dropped from this one
+    /// (Phase 61b): the client that rejoins naming `claim` with a token whose hash is
+    /// `token_hash` takes it, and until then the seat's peer is `placeholder`, which the
+    /// [`SessionEvent::Rejoined`] names as the old id. It is let go after the rejoin grace.
+    pub fn adopt_seat(&mut self, claim: u64, token_hash: u64, placeholder: PeerId) {
+        self.seats.insert(
+            token_hash,
+            Seat {
+                peer: placeholder,
+                claim,
+                away: Some((Duration::ZERO, DisconnectReason::Remote)),
+            },
+        );
+    }
+
+    /// The clients whose connection dropped and whose seats are kept for them to rejoin.
+    pub fn away_clients(&self) -> Vec<PeerId> {
+        let mut away: Vec<PeerId> = self
+            .seats
+            .values()
+            .filter(|seat| seat.away.is_some())
+            .map(|seat| seat.peer)
+            .collect();
+        away.sort();
+        away
     }
 
     /// Admits only clients whose terrain hashes to `terrain_hash` as well. The engine passes
@@ -399,10 +596,42 @@ impl NetServer {
                 }
                 TransportEvent::Disconnected { peer, reason } => {
                     if self.peers.remove(&peer) == Some(PeerState::Joined) {
-                        self.events.push_back(SessionEvent::Left { peer, reason });
+                        // A connection that went quiet keeps its seat; a client that left, or
+                        // that this side dropped, does not.
+                        let dropped = self.dropped.remove(&peer);
+                        let lost = reason == DisconnectReason::TimedOut;
+                        let seat = self.seats.values_mut().find(|seat| seat.peer == peer);
+                        match seat {
+                            Some(seat)
+                                if lost && !dropped && !self.config.rejoin_grace.is_zero() =>
+                            {
+                                seat.away = Some((Duration::ZERO, reason.clone()));
+                                self.events.push_back(SessionEvent::Away { peer, reason });
+                            }
+                            _ => {
+                                self.seats.retain(|_, seat| seat.peer != peer);
+                                self.events.push_back(SessionEvent::Left { peer, reason });
+                            }
+                        }
                     }
                 }
             }
+        }
+        // Seats whose grace ran out: the client is gone.
+        let grace = self.config.rejoin_grace;
+        let mut expired = Vec::new();
+        for (token, seat) in &mut self.seats {
+            if let Some((away, reason)) = &mut seat.away {
+                *away += delta;
+                if *away > grace {
+                    expired.push((*token, seat.peer, reason.clone()));
+                }
+            }
+        }
+        expired.sort_by_key(|(_, peer, _)| *peer);
+        for (token, peer, reason) in expired {
+            self.seats.remove(&token);
+            self.events.push_back(SessionEvent::Left { peer, reason });
         }
 
         let mut peers: Vec<PeerId> = self.peers.keys().copied().collect();
@@ -444,21 +673,59 @@ impl NetServer {
     }
 
     fn answer_hello(&mut self, peer: PeerId, bytes: &[u8]) -> PeerState {
-        let outcome = match Handshake::decode(bytes) {
+        let (outcome, rejoin) = match Handshake::decode(bytes) {
             Some(Handshake::Hello {
                 protocol,
                 schema_hash,
                 terrain_hash,
-            }) => self.check(protocol, schema_hash, terrain_hash),
-            _ => Err(Refusal::BadHello),
+                rejoin,
+            }) => {
+                // A seat kept for the client that held it, with the token it was given.
+                let seat = rejoin.and_then(|rejoin| {
+                    let hash = token_hash(rejoin.token);
+                    self.seats
+                        .get(&hash)
+                        .filter(|seat| seat.claim == rejoin.client_id && seat.away.is_some())
+                        .map(|_| (hash, rejoin.token))
+                });
+                (
+                    self.check(protocol, schema_hash, terrain_hash, seat.is_some()),
+                    seat,
+                )
+            }
+            _ => (Err(Refusal::BadHello), None),
         };
         match outcome {
             Ok(()) => {
+                let (token, rejoined_from) = match rejoin {
+                    Some((hash, token)) => {
+                        let seat = self.seats.get_mut(&hash).expect("found above");
+                        let old = seat.peer;
+                        seat.peer = peer;
+                        seat.claim = peer.0;
+                        seat.away = None;
+                        (token, Some(old))
+                    }
+                    None => {
+                        let token = self.next_token();
+                        self.seats.insert(
+                            token_hash(token),
+                            Seat {
+                                peer,
+                                claim: peer.0,
+                                away: None,
+                            },
+                        );
+                        (token, None)
+                    }
+                };
                 let welcome = Handshake::Welcome {
                     client_id: peer.0,
                     tick: self.tick,
                     tick_rate: self.config.tick_rate,
                     snapshot_rate: self.config.snapshot_rate,
+                    token,
+                    rejoined_from: rejoined_from.map_or(0, |old| old.0),
                 };
                 if let Err(error) =
                     self.transport
@@ -466,7 +733,10 @@ impl NetServer {
                 {
                     tracing::warn!(%peer, %error, "could not send the welcome");
                 }
-                self.events.push_back(SessionEvent::Joined(peer));
+                self.events.push_back(match rejoined_from {
+                    Some(old) => SessionEvent::Rejoined { old, new: peer },
+                    None => SessionEvent::Joined(peer),
+                });
                 PeerState::Joined
             }
             Err(refusal) => {
@@ -486,7 +756,13 @@ impl NetServer {
         }
     }
 
-    fn check(&self, protocol: u32, schema_hash: u64, terrain_hash: u64) -> Result<(), Refusal> {
+    fn check(
+        &self,
+        protocol: u32,
+        schema_hash: u64,
+        terrain_hash: u64,
+        rejoining: bool,
+    ) -> Result<(), Refusal> {
         if protocol != PROTOCOL_VERSION {
             return Err(Refusal::Protocol {
                 server: PROTOCOL_VERSION,
@@ -505,12 +781,18 @@ impl NetServer {
                 client: terrain_hash,
             });
         }
+        // Seats kept for clients that are away count: a client rejoining takes its own.
         let joined = self
             .peers
             .values()
             .filter(|state| **state == PeerState::Joined)
-            .count();
-        if joined >= self.config.max_clients as usize {
+            .count()
+            + self
+                .seats
+                .values()
+                .filter(|seat| seat.away.is_some())
+                .count();
+        if !rejoining && joined >= self.config.max_clients as usize {
             return Err(Refusal::Full {
                 max_clients: self.config.max_clients,
             });
@@ -527,8 +809,10 @@ impl NetServer {
         self.events.pop_front()
     }
 
-    /// Drops a client. It gets a [`SessionEvent::Left`] once the transport confirms.
+    /// Drops a client. It gets a [`SessionEvent::Left`] once the transport confirms, and
+    /// loses its seat.
     pub fn disconnect(&mut self, peer: PeerId) {
+        self.dropped.insert(peer);
         self.transport.disconnect(peer);
     }
 }
@@ -548,6 +832,8 @@ pub enum ClientState {
         tick: u64,
         tick_rate: u32,
         snapshot_rate: u32,
+        /// The id this client had, when it rejoined its seat.
+        rejoined_from: Option<u64>,
     },
     /// Over: refused, or disconnected before or after joining.
     Ended(LeaveReason),
@@ -569,12 +855,31 @@ pub struct NetClient {
     protocol: u32,
     state: ClientState,
     events: VecDeque<SessionEvent>,
+    /// The seat to ask for back in the hello.
+    rejoin: Option<Rejoin>,
+    /// What this client brings to rejoin the seat the server gave it, kept after the session
+    /// ends.
+    ticket: Option<Rejoin>,
 }
 
 impl NetClient {
     /// A client over `transport` (already connecting) with this build's replication schema.
     pub fn new(transport: impl Transport + 'static, schema_hash: u64) -> Self {
         Self::with_protocol(transport, schema_hash, PROTOCOL_VERSION)
+    }
+
+    /// As [`new`](Self::new), over a transport already boxed.
+    pub fn new_boxed(transport: Box<dyn Transport>, schema_hash: u64) -> Self {
+        Self {
+            transport,
+            schema_hash,
+            terrain_hash: 0,
+            protocol: PROTOCOL_VERSION,
+            state: ClientState::Connecting,
+            events: VecDeque::new(),
+            rejoin: None,
+            ticket: None,
+        }
     }
 
     /// Like [`new`](Self::new), claiming another protocol version: for tests of the version
@@ -591,7 +896,23 @@ impl NetClient {
             protocol,
             state: ClientState::Connecting,
             events: VecDeque::new(),
+            rejoin: None,
+            ticket: None,
         }
+    }
+
+    /// Asks the server for the seat this ticket names back (Phase 61a): the same entities and
+    /// owner under a new id. A seat that is gone is a new seat.
+    #[must_use]
+    pub fn with_rejoin(mut self, rejoin: Rejoin) -> Self {
+        self.rejoin = Some(rejoin);
+        self
+    }
+
+    /// What this client brings to rejoin its seat, once the server gave it one; kept after
+    /// the session ends, to rejoin with.
+    pub fn rejoin_ticket(&self) -> Option<Rejoin> {
+        self.ticket
     }
 
     /// Tells the server the hash of the terrain this client loaded. Servers whose terrain
@@ -642,6 +963,7 @@ impl NetClient {
                             protocol: self.protocol,
                             schema_hash: self.schema_hash,
                             terrain_hash: self.terrain_hash,
+                            rejoin: self.rejoin,
                         };
                         if let Err(error) = self.transport.send(
                             PeerId::SERVER,
@@ -680,14 +1002,25 @@ impl NetClient {
                 tick,
                 tick_rate,
                 snapshot_rate,
+                token,
+                rejoined_from,
             }) => {
+                let rejoined_from = (rejoined_from != 0).then_some(rejoined_from);
                 self.state = ClientState::Joined {
                     client_id,
                     tick,
                     tick_rate,
                     snapshot_rate,
+                    rejoined_from,
                 };
+                self.ticket = Some(Rejoin { client_id, token });
                 self.events.push_back(SessionEvent::Joined(PeerId::SERVER));
+                if let Some(old) = rejoined_from {
+                    self.events.push_back(SessionEvent::Rejoined {
+                        old: PeerId(old),
+                        new: PeerId(client_id),
+                    });
+                }
             }
             Some(Handshake::Refused(refusal)) => {
                 self.state = ClientState::Ended(LeaveReason::Refused(refusal.clone()));
@@ -736,12 +1069,24 @@ mod tests {
                 protocol: 1,
                 schema_hash: 0xDEAD_BEEF_0000_0001,
                 terrain_hash: 0x0000_0002_FEED_FACE,
+                rejoin: None,
+            },
+            Handshake::Hello {
+                protocol: 1,
+                schema_hash: 2,
+                terrain_hash: 3,
+                rejoin: Some(Rejoin {
+                    client_id: 4,
+                    token: 5,
+                }),
             },
             Handshake::Welcome {
                 client_id: 7,
                 tick: 12_345,
                 tick_rate: 60,
                 snapshot_rate: 30,
+                token: 42,
+                rejoined_from: 3,
             },
             Handshake::Refused(Refusal::Protocol {
                 server: 2,

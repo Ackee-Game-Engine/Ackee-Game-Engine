@@ -42,6 +42,11 @@ pub enum TypeExpr {
     Array(Box<TypeExpr>),
     /// `T[N]`.
     FixedArray(Box<TypeExpr>, usize),
+    /// `map<K, V>` (Phase 37g): a graph-only type, held as an array of `Key`/`Value` entries
+    /// sorted by key. Keys are integers, strings, entities or enums.
+    Map(Box<TypeExpr>, Box<TypeExpr>),
+    /// `set<T>`: a graph-only type, held as an array of `Key` entries sorted by key.
+    Set(Box<TypeExpr>),
 }
 
 /// Why a type expression can't be read or resolved.
@@ -55,6 +60,8 @@ pub enum TypeError {
     NotNamed(String),
     /// `pose` was written where a reflected type belongs.
     Pose,
+    /// A map or set key that isn't an integer, string, entity or enum.
+    Key(String),
 }
 
 impl fmt::Display for TypeError {
@@ -66,6 +73,10 @@ impl fmt::Display for TypeError {
             Self::Pose => f.write_str(
                 "a pose is not a reflected value: `pose` is only a pin type, so it can't be a \
                  variable, an array element or an argument sent over the network",
+            ),
+            Self::Key(ty) => write!(
+                f,
+                "a map or set key is an integer, a string, an entity or an enum, not `{ty}`"
             ),
         }
     }
@@ -96,6 +107,24 @@ impl TypeExpr {
                 Self::parse(element).map_err(element_error)?,
             )));
         }
+        if let Some(inner) = text
+            .strip_prefix("map<")
+            .and_then(|rest| rest.strip_suffix('>'))
+        {
+            let (key, value) = split_top_level(inner).ok_or_else(syntax)?;
+            return Ok(Self::Map(
+                Box::new(Self::parse(key).map_err(element_error)?),
+                Box::new(Self::parse(value).map_err(element_error)?),
+            ));
+        }
+        if let Some(element) = text
+            .strip_prefix("set<")
+            .and_then(|rest| rest.strip_suffix('>'))
+        {
+            return Ok(Self::Set(Box::new(
+                Self::parse(element).map_err(element_error)?,
+            )));
+        }
         if let Some(kind) = SIMPLE.iter().find(|kind| kind.name() == text) {
             return Ok(Self::Simple(*kind));
         }
@@ -113,6 +142,13 @@ impl TypeExpr {
 
     /// The expression that names `ty`.
     pub fn from_desc(ty: &TypeDesc) -> Self {
+        if let TypeDesc::Array(element) = ty
+            && let TypeDesc::Struct(desc) = &**element
+            && is_collection_name(&desc.name)
+            && let Ok(expr) = Self::parse(&desc.name)
+        {
+            return expr;
+        }
         match ty {
             TypeDesc::Enum(desc) => Self::Named(desc.name.clone()),
             TypeDesc::Struct(desc) => Self::Named(desc.name.clone()),
@@ -137,7 +173,46 @@ impl TypeExpr {
             Self::FixedArray(element, count) => {
                 TypeDesc::FixedArray(Box::new(element.resolve(named)?), *count)
             }
+            Self::Map(key, value) => {
+                let key = Self::key(key, named)?;
+                let value = value.resolve(named)?;
+                let name = format!("map<{},{}>", Self::from_desc(&key), Self::from_desc(&value));
+                collection(name, vec![("Key", key), ("Value", value)])
+            }
+            Self::Set(element) => {
+                let key = Self::key(element, named)?;
+                collection(
+                    format!("set<{}>", Self::from_desc(&key)),
+                    vec![("Key", key)],
+                )
+            }
         })
+    }
+
+    fn key(
+        expr: &TypeExpr,
+        named: &dyn Fn(&str) -> Option<TypeDesc>,
+    ) -> Result<TypeDesc, TypeError> {
+        let ty = expr.resolve(named)?;
+        match ty {
+            TypeDesc::I32
+            | TypeDesc::I64
+            | TypeDesc::U32
+            | TypeDesc::U64
+            | TypeDesc::String
+            | TypeDesc::Entity
+            | TypeDesc::Enum(_) => Ok(ty),
+            other => Err(TypeError::Key(Self::from_desc(&other).to_string())),
+        }
+    }
+
+    /// Whether this is a map or a set, or holds one.
+    pub fn has_collection(&self) -> bool {
+        match self {
+            Self::Map(..) | Self::Set(_) => true,
+            Self::Array(element) | Self::FixedArray(element, _) => element.has_collection(),
+            Self::Simple(_) | Self::Named(_) => false,
+        }
     }
 
     /// The enum and struct names the expression refers to.
@@ -146,8 +221,58 @@ impl TypeExpr {
             Self::Simple(_) => Vec::new(),
             Self::Named(name) => vec![name],
             Self::Array(element) | Self::FixedArray(element, _) => element.names(),
+            Self::Map(key, value) => {
+                let mut names = key.names();
+                names.extend(value.names());
+                names
+            }
+            Self::Set(element) => element.names(),
         }
     }
+}
+
+/// `K, V` split at the comma outside any `<...>`.
+fn split_top_level(text: &str) -> Option<(&str, &str)> {
+    let mut depth = 0i32;
+    for (at, c) in text.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => return Some((&text[..at], &text[at + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether a struct name is a map's or a set's entry (`map<i32,string>`, `set<Mode>`).
+pub fn is_collection_name(name: &str) -> bool {
+    name.starts_with("map<") || name.starts_with("set<")
+}
+
+/// A map's or set's representation: an array of entry structs laid out as C would lay them
+/// out, so reflection reads and writes them like any array of structs.
+fn collection(name: String, fields: Vec<(&str, TypeDesc)>) -> TypeDesc {
+    let mut offset = 0usize;
+    let mut align = 1usize;
+    let fields = fields
+        .into_iter()
+        .map(|(field, ty)| {
+            offset = offset.next_multiple_of(ty.align());
+            align = align.max(ty.align());
+            let desc = ackee_reflect::FieldDesc::new(field, ty.clone(), offset);
+            offset += ty.size();
+            desc
+        })
+        .collect();
+    TypeDesc::Array(Box::new(TypeDesc::Struct(std::sync::Arc::new(
+        ackee_reflect::StructDesc {
+            name,
+            size: offset.next_multiple_of(align),
+            align,
+            fields,
+        },
+    ))))
 }
 
 /// Identifiers separated by dots: `Mode`, `pickups.Mode`, `flow.Branch`.
@@ -172,6 +297,8 @@ impl fmt::Display for TypeExpr {
             Self::Named(name) => f.write_str(name),
             Self::Array(element) => write!(f, "array<{element}>"),
             Self::FixedArray(element, count) => write!(f, "{element}[{count}]"),
+            Self::Map(key, value) => write!(f, "map<{key},{value}>"),
+            Self::Set(element) => write!(f, "set<{element}>"),
         }
     }
 }

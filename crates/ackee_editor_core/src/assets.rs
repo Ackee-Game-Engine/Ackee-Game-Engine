@@ -14,6 +14,10 @@ pub enum AssetKind {
     /// The settings file that marks one (`<model>.model.ron`).
     ModelSettings,
     Material,
+    /// An emitter's settings (`*.particles.ron`): what a sub-emitter names (Phase 41).
+    Particles,
+    /// A cutscene or a scripted moment (`*.sequence.ron`, Phase 42).
+    Sequence,
     PhysicsMaterial,
     /// Everything one character is made of, by name (`*.character.ron`).
     Character,
@@ -28,6 +32,8 @@ pub enum AssetKind {
     Graph,
     /// An animation graph (`*.animgraph.ron`): a character's pose tree, not a component.
     AnimationGraph,
+    /// A synth graph (`*.synth.ron`, Phase 64): a sound made of signal nodes.
+    SynthGraph,
     /// A `*.rig.ron`: the chains inverse kinematics and look-at work on.
     Rig,
     /// A `*.retarget.ron`: which joint plays which humanoid role.
@@ -53,6 +59,8 @@ impl AssetKind {
             Self::VirtualMesh => "Virtual mesh",
             Self::ModelSettings => "Model settings",
             Self::Material => "Material",
+            Self::Particles => "Particles",
+            Self::Sequence => "Sequence",
             Self::PhysicsMaterial => "Physics material",
             Self::Character => "Character",
             Self::Ragdoll => "Ragdoll",
@@ -64,6 +72,7 @@ impl AssetKind {
             Self::InputRecording => "Input recording",
             Self::Graph => "Graph",
             Self::AnimationGraph => "Animation graph",
+            Self::SynthGraph => "Synth graph",
             Self::Rig => "Rig",
             Self::Retarget => "Retarget profile",
             Self::FaceCapture => "Facial performance",
@@ -129,6 +138,8 @@ pub fn classify(path: &Path) -> AssetKind {
             AssetKind::Character
         }
         "ron" if path.to_string_lossy().ends_with(".material.ron") => AssetKind::Material,
+        "ron" if path.to_string_lossy().ends_with(".particles.ron") => AssetKind::Particles,
+        "ron" if path.to_string_lossy().ends_with(".sequence.ron") => AssetKind::Sequence,
         "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
         "ron" if path.to_string_lossy().ends_with(".ragdoll.ron") => AssetKind::Ragdoll,
         "ron" if path.to_string_lossy().ends_with(".terrain.ron") => AssetKind::Terrain,
@@ -141,6 +152,13 @@ pub fn classify(path: &Path) -> AssetKind {
                 .ends_with(ackee_engine::graph::ANIMATION_GRAPH_EXTENSION) =>
         {
             AssetKind::AnimationGraph
+        }
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::graph::SYNTH_GRAPH_EXTENSION) =>
+        {
+            AssetKind::SynthGraph
         }
         "ron"
             if path

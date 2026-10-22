@@ -463,7 +463,7 @@ Permission: `edit`
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
 | `position` | array<number> | optional | Where it goes, as [x, y, z] |
-| `rotation` | array<number> | optional | Euler angles in degrees, as the scene file writes them: [x, y, z] applied                  Y, then X, then Z |
+| `rotation` | array<number> | optional | Euler angles in degrees, as the scene file writes them: [x, y, z] applied Y, then X, then Z |
 | `scale` | array<number> | optional | Scale along each axis |
 | `world` | bool | optional | Read the values as world space |
 
@@ -480,7 +480,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| room \| portal | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -646,6 +646,82 @@ Permission: `edit`
 
 Returns: the globals as they now stand.
 
+## `sky`
+
+### `sky.create`
+
+Writes a *.sky.ron beside an HDRI: calibrated, with its sun found, and by default makes it the scene's sky with the sun light matched.
+
+The sky asset is `<image>.sky.ron` beside the image. By default it is calibrated to 20,000 lux with its sun extracted; give `lux` or `ev`, `sun`, `rotation`, `tint`, `backdrop_size` or a `ground` to say otherwise. With `use` (the default) it becomes the scene's sky and the scene's sun light (the directional light flagged `sun`, made if there is none) is turned and lit to match its sun. The file, the sky and the light are one undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `image` | path | required | The HDRI under the asset directory: an equirectangular .hdr or .exr, or a cube map in a .ktx2 or .dds |
+| `use` | bool | optional | Make it the scene's sky and match the scene's sun light to it (default true) |
+| `rotation` | number | optional | Degrees around +Y, turning the image towards +X from -Z |
+| `tint` | array<number> | optional | Multiplies the image, [r, g, b] |
+| `saturation` | number | optional | 0 is grey, 1 the image, above 1 more vivid |
+| `lux` | number | optional | Calibrate to this illuminance on an upward surface, sun included |
+| `ev` | number | optional | Or expose in stops over the image's own values |
+| `backdrop_size` | int | optional | The backdrop's face size in texels, up to 4096 |
+| `sun` | extract \| none \| manual | optional | Find the sun in the image, have none, or give it |
+| `sun_direction` | array<number> | optional | A given sun's direction towards it, [x, y, z] |
+| `sun_color` | array<number> | optional | A given sun's colour |
+| `sun_lux` | number | optional | A given sun's illuminance, lux |
+| `ground` | none \| dome \| cylinder | optional | Project the image's ground under the scene onto a dome or a wall, or not |
+| `ground_radius` | number | optional | How far the projected ground reaches, metres |
+| `capture_height` | number | optional | How high the photograph was taken, metres |
+
+Returns: the sky asset's path, its settings, and the sun it found or was given.
+
+### `sky.set`
+
+Makes a sky asset or image the scene's sky, or changes a sky asset's rotation, tint, exposure, sun or ground.
+
+With only `sky`, it becomes the scene's sky (a sky asset's sun matched by the scene's sun light). With settings, the sky asset (`sky`, or the scene's own) is changed and written; when it is the scene's sky its sun light is matched again in the same step. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `sky` | path | optional | The sky asset (or image) to change or make the scene's sky; the scene's own sky when left out |
+| `rotation` | number | optional | Degrees around +Y, turning the image towards +X from -Z |
+| `tint` | array<number> | optional | Multiplies the image, [r, g, b] |
+| `saturation` | number | optional | 0 is grey, 1 the image, above 1 more vivid |
+| `lux` | number | optional | Calibrate to this illuminance on an upward surface, sun included |
+| `ev` | number | optional | Or expose in stops over the image's own values |
+| `backdrop_size` | int | optional | The backdrop's face size in texels, up to 4096 |
+| `sun` | extract \| none \| manual | optional | Find the sun in the image, have none, or give it |
+| `sun_direction` | array<number> | optional | A given sun's direction towards it, [x, y, z] |
+| `sun_color` | array<number> | optional | A given sun's colour |
+| `sun_lux` | number | optional | A given sun's illuminance, lux |
+| `ground` | none \| dome \| cylinder | optional | Project the image's ground under the scene onto a dome or a wall, or not |
+| `ground_radius` | number | optional | How far the projected ground reaches, metres |
+| `capture_height` | number | optional | How high the photograph was taken, metres |
+
+Returns: the sky in force, its settings, and its sun.
+
+### `sky.preview`
+
+A 360° picture of a sky, or a view into it: the scene's sky or any sky asset or image.
+
+Cooks the sky as a loose load does and draws it on the CPU: the whole sky as an equirectangular picture `width` wide, or, with `yaw`, `pitch` and `fov`, the view a camera at its centre would have. `ev` exposes it. Also reports the backdrop's size, the exposure scale, the sun and the ground.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `sky` | path | optional | The sky asset or image; the scene's sky when left out |
+| `width` | int | optional | The picture's width (default 512) |
+| `ev` | number | optional | Stops to expose it by (default 0) |
+| `yaw` | number | optional | Look this many degrees round from -Z towards +X |
+| `pitch` | number | optional | And this many degrees up |
+| `fov` | number | optional | Through a lens this many degrees high (default 70) |
+
+Returns: the sky's facts, and a PNG of it.
+
 ## `terrain`
 
 ### `terrain.list`
@@ -749,6 +825,275 @@ Permission: `edit`
 | `path` | path | required | The image, under the asset root |
 
 Returns: the path read and the terrain it went into.
+
+### `terrain.layers`
+
+Lists or changes a terrain's layer stack.
+
+A terrain's tiles are its stack evaluated bottom to top: painted layers, generator graphs, splines, painting rules and scatters. `list` reads it; `show`, `hide`, `remove`, `move` (to `to`), `set` (opacity, blend) and `select` (the paint layer sculpting writes into) change one `layer`; `start` gives a terrain without a stack a base layer of its tiles; `collapse` flattens the stack into one. Each change rebuilds the tiles it touches as one undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The terrain entity's scene id |
+| `action` | list \| show \| hide \| remove \| move \| set \| select \| start \| collapse | required | What to do |
+| `layer` | int | optional | The layer's index, bottom first |
+| `to` | int | optional | `move`: the new index |
+| `opacity` | number | optional | `set`: 0 to 1 |
+| `blend` | add \| subtract \| max \| min \| alpha | optional | `set`: how its heights combine with those below |
+
+Returns: the stack (each layer's name, kind, file, visibility, opacity and blend), the selected layer and the tiles a change rebuilt.
+
+### `terrain.generate`
+
+Evaluates a `*.terraingen.ron` generator graph into a terrain.
+
+The graph becomes a layer of the terrain's stack (the whole stack, for a terrain without one) and the tiles are rebuilt. `text` writes the graph first; `seed` changes the seed it was written with. Its nodes: Fbm, Ridged, Billow, Worley, DomainWarp, Constant; IslandFalloff, Mountain, Crater, Plateau, Stamp; Add, Subtract, Multiply, Max, Min, Lerp, Mask, Scale; Terrace, Curve, Blur, Clamp, Level; HydraulicErosion, ThermalErosion, DropletErosion, Wear, Deposition; FlowAccumulation, RiverCarve; Slope, Height, Curvature; Biomes.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The terrain entity's scene id |
+| `graph` | path | required | The graph, under the asset root beside or below the terrain |
+| `text` | string | optional | The graph's RON, to write first |
+| `seed` | int | optional | A seed to write into the graph |
+
+Returns: the stack and the tiles rebuilt.
+
+### `terrain.rules`
+
+Paints a terrain's splat layers from slope, height, curvature, flow and biome.
+
+The `*.rules.ron` becomes a layer of the stack, painting over the layers below it; hand painting can go on a layer above. `text` writes it first: `(rules: [(layer: 3, slope: Some((45.0, 90.0)), blend: 2.0), ...])`.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The terrain entity's scene id |
+| `rules` | path | required | The rules file, under the asset root |
+| `text` | string | optional | The rules' RON, to write first |
+
+Returns: the stack and the tiles rebuilt.
+
+### `terrain.scatter`
+
+Scatters trees, rocks and props over a terrain by rule.
+
+The `*.scatter.ron` becomes a layer of the stack: Poisson-disk points per cell (or along a spline, or in a box), kept where each layer's slope, height, biome and splat conditions hold and clear of the scatter's `obstacles`. Trees are written into the tiles (and block the navmesh); with `place_props`, props are added to the scene under one group entity; with `keep_clear`, the scene's colliders on the terrain become its obstacles.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The terrain entity's scene id |
+| `scatter` | path | required | The scatter file, under the asset root |
+| `text` | string | optional | The scatter's RON, to write first |
+| `place_props` | bool | optional | Add the props to the scene |
+| `keep_clear` | bool | optional | Write the scene's colliders on the terrain into the scatter's `obstacles` first |
+
+Returns: the stack, the tiles rebuilt, the number of trees and props, and the group entity's scene id when props were placed.
+
+## `water`
+
+### `water.create`
+
+Adds a body of water to the scene from a preset and a shape.
+
+Writes `water/<name>.water.ron` and places it. The presets: calm_lake, harbour, open_ocean and mountain_stream. The shape: `ocean` (everywhere), `lake` (`points` as [x, z], a closed outline), `river` (`points` as [x, level, z] along it, with `width`) or `custom` (`points` as two corners). `text` writes a whole `*.water.ron` instead. One undo step for the file, one for the entity.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The body's name, without a path |
+| `preset` | calm_lake \| harbour \| open_ocean \| mountain_stream | optional | What kind of water |
+| `shape` | ocean \| lake \| river \| custom | optional | Its shape |
+| `points` | array<array<number>> | optional | The shape's points, in the body's space |
+| `width` | number | optional | A river's width, metres |
+| `level` | number | optional | The rest level, metres |
+| `at` | array<number> | optional | Where the entity stands, [x, y, z] |
+| `text` | string | optional | A whole `*.water.ron` to use instead |
+
+Returns: the entity's scene id and the file written.
+
+### `water.set`
+
+Changes a body of water's level, depth, waves or colours.
+
+Each given value replaces the file's; `text` replaces the whole file. One undo step; what floats on it and what is drawn follow.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The water entity's scene id |
+| `level` | number | optional | The rest level, metres |
+| `depth` | number | optional | How deep it carves, metres |
+| `wind_speed` | number | optional | The wind making its waves, m/s (0: still) |
+| `wind_direction` | number | optional | Degrees from +X towards +Z the waves travel |
+| `choppiness` | number | optional | 0 (sine waves) to 1 (sharp crests) |
+| `flow_speed` | number | optional | A river's flow, m/s |
+| `text` | string | optional | A whole `*.water.ron` to use instead |
+
+Returns: the body as it now is.
+
+## `weather`
+
+### `weather.map`
+
+Samples the weather over a square of the scene: temperature, what falls, wind and cloud.
+
+A grid of `cells` × `cells` samples over `extent` metres centred on `center` ([x, z]) at height `height`: the scene's weather with its volumes, its storm cells (at full strength) and its climate. Also lists the volumes and storms.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `center` | array<number> | optional | The square's centre, [x, z] |
+| `extent` | number | optional | Its width, metres (default 2000) |
+| `cells` | int | optional | Samples along a side, 1 to 32 (default 8) |
+| `height` | number | optional | The height sampled at (default 0) |
+
+Returns: rows of samples (north first) and the volumes and storms.
+
+### `weather.volume`
+
+Places a box or sphere in which the weather is different: colder, wetter, windier.
+
+Each given value overrides the weather inside; leave one out and the weather outside holds there. `kind` is what falls (`auto` follows the temperature). One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The entity's name |
+| `at` | array<number> | optional | Where it stands, [x, y, z] |
+| `shape` | box \| sphere | optional | Its shape |
+| `size` | array<number> | optional | A box's half extents, [x, y, z] |
+| `radius` | number | optional | A sphere's radius, metres |
+| `falloff` | number | optional | Metres it fades over outside |
+| `priority` | int | optional | Higher volumes win where they overlap |
+| `temperature` | number | optional | Degrees Celsius |
+| `precipitation` | number | optional | How hard it falls, 0 to 1 |
+| `kind` | auto \| rain \| snow \| sleet \| hail \| dust \| ash | optional | What falls |
+| `cloud_cover` | number | optional | 0 to 1 |
+| `wind_speed` | number | optional | Metres a second |
+| `wind_direction` | number | optional | Degrees from north it blows to |
+| `fog_density` | number | optional | The fog it adds |
+
+Returns: the entity's scene id.
+
+### `weather.storm`
+
+Places a storm cell that drifts with the wind, builds, holds and dies away.
+
+Rain, lightning, wind and a chill strongest at its centre over `radius` metres; it lives `seconds` (a sixth building, half holding, a third dying). One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The entity's name |
+| `at` | array<number> | required | Where it starts, [x, z] |
+| `radius` | number | optional | Metres (default 600) |
+| `precipitation` | number | optional | Rain at its heart, 0 to 1 |
+| `lightning_rate` | number | optional | Strikes a minute at its heart |
+| `wind` | number | optional | Metres a second it adds |
+| `seconds` | number | optional | How long it lives (default 420) |
+
+Returns: the entity's scene id.
+
+## `tilemap`
+
+### `tilemap.read`
+
+The tiles of a layer of an entity's tilemap, row by row, in a rectangle.
+
+`from` and `to` are inclusive cell corners (x right, y down); without them, \
+                  the layer's own bounds. An empty cell is -1.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The entity's scene id |
+| `layer` | string | required | The layer's name |
+| `from` | array<int> | optional | [x, y]: the rectangle's first corner |
+| `to` | array<int> | optional | [x, y]: the rectangle's last corner |
+
+Returns: from, to and rows: [[tile, ...], ...].
+
+### `tilemap.paint`
+
+Paints a layer of an entity's tilemap: brush, rect, fill, terrain or erase.
+
+`brush` sets `cells` to `tile`; `rect` sets `from`..`to` to `tile`; `fill` \
+                  floods the region joined to `from` that holds what it holds with `tile`; \
+                  `terrain` paints `cells` with the tile set's terrain `terrain`, retiling \
+                  their neighbours by its rule; `erase` empties `cells` and retiles their \
+                  terrain neighbours. One undoable edit.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The entity's scene id |
+| `layer` | string | required | The layer's name |
+| `mode` | brush \| rect \| fill \| terrain \| erase | required | What to paint |
+| `tile` | int | optional | The tile, for brush, rect and fill |
+| `terrain` | string | optional | The terrain's name, for terrain |
+| `cells` | array<any> | optional | [[x, y], ...], for brush, terrain and erase |
+| `from` | array<int> | optional | [x, y]: rect's first corner, or fill's start |
+| `to` | array<int> | optional | [x, y]: rect's last corner |
+
+Returns: how many cells the stroke touched, and the map's hash.
+
+## `gameplay`
+
+### `gameplay.tags`
+
+The tags the project declares in tags.ron, with their descriptions.
+
+Every declared tag (a tag's parents are declared with it) and its description. Empty when the project has no tags.ron, in which case every tag is allowed.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: tags: [{tag, description}], and whether the project has a tags.ron.
+
+### `gameplay.table`
+
+A *.table.ron's columns and rows, or the same as CSV.
+
+`path` is under the asset directory. With `csv`, the table as CSV: a header of `key` and the columns, a line a row, lossless.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The table, e.g. tables/weapons.table.ron |
+| `csv` | bool | optional | Answer CSV instead of rows |
+
+Returns: columns and rows, or csv; and `row_type`: the struct the rows are, whether a loaded module reflects it, and how the columns differ from its fields.
+
+### `gameplay.table_import`
+
+Replaces a *.table.ron's rows with CSV, checked cell by cell.
+
+The CSV's header names the columns (any order, `key` first); each cell must fit its column's type, and an error names the line and the column. The table's columns stay as they are.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The table, e.g. tables/weapons.table.ron |
+| `csv` | string | required | The rows as CSV |
+
+Returns: how many rows it now has.
 
 ## `nav`
 
@@ -972,13 +1317,13 @@ Returns: the component types and the engine functions, each with what it takes a
 
 Lists the project's graph files and which one is open.
 
-Two kinds of file live in a project. A component graph (`*.graph.ron`) is in a graph module and defines a component type; an animation graph (`*.animgraph.ron`) is one of a character's assets and lives under the asset root, so it has no module. Both are listed by default.
+Three kinds of file live in a project. A component graph (`*.graph.ron`) is in a graph module and defines a component type; an animation graph (`*.animgraph.ron`) is one of a character's assets and a behaviour graph (`*.behaviour.ron`) one of an agent's, and both live under the asset root, so they have no module. All are listed by default.
 
 Permission: `read`
 
 | Argument | Type | | Description |
 |---|---|---|---|
-| `kind` | component \| animation | optional | List only graphs of this kind; both otherwise |
+| `kind` | component \| animation \| behaviour | optional | List only graphs of this kind; all of them otherwise |
 
 Returns: one entry per graph with its path, its kind, its graph module (component graphs only) and whether it is open and unsaved.
 
@@ -1005,7 +1350,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `path` | path | required | Where to write it |
-| `kind` | component \| function_library \| macro_library \| animation | optional | What it holds; a component by default |
+| `kind` | component \| function_library \| macro_library \| types \| animation \| behaviour | optional | What it holds; a component by default |
 
 Returns: the graph as `graph.describe` reports it.
 
@@ -1039,6 +1384,22 @@ Permission: `read`
 | `limit` | int | optional | Return at most this many |
 
 Returns: one entry per node with its key, title and category.
+
+### `graph.coverage`
+
+Every call of the scripting API with the engine nodes that make it, or why graphs make it another way or not at all.
+
+Generated from the same table that gives graphs their `native.*` nodes, so a call missing a node is never silent: it is listed here with its reason (fields through `get.*` and `set.*`, functions through `call.*`, the ABI's own memory, consent).
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `call` | string | optional | Only calls containing this text |
+| `offset` | int | optional | Skip this many |
+| `limit` | int | optional | Return at most this many |
+
+Returns: one entry per ABI call, in the ABI's order, with its `nodes` (catalog keys) or the `excluded` reason, and how many calls have nodes.
 
 ### `graph.search`
 
@@ -1364,6 +1725,228 @@ Permission: `edit`
 | `name` | string | required | The new function's name |
 
 Returns: the call node's id and the new function's section name.
+
+### `graph.collapse_to_macro`
+
+Moves nodes into a new macro and uses it in their place.
+
+As `graph.collapse_to_function`, except that the nodes may wait and the execution wires become the macro's `exec` and `then` pins.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `section` | string | optional | `event:<name>`, `function:<name>` or `macro:<name>`; the first event graph when left out |
+| `nodes` | array<int> | required | The ids to move into the macro |
+| `name` | string | required | The new macro's name |
+
+Returns: the macro node's id and the new macro's section name.
+
+### `graph.arrange`
+
+Lays a section out along its wires, or aligns or straightens some nodes.
+
+`auto` arranges the whole section in columns (the same graph always lands in the same place); `left`, `right`, `top`, `bottom`, `centre` and `middle` line `nodes` up; `straighten` moves each of `nodes` level with the pin wired into it. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `section` | string | optional | `event:<name>`, `function:<name>` or `macro:<name>`; the first event graph when left out |
+| `how` | string | required | `auto`, `left`, `right`, `top`, `bottom`, `centre`, `middle` or `straighten` |
+| `nodes` | array<int> | optional | The nodes to align or straighten |
+
+Returns: every node's position afterwards.
+
+### `graph.find`
+
+Searches every graph of the project, open or not.
+
+Matches node titles and keys, notes, comment boxes, variables, functions, macros, event graphs and declared types, ignoring case; whole and leading matches first.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `query` | string | required | What to look for |
+| `limit` | int | optional | At most this many hits (50) |
+
+Returns: hits with the graph's path, the section, the node and what matched.
+
+### `graph.add_macro`
+
+Adds a macro that passes execution through, `exec` in and `then` out.
+
+Its pins can then be changed with `graph.set_macro_signature`.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The macro's name |
+
+Returns: the new macro's section name.
+
+### `graph.set_macro_signature`
+
+Replaces a macro's inputs and outputs; its body stays.
+
+A pin's `type` is `exec`, `wildcard` or a value type. Wires inside the macro to a pin that is gone go too.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The macro |
+| `inputs` | array<object> | optional | Its input pins |
+| `outputs` | array<object> | optional | Its output pins |
+
+Returns: the macro's pins as they now stand.
+
+### `graph.set_locals`
+
+Replaces a function's local variables.
+
+Each local has a `name`, a `type` and an optional `default` written as a scene property is.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The function |
+| `locals` | array<object> | required | The whole list of locals |
+
+Returns: the function's locals as they now stand.
+
+### `graph.declare_event`
+
+Declares an event a component graph raises, or replaces its parameters.
+
+An `event.Emit.<name>` node raises it; other graphs bind to it with `event.Bind.<Type>.<name>`, and C++ and Rust hear it as they hear a module component's (Phase 37f). A parameter's type is a value type; maps and sets are refused, since other languages can't take them.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The event's name |
+| `params` | array<object> | optional | Its parameters, in order (none if left out) |
+
+Returns: the graph's events with their parameters.
+
+### `graph.rename_event`
+
+Renames a declared event and the graph's Emit nodes raising it.
+
+Graphs that bind to it elsewhere name it too, and say so when compiled.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The event |
+| `to` | string | required | Its new name |
+
+Returns: the graph's events with their parameters.
+
+### `graph.remove_event`
+
+Removes a declared event that no Emit node raises.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The event |
+
+Returns: the graph's events with their parameters.
+
+### `graph.declare_struct`
+
+Declares a struct in a `types` graph, or replaces its fields.
+
+Fields are laid out in order, as C lays them out; a field's type is a value type, or another struct or enum (Phase 37g).
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The struct's name |
+| `fields` | array<object> | required | Its fields, in order |
+
+Returns: the asset's structs and enums.
+
+### `graph.declare_enum`
+
+Declares an enum in a `types` graph, or replaces its values.
+
+Each value has a `name` and the `number` saves and the network keep; a value without one takes the number after the value before it.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The enum's name |
+| `values` | array<object> | required | Its values, in order |
+
+Returns: the asset's structs and enums.
+
+### `graph.rename_type`
+
+Renames a struct or enum of a `types` graph and its fields that use it.
+
+Graphs that use it elsewhere name it too, and say so when compiled.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The struct or enum |
+| `to` | string | required | Its new name |
+
+Returns: the asset's structs and enums.
+
+### `graph.remove_type`
+
+Removes a struct or enum no field of the asset uses.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `name` | string | required | The struct or enum |
+
+Returns: the asset's structs and enums.
+
+### `graph.split_pin`
+
+Shows a struct pin as a pin per field (`Pin.field`), or as one pin again.
+
+A split output is only drawn so: a wire from `Pin.field` takes the field either way. A split input takes a wire or a value for each field, and the struct is made from them (Phase 38c). A pin with a wire of its own can't split, and one with wires to its fields can't recombine.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `section` | string | optional | `event:<name>`, `function:<name>` or `macro:<name>`; the first event graph when left out |
+| `node` | int | required | The node |
+| `pin` | string | required | The struct pin |
+| `direction` | string | required | `in` for an input, `out` for an output |
+| `split` | bool | optional | Split (the default), or `false` to recombine |
+
+Returns: the node as it now stands.
 
 ### `graph.compile`
 
@@ -1772,6 +2355,21 @@ Permission: `build`. Streams progress and can be cancelled
 
 Returns: how many tests passed and failed, the names that failed, and the output when it was asked for.
 
+### `test.game`
+
+Runs the tests the project's modules contain (`ackee test`) and summarizes them.
+
+A test is a component (`#[ackee::test]` in Rust, `ACKEE_TEST` in C++) that loads a scene headless, plays it for a number of frames (replaying an input recording if it names one) and checks the world. Each runs in a process of its own, with save slots of its own. A failure names its frame and message.
+
+Permission: `build`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `filter` | string | optional | Only tests whose name contains this |
+| `output` | bool | optional | Also return every line |
+
+Returns: how many tests passed and failed, and each failure's test, frame and message.
+
 ## `build`
 
 ### `build.cook`
@@ -2097,7 +2695,7 @@ Permission: `live`
 |---|---|---|---|
 | `slot` | string | optional | The slot; `quick` by default |
 
-Returns: the slot and how many entities were spawned.
+Returns: the slot, how many entities were spawned, the save version it was written with, and `fell_back`: why the slot itself could not be used when its backup loaded instead (`null` otherwise).
 
 ## `graph`
 
@@ -2115,8 +2713,40 @@ Permission: `live`
 | `section` | string | required | `event:<name>`, `function:<name>` or `macro:<name>` |
 | `node` | int | required | The node's id |
 | `on` | bool | optional | Set it, or clear it; set by default |
+| `condition` | string | optional | Stop only while this holds: an expression over pins and variables (`Index == 3`) |
+| `hit_count` | string | optional | Which hits stop: `=3` only the third, `>=3` the third on, `%3` every third |
 
 Returns: every breakpoint the project now holds.
+
+### `graph.data_breakpoint`
+
+Stops the game right after a graph writes a variable, or no longer.
+
+Reading the variable doesn't stop. The stop says the old and new values.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | string | required | The graph component type, qualified (`demo_graph.Door`) |
+| `variable` | string | required | The variable's name |
+| `on` | bool | optional | Set it, or clear it; set by default |
+
+Returns: every data breakpoint the project now holds.
+
+### `graph.watch`
+
+Computes expressions in the graph run stopped at a breakpoint.
+
+Each is written like a breakpoint's condition: variables, pins by name or as `#7.Value`, and the graph's maths.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `expressions` | array<string> | required | The expressions |
+
+Returns: each expression with its value, or why it has none.
 
 ### `graph.step`
 

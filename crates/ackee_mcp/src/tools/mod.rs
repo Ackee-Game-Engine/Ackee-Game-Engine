@@ -6,6 +6,7 @@
 pub mod assets;
 pub mod characters;
 pub mod code;
+pub mod gameplay;
 pub mod graph;
 pub mod live;
 pub mod nav;
@@ -13,7 +14,11 @@ pub mod project;
 pub mod rooms;
 pub mod run;
 pub mod scene;
+pub mod sky;
 pub mod terrain;
+pub mod two_d;
+pub mod water;
+pub mod weather_map;
 
 use serde_json::{Map, Value, json};
 
@@ -32,7 +37,12 @@ pub fn add_all(
         .add(Box::new(project::ProjectTools::new(session.clone())))
         .add(Box::new(assets::AssetTools::new(session.clone())))
         .add(Box::new(scene::SceneTools::new(session.clone())))
+        .add(Box::new(sky::SkyTools::new(session.clone())))
         .add(Box::new(terrain::TerrainTools::new(session.clone())))
+        .add(Box::new(water::WaterTools::new(session.clone())))
+        .add(Box::new(weather_map::WeatherMapTools::new(session.clone())))
+        .add(Box::new(two_d::TilemapTools::new(session.clone())))
+        .add(Box::new(gameplay::GameplayTools::new(session.clone())))
         .add(Box::new(nav::NavTools::new(session.clone())))
         .add(Box::new(rooms::RoomTools::new(session.clone())))
         .add(Box::new(code::CodeTools::new(session.clone())))
@@ -55,7 +65,12 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .iter()
         .chain(assets::TOOLS)
         .chain(scene::TOOLS)
+        .chain(sky::TOOLS)
         .chain(terrain::TOOLS)
+        .chain(water::TOOLS)
+        .chain(weather_map::TOOLS)
+        .chain(two_d::TOOLS)
+        .chain(gameplay::TOOLS)
         .chain(nav::TOOLS)
         .chain(rooms::TOOLS)
         .chain(code::TOOLS)

@@ -1,10 +1,17 @@
 //! Functions the engine provides by name, described like module functions so tools,
 //! visual scripts (Phase 10) and RPCs (Phase 9) see one registry.
+//!
+//! This is the one description of every engine call a graph can make (Phase 36a). Each row
+//! gives the call's name, parameters and results as reflection v2 types, its palette category,
+//! whether it waits (a latent node), and the ABI calls it goes through. The graph registry's
+//! nodes come from it, and a test holds it to the ABI table: every call there is reached by a
+//! row here or is on [`NOT_FOR_GRAPHS`] with a reason.
 
 use std::sync::OnceLock;
 
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
+use ackee_graph::AssetType;
 use ackee_physics::Physics;
 use ackee_reflect::{FunctionDesc, FunctionFlags, ParamDesc, PropertyValue, TypeDesc};
 use ackee_scene::{Globals, PrefabRequest, Transform};
@@ -17,6 +24,160 @@ pub(crate) type NativeFn =
 pub(crate) struct Native {
     pub(crate) desc: FunctionDesc,
     pub(crate) call: NativeCall,
+    /// The palette category below `Engine`, `|`-separated.
+    pub(crate) category: &'static str,
+    /// The ABI calls (fields of `AckeeApi`) this function reaches.
+    pub(crate) covers: &'static [&'static str],
+    /// A latent node: the call answers a handle, and `<name>#poll` says how it is doing.
+    pub(crate) latent: bool,
+    /// Not a node of its own: a latent function's poll.
+    pub(crate) hidden: bool,
+}
+
+impl Native {
+    /// Files the function under a palette category and names the ABI calls it reaches.
+    pub(crate) fn at(mut self, category: &'static str, covers: &'static [&'static str]) -> Self {
+        self.category = category;
+        self.covers = covers;
+        self
+    }
+
+    /// The node as the graph registry sees it.
+    pub(crate) fn node(&self) -> ackee_graph::NativeNode {
+        ackee_graph::NativeNode {
+            function: self.desc.clone(),
+            category: self.category.to_owned(),
+            latent: self.latent,
+            assets: asset_types(&self.desc.name)
+                .iter()
+                .map(|(param, ty)| ((*param).to_owned(), *ty))
+                .collect(),
+        }
+    }
+}
+
+/// What each engine function's asset parameters load (Phase 38b), so the graph editor's asset
+/// picker offers files of that type. A test holds every asset parameter of every node to a row
+/// here; a function's hidden poll and cancel take the start's parameters and share its row.
+pub(crate) fn asset_types(function: &str) -> &'static [(&'static str, AssetType)] {
+    use AssetType::*;
+    let function = function.split('#').next().unwrap_or(function);
+    match function {
+        "play_sound" | "sound_play_at" | "music_play" | "music_stinger" => &[("path", Sound)],
+        "sound_play_loop" => &[("sound", Sound)],
+        "sound_container_play" | "sound_container_play_at" => &[("path", SoundContainer)],
+        "spawn_prefab" => &[("path", Prefab)],
+        "net_spawn" => &[("prefab", Prefab)],
+        "load_scene" | "add_scene" | "change_scene" => &[("path", Scene)],
+        "ui_image" | "ui_nine_slice" | "ui_quad" => &[("path", Texture)],
+        "ui_font" => &[("path", Font)],
+        "play_sequence" | "start_sequence" => &[("path", Sequence)],
+        "play_property_clip" => &[("path", PropertyClip)],
+        "play_animation_graph" => &[("path", AnimationGraph)],
+        "play_synth" | "play_synth_at" => &[("path", SynthGraph)],
+        "play_face_performance" => &[("path", FacePerformance)],
+        "start_behaviour" => &[("tree", BehaviourTree)],
+        "env_query" | "env_query_best" => &[("query", EnvironmentQuery)],
+        "sky_set" | "sky_blend" => &[("sky", Sky)],
+        "set_forecast" => &[("forecast", Forecast)],
+        "apply_effect" => &[("effect", Effect)],
+        "table_number" | "table_text" | "table_rows" => &[("table", Table)],
+        _ => &[],
+    }
+}
+
+/// Engine functions whose asset parameter takes any file: they load whatever they are given.
+#[cfg(test)]
+const ANY_ASSET: &[&str] = &["preload", "asset_state"];
+
+/// A latent engine function as its two rows: the start, which answers a `u64` handle, and its
+/// hidden poll, which takes the handle and the start's arguments again and answers
+/// `(done, ok, outputs...)` as a struct. `outputs` are the node's outputs once it is done.
+pub(crate) fn latent(
+    name: &'static str,
+    params: &[(&str, TypeDesc)],
+    outputs: &[(&str, TypeDesc)],
+    start: crate::natives_context::ContextFn,
+    poll: crate::natives_context::ContextFn,
+) -> [Native; 2] {
+    let returns = (!outputs.is_empty()).then(|| outputs_struct(name, outputs));
+    let mut poll_params = vec![("handle", TypeDesc::U64)];
+    poll_params.extend(params.iter().cloned());
+    let mut poll_outputs = vec![("done", TypeDesc::Bool), ("ok", TypeDesc::Bool)];
+    poll_outputs.extend(outputs.iter().cloned());
+    [
+        Native {
+            desc: describe(name, FunctionFlags::default(), params, returns),
+            call: NativeCall::Context(start),
+            category: "",
+            covers: &[],
+            latent: true,
+            hidden: false,
+        },
+        Native {
+            desc: FunctionDesc {
+                flags: FunctionFlags::default(),
+                ..describe(
+                    &ackee_graph::latent_poll_name(name),
+                    FunctionFlags::default(),
+                    &poll_params,
+                    Some(outputs_struct(name, &poll_outputs)),
+                )
+            },
+            call: NativeCall::Context(poll),
+            category: "",
+            covers: &[],
+            latent: false,
+            hidden: true,
+        },
+    ]
+}
+
+/// A latent engine function's hidden cancel (see [`ackee_graph::latent_cancel_name`]): takes
+/// the handle and the start's arguments again and ends the work early.
+pub(crate) fn latent_cancel(
+    name: &'static str,
+    params: &[(&str, TypeDesc)],
+    cancel: crate::natives_context::ContextFn,
+) -> Native {
+    let mut cancel_params = vec![("handle", TypeDesc::U64)];
+    cancel_params.extend(params.iter().cloned());
+    Native {
+        desc: describe(
+            &ackee_graph::latent_cancel_name(name),
+            FunctionFlags::default(),
+            &cancel_params,
+            None,
+        ),
+        call: NativeCall::Context(cancel),
+        category: "",
+        covers: &[],
+        latent: false,
+        hidden: true,
+    }
+}
+
+/// A struct type the graph registry splits into output pins (its name ends in `.Outputs`).
+pub(crate) fn outputs_struct(name: &str, fields: &[(&str, TypeDesc)]) -> TypeDesc {
+    TypeDesc::Struct(std::sync::Arc::new(ackee_reflect::StructDesc {
+        name: format!("native.{name}.Outputs"),
+        size: 0,
+        align: 1,
+        fields: fields
+            .iter()
+            .map(|(field, ty)| ackee_reflect::FieldDesc::new(*field, ty.clone(), 0))
+            .collect(),
+    }))
+}
+
+/// Several results, in the order of the outputs struct's fields.
+pub(crate) fn results(values: Vec<(&str, PropertyValue)>) -> PropertyValue {
+    PropertyValue::Struct(
+        values
+            .into_iter()
+            .map(|(field, value)| (field.to_owned(), value))
+            .collect(),
+    )
 }
 
 /// How an engine function runs.
@@ -38,6 +199,10 @@ fn native(
     Native {
         desc: describe(name, flags, params, returns),
         call: NativeCall::World(call),
+        category: "",
+        covers: &[],
+        latent: false,
+        hidden: false,
     }
 }
 
@@ -80,6 +245,244 @@ fn vec3(value: &PropertyValue) -> Vec3 {
     }
 }
 
+/// The engine function called `name`, hidden polls included.
+pub(crate) fn find(name: &str) -> Option<&'static Native> {
+    static INDEX: OnceLock<std::collections::HashMap<&'static str, usize>> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        natives()
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.desc.name.as_str(), i))
+            .collect()
+    });
+    index.get(name).map(|&i| &natives()[i])
+}
+
+/// How graphs reach one call of the scripting ABI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Coverage {
+    /// The field of `AckeeApi`.
+    pub call: &'static str,
+    /// The engine nodes that go through it, as `native.<name>` keys.
+    pub nodes: Vec<String>,
+    /// Why it has no node of its own, when it has none.
+    pub excluded: Option<&'static str>,
+}
+
+/// Why the string and array calls have no node.
+const ABI_MEMORY: &str =
+    "the ABI's own memory: graphs hold strings and arrays as values, never ABI buffers";
+/// Why the consent calls have no node.
+const CONSENT: &str = "consent to crash reports and telemetry is the player's, asked by the \
+                       game's own settings screen (ADR 0074): it is not gameplay";
+/// Why the profiling calls have no node.
+const PROFILING: &str = "a scope opened by one node and closed by another is left open by a \
+                         branch or a wait; the Profiler already times each graph component's \
+                         callbacks";
+
+/// Why the weather's event calls have no node.
+const WEATHER_EVENTS: &str = "graphs hear the weather's events as `event.WeatherChanged` and \
+                              `event.Lightning` nodes, delivered rather than polled";
+
+/// The ABI calls graphs reach other ways or have no business making, with the reason.
+pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
+    (
+        "net_connection_events",
+        "a graph sees a connection come back or a host change by reading `net_reconnecting` \
+         and the session's state each frame; a frame's list of events does not fit one node's \
+         outputs",
+    ),
+    (
+        "player_events",
+        "a graph sees players join and go by reading `player_count` and `player_info` each \
+         frame; a frame's list of events does not fit one node's outputs",
+    ),
+    ("string_assign", ABI_MEMORY),
+    ("string_release", ABI_MEMORY),
+    ("array_resize", ABI_MEMORY),
+    ("array_release", ABI_MEMORY),
+    (
+        "call_function",
+        "graphs call component functions with `call.<Type>.<function>` nodes",
+    ),
+    (
+        "component_get_field",
+        "graphs read component fields with `get.<Type>.<field>` nodes",
+    ),
+    (
+        "component_set_field",
+        "graphs write component fields with `set.<Type>.<field>` nodes",
+    ),
+    (
+        "event_emit",
+        "a graph emits the events its asset declares with `event.Emit.<name>` nodes",
+    ),
+    (
+        "event_bind",
+        "graphs bind with `event.Bind.<Component>.<event>` nodes, which name the handler",
+    ),
+    (
+        "event_unbind",
+        "graphs unbind with `event.Unbind.<Component>.<event>` nodes",
+    ),
+    (
+        "net_call_rpc",
+        "RPC-flagged graph functions and custom events send themselves when called",
+    ),
+    ("net_has_authority", "the built-in `net.HasAuthority` node"),
+    (
+        "net_is_locally_controlled",
+        "the built-in `net.IsLocallyControlled` node",
+    ),
+    ("net_is_server", "the built-in `net.IsServer` node"),
+    ("profile_begin", PROFILING),
+    ("profile_end", PROFILING),
+    (
+        "test_fail",
+        "tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a \
+         graph module declares none",
+    ),
+    (
+        "test_pass",
+        "tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a \
+         graph module declares none",
+    ),
+    ("weather_event_count", WEATHER_EVENTS),
+    ("weather_event", WEATHER_EVENTS),
+    ("consent_get", CONSENT),
+    ("consent_set", CONSENT),
+    ("crash_reports_pending", CONSENT),
+];
+
+/// The calls of the scripting ABI, in the order of the host's table (its version fields
+/// left out).
+pub(crate) fn abi_calls() -> Vec<&'static str> {
+    const SOURCE: &str = include_str!("api.rs");
+    let start = SOURCE
+        .find("HOST_API: AckeeApi = AckeeApi {")
+        .expect("the host's ABI table");
+    SOURCE[start..]
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.starts_with("};"))
+        .filter_map(|line| {
+            let field = line.trim().split_once(':')?.0;
+            let plain = !field.is_empty()
+                && field
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            plain.then_some(field)
+        })
+        .filter(|field| !matches!(*field, "abi_major" | "abi_minor" | "struct_size"))
+        .collect()
+}
+
+/// How graphs reach every ABI call, in the table's order.
+pub(crate) fn coverage() -> Vec<Coverage> {
+    abi_calls()
+        .into_iter()
+        .map(|call| Coverage {
+            call,
+            nodes: natives()
+                .iter()
+                .filter(|n| !n.hidden && n.covers.contains(&call))
+                .map(|n| format!("native.{}", n.desc.name))
+                .collect(),
+            excluded: NOT_FOR_GRAPHS
+                .iter()
+                .find(|(name, _)| *name == call)
+                .map(|(_, why)| *why),
+        })
+        .collect()
+}
+
+/// Where the book keeps the engine node reference.
+pub fn graph_nodes_reference_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/book/src/reference/graph-engine-nodes.md")
+}
+
+/// A pin type as graphs write it.
+fn type_text(ty: &TypeDesc) -> String {
+    match ty {
+        TypeDesc::Array(item) => format!("array<{}>", type_text(item)),
+        TypeDesc::Struct(desc) => desc.name.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The book's page of every engine node and every ABI call graphs don't make, generated from
+/// the description table so it cannot leave one out.
+pub fn graph_nodes_reference() -> String {
+    use std::fmt::Write;
+    let mut out = String::from(
+        "<!-- Generated by `cargo run -p ackee_script_host --example graph_nodes_reference`.\n\
+         Edit the description table in `crates/ackee_script_host/src/natives*.rs`, not this file. -->\n\n\
+         # Engine nodes\n\n\
+         Every `native.*` node a graph can use, by palette category, with its pins and the calls of\n\
+         the scripting ABI it goes through, so a graph does exactly what C++ and Rust code calling the\n\
+         same functions does. An `entity` pin left at 0 means the graph's own entity; a layer `mask`\n\
+         of 0 means every layer. A **latent** node waits: execution leaves by `Completed` or\n\
+         `Failed`, a tick or more later, and its outputs are set when it completes. See\n\
+         [Visual scripting](../visual-scripting.md#engine-functions) for how the nodes are used.\n",
+    );
+    let mut rows: Vec<&Native> = natives().iter().filter(|n| !n.hidden).collect();
+    rows.sort_by(|a, b| (a.category, &a.desc.name).cmp(&(b.category, &b.desc.name)));
+    let mut category = "";
+    for native in rows {
+        if native.category != category {
+            category = native.category;
+            let _ = write!(out, "\n## {}\n\n", category.replace('|', " / "));
+            out.push_str("| Node | Inputs | Outputs | ABI calls |\n|---|---|---|---|\n");
+        }
+        let inputs: Vec<String> = native
+            .desc
+            .params
+            .iter()
+            .map(|p| format!("`{}`: {}", p.name, type_text(&p.ty)))
+            .collect();
+        let outputs = match &native.desc.returns {
+            Some(TypeDesc::Struct(desc)) if desc.name.ends_with(".Outputs") => desc
+                .fields
+                .iter()
+                .map(|f| format!("`{}`: {}", f.name, type_text(&f.ty)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            Some(ty) => format!("`Result`: {}", type_text(ty)),
+            None => String::new(),
+        };
+        let pure = native.desc.flags.contains(FunctionFlags::PURE);
+        let kind = if native.latent {
+            " (latent)"
+        } else if pure {
+            " (pure)"
+        } else {
+            ""
+        };
+        let calls: Vec<String> = native.covers.iter().map(|c| format!("`{c}`")).collect();
+        let _ = writeln!(
+            out,
+            "| `native.{}`{} | {} | {} | {} |",
+            native.desc.name,
+            kind,
+            inputs.join(", "),
+            outputs,
+            calls.join(", ")
+        );
+    }
+    out.push_str(
+        "\n## ABI calls without a node\n\n\
+         Every other call of the scripting ABI is reached another way, or is not for graphs:\n\n\
+         | Call | Why |\n|---|---|\n",
+    );
+    for coverage in coverage() {
+        if let Some(why) = coverage.excluded {
+            let _ = writeln!(out, "| `{}` | {} |", coverage.call, why);
+        }
+    }
+    out
+}
+
 /// Every engine function, in a stable order.
 pub(crate) fn natives() -> &'static [Native] {
     static NATIVES: OnceLock<Vec<Native>> = OnceLock::new();
@@ -91,7 +494,8 @@ pub(crate) fn natives() -> &'static [Native] {
                 &[("name", TypeDesc::String)],
                 Some(TypeDesc::Entity),
                 |world, args| Ok(Some(entity_bits(find_named(world, text(&args[0]))))),
-            ),
+            )
+            .at("Entities", &["find_entity"]),
             native(
                 "global",
                 FunctionFlags::PURE,
@@ -104,7 +508,8 @@ pub(crate) fn natives() -> &'static [Native] {
                         .unwrap_or(0.0);
                     Ok(Some(PropertyValue::F64(value)))
                 },
-            ),
+            )
+            .at("Game|Globals", &["global_get"]),
             native(
                 "set_global",
                 FunctionFlags::default(),
@@ -124,7 +529,8 @@ pub(crate) fn natives() -> &'static [Native] {
                         .insert(text(&args[0]).to_owned(), value);
                     Ok(None)
                 },
-            ),
+            )
+            .at("Game|Globals", &["global_set"]),
             native(
                 "play_sound",
                 FunctionFlags::default(),
@@ -139,7 +545,8 @@ pub(crate) fn natives() -> &'static [Native] {
                         .push((text(&args[0]).to_owned(), volume));
                     Ok(None)
                 },
-            ),
+            )
+            .at("Audio", &["play_sound"]),
             native(
                 "spawn_prefab",
                 FunctionFlags::default(),
@@ -155,7 +562,8 @@ pub(crate) fn natives() -> &'static [Native] {
                     });
                     Ok(Some(entity_bits(Some(entity))))
                 },
-            ),
+            )
+            .at("Entities", &["spawn_prefab"]),
             native(
                 "raycast",
                 FunctionFlags::PURE,
@@ -174,7 +582,8 @@ pub(crate) fn natives() -> &'static [Native] {
                         .and_then(|p| p.raycast(vec3(&args[0]), vec3(&args[1]), max, None));
                     Ok(Some(entity_bits(hit.map(|h| h.entity))))
                 },
-            ),
+            )
+            .at("Physics|Queries", &["raycast"]),
             native(
                 "set_status",
                 FunctionFlags::default(),
@@ -184,7 +593,8 @@ pub(crate) fn natives() -> &'static [Native] {
                     requests(world).status_text = Some(text(&args[0]).to_owned());
                     Ok(None)
                 },
-            ),
+            )
+            .at("UI", &["set_status_text"]),
             native(
                 "log",
                 FunctionFlags::default(),
@@ -194,9 +604,150 @@ pub(crate) fn natives() -> &'static [Native] {
                     ackee_core::log::info!(target: "script", "{}", text(&args[0]));
                     Ok(None)
                 },
-            ),
+            )
+            .at("Debug", &["log"]),
         ];
         natives.extend(crate::natives_context::natives());
+        natives.extend(crate::natives_api::natives());
         natives
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn every_abi_call_is_a_node_or_excluded_with_a_reason() {
+        let calls: BTreeSet<&str> = abi_calls().into_iter().collect();
+        assert!(calls.len() > 150, "the parser found the ABI table");
+        let mut missing = Vec::new();
+        for coverage in coverage() {
+            match (coverage.nodes.is_empty(), coverage.excluded) {
+                (true, None) => missing.push(coverage.call),
+                (false, Some(_)) => panic!(
+                    "`{}` has nodes ({:?}) and is excluded too",
+                    coverage.call, coverage.nodes
+                ),
+                _ => {}
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "ABI calls with no node and no reason: {missing:?}"
+        );
+        for native in natives() {
+            for call in native.covers {
+                assert!(
+                    calls.contains(call),
+                    "`{}` says it reaches `{call}`, which the ABI hasn't got",
+                    native.desc.name
+                );
+            }
+        }
+        for (call, _) in NOT_FOR_GRAPHS {
+            assert!(
+                calls.contains(call),
+                "`{call}` is excluded but not in the ABI"
+            );
+        }
+    }
+
+    /// Line endings differ between a checkout on Windows and one elsewhere.
+    fn lines(text: &str) -> Vec<&str> {
+        text.lines().map(str::trim_end).collect()
+    }
+
+    #[test]
+    fn the_books_engine_node_reference_is_what_the_table_would_write() {
+        let path = graph_nodes_reference_path();
+        let on_disk = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read `{}`: {error}", path.display()));
+        assert_eq!(
+            lines(&on_disk),
+            lines(&graph_nodes_reference()),
+            "`{}` is out of date: run \
+             `cargo run -p ackee_script_host --example graph_nodes_reference`",
+            path.display()
+        );
+    }
+
+    /// Every asset parameter of every node says what it loads, or is one of the few that load
+    /// anything; and every row names a parameter that is there and is an asset.
+    #[test]
+    fn every_asset_parameter_says_what_it_loads() {
+        let mut undeclared = Vec::new();
+        for native in natives() {
+            let name = native.desc.name.as_str();
+            let declared = asset_types(name);
+            for param in &native.desc.params {
+                let is_asset = matches!(param.ty, TypeDesc::Asset);
+                let row = declared.iter().find(|(p, _)| *p == param.name);
+                match (is_asset, row) {
+                    (true, None) if !ANY_ASSET.contains(&name.split('#').next().unwrap()) => {
+                        undeclared.push(format!("{name}({})", param.name));
+                    }
+                    (false, Some(_)) => panic!("`{name}`'s `{}` is not an asset", param.name),
+                    _ => {}
+                }
+            }
+            for (param, _) in declared {
+                assert!(
+                    native.desc.params.iter().any(|p| p.name == *param),
+                    "`{name}` has no parameter `{param}`"
+                );
+            }
+        }
+        assert!(
+            undeclared.is_empty(),
+            "asset parameters with no type: {undeclared:?}"
+        );
+        // The registry carries the type to the node's pin.
+        let mut registry = ackee_graph::NodeRegistry::with_builtins();
+        registry.add_native_nodes(&natives().iter().map(Native::node).collect::<Vec<_>>());
+        let asset = ackee_graph::GraphAsset::new(ackee_graph::GraphKind::Component);
+        let section = ackee_graph::Section::EventGraph("Events".into());
+        let ctx = ackee_graph::GraphContext::new(&asset, &section);
+        for (key, pin, ty) in [
+            ("native.play_sound", "path", AssetType::Sound),
+            ("native.spawn_prefab", "path", AssetType::Prefab),
+            ("native.preload", "path", AssetType::Sound),
+        ] {
+            let node = ackee_graph::Node::new(ackee_graph::NodeId(1), key, [0.0, 0.0]);
+            let def = registry.resolve(&node, &ctx).unwrap();
+            let asset = def.pin(pin).unwrap().asset;
+            if key == "native.preload" {
+                assert_eq!(asset, None, "preload takes any file");
+            } else {
+                assert_eq!(asset, Some(ty), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_node_has_a_category_and_every_latent_one_a_poll() {
+        let mut names = BTreeSet::new();
+        for native in natives() {
+            assert!(
+                names.insert(native.desc.name.as_str()),
+                "`{}` is described twice",
+                native.desc.name
+            );
+            if native.hidden {
+                continue;
+            }
+            assert!(
+                !native.category.is_empty() && !native.covers.is_empty(),
+                "`{}` has no category or reaches no ABI call",
+                native.desc.name
+            );
+            if native.latent {
+                let poll = find(&ackee_graph::latent_poll_name(&native.desc.name))
+                    .unwrap_or_else(|| panic!("`{}` has no poll", native.desc.name));
+                assert!(poll.hidden);
+            }
+        }
+    }
 }

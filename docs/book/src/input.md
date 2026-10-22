@@ -152,19 +152,91 @@ from every key the player presses; a key it knows nothing about reads as its US 
 
 ### Steam
 
-Through Steam, with **Steam Input** on (Steam's default for PlayStation, Switch and generic
-pads), Steam hands the game every controller, PlayStation, Switch Pro, Steam Controller and
-Steam Deck included, as an **Xbox pad** through XInput, and the engine reports it as the Xbox
-family, which is what Steam's own overlay assumes. A player who turns Steam Input off for the
-game gets their pad as itself, and the engine recognises its family where it can. Native Steam
-Input (action sets, and glyphs from Steam) needs the Steamworks SDK and is not part of the
-engine.
+A game that ships with the Steamworks shim (Phase 44b) and has **Steam Input** configured gets
+the controllers from Steam's own layer (Phase 60b). Steam hands the game named **actions**
+rather than buttons: the player, or Steam's community configurations, bind them per
+controller, the Steam Deck's own controls included, and Steam draws the glyphs. The engine
+turns each Steam Input controller into a pad slot, counting down from the last one, whose
+actions answer to the input map's names. `action_down("Jump")` reads a Steam controller's
+`Jump` action as it reads a key or a pad button, and an axis or a context's vector adds the
+analog action of the same name. The topmost active input context names the action set,
+`Default` without one, so the game's Steam Input configuration names its action sets after its
+contexts. A controller a local player plays on follows that player's own contexts
+(`player_push_context`); one nobody plays on follows the game's. Rich text's `[icon=Jump]` shows Steam's glyph on a Steam pad. `on_steam_deck()` says
+whether the game runs on a Steam Deck, and the Steam Controller and the Deck report the `Steam`
+pad family.
+
+While Steam Input has the controllers the engine does not read pads through gilrs, which would
+see the same pads again. Without Steam, or with Steam Input off for the game, Steam hands every
+controller over as an **Xbox pad** through XInput, and gilrs reads it as before.
+
+Rumble, trigger effects and haptic pulses asked of a Steam pad go to Steam. Recordings keep a
+Steam pad's actions as it reported them (recording format 5), so a replay plays them back
+without Steam.
 
 ### Focus and replays
 
 Pads are not read while the window is in the background (what they held is released, as keys
 are), nor while a recorded replay plays, so a pad on the desk cannot change a replay. In the
 editor a pad reaches the game while it plays and its view has focus, as the keyboard does.
+
+## Local players
+
+Up to four people can play at one machine, each on their own device: the keyboard and mouse
+together are one device, and each pad another. Split-screen is not part of this; the players
+share the screen.
+
+Joining is off until the game turns it on. While it is on, a device nobody has joins by pressing
+South or Start on a pad, or Enter on the keyboard; the press that joins is not also an action
+of the player who joined. Players are numbered from 0 in the order they joined.
+
+```rust
+// Rust
+ctx.set_players_joining(true);
+for player in 0..ctx.player_count() {
+    let walk = ctx.player_axis(player, "MoveRight");
+    if ctx.player_action_pressed(player, "Jump") {
+        // player `player` jumps
+    }
+}
+```
+
+```cpp
+// C++
+set_players_joining(true);
+for (std::uint32_t player = 0; player < player_count(); ++player) {
+    const float walk = player_axis(player, "MoveRight");
+    if (player_action_pressed(player, "Jump")) { /* ... */ }
+}
+```
+
+Each player reads only their own device, through their own copy of the input map. They have
+their own input contexts (`player_push_context`), and their own bindings: `player_rebind`
+binds what their device pressed, kept in `bindings.<n>.ron` beside player 0's `bindings.ron`.
+`player_rumble` rumbles a player's pad. `player_info` says which device a player has.
+`player_events` lists who joined, whose pad went, whose came back and who was removed
+(`remove_player`) this frame.
+
+A pad that disconnects leaves its player waiting (`lost`), reading nothing. When it comes back
+it is theirs again, whichever slot it lands in: the engine knows a pad by its identity where the
+backend can say (gilrs's UUID, Steam Input's handle), and otherwise by its slot. The calls
+without a player (`action_down`, `axis`) still read every device together, so a game that never
+lets anyone join reads input as it always did. Everything here follows from the devices' input,
+so a recording replays the players.
+
+The demo has a couch: with two pads, the second to join gets a robot of its own, and the first
+robot answers to player 0 alone (`samples/demo_assets/replays/couch.ron`).
+
+## Motion, adaptive triggers and haptics
+
+Some pads have more than buttons and sticks: motion sensors (DualShock 4 and DualSense, Switch
+Pro, Steam Controller and Steam Deck), triggers that push back (DualSense), and voice-coil
+haptics. `pad_capabilities(pad)` says which a pad has. `pad_motion(pad)` reads its gyroscope
+(radians a second) and accelerometer (metres a second squared, gravity included).
+`set_trigger_effect(pad, right, effect)` sets a feedback, weapon or vibration effect, and
+`haptic_pulse(pad, right, strength, seconds)` plays a short pulse. A pad without the hardware
+says so, and asking it changes nothing. The extras come through Steam Input: gilrs reports
+none of them.
 
 ## Typed text
 
@@ -199,6 +271,35 @@ active Japanese or Chinese IME takes the keys a game moves with, composing WASD 
 of passing it on. The window applies the change at the end of the frame. What the IME composes
 appears once the player commits it; drawing the composition itself waits for a game to need it,
 as does the clipboard.
+
+## An action's bindings
+
+An options menu reads and sets an action's bindings with `input_bindings` and
+`set_input_bindings` (ABI 1.49), by context (`""` for the map's own actions) and action:
+
+```rust
+use ackee::{InputBinding, Key, PadAxis};
+let keys = ctx.input_bindings("on_foot", "jump"); // the player's own, or the map's
+ctx.set_input_bindings(
+    "on_foot",
+    "jump",
+    &[
+        InputBinding::Key(Key::Space),
+        InputBinding::PadAxis { axis: PadAxis::LeftY, negative: false, threshold: 0.8 },
+    ],
+);
+```
+
+```cpp
+const std::array<ackee::InputBinding, 1> space{ackee::InputBinding::key(ackee::Key::Space)};
+set_input_bindings("on_foot", "jump", space);
+```
+
+A binding is a key, a mouse button, the wheel turned one way, a pad button, or a pad axis pushed
+one way past a threshold. The bindings set are the player's, kept with their others in
+`bindings.ron` beside the settings and recorded with a replay; `reset_binding` puts the map's
+back. Breachline's controls menu is built on these: two keys an action, Apply, and a key taken
+from whichever action had it.
 
 ## Recording and replaying
 

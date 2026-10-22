@@ -32,6 +32,7 @@ pub mod contours;
 pub mod detail;
 pub mod fly;
 pub mod format;
+pub mod gpu;
 pub mod heightfield;
 pub mod navmesh;
 pub mod polymesh;

@@ -192,29 +192,29 @@ impl TerrainStreamer {
         let mut update = StreamingUpdate::default();
         self.finish_reads(&mut update);
 
-        // Every tile in reach, with its distance to the nearest request.
-        let (width, depth) = self.layout.tiles;
-        let mut distances = vec![f32::INFINITY; (width * depth) as usize];
+        // Every tile in reach, with its distance to the nearest request. Only the tiles near a
+        // request are visited, and only those the terrain has (a sparse one lacks most).
+        let mut distances: HashMap<(u32, u32), f32> = HashMap::new();
         let mut required = HashSet::new();
         for request in requests {
             let reach = request.reach.max(request.required).max(0.0);
             for (x, z) in tiles_near(&self.layout, request.position, reach) {
+                if !self.manifest.has_tile(x, z) {
+                    continue;
+                }
                 let distance = tile_distance(&self.layout, x, z, request.position);
-                let index = (z * width + x) as usize;
                 if distance <= reach {
-                    distances[index] = distances[index].min(distance);
+                    let nearest = distances.entry((x, z)).or_insert(f32::INFINITY);
+                    *nearest = nearest.min(distance);
                 }
                 if request.required > 0.0 && distance <= request.required {
                     required.insert((x, z));
                 }
             }
         }
-        let mut wanted: Vec<(f32, (u32, u32))> = (0..depth)
-            .flat_map(|z| (0..width).map(move |x| (x, z)))
-            .filter_map(|(x, z)| {
-                let distance = distances[(z * width + x) as usize];
-                distance.is_finite().then_some((distance, (x, z)))
-            })
+        let mut wanted: Vec<(f32, (u32, u32))> = distances
+            .into_iter()
+            .map(|(tile, distance)| (distance, tile))
             .collect();
         // Nearest first; ties in row order, so the order is the same everywhere.
         wanted.sort_by(|a, b| {

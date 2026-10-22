@@ -8,8 +8,9 @@
 //! conditions a packet flushed in one frame is readable in the receiver's next update, like
 //! a real loopback socket.
 //!
-//! Connections have no timeouts here: they end when a side calls
-//! [`Transport::disconnect`] or drops its transport.
+//! Connections end when a side calls [`Transport::disconnect`] or drops its transport, and,
+//! with [`LoopbackHub::set_timeout`], when a side hears nothing from the other for that long,
+//! as UDP's netcode times a connection out (Phase 61a).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -37,6 +38,8 @@ struct Hub {
     /// The server's clock, while a server exists.
     server_now: Option<Duration>,
     links: HashMap<u64, Link>,
+    /// How long a side may hear nothing before it drops the link; `None`, never.
+    timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,12 @@ enum LinkState {
     ClosedByClient,
     /// The server disconnected the client or was dropped; the link goes when the client does.
     ClosedByServer,
+    /// The server timed the client out. Nothing passes; the client notices by its own clock,
+    /// as it would across a real cut.
+    Silent,
+    /// The client timed the server out. Nothing passes; the server notices by its own clock,
+    /// as it would across a real cut, and the link goes when it does.
+    Abandoned,
 }
 
 #[derive(Debug)]
@@ -57,6 +66,9 @@ struct Link {
     client_now: Duration,
     to_server: Conditioner,
     to_client: Conditioner,
+    /// How long the server has heard nothing on the link, and the client.
+    server_silence: Duration,
+    client_silence: Duration,
 }
 
 impl Link {
@@ -87,6 +99,7 @@ impl LoopbackHub {
                 next_client: 1,
                 server_now: None,
                 links: HashMap::new(),
+                timeout: None,
             })),
         }
     }
@@ -99,6 +112,12 @@ impl LoopbackHub {
     /// Sets the conditions new clients get. Existing links keep theirs.
     pub fn set_default_conditions(&self, conditions: NetworkConditions) {
         self.lock().conditions = conditions;
+    }
+
+    /// Drops a link whose server or client hears nothing for `timeout` (by its own clock), as
+    /// UDP's netcode does; `None`, the default, keeps links open however quiet.
+    pub fn set_timeout(&self, timeout: Option<Duration>) {
+        self.lock().timeout = timeout;
     }
 
     /// The conditions on `client`'s link, if it exists.
@@ -154,6 +173,8 @@ impl LoopbackHub {
                 client_now: Duration::ZERO,
                 to_server: Conditioner::new(conditions, seed),
                 to_client: Conditioner::new(conditions, seed ^ (1 << 32)),
+                server_silence: Duration::ZERO,
+                client_silence: Duration::ZERO,
             },
         );
         LoopbackClient {
@@ -196,7 +217,9 @@ impl Transport for LoopbackServer {
         };
         self.core.server.update(delta);
 
+        let timeout = hub.timeout;
         let mut gone = Vec::new();
+        let mut silent = Vec::new();
         for (&id, link) in hub.links.iter_mut() {
             match link.state {
                 LinkState::Requested => {
@@ -204,20 +227,41 @@ impl Transport for LoopbackServer {
                     self.core.server.add_connection(id, false);
                 }
                 LinkState::Accepted => {
+                    let mut heard = false;
                     while let Some(packet) = link.to_server.pop_ready(now) {
                         // Unknown ids only happen for a client this side already dropped.
                         let _ = self.core.server.process_packet_from(&packet, id);
+                        heard = true;
+                    }
+                    link.server_silence = if heard {
+                        Duration::ZERO
+                    } else {
+                        link.server_silence + delta
+                    };
+                    if timeout.is_some_and(|t| link.server_silence > t) {
+                        link.state = LinkState::Silent;
+                        silent.push(id);
                     }
                 }
                 LinkState::ClosedByClient => {
                     self.core.server.remove_connection(id);
                     gone.push(id);
                 }
-                LinkState::ClosedByServer => {}
+                LinkState::Abandoned => {
+                    link.server_silence += delta;
+                    if timeout.is_none_or(|t| link.server_silence > t) {
+                        silent.push(id);
+                        gone.push(id);
+                    }
+                }
+                LinkState::ClosedByServer | LinkState::Silent => {}
             }
         }
         for id in gone {
             hub.links.remove(&id);
+        }
+        for id in silent {
+            self.core.time_out(id);
         }
 
         // Clients this side disconnected: tell their links, then forget them.
@@ -292,8 +336,9 @@ impl Drop for LoopbackServer {
                 link.state = LinkState::ClosedByServer;
                 true
             }
-            LinkState::ClosedByServer => true,
-            LinkState::ClosedByClient => false,
+            // A silent link stays silent: its client times out as before.
+            LinkState::ClosedByServer | LinkState::Silent => true,
+            LinkState::ClosedByClient | LinkState::Abandoned => false,
         });
     }
 }
@@ -327,19 +372,38 @@ impl Transport for LoopbackClient {
     fn update(&mut self, delta: Duration) {
         self.core.client.update(delta);
         let mut hub = self.hub.lock();
+        let timeout = hub.timeout;
         if let Some(link) = hub.links.get_mut(&self.id) {
             link.client_now += delta;
             let now = link.client_now;
             match link.state {
-                LinkState::Requested | LinkState::ClosedByClient => {}
+                LinkState::Requested | LinkState::ClosedByClient | LinkState::Abandoned => {}
                 LinkState::Accepted => {
                     self.core.client.set_connected();
+                    let mut heard = false;
                     while let Some(packet) = link.to_client.pop_ready(now) {
                         self.core.client.process_packet(&packet);
+                        heard = true;
+                    }
+                    link.client_silence = if heard {
+                        Duration::ZERO
+                    } else {
+                        link.client_silence + delta
+                    };
+                    if timeout.is_some_and(|t| link.client_silence > t) {
+                        link.state = LinkState::Abandoned;
+                        self.core.disconnect_due_to(DisconnectReason::TimedOut);
                     }
                 }
                 LinkState::ClosedByServer => {
                     self.core.disconnect_due_to(DisconnectReason::Remote);
+                }
+                LinkState::Silent => {
+                    link.client_silence += delta;
+                    if timeout.is_none_or(|t| link.client_silence > t) {
+                        link.state = LinkState::ClosedByServer;
+                        self.core.disconnect_due_to(DisconnectReason::TimedOut);
+                    }
                 }
             }
         }
@@ -393,7 +457,7 @@ impl Transport for LoopbackClient {
         }
         let mut hub = self.hub.lock();
         if let Some(link) = hub.links.get_mut(&self.id)
-            && link.state != LinkState::ClosedByServer
+            && !matches!(link.state, LinkState::ClosedByServer | LinkState::Abandoned)
         {
             link.state = LinkState::ClosedByClient;
         }
@@ -415,7 +479,7 @@ impl Drop for LoopbackClient {
         };
         if no_server || link.state == LinkState::ClosedByServer {
             hub.links.remove(&self.id);
-        } else {
+        } else if link.state != LinkState::Abandoned {
             link.state = LinkState::ClosedByClient;
         }
     }

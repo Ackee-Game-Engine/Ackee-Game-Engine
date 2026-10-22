@@ -1,0 +1,507 @@
+//! A gameplay module built the way a module compiled against ABI 1.41 is laid out.
+//!
+//! Like `probe_abi_1_40` and the older probes, it deliberately doesn't use the SDK or
+//! `ackee_script_api`: what a 1.41 module knows is frozen here and must never change. It knows
+//! the API table as 1.41 laid it out — 2,872 bytes on a 64-bit target, ending with the local
+//! players and the pads' extras — and reads only inside that; it describes itself as ABI 1.41
+//! with the 1.3 extension pointer left null (so no test table). A newer host must load it,
+//! hand it a table at least that long, and answer the 1.41 calls where 1.41 put them
+//! (ADR 0001, ADR 0011).
+#![expect(
+    unsafe_code,
+    reason = "a module written by hand against ABI 1.41, as a module built then would be"
+)]
+
+use std::ffi::{c_char, c_void};
+
+/// `AckeeEntity`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Entity {
+    index: u32,
+    generation: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Transform {
+    translation: Vec3,
+    rotation: [f32; 4],
+    scale: Vec3,
+}
+
+/// The first entries of the `AckeeApi` table (unchanged since 1.0).
+#[repr(C)]
+struct ApiPrefix {
+    abi_major: u32,
+    abi_minor: u32,
+    struct_size: u32,
+    log: unsafe extern "C" fn(*mut c_void, u32, *const c_char, usize),
+    time_elapsed: unsafe extern "C" fn(*mut c_void) -> f64,
+    entity_is_alive: unsafe extern "C" fn(*mut c_void, Entity) -> bool,
+    spawn: unsafe extern "C" fn(*mut c_void) -> Entity,
+    despawn: unsafe extern "C" fn(*mut c_void, Entity) -> i32,
+    get_transform: unsafe extern "C" fn(*mut c_void, Entity, *mut Transform) -> i32,
+    set_transform: unsafe extern "C" fn(*mut c_void, Entity, *const Transform) -> i32,
+}
+
+/// The size of the 1.41 table on a 64-bit target, and where the entries this module calls are:
+/// `component_has` (1.25), `audio_bus_volume_get` (1.26), `audio_bus_find` (1.27),
+/// `sequence_time` (1.28), `scene_change_progress` (1.29), 1.30's `achievement_unlocked` and
+/// `overlay_active`, 1.31's `blackboard_is_set` and `behaviour_running`, 1.32's
+/// `vehicle_state`, 1.33's `sky_set`, 1.34's `terrain_scatter_near`, 1.35's `in_water`, 1.36's
+/// `season_get`, 1.37's `tag_has`, 1.38's `world_origin_get`, 1.39's `body2d_velocity`, 1.40's
+/// `locale_get` and 1.41's `player_count`.
+const API_1_41_SIZE: usize = 2872;
+const COMPONENT_HAS: usize = 1616;
+/// ABI 1.26's `audio_bus_volume_get`, the second of its entries.
+const AUDIO_BUS_VOLUME_GET: usize = 1656;
+/// ABI 1.27's `audio_bus_find`, the first of its entries.
+const AUDIO_BUS_FIND: usize = 1696;
+/// ABI 1.28's `sequence_time`, the third of its entries.
+const SEQUENCE_TIME: usize = 1792;
+/// ABI 1.29's `scene_change_progress`, the fifth of its entries.
+const SCENE_CHANGE_PROGRESS: usize = 1880;
+/// ABI 1.30's `achievement_unlocked`, the second of its entries.
+const ACHIEVEMENT_UNLOCKED: usize = 1896;
+/// ABI 1.30's `overlay_active`, the seventh of its entries.
+const OVERLAY_ACTIVE: usize = 1936;
+/// ABI 1.31's `blackboard_is_set`, the fourteenth of its entries.
+const BLACKBOARD_IS_SET: usize = 2120;
+/// ABI 1.31's `behaviour_running`, the seventeenth of its entries.
+const BEHAVIOUR_RUNNING: usize = 2144;
+/// ABI 1.32's `vehicle_state`, the second of its entries.
+const VEHICLE_STATE: usize = 2224;
+/// ABI 1.33's `sky_set`, the first of its entries.
+const SKY_SET: usize = 2240;
+/// ABI 1.34's `terrain_scatter_near`, the second of its entries.
+const TERRAIN_SCATTER_NEAR: usize = 2280;
+/// ABI 1.35's `in_water`, the fifth of its entries.
+const IN_WATER: usize = 2320;
+/// ABI 1.36's `season_get`, the fifth of its entries.
+const SEASON_GET: usize = 2360;
+/// ABI 1.37's `tag_has`, the third of its entries.
+const TAG_HAS: usize = 2384;
+/// ABI 1.38's `world_origin_get`, the first of its entries.
+const WORLD_ORIGIN_GET: usize = 2536;
+/// ABI 1.39's `body2d_velocity`, the first of its entries.
+const BODY2D_VELOCITY: usize = 2552;
+/// ABI 1.40's `locale_get`, the ninth of its entries.
+const LOCALE_GET: usize = 2696;
+/// ABI 1.41's `player_count`, the second of its entries.
+const PLAYER_COUNT: usize = 2736;
+
+/// `AckeeStr`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Str {
+    ptr: *const c_char,
+    len: usize,
+}
+
+#[repr(C)]
+struct Context {
+    api: *const ApiPrefix,
+    host: *mut c_void,
+    entity: Entity,
+}
+
+#[repr(C)]
+#[derive(Debug)]
+struct FieldInfo {
+    name: *const c_char,
+    type_: u32,
+    offset: u32,
+}
+
+#[repr(C)]
+#[derive(Debug)]
+struct ComponentInfo {
+    name: *const c_char,
+    size: u64,
+    align: u64,
+    fields: *const FieldInfo,
+    field_count: u32,
+    construct: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    destruct: Option<unsafe extern "C" fn(*mut c_void)>,
+    on_begin_play: Option<unsafe extern "C" fn(*mut c_void, *const Context) -> i32>,
+    on_tick: Option<unsafe extern "C" fn(*mut c_void, *const Context, f32) -> i32>,
+    on_end_play: Option<unsafe extern "C" fn(*mut c_void, *const Context) -> i32>,
+}
+
+/// The 1.3+ module description: 1.1's and the `ext` pointer, null here.
+#[repr(C)]
+#[derive(Debug)]
+pub struct ModuleDesc {
+    abi_major: u32,
+    abi_minor: u32,
+    name: *const c_char,
+    language: u32,
+    language_version: u32,
+    toolchain: *const c_char,
+    components: *const ComponentInfo,
+    component_count: u32,
+    ext: *const c_void,
+}
+
+const _: () = assert!(size_of::<ModuleDesc>() == 56);
+
+/// The component: counts ticks, climbs one unit a tick, and calls what a 1.41 module can.
+#[repr(C)]
+struct Keeper {
+    ticks: i32,
+    height: f32,
+    /// The host's minor version, as the table says.
+    host_minor: i32,
+    /// The table is at least as long as 1.41's.
+    table_holds_1_41: bool,
+    /// What `component_has` answered for this component on its own entity, from where 1.26
+    /// put it.
+    has_itself: bool,
+    /// And for a type no module has.
+    has_nothing: bool,
+    /// What the host's 1.26 `audio_bus_volume_get` says of the music bus, where 1.26 put it.
+    music_volume: f32,
+    /// What the host's 1.27 `audio_bus_find` says the music bus is, where 1.27 put it.
+    music_bus: i32,
+    /// What the host's 1.28 `sequence_time` says of a sequence that never played, where 1.28
+    /// put it.
+    no_sequence: f32,
+    /// What the host's 1.29 `scene_change_progress` says with no change in progress, where
+    /// 1.29 put it.
+    no_change: f32,
+    /// What the host's 1.30 `achievement_unlocked` says of an achievement no run unlocked,
+    /// where 1.30 put it.
+    unlocked_nothing: bool,
+    /// What the host's 1.30 `overlay_active` says with no store, where 1.30 put it.
+    overlay: bool,
+    /// What the host's 1.31 `blackboard_is_set` says of a key on an entity with no
+    /// blackboard, where 1.31 put it.
+    key_set: bool,
+    /// What the host's 1.31 `behaviour_running` says of an entity with no tree.
+    thinking: bool,
+    /// What the host's 1.32 `vehicle_state` says of an entity that is not a vehicle.
+    vehicle_found: bool,
+    /// Whether the host's 1.33 `sky_set` took a request for no sky.
+    sky_taken: bool,
+    /// How many ferns the host's 1.34 `terrain_scatter_near` counts where there is no terrain.
+    ferns: i32,
+    /// What the host's 1.35 `in_water` says of an entity in a world without water.
+    wet: bool,
+    /// What the host's 1.36 `season_get` says in a world without weather.
+    season_found: bool,
+    /// What the host's 1.37 `tag_has` says of an entity with no tags.
+    tagged: bool,
+    /// What the host's 1.38 `world_origin_get` says of a world whose origin never moved.
+    floating: bool,
+    /// What the host's 1.39 `body2d_velocity` says of an entity without a 2D body.
+    moving_2d: bool,
+    /// How long the locale the host's 1.40 `locale_get` names is.
+    locale_length: i32,
+    /// How many local players the host's 1.41 `player_count` says joined: none.
+    players: i32,
+}
+
+unsafe extern "C" fn construct(object: *mut c_void) -> i32 {
+    // SAFETY: the host passes memory for a `Keeper`.
+    unsafe {
+        object.cast::<Keeper>().write(Keeper {
+            ticks: 0,
+            height: 0.0,
+            host_minor: 0,
+            table_holds_1_41: false,
+            has_itself: false,
+            has_nothing: true,
+            music_volume: -1.0,
+            music_bus: -1,
+            no_sequence: 0.0,
+            no_change: 0.0,
+            unlocked_nothing: true,
+            overlay: true,
+            key_set: true,
+            thinking: true,
+            vehicle_found: true,
+            sky_taken: false,
+            ferns: -1,
+            wet: true,
+            season_found: true,
+            tagged: true,
+            floating: true,
+            moving_2d: true,
+            locale_length: -1,
+            players: -1,
+        })
+    };
+    0
+}
+
+unsafe extern "C" fn destruct(_: *mut c_void) {}
+
+unsafe extern "C" fn on_tick(object: *mut c_void, context: *const Context, _: f32) -> i32 {
+    // SAFETY: the host passes a live `Keeper` and a valid context, whose table is at least as
+    // long as the module's ABI version (checked before reading past the prefix).
+    unsafe {
+        let this = &mut *object.cast::<Keeper>();
+        let context = &*context;
+        let api = &*context.api;
+        this.ticks += 1;
+        this.host_minor = api.abi_minor as i32;
+        this.table_holds_1_41 = api.struct_size as usize >= API_1_41_SIZE;
+        let mut transform = Transform {
+            translation: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: Vec3 {
+                x: 1.0,
+                y: 1.0,
+                z: 1.0,
+            },
+        };
+        (api.get_transform)(context.host, context.entity, &mut transform);
+        transform.translation.y += 1.0;
+        this.height = transform.translation.y;
+        (api.set_transform)(context.host, context.entity, &transform);
+        if this.table_holds_1_41 {
+            let table = context.api.cast::<u8>();
+            type Has = unsafe extern "C" fn(*mut c_void, Entity, Str) -> bool;
+            let component_has: Has = table.add(COMPONENT_HAS).cast::<Has>().read();
+            let ask = |name: &[u8]| {
+                component_has(
+                    context.host,
+                    context.entity,
+                    Str {
+                        ptr: name.as_ptr().cast(),
+                        len: name.len(),
+                    },
+                )
+            };
+            this.has_itself = ask(b"probe_abi_1_41.Keeper");
+            this.has_nothing = ask(b"nobody.Nothing");
+            type Volume = unsafe extern "C" fn(*mut c_void, u32) -> f32;
+            let bus_volume: Volume = table.add(AUDIO_BUS_VOLUME_GET).cast::<Volume>().read();
+            this.music_volume = bus_volume(context.host, 3);
+            type Find = unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32;
+            let find_bus: Find = table.add(AUDIO_BUS_FIND).cast::<Find>().read();
+            this.music_bus = find_bus(context.host, c"music".as_ptr(), 5);
+            type Time = unsafe extern "C" fn(*mut c_void, u32) -> f32;
+            let sequence_time: Time = table.add(SEQUENCE_TIME).cast::<Time>().read();
+            this.no_sequence = sequence_time(context.host, 0);
+            type Progress = unsafe extern "C" fn(*mut c_void) -> f32;
+            let progress: Progress = table.add(SCENE_CHANGE_PROGRESS).cast::<Progress>().read();
+            this.no_change = progress(context.host);
+            type Unlocked = unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> bool;
+            let unlocked: Unlocked = table.add(ACHIEVEMENT_UNLOCKED).cast::<Unlocked>().read();
+            this.unlocked_nothing = unlocked(context.host, c"nothing".as_ptr(), 7);
+            type Overlay = unsafe extern "C" fn(*mut c_void) -> bool;
+            let overlay: Overlay = table.add(OVERLAY_ACTIVE).cast::<Overlay>().read();
+            this.overlay = overlay(context.host);
+            type KeySet = unsafe extern "C" fn(*mut c_void, Entity, *const c_char, usize) -> bool;
+            let key_set: KeySet = table.add(BLACKBOARD_IS_SET).cast::<KeySet>().read();
+            this.key_set = key_set(context.host, context.entity, c"alarm".as_ptr(), 5);
+            type Running = unsafe extern "C" fn(*mut c_void, Entity) -> bool;
+            let running: Running = table.add(BEHAVIOUR_RUNNING).cast::<Running>().read();
+            this.thinking = running(context.host, context.entity);
+            // 1.32's state is six 4-byte words; this module reads none of them, only the answer.
+            type State = unsafe extern "C" fn(*mut c_void, Entity, *mut [u32; 6]) -> bool;
+            let state: State = table.add(VEHICLE_STATE).cast::<State>().read();
+            let mut out = [0u32; 6];
+            this.vehicle_found = state(context.host, context.entity, &mut out);
+            type SkySet = unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> bool;
+            let sky_set: SkySet = table.add(SKY_SET).cast::<SkySet>().read();
+            this.sky_taken = sky_set(context.host, std::ptr::null(), 0);
+            type Scatter = unsafe extern "C" fn(
+                *mut c_void,
+                *const c_char,
+                usize,
+                Vec3,
+                f32,
+                *mut c_void,
+                u32,
+            ) -> u32;
+            let scatter: Scatter = table.add(TERRAIN_SCATTER_NEAR).cast::<Scatter>().read();
+            let centre = Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            };
+            this.ferns = scatter(
+                context.host,
+                c"ferns".as_ptr(),
+                5,
+                centre,
+                10.0,
+                std::ptr::null_mut(),
+                0,
+            ) as i32;
+            type InWater = unsafe extern "C" fn(*mut c_void, Entity) -> bool;
+            let in_water: InWater = table.add(IN_WATER).cast::<InWater>().read();
+            this.wet = in_water(context.host, context.entity);
+            /// `AckeeSeason`.
+            #[repr(C)]
+            struct Season {
+                season: u32,
+                progress: f32,
+                warmth: f32,
+            }
+            type SeasonGet = unsafe extern "C" fn(*mut c_void, *mut Season) -> bool;
+            let season_get: SeasonGet = table.add(SEASON_GET).cast::<SeasonGet>().read();
+            let mut season = Season {
+                season: 0,
+                progress: 0.0,
+                warmth: 0.0,
+            };
+            this.season_found = season_get(context.host, &mut season);
+            type TagHas = unsafe extern "C" fn(*mut c_void, Entity, *const c_char, usize) -> bool;
+            let tag_has: TagHas = table.add(TAG_HAS).cast::<TagHas>().read();
+            this.tagged = tag_has(context.host, context.entity, c"Status".as_ptr(), 6);
+            #[repr(C)]
+            struct Origin {
+                x: f64,
+                y: f64,
+                z: f64,
+                epoch: u64,
+            }
+            type OriginGet = unsafe extern "C" fn(*mut c_void, *mut Origin) -> bool;
+            let origin_get: OriginGet = table.add(WORLD_ORIGIN_GET).cast::<OriginGet>().read();
+            let mut origin = Origin {
+                x: 1.0,
+                y: 1.0,
+                z: 1.0,
+                epoch: 1,
+            };
+            this.floating = origin_get(context.host, &mut origin) || origin.epoch != 0;
+            type Velocity = unsafe extern "C" fn(*mut c_void, Entity, *mut Vec3) -> bool;
+            let velocity: Velocity = table.add(BODY2D_VELOCITY).cast::<Velocity>().read();
+            let mut out = Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            };
+            this.moving_2d = velocity(context.host, context.entity, &mut out);
+            type Locale = unsafe extern "C" fn(*mut c_void, *mut c_char, usize) -> usize;
+            let locale: Locale = table.add(LOCALE_GET).cast::<Locale>().read();
+            let mut name = [0 as c_char; 16];
+            this.locale_length = locale(context.host, name.as_mut_ptr(), name.len()) as i32;
+            type Count = unsafe extern "C" fn(*mut c_void) -> u32;
+            let player_count: Count = table.add(PLAYER_COUNT).cast::<Count>().read();
+            this.players = player_count(context.host) as i32;
+        }
+    }
+    0
+}
+
+struct Tables {
+    fields: [FieldInfo; 24],
+    components: [ComponentInfo; 1],
+    desc: ModuleDesc,
+}
+
+// SAFETY: the tables only point at 'static data and at themselves, and are never mutated
+// after initialization.
+unsafe impl Sync for Tables {}
+// SAFETY: as above.
+unsafe impl Send for Tables {}
+
+/// # Safety
+/// Called by the engine with its API table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ackee_module_init(_api: *const c_void) -> *const ModuleDesc {
+    static TABLES: std::sync::OnceLock<Box<Tables>> = std::sync::OnceLock::new();
+    let field = |name: &'static std::ffi::CStr, type_: u32, offset: usize| FieldInfo {
+        name: name.as_ptr(),
+        type_,
+        offset: offset as u32,
+    };
+    let tables = TABLES.get_or_init(|| {
+        let mut tables = Box::new(Tables {
+            fields: [
+                field(c"ticks", 2, std::mem::offset_of!(Keeper, ticks)),
+                field(c"height", 6, std::mem::offset_of!(Keeper, height)),
+                field(c"host_minor", 2, std::mem::offset_of!(Keeper, host_minor)),
+                field(
+                    c"table_holds_1_41",
+                    1,
+                    std::mem::offset_of!(Keeper, table_holds_1_41),
+                ),
+                field(c"has_itself", 1, std::mem::offset_of!(Keeper, has_itself)),
+                field(c"has_nothing", 1, std::mem::offset_of!(Keeper, has_nothing)),
+                field(
+                    c"music_volume",
+                    6,
+                    std::mem::offset_of!(Keeper, music_volume),
+                ),
+                field(c"music_bus", 2, std::mem::offset_of!(Keeper, music_bus)),
+                field(c"no_sequence", 6, std::mem::offset_of!(Keeper, no_sequence)),
+                field(c"no_change", 6, std::mem::offset_of!(Keeper, no_change)),
+                field(
+                    c"unlocked_nothing",
+                    1,
+                    std::mem::offset_of!(Keeper, unlocked_nothing),
+                ),
+                field(c"overlay", 1, std::mem::offset_of!(Keeper, overlay)),
+                field(c"key_set", 1, std::mem::offset_of!(Keeper, key_set)),
+                field(c"thinking", 1, std::mem::offset_of!(Keeper, thinking)),
+                field(
+                    c"vehicle_found",
+                    1,
+                    std::mem::offset_of!(Keeper, vehicle_found),
+                ),
+                field(c"sky_taken", 1, std::mem::offset_of!(Keeper, sky_taken)),
+                field(c"ferns", 2, std::mem::offset_of!(Keeper, ferns)),
+                field(c"wet", 1, std::mem::offset_of!(Keeper, wet)),
+                field(
+                    c"season_found",
+                    1,
+                    std::mem::offset_of!(Keeper, season_found),
+                ),
+                field(c"tagged", 1, std::mem::offset_of!(Keeper, tagged)),
+                field(c"floating", 1, std::mem::offset_of!(Keeper, floating)),
+                field(c"moving_2d", 1, std::mem::offset_of!(Keeper, moving_2d)),
+                field(
+                    c"locale_length",
+                    2,
+                    std::mem::offset_of!(Keeper, locale_length),
+                ),
+                field(c"players", 2, std::mem::offset_of!(Keeper, players)),
+            ],
+            components: [ComponentInfo {
+                name: c"Keeper".as_ptr(),
+                size: size_of::<Keeper>() as u64,
+                align: align_of::<Keeper>() as u64,
+                fields: std::ptr::null(),
+                field_count: 24,
+                construct: Some(construct),
+                destruct: Some(destruct),
+                on_begin_play: None,
+                on_tick: Some(on_tick),
+                on_end_play: None,
+            }],
+            desc: ModuleDesc {
+                abi_major: 1,
+                abi_minor: 41,
+                name: c"probe_abi_1_41".as_ptr(),
+                language: 2, // Rust
+                language_version: 2024,
+                toolchain: c"rustc 1.98.1 (frozen ABI 1.41 probe)".as_ptr(),
+                components: std::ptr::null(),
+                component_count: 1,
+                ext: std::ptr::null(),
+            },
+        });
+        tables.components[0].fields = tables.fields.as_ptr();
+        tables.desc.components = tables.components.as_ptr();
+        tables
+    });
+    &tables.desc
+}

@@ -705,6 +705,12 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         AssetKind::Material => MaterialDesc::parse(text, path)
             .map(drop)
             .or_else(|e| refuse(e.to_string())),
+        AssetKind::Particles => ron::from_str::<ackee_engine::scene::format::ParticlesDesc>(text)
+            .map(drop)
+            .or_else(|e| refuse(format!("invalid particles: {e}"))),
+        AssetKind::Sequence => ron::from_str::<ackee_engine::scene::format::SequenceDesc>(text)
+            .map(drop)
+            .or_else(|e| refuse(format!("invalid sequence: {e}"))),
         AssetKind::PhysicsMaterial => PhysicsMaterialDesc::parse(text, path)
             .map(drop)
             .or_else(|e| refuse(e.to_string())),
@@ -720,7 +726,7 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         AssetKind::Terrain => ackee_engine::terrain::TerrainManifest::parse(text, path)
             .map(drop)
             .or_else(|e| refuse(e.to_string())),
-        AssetKind::Graph | AssetKind::AnimationGraph => {
+        AssetKind::Graph | AssetKind::AnimationGraph | AssetKind::SynthGraph => {
             ackee_engine::graph::GraphAsset::parse(text, path)
                 .map(drop)
                 .or_else(|e| refuse(e.to_string()))

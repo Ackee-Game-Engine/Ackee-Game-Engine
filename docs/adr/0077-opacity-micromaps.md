@@ -146,10 +146,21 @@ renderer builds them, `Renderer::why_no_opacity_micromaps` why not; the graphics
   at mip 8 (8×8 texels of a 2048 atlas, four fifths of a card undecided), saves nothing measurable
   on Vulkan and 4% on D3D12. Step 0 removes a few percent of the candidates and no measurable
   time there, since its opaque geometry is a floor and the trunks.
-- **Vulkan and D3D12 differ.** With the same micromaps and the same hits, NVIDIA's Vulkan driver
-  hands the shader 29,081 candidates where its D3D12 driver hands 3,758 on the probe at full
-  detail. The order of a traversal is the driver's; the layout proof passes on both, at every
-  level from 0 to 9, so it is not the data.
+- **Vulkan and D3D12 agree** (amended 2026-10-12). The probe first measured NVIDIA's Vulkan
+  driver handing the shader 29,081 candidates at full detail where D3D12 handed 3,758. That was
+  not the traversal order: NVIDIA's Vulkan driver keeps compiled pipelines on disk, one cache
+  per executable, keyed without the device's extensions, and handed the ray-query pipelines it
+  had compiled for a device made without `VK_EXT_opacity_micromap` (the probe's first two
+  renderers) to the device made with it, whose traversal then read all but a few
+  micro-triangles as unknown. The hits stayed right, since the alpha test answers an unknown
+  micro-triangle, so only the candidate counts showed it -- and the layout proof and the
+  candidate test failed or passed by which test process had compiled the shaders first (driver
+  617.14, RTX 4070). A device with micromaps now builds its shaders with `OPACITY_MICROMAPS`,
+  which makes every ray-query shader a SPIR-V module of its own there (`common/ray_scene.wgsl`;
+  `tests/shaders.rs` holds the modules apart, and `tests/opacity_micromaps.rs` traces with
+  micromaps after a renderer without them, in one process). Both backends now hand the probe's
+  shader 3,758 candidates at full detail and 48,558 at mip 8; the Vulkan timings in
+  [`docs/perf.md`](../perf.md) were taken with the stale pipelines and are to be measured again.
 - **Not covered:** skinned and morphing masked meshes (their structures are refitted from posed
   copies each frame), masked virtual geometry (its proxy and cluster BLAS), RTX Mega Geometry's
   clusters (whose build info has micromap fields this does not fill), and a mesh drawn with two

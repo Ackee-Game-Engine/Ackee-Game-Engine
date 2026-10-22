@@ -45,6 +45,24 @@ pub fn install(host: &mut ScriptHost) {
     // And the weather's own bridge (ABI 1.15), installed here so that the one function every
     // host in the engine goes through gives a host both of them or neither.
     crate::weather::install(host);
+    // And the sequences', property clips' and montages' (ABI 1.28).
+    crate::action_api::install(host);
+    // And the blackboards', behaviour trees', perception's and queries' (ABI 1.31).
+    crate::agent_api::install(host);
+    // And voice chat's and the connection's events (ABI 1.42).
+    crate::connection_api::install(host);
+    // And destruction's and soft bodies' (ABI 1.43).
+    crate::destruction_api::install(host);
+    // And crowds' and post effects' (ABI 1.44).
+    crate::render_extras_api::install(host);
+    // And synths' (ABI 1.45).
+    crate::synth_api::install(host);
+    // And full-body IK's (ABI 1.46).
+    crate::full_body_api::install(host);
+    // And reactivity's engine components (ABI 1.47).
+    crate::reactivity_api::install(host);
+    // And the agents of crowds that walk (ABI 1.48).
+    crate::crowd_agents_api::install(host);
 }
 
 /// Makes sure `world` has a [`ScriptHost`] and that the host can reach the character systems.

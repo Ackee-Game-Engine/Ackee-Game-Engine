@@ -2,8 +2,9 @@
 //! in C++20; both run the shared scene in `samples/lights_assets` and render identically.
 //!
 //! Hundreds of lanterns flicker like flames, stall lamps shine down on the counters, and the
-//! camera circles the market. The lights are ordinary scene entities; the only gameplay code is
-//! the flicker and the camera.
+//! camera circles the market. The lights are ordinary scene entities. Five thousand shoppers walk
+//! the square (Phase 67): the crowd steers them, and `Shoppers` sends them to the stalls. The
+//! only other gameplay code is the flicker and the camera.
 
 use ackee::OwnedValue;
 use ackee::prelude::*;
@@ -136,7 +137,92 @@ impl Behaviour for CameraOrbit {
     }
 }
 
-ackee::module!("lights_rust", [Flicker, CameraOrbit]);
+/// No agent: what `Shoppers::own` holds until it has added its shopper.
+const NO_AGENT: u32 = u32::MAX;
+
+/// The two ends of the aisle, relative to the crowd.
+const AISLE_ENDS: [Vec3; 2] = [Vec3::new(0.0, 0.0, -34.0), Vec3::new(0.0, 0.0, 34.0)];
+
+/// Keeps the market's crowd busy (Phase 67). Every `interval` seconds it sends one of the
+/// crowd's agents to the front of a stall, the agents and stalls taken in turn, and it walks a
+/// shopper of its own up and down the aisle. It sits on the crowd's entity and keeps the
+/// globals `shoppers_sent`, `shoppers_arrived` and `shopper_trips` up to date.
+#[derive(Component, Debug)]
+pub struct Shoppers {
+    #[property]
+    interval: f32,
+    /// When the next agent is sent, in seconds since play began.
+    #[property]
+    next: f32,
+    /// How many agents have been sent to stalls.
+    #[property]
+    sent: u32,
+    /// The shopper this component added, or `NO_AGENT`.
+    #[property]
+    own: u32,
+    /// Which end of the aisle its shopper is heading for.
+    #[property]
+    end: u32,
+    /// How many times its shopper has walked the aisle.
+    #[property]
+    trips: u32,
+}
+
+impl Default for Shoppers {
+    fn default() -> Self {
+        Self {
+            interval: 2.0,
+            next: 0.0,
+            sent: 0,
+            own: NO_AGENT,
+            end: 1,
+            trips: 0,
+        }
+    }
+}
+
+impl Behaviour for Shoppers {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        let crowd = ctx.entity();
+        let count = ctx.crowd_agent_count(crowd);
+        if count == 0 {
+            // Not walking yet: the crowd makes its agents on its first fixed step.
+            return;
+        }
+        if self.own == NO_AGENT {
+            let start = Vec3::new(0.0, 0.0, -30.0);
+            self.own = ctx
+                .add_crowd_agent(crowd, start, AISLE_ENDS[self.end as usize])
+                .unwrap_or(NO_AGENT);
+        }
+        let now = ctx.elapsed() as f32;
+        if now < self.next {
+            return;
+        }
+        self.next += self.interval.max(0.1);
+        if let Some(own) = ctx.crowd_agent(crowd, self.own)
+            && own.arrived
+        {
+            self.end ^= 1;
+            self.trips += 1;
+            ctx.set_crowd_agent_goal(crowd, self.own, AISLE_ENDS[self.end as usize]);
+        }
+        let agent = self.sent.wrapping_mul(37) % count;
+        if agent != self.own {
+            let stall = self.sent % 20;
+            let side = if stall < 10 { -1.0 } else { 1.0 };
+            let front = Vec3::new(side * 3.5, 0.0, -27.0 + 6.0 * (stall % 10) as f32);
+            ctx.set_crowd_agent_goal(crowd, agent, front);
+        }
+        self.sent += 1;
+        let arrived = ctx.crowd_arrived_count(crowd);
+        ctx.set_global("shoppers_sent", f64::from(self.sent));
+        ctx.set_global("shoppers_arrived", f64::from(arrived));
+        ctx.set_global("shopper_trips", f64::from(self.trips));
+    }
+}
+
+ackee::module!("lights_rust", [Flicker, CameraOrbit, Shoppers]);
 
 #[cfg(test)]
 mod tests {

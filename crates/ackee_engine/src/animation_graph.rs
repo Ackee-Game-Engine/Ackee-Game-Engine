@@ -70,10 +70,16 @@ pub const HANDLED_NATIVES: &[&str] = &[
     "anim.blend_space_2d",
     "anim.blend",
     "anim.layer",
+    "anim.slot",
     "anim.additive",
     "anim.state_machine",
     "anim.motion_match",
     "anim.ragdoll_blend",
+    "anim.full_body_ik",
+    "anim.spline_ik",
+    "anim.aim",
+    "anim.constraint",
+    "anim.spring",
     "anim.output",
 ];
 
@@ -194,6 +200,25 @@ pub struct AnimationGraph {
     /// Whether a runtime error has been reported for this entity; one line per graph, not one
     /// a tick.
     reported: bool,
+    /// How each montage this graph played ended, by id (Phase 42d): the last
+    /// [`MONTAGE_RESULTS_KEPT`], so a character playing one-shots all game keeps a bounded
+    /// record.
+    montage_results: BTreeMap<u32, ackee_anim::MontageResult>,
+}
+
+/// How many ended montages a graph remembers. Ids only grow, so the oldest go first; asked
+/// after one that has gone, [`AnimationGraph::montage_state`] answers `Unknown`.
+pub const MONTAGE_RESULTS_KEPT: usize = 64;
+
+/// Where a montage is, as gameplay asks after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MontageState {
+    /// No montage with that id was played on this graph.
+    Unknown,
+    Playing,
+    Completed,
+    Interrupted,
+    Stopped,
 }
 
 impl Component for AnimationGraph {}
@@ -238,6 +263,54 @@ impl AnimationGraph {
             velocity: [0.0, 0.0],
             events: Vec::new(),
             reported: false,
+            montage_results: BTreeMap::new(),
+        }
+    }
+
+    /// Plays a montage into a slot of the graph (Phase 42d), from `section` if it names one,
+    /// returning its id. A montage already playing there is interrupted, and says so.
+    pub fn play_montage(
+        &mut self,
+        slot: &str,
+        montage: ackee_anim::Montage,
+        section: Option<&str>,
+    ) -> u32 {
+        let id = self.state.play_montage(slot, montage, section);
+        self.collect_montage_ends();
+        id
+    }
+
+    /// Eases a slot's montage out over `seconds`. Whether one was playing.
+    pub fn stop_montage(&mut self, slot: &str, seconds: f32) -> bool {
+        self.state.stop_montage(slot, seconds)
+    }
+
+    /// Jumps a slot's montage to one of its sections. Whether it could.
+    pub fn jump_montage(&mut self, slot: &str, section: &str) -> bool {
+        self.state.jump_montage(slot, section)
+    }
+
+    /// Where the montage `id` is.
+    pub fn montage_state(&self, id: u32) -> MontageState {
+        if let Some(result) = self.montage_results.get(&id) {
+            return match result {
+                ackee_anim::MontageResult::Completed => MontageState::Completed,
+                ackee_anim::MontageResult::Interrupted => MontageState::Interrupted,
+                ackee_anim::MontageResult::Stopped => MontageState::Stopped,
+            };
+        }
+        match self.state.montage_playing(id) {
+            true => MontageState::Playing,
+            false => MontageState::Unknown,
+        }
+    }
+
+    fn collect_montage_ends(&mut self) {
+        for end in self.state.take_montage_ends() {
+            self.montage_results.insert(end.id, end.result);
+        }
+        while self.montage_results.len() > MONTAGE_RESULTS_KEPT {
+            self.montage_results.pop_first();
         }
     }
 
@@ -257,6 +330,11 @@ impl AnimationGraph {
             _ => [0.0, 0.0],
         };
         self.last_position = Some(here);
+    }
+
+    /// The game's asset directory, which montage files are read from.
+    pub fn asset_root(&self) -> &std::path::Path {
+        &self.asset_root
     }
 
     /// The pose the last tick produced.
@@ -310,10 +388,26 @@ impl AnimationGraph {
         def.states.get(state.current).map(String::as_str)
     }
 
+    /// Whether the graph's rig nodes write down what they did each tick, for the rig debugger
+    /// (Phase 65c).
+    pub fn set_record_rig(&mut self, record: bool) {
+        self.state.record_rig = record;
+    }
+
+    /// What each rig node did on the last tick, in the order they ran.
+    pub fn rig_steps(&self) -> &[ackee_anim::RigStep] {
+        self.state.rig_steps()
+    }
+
+    /// The skeleton the graph poses.
+    pub fn skeleton(&self) -> &Arc<ackee_asset::animation::Skeleton> {
+        &self.clips.skeleton
+    }
+
     /// Runs one tick: the graph builds its pose expression, the expression is evaluated, and
     /// the pose, the root motion and the events are kept. Returns whether the graph ran; a
     /// graph that failed keeps the pose it last produced.
-    fn tick(&mut self, step: f32) -> Result<(), RuntimeError> {
+    fn tick(&mut self, step: f32, world: ackee_core::math::Mat4) -> Result<(), RuntimeError> {
         self.arena.clear();
         self.machine_nodes.clear();
         let program = self.program.clone();
@@ -330,12 +424,13 @@ impl AnimationGraph {
             self.events.clear();
             return Err(error);
         }
-        let (pose, output) = self
-            .state
-            .evaluate(&self.arena, &self.clips, &self.machines, step);
+        let (pose, output) =
+            self.state
+                .evaluate_in(&self.arena, &self.clips, &self.machines, step, world);
         self.pose = pose;
         self.root = output.root_motion;
         self.events = output.events;
+        self.collect_montage_ends();
         self.ragdoll_weight = self.arena.ragdoll_weight;
         Ok(())
     }
@@ -421,6 +516,13 @@ fn sync_group(args: &[Value], at: usize) -> Option<Arc<str>> {
         .and_then(Value::as_str)
         .filter(|group| !group.is_empty())
         .map(Arc::from)
+}
+
+fn vec3(native: &str, args: &[Value], at: usize) -> Result<ackee_core::math::Vec3, String> {
+    match args.get(at) {
+        Some(Value::Vec3(v)) => Ok(ackee_core::math::Vec3::from_array(*v)),
+        _ => Err(wrong(native, "a value that is not a 3D vector")),
+    }
 }
 
 fn vec2(native: &str, args: &[Value], at: usize) -> Result<[f32; 2], String> {
@@ -617,6 +719,11 @@ impl Host for ArenaHost<'_> {
                 weight: number(name, args, 3)?,
                 mask_root: text(name, args, 4)?,
             }),
+            "anim.slot" => self.arena.push(PoseExpr::Slot {
+                source: handle(name, args, 1)?,
+                name: text(name, args, 2)?,
+                mask_root: text(name, args, 3)?,
+            }),
             "anim.additive" => self.arena.push(PoseExpr::Additive {
                 base: handle(name, args, 1)?,
                 additive: handle(name, args, 2)?,
@@ -640,6 +747,73 @@ impl Host for ArenaHost<'_> {
                     conditions,
                 })
             }
+            // Phase 65b's rig nodes: corrections of the pose they are given.
+            "anim.full_body_ik" => {
+                use ackee_anim::Effector;
+                let mut effectors = Vec::with_capacity(6);
+                let order = [
+                    Effector::Hips,
+                    Effector::Head,
+                    Effector::LeftHand,
+                    Effector::RightHand,
+                    Effector::LeftFoot,
+                    Effector::RightFoot,
+                ];
+                for (index, effector) in order.into_iter().enumerate() {
+                    let at = 2 + index * 2;
+                    effectors.push((
+                        effector,
+                        vec3(name, args, at)?,
+                        number(name, args, at + 1)?.clamp(0.0, 1.0),
+                    ));
+                }
+                self.arena.push(PoseExpr::FullBodyIk {
+                    node,
+                    source: handle(name, args, 1)?,
+                    effectors,
+                    pin_feet: flag(name, args, 14)?,
+                })
+            }
+            "anim.spline_ik" => self.arena.push(PoseExpr::SplineIk {
+                node,
+                source: handle(name, args, 1)?,
+                root: text(name, args, 2)?,
+                tip: text(name, args, 3)?,
+                target: vec3(name, args, 4)?,
+                weight: number(name, args, 5)?,
+            }),
+            "anim.aim" => self.arena.push(PoseExpr::Aim {
+                node,
+                source: handle(name, args, 1)?,
+                joint: text(name, args, 2)?,
+                axis: vec3(name, args, 3)?,
+                target: vec3(name, args, 4)?,
+                weight: number(name, args, 5)?,
+            }),
+            "anim.constraint" => {
+                let kind = text(name, args, 2)?;
+                let kind = ackee_anim::ConstraintKind::parse(&kind).ok_or_else(|| {
+                    format!("`{name}`: `{kind}` is not Parent, Point, Orient or Copy")
+                })?;
+                self.arena.push(PoseExpr::Constraint {
+                    node,
+                    source: handle(name, args, 1)?,
+                    kind,
+                    joint: text(name, args, 3)?,
+                    target: text(name, args, 4)?,
+                    weight: number(name, args, 5)?,
+                })
+            }
+            "anim.spring" => self.arena.push(PoseExpr::Spring {
+                node,
+                source: handle(name, args, 1)?,
+                root: text(name, args, 2)?,
+                tip: text(name, args, 3)?,
+                stiffness: number(name, args, 4)?,
+                damping: number(name, args, 5)?,
+                gravity: number(name, args, 6)?,
+                weight: number(name, args, 7)?,
+            }),
             // The blend is not part of the pose: the ragdoll owns the pose it puts over the
             // animation, and what the graph says here is how much of it it wants.
             "anim.ragdoll_blend" => {
@@ -849,11 +1023,12 @@ pub fn update_animation_graphs(world: &mut World) {
     let mut results: Vec<TickResult> = Vec::with_capacity(entities.len());
     for &entity in &entities {
         let transform = world.get::<Transform>(entity).copied();
+        let matrix = crate::characters::world_matrix(world, entity);
         let Some(graph) = world.get_mut::<AnimationGraph>(entity) else {
             continue;
         };
         graph.observe(transform.as_ref(), step);
-        if let Err(error) = graph.tick(step)
+        if let Err(error) = graph.tick(step, matrix)
             && !graph.reported
         {
             {

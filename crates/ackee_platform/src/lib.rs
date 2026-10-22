@@ -6,8 +6,10 @@
 mod actions;
 #[cfg(not(target_arch = "wasm32"))]
 mod backend;
+pub mod contexts;
 pub mod display;
 mod gamepad;
+pub mod players;
 pub mod text_input;
 
 use std::collections::HashSet;
@@ -15,15 +17,22 @@ use std::collections::HashSet;
 use ackee_core::math::Vec2;
 pub use actions::{
     AnalogBinding, AxisBinding, Binding, INPUT_RECORDING_VERSION, InputMap, InputRecording,
-    KeyEvent, MouseEvent, MouseInput, PadEvent, PadInput, TextEvent, WheelDirection,
+    KeyEvent, MouseEvent, MouseInput, PadEvent, PadInput, PlatformEvent, PlatformValue, TextEvent,
+    WheelDirection,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::GamepadBackend;
+pub use contexts::{
+    AxisModifier, ContextAction, ContextAxis, ContextDesc, ContextVector, InputOverrides, Trigger,
+    first_pressed_binding, override_file_name, override_key,
+};
 pub use display::{DisplayInfo, DisplayMode, MonitorInfo, PendingWindowMode, WindowMode};
 pub use gamepad::{
-    AxisDirection, InputDevice, MAX_PADS, PadAxis, PadButton, PadFamily, PadSettings, PadState,
-    PadStick, Rumble, radial_deadzone, trigger_deadzone,
+    AxisDirection, HapticPulse, InputDevice, MAX_PADS, PadAxis, PadButton, PadCapabilities,
+    PadFamily, PadMotion, PadSettings, PadState, PadStick, PlatformActions, Rumble, TriggerEffect,
+    radial_deadzone, trigger_deadzone,
 };
+pub use players::{LocalPlayer, LocalPlayers, MAX_LOCAL_PLAYERS, PlayerDevice, PlayerEvent};
 pub use text_input::{KeyboardLayout, TextCapture};
 pub use winit::event::MouseButton;
 use winit::event::{ElementState, WindowEvent};

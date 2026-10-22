@@ -57,8 +57,11 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry
         header(ui, tab, registry);
         naming_prompt(ui, tab, registry);
         sections(ui, tab);
+        declarations(ui, tab);
+        signature(ui, tab);
         state_machines(ui, tab);
-        variables(ui, tab);
+        behaviour_tree(ui, editor, tab);
+        variables(ui, editor, tab, registry);
         details(ui, editor, tab, registry);
         problems(ui, tab);
         references(ui, tab);
@@ -133,11 +136,14 @@ fn naming_prompt(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry)
     let Some((naming, mut name)) = tab.naming.clone() else {
         return;
     };
-    let prompt = match naming {
+    let prompt = match &naming {
         Naming::Variable => "New variable (name: type)".to_owned(),
         Naming::Function => "New function".to_owned(),
+        Naming::Macro => "New macro".to_owned(),
         Naming::EventGraph => "New event graph".to_owned(),
         Naming::Collapse => "Collapse the selection into a function named".to_owned(),
+        Naming::CollapseMacro => "Collapse the selection into a macro named".to_owned(),
+        Naming::Promote(pin, _) => format!("Promote `{}` to a variable named", pin.pin()),
         Naming::Rename(_) => "Rename to".to_owned(),
     };
     ui.label(prompt);
@@ -152,7 +158,7 @@ fn naming_prompt(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry)
             || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         cancel = ui.button("Cancel").clicked();
     });
-    tab.naming = Some((naming, name.clone()));
+    tab.naming = Some((naming.clone(), name.clone()));
     if cancel {
         tab.naming = None;
     }
@@ -175,6 +181,21 @@ fn naming_prompt(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry)
                 tab.open_section(section);
             }
         }
+        Naming::Macro => {
+            let result = tab.doc.add_macro(name.trim());
+            if let Some(section) = tab.report(result, "Added a macro") {
+                tab.open_section(section);
+            }
+        }
+        Naming::CollapseMacro => {
+            let ids: Vec<NodeId> = tab.selection.iter().copied().collect();
+            let result = tab
+                .doc
+                .collapse_to_macro(registry, &section, &ids, name.trim());
+            if let Some(call) = tab.report(result, "Collapsed into a macro") {
+                tab.selection = [call].into_iter().collect();
+            }
+        }
         Naming::EventGraph => {
             let result = tab.doc.add_event_graph(name.trim());
             if let Some(section) = tab.report(result, "Added an event graph") {
@@ -190,6 +211,14 @@ fn naming_prompt(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry)
                 tab.selection = [call].into_iter().collect();
             }
         }
+        Naming::Promote(pin, dir) => {
+            let result = tab
+                .doc
+                .promote_to_variable(registry, &section, &pin, dir, name.trim());
+            if let Some(node) = tab.report(result, "Promoted to a variable") {
+                tab.selection = [node].into_iter().collect();
+            }
+        }
         Naming::Rename(kind) => {
             let Some(old) = tab.buffers.remove("renaming") else {
                 return;
@@ -197,12 +226,15 @@ fn naming_prompt(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry)
             let result = match kind {
                 RenameKind::Variable => tab.doc.rename_variable(&old, name.trim()),
                 RenameKind::Function => tab.doc.rename_function(&old, name.trim()),
+                RenameKind::Macro => tab.doc.rename_macro(&old, name.trim()),
             };
-            if tab.report(result, "Renamed").is_some()
-                && kind == RenameKind::Function
-                && tab.section == Section::Function(old)
-            {
-                tab.section = Section::Function(name.trim().to_owned());
+            if tab.report(result, "Renamed").is_some() {
+                let new = name.trim().to_owned();
+                if kind == RenameKind::Function && tab.section == Section::Function(old.clone()) {
+                    tab.section = Section::Function(new);
+                } else if kind == RenameKind::Macro && tab.section == Section::Macro(old) {
+                    tab.section = Section::Macro(new);
+                }
             }
         }
     }
@@ -245,6 +277,25 @@ fn sections(ui: &mut egui::Ui, tab: &mut GraphTab) {
                         }
                     });
                 }
+                if let Section::Macro(name) = &section {
+                    response.context_menu(|ui| {
+                        if ui.button("Rename").clicked() {
+                            tab.buffers.insert("renaming".into(), name.clone());
+                            tab.naming = Some((Naming::Rename(RenameKind::Macro), name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Find References").clicked() {
+                            tab.references =
+                                tab.doc.find_references(&Reference::Macro(name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Delete").clicked() {
+                            let result = tab.doc.remove_macro(name);
+                            tab.report(result, "Deleted the macro");
+                            ui.close();
+                        }
+                    });
+                }
             }
             if let Some(section) = open {
                 tab.open_section(section);
@@ -260,9 +311,368 @@ fn sections(ui: &mut egui::Ui, tab: &mut GraphTab) {
                 if widgets::button(ui, Some(Icon::Plus), "Function", ButtonKind::Quiet).clicked() {
                     tab.naming = Some((Naming::Function, "NewFunction".into()));
                 }
+                if widgets::button(ui, Some(Icon::Plus), "Macro", ButtonKind::Quiet).clicked() {
+                    tab.naming = Some((Naming::Macro, "NewMacro".into()));
+                }
             });
         },
     );
+}
+
+/// A component's declared events (Phase 37f), and a `Types` asset's structs and enums (37g):
+/// each renamed, its parameters, fields or values edited as a line of text, and removed; an
+/// event's Emit node added to the open graph.
+fn declarations(ui: &mut egui::Ui, tab: &mut GraphTab) {
+    use ackee_editor_core::graph_editor::{
+        enum_values_text, fields_text, text_enum_values, text_fields,
+    };
+    use ackee_engine::graph::GraphKind;
+    let asset = tab.doc.asset().clone();
+    match asset.kind {
+        GraphKind::Component => widgets::card(
+            ui,
+            "Events",
+            Icon::Bell,
+            theme::GRAPH,
+            "Events",
+            None,
+            |_| {},
+            |ui| {
+                ui.weak("Events this component raises, which other graphs, C++ and Rust hear.");
+                for event in &asset.events {
+                    let name = event.name.clone();
+                    ui.horizontal(|ui| {
+                        if let Some(new) = text_field(ui, tab, &format!("event name {name}"), &name)
+                        {
+                            let result = tab.doc.rename_event(&name, new.trim());
+                            tab.report(result, "Renamed the event");
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Parameters");
+                        let key = format!("event params {name}");
+                        if let Some(text) = text_field(ui, tab, &key, &fields_text(&event.params)) {
+                            let result = text_fields(&text)
+                                .and_then(|params| tab.doc.set_event_params(&name, params));
+                            tab.report(result, "Changed the parameters");
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("Emit")
+                            .on_hover_text("Add a node that raises this event to the open graph")
+                            .clicked()
+                        {
+                            let section = tab.section.clone();
+                            let center = tab.rect.center();
+                            let at = (center.to_vec2() - tab.rect.min.to_vec2()) / tab.view.zoom
+                                + tab.view.offset;
+                            let result = tab.doc.add_node(
+                                &section,
+                                &format!("event.Emit.{name}"),
+                                [at.x, at.y],
+                                Default::default(),
+                            );
+                            if let Some(id) = tab.report(result, "Added an Emit node") {
+                                tab.selection = [id].into_iter().collect();
+                            }
+                        }
+                        if ui.small_button("Delete").clicked() {
+                            let result = tab.doc.remove_event(&name);
+                            tab.report(result, "Deleted the event");
+                        }
+                    });
+                    ui.separator();
+                }
+                if widgets::button(ui, Some(Icon::Plus), "Event", ButtonKind::Quiet).clicked() {
+                    let taken: Vec<String> = asset.events.iter().map(|e| e.name.clone()).collect();
+                    let result = tab.doc.add_event(&fresh(&taken, "NewEvent"));
+                    tab.report(result, "Added an event");
+                }
+            },
+        ),
+        GraphKind::Types => {
+            let taken: Vec<String> = asset
+                .structs
+                .iter()
+                .map(|s| s.name.clone())
+                .chain(asset.enums.iter().map(|e| e.name.clone()))
+                .collect();
+            widgets::card(
+                ui,
+                "Structs",
+                Icon::Box,
+                theme::GRAPH,
+                "Structs",
+                None,
+                |_| {},
+                |ui| {
+                    for decl in &asset.structs {
+                        let name = decl.name.clone();
+                        ui.horizontal(|ui| {
+                            if let Some(new) =
+                                text_field(ui, tab, &format!("struct name {name}"), &name)
+                            {
+                                let result = tab.doc.rename_type(&name, new.trim());
+                                tab.report(result, "Renamed the struct");
+                            }
+                            if ui.small_button("Delete").clicked() {
+                                let result = tab.doc.remove_type(&name);
+                                tab.report(result, "Deleted the struct");
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Fields");
+                            let key = format!("struct fields {name}");
+                            if let Some(text) =
+                                text_field(ui, tab, &key, &fields_text(&decl.fields))
+                            {
+                                let result = text_fields(&text)
+                                    .and_then(|fields| tab.doc.set_struct_fields(&name, fields));
+                                tab.report(result, "Changed the fields");
+                            }
+                        });
+                        ui.separator();
+                    }
+                    if widgets::button(ui, Some(Icon::Plus), "Struct", ButtonKind::Quiet).clicked()
+                    {
+                        let result = tab.doc.add_struct(&fresh(&taken, "NewStruct"));
+                        tab.report(result, "Added a struct");
+                    }
+                },
+            );
+            widgets::card(
+                ui,
+                "Enums",
+                Icon::Box,
+                theme::GRAPH,
+                "Enums",
+                None,
+                |_| {},
+                |ui| {
+                    ui.weak("Values as `Name = number`; the numbers are what saves and the network keep.");
+                    for decl in &asset.enums {
+                        let name = decl.name.clone();
+                        ui.horizontal(|ui| {
+                            if let Some(new) =
+                                text_field(ui, tab, &format!("enum name {name}"), &name)
+                            {
+                                let result = tab.doc.rename_type(&name, new.trim());
+                                tab.report(result, "Renamed the enum");
+                            }
+                            if ui.small_button("Delete").clicked() {
+                                let result = tab.doc.remove_type(&name);
+                                tab.report(result, "Deleted the enum");
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Values");
+                            let key = format!("enum values {name}");
+                            if let Some(text) =
+                                text_field(ui, tab, &key, &enum_values_text(&decl.values))
+                            {
+                                let result = text_enum_values(&text)
+                                    .and_then(|values| tab.doc.set_enum_values(&name, values));
+                                tab.report(result, "Changed the values");
+                            }
+                        });
+                        ui.separator();
+                    }
+                    if widgets::button(ui, Some(Icon::Plus), "Enum", ButtonKind::Quiet).clicked() {
+                        let result = tab.doc.add_enum(&fresh(&taken, "NewEnum"));
+                        tab.report(result, "Added an enum");
+                    }
+                },
+            );
+        }
+        _ => {}
+    }
+}
+
+/// Parameters as one line of text: `name: type, name: type`.
+fn params_text(params: &[ackee_engine::graph::Param]) -> String {
+    params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, p.ty))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parameters from `name: type, ...`; a macro's may be `exec` or `wildcard`.
+fn text_params(text: &str, pins: bool) -> Result<Vec<ackee_engine::graph::Param>, String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (name, ty) = part
+                .split_once(':')
+                .ok_or_else(|| format!("`{part}` needs a type: `name: type`"))?;
+            let ty = if pins {
+                ackee_engine::graph::PinType::parse(ty.trim()).map_err(|e| e.to_string())?
+            } else {
+                ackee_engine::graph::PinType::Value(
+                    TypeExpr::parse(ty.trim()).map_err(|e| e.to_string())?,
+                )
+            };
+            Ok(ackee_engine::graph::Param::new(name.trim(), ty))
+        })
+        .collect()
+}
+
+/// Locals as one line: `name: type = default, ...`.
+fn locals_text(locals: &[ackee_engine::graph::Local]) -> String {
+    locals
+        .iter()
+        .map(|l| match &l.default {
+            Some(default) => format!("{}: {} = {}", l.name, l.ty, literal_to_text(Some(default))),
+            None => format!("{}: {}", l.name, l.ty),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn text_locals(text: &str) -> Result<Vec<ackee_engine::graph::Local>, String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (declared, default) = match part.split_once('=') {
+                Some((declared, default)) => (declared, text_to_literal(default)?),
+                None => (part, None),
+            };
+            let (name, ty) = declared
+                .split_once(':')
+                .ok_or_else(|| format!("`{part}` needs a type: `name: type`"))?;
+            Ok(ackee_engine::graph::Local {
+                name: name.trim().to_owned(),
+                ty: TypeExpr::parse(ty.trim()).map_err(|e| e.to_string())?,
+                default,
+            })
+        })
+        .collect()
+}
+
+/// The open function's inputs, outputs, flags and locals, or the open macro's pins (Phase
+/// 38a), each edited as a line of `name: type` pairs.
+fn signature(ui: &mut egui::Ui, tab: &mut GraphTab) {
+    use ackee_engine::graph::FunctionFlag;
+    let asset = tab.doc.asset().clone();
+    match tab.section.clone() {
+        Section::Function(name) => {
+            let Some(function) = asset.function(&name) else {
+                return;
+            };
+            egui::CollapsingHeader::new(format!("Signature of {name}"))
+                .id_salt(("signature", &name))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for (label, outputs) in [("Inputs", false), ("Outputs", true)] {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            let list = if outputs {
+                                &function.outputs
+                            } else {
+                                &function.inputs
+                            };
+                            let key = format!("signature {name} {label}");
+                            if let Some(text) = text_field(ui, tab, &key, &params_text(list)) {
+                                let result = text_params(&text, false).and_then(|params| {
+                                    tab.doc.set_function_signature(&name, |f| {
+                                        if outputs {
+                                            f.outputs = params;
+                                        } else {
+                                            f.inputs = params;
+                                        }
+                                    })
+                                });
+                                tab.report(result, "Changed the signature");
+                            }
+                        });
+                    }
+                    let has = |flag: FunctionFlag| function.flags.contains(&flag);
+                    let mut pure = has(FunctionFlag::Pure);
+                    let mut reliable = has(FunctionFlag::Reliable);
+                    let rpc_kinds = [
+                        ("Not an RPC", None),
+                        ("Server", Some(FunctionFlag::RpcServer)),
+                        ("Client", Some(FunctionFlag::RpcClient)),
+                        ("Multicast", Some(FunctionFlag::RpcMulticast)),
+                    ];
+                    let mut rpc = rpc_kinds
+                        .iter()
+                        .position(|(_, flag)| flag.is_some_and(has))
+                        .unwrap_or(0);
+                    let mut changed = false;
+                    ui.horizontal(|ui| {
+                        changed |= ui.checkbox(&mut pure, "Pure").changed();
+                        egui::ComboBox::from_id_salt(("rpc", &name))
+                            .selected_text(rpc_kinds[rpc].0)
+                            .show_ui(ui, |ui| {
+                                for (i, (label, _)) in rpc_kinds.iter().enumerate() {
+                                    changed |= ui.selectable_value(&mut rpc, i, *label).changed();
+                                }
+                            });
+                        changed |= ui.checkbox(&mut reliable, "Reliable").changed();
+                    });
+                    if changed {
+                        let mut flags = Vec::new();
+                        if pure {
+                            flags.push(FunctionFlag::Pure);
+                        }
+                        if let Some(flag) = rpc_kinds[rpc].1 {
+                            flags.push(flag);
+                        }
+                        if reliable {
+                            flags.push(FunctionFlag::Reliable);
+                        }
+                        let result = tab.doc.set_function_signature(&name, |f| f.flags = flags);
+                        tab.report(result, "Changed the flags");
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Locals");
+                        let key = format!("locals {name}");
+                        if let Some(text) =
+                            text_field(ui, tab, &key, &locals_text(&function.locals))
+                        {
+                            let result = text_locals(&text)
+                                .and_then(|locals| tab.doc.set_locals(&name, locals));
+                            tab.report(result, "Changed the locals");
+                        }
+                    });
+                });
+        }
+        Section::Macro(name) => {
+            let Some(def) = asset.macro_def(&name) else {
+                return;
+            };
+            egui::CollapsingHeader::new(format!("Pins of {name}"))
+                .id_salt(("signature", &name))
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.weak("A pin's type is exec, wildcard or a value type.");
+                    for (label, outputs) in [("Inputs", false), ("Outputs", true)] {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            let list = if outputs { &def.outputs } else { &def.inputs };
+                            let key = format!("pins {name} {label}");
+                            if let Some(text) = text_field(ui, tab, &key, &params_text(list)) {
+                                let result = text_params(&text, true).and_then(|params| {
+                                    tab.doc.set_macro_signature(&name, |m| {
+                                        if outputs {
+                                            m.outputs = params;
+                                        } else {
+                                            m.inputs = params;
+                                        }
+                                    })
+                                });
+                                tab.report(result, "Changed the pins");
+                            }
+                        });
+                    }
+                });
+        }
+        _ => {}
+    }
 }
 
 /// A free name in `taken`, from `base` on.
@@ -274,6 +684,148 @@ fn fresh(taken: &[String], base: &str) -> String {
         .map(|n| format!("{base}_{n}"))
         .find(|name| !taken.iter().any(|taken| taken == name))
         .unwrap_or_else(|| base.to_owned())
+}
+
+/// A behaviour graph's tree (Phase 45a): one row per node, indented under its parent, with the
+/// running branch of the first agent in play that runs it highlighted; the selected node's
+/// name, kind, decorators and completion edited as text.
+fn behaviour_tree(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab) {
+    use ackee_engine::graph::behaviour::TreeNodeKind;
+    if !tab.doc.is_behaviour() {
+        return;
+    }
+    let agents = editor.behaviour_agents(tab.doc.path());
+    let branch = agents
+        .first()
+        .map(|agent| editor.behaviour_branch(*agent))
+        .unwrap_or_default();
+    egui::CollapsingHeader::new("Tree")
+        .default_open(true)
+        .show(ui, |ui| {
+            if !agents.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} agent{} running it in play; the first one's branch is lit",
+                        agents.len(),
+                        if agents.len() == 1 { "" } else { "s" }
+                    ))
+                    .color(theme::TEXT_TERTIARY),
+                );
+            }
+            let Some(tree) = tab.doc.tree().cloned() else {
+                if ui.button("Add a root selector").clicked() {
+                    let result = tab.doc.add_tree_node(None, TreeNodeKind::Selector);
+                    tab.report(result, "Added the root");
+                }
+                return;
+            };
+            let selected = tab
+                .buffers
+                .get(TREE_SELECTION)
+                .and_then(|s| s.parse::<u32>().ok())
+                .map(NodeId);
+            tree_rows(ui, tab, &tree, 0, &branch, selected);
+            if let Some(node) = selected.and_then(|id| tree.find(id)) {
+                tree_node_editor(ui, tab, node);
+            }
+        });
+}
+
+/// Where the tree panel keeps the selected node, among the tab's text buffers.
+const TREE_SELECTION: &str = "tree selection";
+
+fn tree_rows(
+    ui: &mut egui::Ui,
+    tab: &mut GraphTab,
+    node: &ackee_engine::graph::behaviour::TreeNode,
+    depth: usize,
+    branch: &[NodeId],
+    selected: Option<NodeId>,
+) {
+    let running = branch.contains(&node.id);
+    let text = egui::RichText::new(format!(
+        "{}{}",
+        "    ".repeat(depth),
+        ackee_editor_core::behaviour_tree::describe(node)
+    ))
+    .color(if running { theme::OK } else { theme::TEXT });
+    if ui
+        .selectable_label(selected == Some(node.id), text)
+        .clicked()
+    {
+        tab.buffers
+            .insert(TREE_SELECTION.to_owned(), node.id.0.to_string());
+    }
+    for child in &node.children {
+        tree_rows(ui, tab, child, depth + 1, branch, selected);
+    }
+}
+
+fn tree_node_editor(
+    ui: &mut egui::Ui,
+    tab: &mut GraphTab,
+    node: &ackee_engine::graph::behaviour::TreeNode,
+) {
+    use ackee_engine::graph::behaviour::{Task, TreeNodeKind};
+    let id = node.id;
+    ui.separator();
+    ui.horizontal(|ui| {
+        if !matches!(node.kind, TreeNodeKind::Task(_)) && ui.button("Add child").clicked() {
+            let result = tab
+                .doc
+                .add_tree_node(Some(id), TreeNodeKind::Task(Task::Wait(1.0)));
+            tab.report(result, "Added a child");
+        }
+        if ui.button("Up").clicked() {
+            let result = tab.doc.move_tree_node(id, true);
+            tab.report(result, "Moved it up");
+        }
+        if ui.button("Down").clicked() {
+            let result = tab.doc.move_tree_node(id, false);
+            tab.report(result, "Moved it down");
+        }
+        if ui.button("Remove").clicked() {
+            let result = tab.doc.remove_tree_node(id);
+            tab.report(result, "Removed it");
+            tab.buffers.remove(TREE_SELECTION);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        if let Some(text) = text_field(ui, tab, &format!("tree name {id}"), &node.name) {
+            let name = text.trim().to_owned();
+            let result = tab.doc.set_tree_node(id, |n| n.name = name);
+            tab.report(result, "Renamed it");
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Kind");
+        let current = ron::to_string(&node.kind).unwrap_or_default();
+        if let Some(text) = text_field(ui, tab, &format!("tree kind {id}"), &current) {
+            let result = ron::from_str::<TreeNodeKind>(text.trim())
+                .map_err(|e| e.to_string())
+                .and_then(|kind| tab.doc.set_tree_node(id, |n| n.kind = kind));
+            tab.report(result, "Changed its kind");
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Decorators");
+        let current = ron::to_string(&node.decorators).unwrap_or_default();
+        if let Some(text) = text_field(ui, tab, &format!("tree decorators {id}"), &current) {
+            let result = ron::from_str(text.trim())
+                .map_err(|e: ron::error::SpannedError| e.to_string())
+                .and_then(|decorators| tab.doc.set_tree_node(id, |n| n.decorators = decorators));
+            tab.report(result, "Changed its decorators");
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Completed");
+        if let Some(text) = text_field(ui, tab, &format!("tree completed {id}"), &node.completed) {
+            let completed = text.trim().to_owned();
+            let result = tab.doc.set_tree_node(id, |n| n.completed = completed);
+            tab.report(result, "Changed its completion");
+        }
+    });
 }
 
 /// An animation graph's state machines: its states, what each one plays, and the transitions
@@ -468,7 +1020,7 @@ fn state_machines(ui: &mut egui::Ui, tab: &mut GraphTab) {
         });
 }
 
-fn variables(ui: &mut egui::Ui, tab: &mut GraphTab) {
+fn variables(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry: &NodeRegistry) {
     widgets::card(
         ui,
         "Variables",
@@ -511,11 +1063,19 @@ fn variables(ui: &mut egui::Ui, tab: &mut GraphTab) {
                         });
                         ui.horizontal(|ui| {
                             ui.label("Default");
-                            let current = literal_to_text(variable.default.as_ref());
-                            if let Some(text) =
-                                text_field(ui, tab, &format!("default {name}"), &current)
-                            {
-                                let result = text_to_literal(&text).and_then(|value| {
+                            let ty = variable.ty.resolve(&|n| registry.named_type(n)).ok();
+                            if let Some(result) = typed_value(
+                                ui,
+                                tab,
+                                &format!("default {name}"),
+                                ty.as_ref(),
+                                None,
+                                variable.default.as_ref(),
+                                variable.range,
+                                variable.step,
+                                editor.asset_root(),
+                            ) {
+                                let result = result.and_then(|value| {
                                     tab.doc.set_variable(&name, |v| v.default = value)
                                 });
                                 tab.report(result, "Changed the default");
@@ -559,6 +1119,20 @@ fn variables(ui: &mut egui::Ui, tab: &mut GraphTab) {
                                     }
                                 }
                             }
+                            if let Some(graph) = tab.type_name.clone() {
+                                let data = ackee_editor_core::graph_debug::GraphDataBreakpoint {
+                                    graph,
+                                    variable: name.clone(),
+                                };
+                                let on = editor.graph_data_breakpoints().any(|d| *d == data);
+                                if ui
+                                    .selectable_label(on, "Break on write")
+                                    .on_hover_text("Stop the game right after the graph writes this variable (reading it doesn't stop)")
+                                    .clicked()
+                                {
+                                    editor.set_graph_data_breakpoint(data, !on);
+                                }
+                            }
                             if ui.small_button("Rename").clicked() {
                                 tab.buffers.insert("renaming".into(), name.clone());
                                 tab.naming =
@@ -580,6 +1154,144 @@ fn variables(ui: &mut egui::Ui, tab: &mut GraphTab) {
             }
         },
     );
+}
+
+/// A typed editor for a literal of `ty` (Phase 38b): a checkbox, number fields (refusing a
+/// value outside `range`, or outside what an integer type holds, rather than clamping it),
+/// vector fields, a rotation in degrees, a colour picker, an enum's names or the asset files of
+/// the type the pin's node loads. Returns the new literal when it changed; text and unknown
+/// types keep the RON text field.
+#[allow(clippy::too_many_arguments)]
+fn typed_value(
+    ui: &mut egui::Ui,
+    tab: &mut GraphTab,
+    key: &str,
+    ty: Option<&ackee_engine::reflect::TypeDesc>,
+    asset_type: Option<ackee_engine::graph::AssetType>,
+    current: Option<&PropertyLiteral>,
+    range: Option<(f64, f64)>,
+    step: Option<f64>,
+    assets: &std::path::Path,
+) -> Option<Result<Option<PropertyLiteral>, String>> {
+    use ackee_editor_core::pin_values::{self, PinEditor};
+    let Some(ty) = ty else {
+        let text = literal_to_text(current);
+        return text_field(ui, tab, key, &text).map(|t| text_to_literal(&t));
+    };
+    let number_of = |literal: Option<&PropertyLiteral>| match literal {
+        Some(PropertyLiteral::Number(n)) => *n,
+        _ => 0.0,
+    };
+    let vector_of = |literal: Option<&PropertyLiteral>, n: usize| match literal {
+        Some(PropertyLiteral::Vector(v)) if v.len() == n => v.clone(),
+        _ => vec![0.0; n],
+    };
+    let speed = step.unwrap_or(0.05);
+    match pin_values::editor_for(ty, asset_type) {
+        PinEditor::Checkbox => {
+            let mut on = matches!(current, Some(PropertyLiteral::Bool(true)));
+            ui.checkbox(&mut on, "")
+                .changed()
+                .then_some(Ok(Some(PropertyLiteral::Bool(on))))
+        }
+        PinEditor::Number { integer, bounds } => {
+            let mut value = number_of(current);
+            let field = egui::DragValue::new(&mut value).speed(if integer { 1.0 } else { speed });
+            let field = if integer {
+                field.fixed_decimals(0)
+            } else {
+                field
+            };
+            // An unsigned pin says so beside its field; a value it can't hold is refused with
+            // the reason, not clamped.
+            let unsigned = bounds.is_some_and(|(min, _)| min == 0.0);
+            let response = ui.add(field);
+            if unsigned {
+                ui.weak("≥ 0");
+            }
+            response
+                .changed()
+                .then(|| pin_values::typed_number(value, ty, range).map(Some))
+        }
+        PinEditor::Vector(n) => {
+            let mut values = vector_of(current, n);
+            let mut changed = false;
+            for value in &mut values {
+                changed |= ui.add(egui::DragValue::new(value).speed(speed)).changed();
+            }
+            changed.then(|| pin_values::vector(&values, range).map(Some))
+        }
+        PinEditor::Rotation => {
+            let mut angles = current.map_or([0.0; 3], pin_values::euler_degrees);
+            let mut changed = false;
+            for (angle, label) in angles.iter_mut().zip(["pitch", "yaw", "roll"]) {
+                changed |= ui
+                    .add(egui::DragValue::new(angle).speed(1.0).suffix("°"))
+                    .on_hover_text(label)
+                    .changed();
+            }
+            changed.then(|| Ok(Some(pin_values::rotation(angles))))
+        }
+        PinEditor::Colour => {
+            let v = vector_of(current, 4);
+            let mut rgba = [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32];
+            ui.color_edit_button_rgba_unmultiplied(&mut rgba)
+                .changed()
+                .then(|| Ok(Some(pin_values::colour(rgba))))
+        }
+        PinEditor::Enum(names) => {
+            let selected = match current {
+                Some(PropertyLiteral::Text(name)) => name.clone(),
+                _ => names.first().cloned().unwrap_or_default(),
+            };
+            let mut choice = selected.clone();
+            egui::ComboBox::from_id_salt(key)
+                .selected_text(&choice)
+                .show_ui(ui, |ui| {
+                    for name in &names {
+                        ui.selectable_value(&mut choice, name.clone(), name);
+                    }
+                });
+            (choice != selected).then(|| pin_values::enum_value(&names, &choice).map(Some))
+        }
+        PinEditor::Asset(asset_type) => {
+            let selected = match current {
+                Some(PropertyLiteral::Text(path)) => path.clone(),
+                _ => String::new(),
+            };
+            let mut choice = selected.clone();
+            let response = egui::ComboBox::from_id_salt(key)
+                .selected_text(if choice.is_empty() { "(none)" } else { &choice })
+                .show_ui(ui, |ui| {
+                    for path in pin_values::assets_of(assets, asset_type) {
+                        ui.selectable_value(&mut choice, path.clone(), &path);
+                    }
+                });
+            if let Some(asset_type) = asset_type {
+                response
+                    .response
+                    .on_hover_text(format!("A {} file", asset_type.label()));
+            }
+            (choice != selected).then(|| pin_values::asset(assets, &choice, asset_type).map(Some))
+        }
+        PinEditor::Entity => {
+            ui.weak("none")
+                .on_hover_text("A graph can't name one of a scene's entities; wire one in.");
+            None
+        }
+        PinEditor::Text => {
+            if matches!(ty, ackee_engine::reflect::TypeDesc::String) {
+                let text = match current {
+                    Some(PropertyLiteral::Text(t)) => t.clone(),
+                    _ => String::new(),
+                };
+                text_field(ui, tab, key, &text).map(|t| Ok(Some(PropertyLiteral::Text(t))))
+            } else {
+                let text = literal_to_text(current);
+                text_field(ui, tab, key, &text).map(|t| text_to_literal(&t))
+            }
+        }
+    }
 }
 
 fn details(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry: &NodeRegistry) {
@@ -632,24 +1344,45 @@ fn details(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry:
                 .find(|(s, _)| s == &section)
                 .map(|(_, b)| b);
             if let (Some(def), Some(body)) = (&def, body) {
-                let inputs: Vec<_> = def
-                    .pins
-                    .iter()
+                // A split struct input shows a value for each field (Phase 38c).
+                let inputs: Vec<_> = ackee_editor_core::graph_arrange::shown_pins(&node, def)
+                    .0
+                    .into_iter()
                     .filter(|p| p.dir == PinDir::In && !p.kind.is_exec())
                     .filter(|p| body.links_to(id, &p.name).next().is_none())
-                    .cloned()
                     .collect();
                 if !inputs.is_empty() {
                     ui.label("Pin values");
                 }
+                // A variable's Set takes the variable's range and step.
+                let variable = node
+                    .key
+                    .strip_prefix("self.set.")
+                    .and_then(|name| asset.variable(name));
+                let assets = editor.asset_root().to_path_buf();
                 for pin in inputs {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} ({})", pin.name, pin.kind));
-                        let current = literal_to_text(node.pins.get(&pin.name));
-                        if let Some(text) =
-                            text_field(ui, tab, &format!("pin {id} {}", pin.name), &current)
-                        {
-                            let result = text_to_literal(&text).and_then(|value| {
+                        let ty = match &pin.kind {
+                            ackee_engine::graph::PinKind::Value(ty) => Some(ty),
+                            _ => None,
+                        };
+                        let (range, step) = match variable {
+                            Some(v) if pin.name == "Value" => (v.range, v.step),
+                            _ => (None, None),
+                        };
+                        if let Some(result) = typed_value(
+                            ui,
+                            tab,
+                            &format!("pin {id} {}", pin.name),
+                            ty,
+                            pin.asset,
+                            node.pins.get(&pin.name),
+                            range,
+                            step,
+                            &assets,
+                        ) {
+                            let result = result.and_then(|value| {
                                 tab.doc.set_pin_value(&section, id, &pin.name, value)
                             });
                             tab.report(result, "Changed a pin value");
@@ -660,14 +1393,50 @@ fn details(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry:
             if !node.settings.is_empty() {
                 ui.label("Settings");
             }
+            // A custom event's name and parameters as a signature is written (Phase 38).
+            let custom = tab.doc.custom_event(&section, id);
+            if let Some((event, params)) = &custom {
+                use ackee_editor_core::graph_editor::{fields_text, text_fields};
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    if let Some(text) = text_field(ui, tab, &format!("custom name {id}"), event) {
+                        let result = tab.doc.set_custom_event(&section, id, text.trim(), params);
+                        tab.report(result, "Renamed the event");
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Parameters");
+                    let key = format!("custom params {id}");
+                    if let Some(text) = text_field(ui, tab, &key, &fields_text(params)) {
+                        let result = text_fields(&text).and_then(|params| {
+                            tab.doc.set_custom_event(&section, id, event, &params)
+                        });
+                        tab.report(result, "Changed the parameters");
+                    }
+                });
+            }
             for (setting, value) in &node.settings {
+                if custom.is_some() && matches!(setting.as_str(), "name" | "params") {
+                    continue;
+                }
                 ui.horizontal(|ui| {
                     ui.label(setting);
-                    let current = literal_to_text(Some(value));
+                    // Text settings (a handler's name, an action's) are edited as they read,
+                    // without the quotes their RON has.
+                    let plain = matches!(value, PropertyLiteral::Text(_));
+                    let current = match value {
+                        PropertyLiteral::Text(text) => text.clone(),
+                        other => literal_to_text(Some(other)),
+                    };
                     if let Some(text) =
                         text_field(ui, tab, &format!("setting {id} {setting}"), &current)
                     {
-                        let result = text_to_literal(&text)
+                        let value = if plain {
+                            Ok(Some(PropertyLiteral::Text(text)))
+                        } else {
+                            text_to_literal(&text)
+                        };
+                        let result = value
                             .and_then(|value| tab.doc.set_setting(&section, id, setting, value));
                         tab.report(result, "Changed a setting");
                     }

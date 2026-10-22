@@ -27,6 +27,7 @@ mod hud;
 mod layout;
 mod menus;
 mod settings;
+mod tests;
 mod tuning;
 mod ui;
 mod world;
@@ -51,6 +52,8 @@ pub(crate) enum Screen {
 /// What the `boot` global says a fresh scene is for.
 const BOOT_MENU: f64 = 0.0;
 const BOOT_NEW_GAME: f64 = 1.0;
+/// A global that turns dev mode on like the scene's `dev_mode`, for tests: see `on_begin_play`.
+pub(crate) const DEV_REPLAY: &str = "dev_replay";
 
 pub(crate) const SLOTS: [&str; 4] = ["slot1", "slot2", "slot3", "checkpoint"];
 pub(crate) const CHECKPOINT: usize = 3;
@@ -371,6 +374,7 @@ impl Game {
         self.running = true;
         self.health = MAX_HEALTH;
         self.shield = MAX_SHIELD;
+        self.set_vitals(ctx);
         self.score = 0;
         self.kills = 0;
         self.shots = 0;
@@ -481,6 +485,7 @@ impl Game {
         self.sector = (g(ctx, "sector") as usize).min(SECTORS.len() - 1);
         self.health = g(ctx, "health") as f32;
         self.shield = g(ctx, "shield") as f32;
+        self.set_vitals(ctx);
         self.score = g(ctx, "score") as u32;
         self.kills = g(ctx, "kills") as u32;
         self.shots = g(ctx, "shots") as u32;
@@ -531,7 +536,9 @@ impl Game {
 impl Behaviour for Game {
     fn on_begin_play(&mut self, ctx: &mut Context<'_>) {
         self.resolve(ctx);
-        self.dev = ctx.global("dev_mode") > 0.5;
+        // `dev_replay` does the same for a test that plays a replay against the scene that
+        // ships: the scene does not name it, so New Game's reload carries it over.
+        self.dev = ctx.global("dev_mode") > 0.5 || ctx.global(DEV_REPLAY) > 0.5;
         // A load brings back the save's own rendering settings with its scene, and makes this
         // component anew; either way the player's settings go back on top.
         self.settings = Settings::load(ctx);
@@ -601,6 +608,7 @@ impl Game {
         }
         self.time += dt;
         self.sector_time += dt;
+        self.pull_vitals(ctx);
         self.look_and_move(ctx, dt);
         self.run_weapon(ctx, dt);
         self.run_world(ctx, dt);
@@ -616,6 +624,42 @@ impl Game {
             self.health = 0.0;
             self.sound(ctx, "lose", 0.8);
             self.open_menu(ctx, Screen::Dead);
+        }
+        self.push_vitals(ctx);
+    }
+
+    /// Health and shield are the player's attributes (Phase 54b), declared on the Player in the
+    /// level: the engine holds them, saves their bases and replicates them. The fields are
+    /// what a frame works on, read from the attributes as it starts. Damage and healing change
+    /// them through gameplay effects (`effects/hit.effect.ron`, `effects/medkit.effect.ron`),
+    /// read back at once; the shield's recharge is written back as the frame ends.
+    pub(crate) fn pull_vitals(&mut self, ctx: &Context<'_>) {
+        let me = ctx.entity();
+        if let Some(health) = ctx.attribute(me, "health") {
+            self.health = health;
+        }
+        if let Some(shield) = ctx.attribute(me, "shield") {
+            self.shield = shield;
+        }
+    }
+
+    /// Puts health and shield where a new run or a loaded save starts them: not damage or
+    /// healing, which go through effects, but the attributes' starting values.
+    pub(crate) fn set_vitals(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        ctx.set_attribute_base(me, "health", self.health);
+        self.push_vitals(ctx);
+    }
+
+    /// The shield's recharge, written back as the frame ends, and the tag it gives.
+    pub(crate) fn push_vitals(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        ctx.set_attribute_base(me, "shield", self.shield);
+        // A shield that is up is a tag other code can ask about.
+        if self.shield > 0.0 {
+            ctx.add_tag(me, "Status.Shielded");
+        } else {
+            ctx.remove_tag(me, "Status.Shielded");
         }
     }
 
@@ -752,4 +796,12 @@ impl Game {
     }
 }
 
-ackee::module!("breachline_rust", [Game]);
+ackee::module!(
+    "breachline_rust",
+    [
+        Game,
+        tests::StartsAtTheMenu,
+        tests::ClearsTheRing,
+        tests::RebindsOnTheContext
+    ]
+);

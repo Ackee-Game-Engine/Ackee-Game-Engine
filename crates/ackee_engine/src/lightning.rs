@@ -305,8 +305,13 @@ pub fn update_lightning(world: &mut World) {
         .map_or(Vec3::ZERO, |(transform, _)| transform.translation);
     for strike in &strikes {
         spawn_bolt(world, strike, cloud_base, tick, frames);
-        if let Some(path) = thunder.as_deref() {
-            let distance = camera.distance(strike.position);
+        let distance = camera.distance(strike.position);
+        // A varied storm (Phase 53g) chooses near or far thunder by the bolt's seed.
+        let path = world
+            .resource::<Weather>()
+            .and_then(|w| w.thunder_for(distance, strike.seed))
+            .or_else(|| thunder.clone());
+        if let Some(path) = path.as_deref() {
             let volume = 1.0 / (1.0 + distance / THUNDER_HALF_DISTANCE);
             // No pitch variation from the seed, though the seed is right there: a one-shot is
             // fired by path and volume through the request queue and has no handle to set a

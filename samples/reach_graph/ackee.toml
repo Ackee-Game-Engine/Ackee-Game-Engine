@@ -1,0 +1,13 @@
+[project]
+name = "reach_graph"
+language = "graph"
+
+[game]
+scene = "../reach_assets/level.ron"
+input = "../reach_assets/input.ron"
+
+# The probe as a graph, through Phase 36's engine nodes. It behaves exactly like
+# samples/reach_rust and samples/reach_cpp.
+[[graphs]]
+name = "reach_graph"
+dir = "graphs"

@@ -60,6 +60,8 @@ use super::{ClientSession, ServerSession, send};
 /// `lightning_rate` has been set to something absurd sends a message that still fits
 /// [`wire::max_from_server`] rather than one its own clients reject.
 const MAX_STRIKES: usize = 32;
+/// The most storm cells a message carries.
+const MAX_STORMS: usize = 32;
 
 /// Bytes a preset name may take on the wire. A name is a file stem (`storm`, `blizzard`).
 const MAX_PRESET_BYTES: usize = 128;
@@ -127,13 +129,7 @@ fn encode(state: &WeatherState) -> Vec<u8> {
     writer.write_bool(state.advance_time);
     writer.write_f32(state.latitude);
     writer.write_varint(u64::from(state.date));
-    writer.write_bits(
-        match state.precipitation_kind {
-            PrecipitationKind::Rain => 0,
-            PrecipitationKind::Snow => 1,
-        },
-        1,
-    );
+    writer.write_bits(u64::from(state.precipitation_kind.index()), 3);
     writer.write_varint(state.changes);
     // Every field, in the order `WEATHER_FIELDS` fixes, which is the order the hash uses: a
     // reshuffle there is a wire change here, and both are already not free to make.
@@ -156,6 +152,29 @@ fn encode(state: &WeatherState) -> Vec<u8> {
         }
         writer.write_bits(strike.seed, 64);
     }
+    writer.write_f32(state.humidity);
+    let storms = &state.storms[..state.storms.len().min(MAX_STORMS)];
+    writer.write_varint(storms.len() as u64);
+    for storm in storms {
+        writer.write_varint(storm.id);
+        let d = &storm.desc;
+        for value in [
+            storm.position[0],
+            storm.position[1],
+            storm.age,
+            d.radius,
+            d.precipitation,
+            d.lightning_rate,
+            d.wind,
+            d.grow,
+            d.hold,
+            d.decay,
+            d.drift,
+            d.chill,
+        ] {
+            writer.write_f32(value);
+        }
+    }
     writer.finish()
 }
 
@@ -174,10 +193,7 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Result<WeatherState, DecodeError>> 
         let latitude = reader.read_f32()?;
         let date = u32::try_from(reader.read_varint()?)
             .map_err(|_| DecodeError::Invalid("a date out of range"))?;
-        let precipitation_kind = match reader.read_bits(1)? {
-            0 => PrecipitationKind::Rain,
-            _ => PrecipitationKind::Snow,
-        };
+        let precipitation_kind = PrecipitationKind::from_index(reader.read_bits(3)? as u8);
         let changes = reader.read_varint()?;
         let mut fields = [Transition::default(); WEATHER_FIELDS.len()];
         for slot in &mut fields {
@@ -213,6 +229,44 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Result<WeatherState, DecodeError>> 
                 seed,
             });
         }
+        let humidity = reader.read_f32()?;
+        let count = usize::try_from(reader.read_varint()?)
+            .map_err(|_| DecodeError::Invalid("too many storms"))?;
+        if count > MAX_STORMS {
+            return Err(DecodeError::Invalid("too many storms"));
+        }
+        let mut storms = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = reader.read_varint()?;
+            let mut v = [0.0f32; 12];
+            for value in &mut v {
+                *value = reader.read_f32()?;
+            }
+            if v.iter().any(|x| !x.is_finite()) {
+                return Err(DecodeError::Invalid(
+                    "a storm with a number that is not finite",
+                ));
+            }
+            storms.push(crate::weather_map::StormCell {
+                id,
+                position: [v[0], v[1]],
+                age: v[2],
+                desc: ackee_scene::weather_map::StormCellDesc {
+                    radius: v[3],
+                    precipitation: v[4],
+                    lightning_rate: v[5],
+                    wind: v[6],
+                    grow: v[7],
+                    hold: v[8],
+                    decay: v[9],
+                    drift: v[10],
+                    chill: v[11],
+                },
+            });
+        }
+        if !humidity.is_finite() {
+            return Err(DecodeError::Invalid("a humidity that is not finite"));
+        }
         if !time_of_day.is_finite() || !day_length.is_finite() || !latitude.is_finite() {
             return Err(DecodeError::Invalid(
                 "a clock with a number that is not finite",
@@ -230,6 +284,8 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Result<WeatherState, DecodeError>> 
             fields,
             preset: (!preset.is_empty()).then_some(preset),
             strikes,
+            storms,
+            humidity,
         })
     })())
 }
@@ -237,8 +293,18 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Result<WeatherState, DecodeError>> 
 /// The state to send, with the bolts collected since the last message in place of the ones the
 /// current tick happens to hold.
 fn outgoing(world: &World, sync: &WeatherSync) -> Option<WeatherState> {
-    let mut state = world.resource::<Weather>()?.state();
+    let mut state = full_state(world)?;
     state.strikes.clone_from(&sync.strikes);
+    Some(state)
+}
+
+/// The weather and the map's movers, as the wire carries them.
+fn full_state(world: &World) -> Option<WeatherState> {
+    let mut state = world.resource::<Weather>()?.state();
+    if let Some(map) = world.resource::<crate::weather_map::WeatherMap>() {
+        state.storms.clone_from(&map.storms);
+        state.humidity = map.humidity;
+    }
     Some(state)
 }
 
@@ -272,7 +338,7 @@ pub(super) fn send_if_due(world: &mut World, session: &mut ServerSession) {
 /// struck, and a newcomer flashing for a bolt it never saw the build-up to is worse than
 /// missing it.
 pub(super) fn send_to_joined(world: &World, session: &mut ServerSession, joined: &[PeerId]) {
-    let Some(mut state) = world.resource::<Weather>().map(Weather::state) else {
+    let Some(mut state) = full_state(world) else {
         return;
     };
     state.strikes.clear();
@@ -339,6 +405,11 @@ pub(super) fn apply(world: &mut World, session: &mut ClientSession, bytes: &[u8]
     weather.apply_state(&state);
     weather.fast_forward(latency);
     session.stats.weather_messages += 1;
+    // The storms are the server's: a client joining mid-storm is under it at once.
+    if let Some(map) = world.resource_mut::<crate::weather_map::WeatherMap>() {
+        map.set_storms(state.storms);
+        map.humidity = state.humidity;
+    }
 }
 
 #[cfg(test)]

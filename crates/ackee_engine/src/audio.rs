@@ -158,8 +158,23 @@ pub fn stop(world: &mut World, handle: SoundHandle, seconds: f32) {
     );
 }
 
-/// Sets a bus's volume. It multiplies everything playing on that bus.
+pub use ackee_audio::bus_volume_setting;
+
+/// Sets a bus's volume. It multiplies everything playing on that bus. The volume is kept in
+/// the player's settings and set again at the next start.
 pub fn set_bus_volume(world: &mut World, bus: Bus, volume: f32) {
+    let volume = if volume.is_finite() {
+        volume.max(0.0)
+    } else {
+        1.0
+    };
+    if let Some(settings) = world.resource_mut::<ackee_scene::PlayerSettings>() {
+        let key = bus_volume_setting(bus);
+        if settings.values.get(&key) != Some(&f64::from(volume)) {
+            settings.values.insert(key, f64::from(volume));
+            settings.dirty = true;
+        }
+    }
     request(
         world,
         AudioRequest::BusVolume {
@@ -167,6 +182,354 @@ pub fn set_bus_volume(world: &mut World, bus: Bus, volume: f32) {
             volume,
         },
     );
+}
+
+/// A bus's volume: as last set (this frame included), from the player's settings, or 1.
+pub fn bus_volume(world: &World, bus: Bus) -> f32 {
+    world
+        .resource::<ackee_scene::PlayerSettings>()
+        .and_then(|settings| settings.values.get(&bus_volume_setting(bus)).copied())
+        .map_or(1.0, |volume| volume as f32)
+}
+
+/// Sets every bus to the volume the player's settings keep for it (at start), the project's
+/// own buses included once [`configure_mix`] has named them.
+pub fn apply_saved_bus_volumes(world: &mut World) {
+    for bus in Bus::all() {
+        let saved = world
+            .resource::<ackee_scene::PlayerSettings>()
+            .and_then(|settings| settings.values.get(&bus_volume_setting(bus)).copied());
+        if let (Some(volume), Some(audio)) = (saved, world.resource_mut::<Audio>()) {
+            audio.set_bus_volume(bus, volume as f32);
+        }
+    }
+}
+
+/// Sounds whose files are larger than `kilobytes` stream rather than being decoded whole
+/// (`[audio] stream_over_kb` in `ackee.toml`; `None` streams only sounds marked by a
+/// `<sound>.stream` side-car).
+pub fn set_stream_over_kb(world: &mut World, kilobytes: Option<u32>) {
+    if let Some(audio) = world.resource_mut::<Audio>() {
+        audio.set_stream_over(kilobytes.map(|kb| u64::from(kb) * 1024));
+    }
+}
+
+/// Sets up the project's mix from its `[audio]` section (Phase 40a): its own buses, which
+/// buses duck under which, the master bus's compressor and limiter, and its snapshots. A world
+/// with no audio does nothing. An error names what the section gets wrong; nothing of it is
+/// used then.
+pub fn configure_mix(
+    world: &mut World,
+    section: &ackee_project::AudioSection,
+) -> Result<(), String> {
+    let config = mix_config(section);
+    let Some(audio) = world.resource_mut::<Audio>() else {
+        let fixed: Vec<&str> = Bus::ALL.iter().map(|bus| bus.name()).collect();
+        return ackee_audio::mix::validate(&config, &fixed);
+    };
+    audio.configure(&config)?;
+    audio.set_doppler(section.doppler.unwrap_or(1.0));
+    crate::sound_occlusion::configure(world, section.occlusion.as_ref());
+    crate::impact_sounds::configure(world, &section.impacts);
+    // The player's volumes for the project's own buses: the fixed ones had theirs at start.
+    for def in &config.buses {
+        let Some(bus) = Bus::parse(&def.name) else {
+            continue;
+        };
+        let saved = world
+            .resource::<ackee_scene::PlayerSettings>()
+            .and_then(|settings| settings.values.get(&bus_volume_setting(bus)).copied());
+        if let (Some(volume), Some(audio)) = (saved, world.resource_mut::<Audio>()) {
+            audio.set_bus_volume(bus, volume as f32);
+        }
+    }
+    Ok(())
+}
+
+/// The mix an `[audio]` section describes.
+pub fn mix_config(section: &ackee_project::AudioSection) -> MixConfig {
+    MixConfig {
+        buses: section
+            .buses
+            .iter()
+            .map(|bus| BusDef {
+                name: bus.name.clone(),
+                parent: bus.parent.clone(),
+            })
+            .collect(),
+        ducks: section
+            .ducks
+            .iter()
+            .map(|duck| DuckDef {
+                bus: duck.bus.clone(),
+                by: duck.by.clone(),
+                settings: DuckSettings {
+                    amount_db: duck.amount_db,
+                    threshold_db: duck.threshold_db,
+                    attack: duck.attack,
+                    release: duck.release,
+                },
+            })
+            .collect(),
+        snapshots: section
+            .snapshots
+            .iter()
+            .map(|(name, buses)| {
+                let buses = buses
+                    .iter()
+                    .map(|(bus, settings)| {
+                        (
+                            bus.clone(),
+                            SnapshotBus {
+                                volume: settings.volume,
+                                low_pass: settings.low_pass,
+                                high_pass: settings.high_pass,
+                                eq: [settings.low_shelf, settings.peak, settings.high_shelf].map(
+                                    |band| {
+                                        band.map(|band| EqBand {
+                                            freq: band.freq,
+                                            gain_db: band.gain_db,
+                                            q: band.q,
+                                        })
+                                    },
+                                ),
+                            },
+                        )
+                    })
+                    .collect();
+                (name.clone(), Snapshot { buses })
+            })
+            .collect(),
+        master: MasterDynamics {
+            compressor: section.master.compressor.map(|c| CompressorSettings {
+                threshold_db: c.threshold_db,
+                ratio: c.ratio,
+                knee_db: c.knee_db,
+                attack: c.attack,
+                release: c.release,
+                makeup_db: c.makeup_db,
+            }),
+            limiter_db: section.master.limiter_db,
+        },
+    }
+}
+
+/// A filter as a request carries it.
+pub fn filter_request(filter: FilterSettings) -> ackee_scene::FilterRequest {
+    ackee_scene::FilterRequest {
+        low_pass: filter.low_pass,
+        high_pass: filter.high_pass,
+        eq: filter.eq.map(|band| [band.freq, band.gain_db, band.q]),
+    }
+}
+
+/// A filter from a request.
+pub fn filter_from_request(filter: ackee_scene::FilterRequest) -> FilterSettings {
+    FilterSettings {
+        low_pass: filter.low_pass,
+        high_pass: filter.high_pass,
+        eq: filter
+            .eq
+            .map(|[freq, gain_db, q]| EqBand { freq, gain_db, q }),
+    }
+    .clamped()
+}
+
+/// Sends a bus's filters towards `filter` over `seconds` (Phase 40a).
+pub fn set_bus_filter(world: &mut World, bus: Bus, filter: FilterSettings, seconds: f32) {
+    request(
+        world,
+        AudioRequest::BusFilter {
+            bus: bus.index(),
+            filter: filter_request(filter),
+            seconds,
+        },
+    );
+}
+
+/// Sends a loop's or a positional sound's own filters towards `filter` over `seconds`.
+pub fn set_voice_filter(
+    world: &mut World,
+    handle: SoundHandle,
+    filter: FilterSettings,
+    seconds: f32,
+) {
+    request(
+        world,
+        AudioRequest::VoiceFilter {
+            handle: handle.0,
+            filter: filter_request(filter),
+            seconds,
+        },
+    );
+}
+
+/// Sends one of a bus's EQ bands (0 the low shelf, 1 the peak, 2 the high shelf) towards
+/// `band` over `seconds`, leaving the bus's cutoffs and its other bands where they were sent
+/// (Phase 40a). False for a band index that is not one.
+pub fn set_bus_eq(world: &mut World, bus: Bus, index: usize, band: EqBand, seconds: f32) -> bool {
+    if index >= 3 {
+        return false;
+    }
+    request(
+        world,
+        AudioRequest::BusEq {
+            bus: bus.index(),
+            band: index as u8,
+            eq: [band.freq, band.gain_db, band.q],
+            seconds,
+        },
+    );
+    true
+}
+
+/// [`set_bus_eq`] for a loop's or a positional sound's own filters.
+pub fn set_voice_eq(
+    world: &mut World,
+    handle: SoundHandle,
+    index: usize,
+    band: EqBand,
+    seconds: f32,
+) -> bool {
+    if index >= 3 {
+        return false;
+    }
+    request(
+        world,
+        AudioRequest::VoiceEq {
+            handle: handle.0,
+            band: index as u8,
+            eq: [band.freq, band.gain_db, band.q],
+            seconds,
+        },
+    );
+    true
+}
+
+/// An EQ band from a request, in its range.
+fn eq_from_request([freq, gain_db, q]: [f32; 3]) -> EqBand {
+    let mut filter = FilterSettings::OFF;
+    filter.eq[1] = EqBand { freq, gain_db, q };
+    filter.clamped().eq[1]
+}
+
+/// Tells the audio record which frame it is (the frame its container, occlusion and ducking
+/// lines name), from the engine's clock. Every system that can write one of those calls it
+/// first, so a line names the frame it was written in.
+pub(crate) fn stamp_frame(world: &mut World) {
+    let frame = world
+        .resource::<ackee_core::Time>()
+        .map_or(0, ackee_core::Time::frame);
+    if let Some(audio) = world.resource_mut::<Audio>() {
+        audio.set_frame(frame);
+    }
+}
+
+/// Sends one of the project's snapshots towards `weight` (0 out, 1 in) over `seconds`. Whether
+/// the project has it is known at once, so a name it lacks is refused here rather than later.
+pub fn blend_snapshot(world: &mut World, name: &str, weight: f32, seconds: f32) -> bool {
+    let known = world
+        .resource::<Audio>()
+        .is_some_and(|audio| audio.snapshot_names().any(|n| n == name));
+    if known {
+        request(
+            world,
+            AudioRequest::Snapshot {
+                name: name.to_owned(),
+                weight,
+                seconds,
+            },
+        );
+    }
+    known
+}
+
+/// Plays the `*.music.ron` track at `path` (relative to the asset directory) on `quantize` of
+/// the track playing, fading that one out over `fade` seconds (Phase 40e).
+pub fn music_play(world: &mut World, path: &str, quantize: Quantize, fade: f32) {
+    request(
+        world,
+        AudioRequest::MusicPlay {
+            path: path.to_owned(),
+            quantize: quantize_index(quantize),
+            fade,
+        },
+    );
+}
+
+/// Plays a one-shot on `quantize` of the music, on the music's bus.
+pub fn music_stinger(world: &mut World, path: &str, quantize: Quantize, volume: f32) {
+    request(
+        world,
+        AudioRequest::MusicStinger {
+            path: path.to_owned(),
+            quantize: quantize_index(quantize),
+            volume,
+        },
+    );
+}
+
+/// Sends the music's intensity towards `value` (0 to 1) over `seconds`.
+pub fn music_intensity(world: &mut World, value: f32, seconds: f32) {
+    request(world, AudioRequest::MusicIntensity { value, seconds });
+}
+
+/// Fades the music out over `fade` seconds from `quantize` of what is playing.
+pub fn music_stop(world: &mut World, quantize: Quantize, fade: f32) {
+    request(
+        world,
+        AudioRequest::MusicStop {
+            quantize: quantize_index(quantize),
+            fade,
+        },
+    );
+}
+
+/// A quantize's number in a request (and the ABI): 0 now, 1 beat, 2 bar.
+pub fn quantize_index(quantize: Quantize) -> u8 {
+    match quantize {
+        Quantize::Now => 0,
+        Quantize::Beat => 1,
+        Quantize::Bar => 2,
+    }
+}
+
+/// Plays a voice of the sound container at `path` (a `*.sound.ron` asset, relative to the
+/// asset directory) at `volume` times what the container chooses, and returns its handle,
+/// stopped like a loop's (Phase 40d).
+pub fn play_container(world: &mut World, path: &str, volume: f32) -> SoundHandle {
+    let handle = allocate(world);
+    request(
+        world,
+        AudioRequest::Container {
+            handle: handle.0,
+            path: path.to_owned(),
+            position: None,
+            volume,
+        },
+    );
+    handle
+}
+
+/// [`play_container`] at a point, heard as the container's `spatial` says (the default
+/// [`Spatial`] where it says nothing).
+pub fn play_container_at(
+    world: &mut World,
+    path: &str,
+    position: Vec3,
+    volume: f32,
+) -> SoundHandle {
+    let handle = allocate(world);
+    request(
+        world,
+        AudioRequest::Container {
+            handle: handle.0,
+            path: path.to_owned(),
+            position: Some(position.to_array()),
+            volume,
+        },
+    );
+    handle
 }
 
 /// Takes a bus's reverb from the scene's reverb zones and sends it towards `reverb` over
@@ -277,18 +640,37 @@ pub fn update_spatial_audio(world: &mut World) {
         .iter()
         .map(|(&handle, &entity)| (handle, world_position(world, entity)))
         .collect();
+    let dt = world
+        .resource::<ackee_core::Time>()
+        .map_or(0.0, ackee_core::Time::delta_secs);
+    stamp_frame(world);
     let audio = world.resource_mut::<Audio>().expect("checked above");
     audio.poll();
+    // Snapshot blends and bus filter eases move with the frame's time (Phase 40a).
+    audio.advance(dt);
+    // Velocities are how far things moved this frame (Phase 40c): a camera or an entity that
+    // jumps gives a large one, which the Doppler shift's clamp keeps to an octave.
+    let velocity = |from: Vec3, to: Vec3| {
+        if dt > 0.0 {
+            (to - from) / dt
+        } else {
+            Vec3::ZERO
+        }
+    };
     if let Some(camera) = camera {
+        let before = audio.listener();
         audio.set_listener(Listener {
             position: camera.translation,
             right: (camera.rotation * Vec3::X).normalize_or(Vec3::X),
+            forward: (camera.rotation * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z),
+            velocity: velocity(before.position, camera.translation),
         });
     }
     let mut gone = Vec::new();
     for (handle, position) in moves {
-        match position {
-            Some(position) if audio.spatial_sound(handle).is_some() => {
+        match (position, audio.spatial_sound(handle).map(|s| s.position)) {
+            (Some(position), Some(before)) => {
+                audio.set_velocity(handle, velocity(before, position));
                 audio.set_position(handle, position);
             }
             _ => gone.push(handle),
@@ -306,9 +688,28 @@ pub fn update_spatial_audio(world: &mut World) {
 /// Applies a frame's audio requests, in order. Called by `process_requests` after the
 /// one-shots, so that a loop started in the same frame as a one-shot is recorded after it.
 pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest>) {
+    // A positional sound is a noise agents can hear (Phase 45c), as loud as it carries, whether
+    // or not this machine has a device to play it on.
+    for request in &requests {
+        if let AudioRequest::PlayAt {
+            position,
+            volume,
+            max_distance,
+            ..
+        } = request
+        {
+            crate::perception::report_noise(
+                world,
+                Vec3::from_array(*position),
+                max_distance * volume.max(0.0),
+                None,
+            );
+        }
+    }
     if requests.is_empty() || world.resource::<Audio>().is_none() {
         return;
     }
+    stamp_frame(world);
     for request in requests {
         // An attachment needs the entity's place and name as well as the audio.
         let request = match request {
@@ -333,6 +734,42 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
                     .expect("inserted above")
                     .0
                     .insert(handle, entity);
+                continue;
+            }
+            request => request,
+        };
+        // A container's voice draws from the sound random numbers before it reaches the audio.
+        let request = match request {
+            AudioRequest::MusicPlay {
+                path,
+                quantize,
+                fade,
+            } => {
+                crate::music::play(world, root, &path, Quantize::from_index(quantize), fade);
+                continue;
+            }
+            AudioRequest::MusicStop { quantize, fade } => {
+                let quantize = Quantize::from_index(quantize);
+                crate::synths::note_music(world, None, quantize, fade);
+                if let Some(audio) = world.resource_mut::<Audio>() {
+                    audio.music_stop(quantize, fade);
+                }
+                continue;
+            }
+            AudioRequest::Container {
+                handle,
+                path,
+                position,
+                volume,
+            } => {
+                crate::sound_containers::play(
+                    world,
+                    root,
+                    SoundHandle(handle),
+                    &path,
+                    position.map(Vec3::from_array),
+                    volume,
+                );
                 continue;
             }
             request => request,
@@ -416,9 +853,65 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
                 },
                 looping,
             ),
+            AudioRequest::BusFilter {
+                bus,
+                filter,
+                seconds,
+            } => audio.set_bus_filter(Bus::from_index(bus), filter_from_request(filter), seconds),
+            AudioRequest::VoiceFilter {
+                handle,
+                filter,
+                seconds,
+            } => audio.set_voice_filter(SoundHandle(handle), filter_from_request(filter), seconds),
+            AudioRequest::BusEq {
+                bus,
+                band,
+                eq,
+                seconds,
+            } => {
+                audio.set_bus_eq(
+                    Bus::from_index(bus),
+                    usize::from(band),
+                    eq_from_request(eq),
+                    seconds,
+                );
+            }
+            AudioRequest::VoiceEq {
+                handle,
+                band,
+                eq,
+                seconds,
+            } => {
+                audio.set_voice_eq(
+                    SoundHandle(handle),
+                    usize::from(band),
+                    eq_from_request(eq),
+                    seconds,
+                );
+            }
+            AudioRequest::Snapshot {
+                name,
+                weight,
+                seconds,
+            } => {
+                if let Err(error) = audio.blend_snapshot(&name, weight, seconds) {
+                    ackee_core::log::warn!(%error, "snapshot not blended");
+                }
+            }
             AudioRequest::BusReverb { .. }
             | AudioRequest::ClearBusReverb { .. }
-            | AudioRequest::Attach { .. } => {}
+            | AudioRequest::Attach { .. }
+            | AudioRequest::Container { .. }
+            | AudioRequest::MusicPlay { .. } => {}
+            AudioRequest::MusicStinger {
+                path,
+                quantize,
+                volume,
+            } => audio.music_stinger(root.join(path), Quantize::from_index(quantize), volume),
+            AudioRequest::MusicIntensity { value, seconds } => {
+                audio.music_intensity(value, seconds)
+            }
+            AudioRequest::MusicStop { .. } => {}
         }
     }
 }
@@ -611,15 +1104,15 @@ impl Ambience {
 
 /// A bed starts once its level is over this. Above the floor, so that a trace of wind in an
 /// otherwise still scene does not start a loop nobody can hear.
-const AMBIENCE_START: f32 = 0.05;
+pub(crate) const AMBIENCE_START: f32 = 0.05;
 /// And stops once it is back under this. Lower than the start, so that a level hovering around
 /// the threshold does not start and stop the loop every tick.
-const AMBIENCE_STOP: f32 = 0.02;
+pub(crate) const AMBIENCE_STOP: f32 = 0.02;
 /// The smallest change worth a fade, for the same reason: a level that drifts by a thousandth
 /// a tick should not post a request a tick.
-const AMBIENCE_STEP: f32 = 0.05;
+pub(crate) const AMBIENCE_STEP: f32 = 0.05;
 /// How long a bed takes to reach a new level, and to fade out when it stops.
-const AMBIENCE_FADE: f32 = 1.5;
+pub(crate) const AMBIENCE_FADE: f32 = 1.5;
 
 /// Fixed update, after the delayed sounds: starts, fades and stops the ambience beds as their
 /// levels change.

@@ -58,6 +58,9 @@ tick_rate = 60             # server simulation ticks per second: the fixed step 
 snapshot_rate = 30         # snapshots per second sent to each client, at most tick_rate
 port = 7777                # the server's UDP port
 max_clients = 16           # 1 to 1024
+rejoin_grace = 30          # seconds a dropped client's seat is kept; 0 lets it go at once
+voice_chat = false         # open players' microphones for voice chat
+host_migration = false     # a listen server's clients carry the game on when its host leaves
 
 [cook]
 compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGBA8 mips
@@ -65,6 +68,10 @@ quantize_meshes = true     # snap character meshes onto the cooked format's 16-b
 compress_animations = false # drop animation keys nobody can see; off by default, see below
 stream_textures = true     # split material textures of stream_min_size and up for streaming
 stream_min_size = 256      # texels on the larger side
+
+[tools]                    # where heavy tool work runs; see "GPU tools"
+device = "auto"            # "gpu" or "cpu"; --gpu and --cpu on a command override it
+verify = false             # run the GPU and the CPU both and fail where they differ (--verify)
 
 [demo]                     # projects without [game]: components for the demo cube
 components = ["Rotator"]
@@ -94,6 +101,13 @@ half-millimetre is worth, and expect `ackee parity` to disagree with the loose f
 The **asset directory** is the scene's directory. Paths in scenes and prefabs, and the paths
 gameplay code passes to `spawn_prefab`, `play_sound` or `ui_image`, are relative to it. The
 input map must be inside it for the game to be packaged.
+
+### `[tools]`
+
+`auto` puts a task on the GPU only where its GPU path gives the CPU's bytes, so a default cook
+packs the same bytes on every machine, GPU or not. `gpu` also takes the paths that are only
+close (block compression, within a stated PSNR), and changes the pack's hashes. See
+[GPU tools](../gpu-tools.md).
 
 ### `[mcp]`
 
@@ -161,10 +175,25 @@ Gameplay's debug lines (drawn unless `lines = false`) and the key that opens the
 performance overlay (`F10` unless named, `"none"` for no overlay). See
 [Profiling](../profiling.md#the-performance-overlay).
 
+`profile_stream = true` lets a packaged build serve its profiler with `--profile-port`
+([Profiling a running game](../profiling.md#profiling-a-running-game)); a run from `ackee run`
+always may.
+
 ```toml
 [debug]
 lines = false
 overlay_key = "Backquote"
+profile_stream = false
+```
+
+### `[editor]`
+
+Editor extensions the editor loads with the project, never packaged: libraries relative to the
+project, without the platform's `lib`/`.so`/`.dll`. See [Editor extensions](../editor-extensions.md).
+
+```toml
+[editor]
+extensions = ["tools/target/debug/level_tools"]
 ```
 
 ## `game.toml`

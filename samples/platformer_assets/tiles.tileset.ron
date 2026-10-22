@@ -1,0 +1,368 @@
+(
+    sheet: "tiles.png",
+    tile_size: (16, 16),
+    columns: 8,
+    count: 56,
+    spacing: 0,
+    margin: 0,
+    tiles: {
+        0: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        1: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        2: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        3: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        4: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        5: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        6: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        7: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        8: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        9: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        10: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        11: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        12: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        13: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        14: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        15: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        16: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        17: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        18: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        19: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        20: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        21: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        22: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        23: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        24: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        25: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        26: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        27: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        28: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        29: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        30: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        31: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        32: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        33: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        34: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        35: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        36: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        37: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        38: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        39: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        40: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        41: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        42: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        43: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        44: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        45: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        46: (
+            collision: Full,
+            tags: [
+                "ground",
+            ],
+            animation: None,
+        ),
+        47: (
+            collision: r#None,
+            tags: [
+                "hurts",
+            ],
+            animation: None,
+        ),
+        48: (
+            collision: r#None,
+            tags: [
+                "coin",
+            ],
+            animation: Some((
+                frames: [
+                    48,
+                    49,
+                    50,
+                    49,
+                ],
+                fps: 8.0,
+            )),
+        ),
+    },
+    terrains: [
+        (
+            name: "ground",
+            rule: Blob,
+            first: 0,
+        ),
+    ],
+)

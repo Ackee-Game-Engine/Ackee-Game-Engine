@@ -32,6 +32,11 @@ pub struct FlyGrid {
 }
 
 impl FlyGrid {
+    /// Moves the grid by `-delta` with the rest of the world (Phase 55c).
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        self.origin -= delta;
+    }
+
     /// Builds the grid for `agent` from every triangle of `input` within the bounds.
     pub fn build(input: &NavInput, settings: &BakeSettings, agent: &AgentType) -> Self {
         let cell = settings.fly_cell_size.max(agent.radius * 2.0).max(0.05);

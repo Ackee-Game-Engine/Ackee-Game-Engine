@@ -13,4 +13,5 @@ find_package(ackee CONFIG REQUIRED PATHS "${CMAKE_CURRENT_LIST_DIR}/../../sdk/cp
 # list in samples/character_rust/src/lib.rs so both run identically.
 ackee_add_module(character_cpp SOURCES
     src/studio_camera.cpp
-    src/character_stage.cpp)
+    src/character_stage.cpp
+    src/reach.cpp)

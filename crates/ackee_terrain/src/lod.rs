@@ -154,6 +154,13 @@ impl SelectedNode {
 pub trait LodSource {
     /// The bounds of tile `(x, z)`, if it is loaded.
     fn bounds(&self, x: u32, z: u32) -> Option<&TileBounds>;
+
+    /// The loaded tiles, when the source can list them: selection then visits those rather
+    /// than every tile of the grid, which for a sparse terrain of 4096 × 4096 tiles (Phase
+    /// 55b) is the difference between a few dozen lookups and sixteen million.
+    fn loaded(&self) -> Option<Vec<(u32, u32)>> {
+        None
+    }
 }
 
 /// Selects the nodes to draw from `camera` (in the terrain entity's space). `visible` is asked
@@ -168,22 +175,30 @@ pub fn select(
     out: &mut Vec<SelectedNode>,
 ) {
     let (width, depth) = layout.tiles;
-    for z in 0..depth {
-        for x in 0..width {
-            let Some(bounds) = source.bounds(x, z) else {
-                continue;
-            };
-            let mut walk = Walk {
-                layout,
-                bounds,
-                tile: (x, z),
-                camera,
-                ranges,
-                visible: &mut *visible,
-                out: &mut *out,
-            };
-            walk.node((0, 0), ROOT_LEVEL);
+    // Row by row either way, so the nodes come out in the same order.
+    let tiles: Vec<(u32, u32)> = match source.loaded() {
+        Some(mut loaded) => {
+            loaded.sort_unstable_by_key(|&(x, z)| (z, x));
+            loaded
         }
+        None => (0..depth)
+            .flat_map(|z| (0..width).map(move |x| (x, z)))
+            .collect(),
+    };
+    for (x, z) in tiles {
+        let Some(bounds) = source.bounds(x, z) else {
+            continue;
+        };
+        let mut walk = Walk {
+            layout,
+            bounds,
+            tile: (x, z),
+            camera,
+            ranges,
+            visible: &mut *visible,
+            out: &mut *out,
+        };
+        walk.node((0, 0), ROOT_LEVEL);
     }
 }
 

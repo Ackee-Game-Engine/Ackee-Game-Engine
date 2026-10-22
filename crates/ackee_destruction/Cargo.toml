@@ -1,0 +1,16 @@
+[package]
+name = "ackee_destruction"
+description = "Destruction and soft bodies: meshes fractured at cook time into geometry collections, strain that breaks them at run time, and XPBD soft bodies of tetrahedra (Phase 62)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ron.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

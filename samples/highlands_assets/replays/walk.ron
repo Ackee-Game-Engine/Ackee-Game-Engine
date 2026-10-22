@@ -1,0 +1,11 @@
+// A walk up the valley road: north along it into the forest, the camera swung round to look
+// back down the valley, and on. Frames are 60 Hz; `ackee parity` takes its screenshot at frame
+// 300 and the engine's test simulates 480.
+(
+    events: [
+        (frame: 12, key: KeyW, down: true),
+        (frame: 160, key: KeyE, down: true),
+        (frame: 250, key: KeyE, down: false),
+        (frame: 470, key: KeyW, down: false),
+    ],
+)

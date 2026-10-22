@@ -5,10 +5,16 @@
 //!
 //! - **Distance.** Full volume within [`Spatial::min_distance`], silent beyond
 //!   [`Spatial::max_distance`], and between them the [`Rolloff`] law.
-//! - **Direction.** The pan is the sine of the angle from straight ahead towards the
-//!   listener's right, so a sound to the left is in the left speaker; a sound closer than the
-//!   minimum distance is pulled towards the middle, so walking through one does not snap it
-//!   from ear to ear.
+//! - **Direction** (Phase 40c). The pan follows the angle from straight ahead in a straight
+//!   line, hard over at 90 degrees, so a sound sweeps across the speakers at an even rate as
+//!   the listener turns (the old pan was that angle's sine, which crowds the sides), and the
+//!   speakers keep equal power across the sweep. A sound behind is panned as its mirror in
+//!   front and given a **rear cue**: up to [`REAR_DB`] quieter in both ears and low-passed at
+//!   [`REAR_LOW_PASS`] Hz directly behind. A sound closer than the minimum distance is pulled
+//!   towards the middle, so walking through one does not snap it from ear to ear.
+//! - **Motion** (Phase 40c). The listener's and the source's velocities give a Doppler shift,
+//!   `(c - v_listener) / (c - v_source)` along the line between them with `c` the speed of
+//!   sound, clamped to an octave either way.
 //!
 //! The gains here are what the device plays: [`stereo_gains`] is kira's own panning law
 //! (`Frame::panned`), so a test that reads them reads what reaches the speakers. Everything is
@@ -126,20 +132,36 @@ impl Spatial {
     }
 }
 
+/// The speed of sound in dry air at 20 °C, in metres a second, for the Doppler shift.
+pub const SPEED_OF_SOUND: f32 = 343.0;
+/// How much quieter a sound directly behind the listener is, in decibels.
+pub const REAR_DB: f32 = -4.0;
+/// The low-pass a sound directly behind the listener is given, in Hz; to the side, none.
+pub const REAR_LOW_PASS: f32 = 6_000.0;
+/// The Doppler shift's limit either way: an octave.
+pub const MAX_DOPPLER: f32 = 2.0;
+
 /// Where a positional sound is heard from: the active camera.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Listener {
     pub position: Vec3,
     /// The listener's right, a unit vector: what the pan is measured against.
     pub right: Vec3,
+    /// The way the listener faces, a unit vector: what tells front from back (Phase 40c).
+    pub forward: Vec3,
+    /// How fast the listener is moving, in metres a second (Phase 40c).
+    pub velocity: Vec3,
 }
 
 impl Default for Listener {
-    /// At the origin with +X on its right, as a camera with no rotation is.
+    /// At the origin with +X on its right, facing -Z and still, as a camera with no rotation
+    /// is.
     fn default() -> Self {
         Self {
             position: Vec3::ZERO,
             right: Vec3::X,
+            forward: Vec3::NEG_Z,
+            velocity: Vec3::ZERO,
         }
     }
 }
@@ -147,34 +169,119 @@ impl Default for Listener {
 /// What a positional sound sounds like where the listener is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpatialMix {
-    /// The volume after distance, before panning.
+    /// The volume after distance, occlusion and the rear cue, before panning.
     pub gain: f32,
     /// -1 hard left, 0 the middle, 1 hard right.
     pub pan: f32,
     /// The left and right speakers' gains: [`stereo_gains`] of the two above.
     pub left: f32,
     pub right: f32,
+    /// The Doppler shift: what the sound's playback rate is multiplied by.
+    pub pitch: f32,
+    /// How far behind the listener the sound is, 0 (to the side or ahead) to 1 (directly
+    /// behind): how much of the rear low-pass it gets.
+    pub rear: f32,
+}
+
+/// How a sound reaches the listener beyond where it is (Phases 40b and 40c): the way through
+/// the rooms' open portals, how much a wall is in the way, and how it moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Heard {
+    /// The way through the rooms: heard from `via` (the first portal), `length` metres in all.
+    pub route: Option<Route>,
+    /// What occlusion leaves of its volume, linear: 1 for nothing in the way.
+    pub gain: f32,
+    /// The source's velocity, in metres a second.
+    pub velocity: Vec3,
+    /// How much of the Doppler shift to give: 1 is the physical amount, 0 none.
+    pub doppler: f32,
+}
+
+impl Default for Heard {
+    fn default() -> Self {
+        Self {
+            route: None,
+            gain: 1.0,
+            velocity: Vec3::ZERO,
+            doppler: 1.0,
+        }
+    }
+}
+
+/// The Doppler shift for a source at `source` moving at `source_velocity`, heard by `listener`,
+/// scaled by `scale` (1 is physical), clamped to [`MAX_DOPPLER`] either way.
+pub fn doppler(listener: &Listener, source: Vec3, source_velocity: Vec3, scale: f32) -> f32 {
+    let offset = listener.position - source;
+    let distance = offset.length();
+    if !(distance > 1e-6 && distance.is_finite()) || scale <= 0.0 || !scale.is_finite() {
+        return 1.0;
+    }
+    // Speeds along the line from the source to the listener, kept well short of sound.
+    let towards = offset / distance;
+    let limit = SPEED_OF_SOUND * 0.9;
+    let listener_speed = (listener.velocity.dot(towards) * scale).clamp(-limit, limit);
+    let source_speed = (source_velocity.dot(towards) * scale).clamp(-limit, limit);
+    let ratio = (SPEED_OF_SOUND - listener_speed) / (SPEED_OF_SOUND - source_speed);
+    if ratio.is_finite() {
+        ratio.clamp(1.0 / MAX_DOPPLER, MAX_DOPPLER)
+    } else {
+        1.0
+    }
+}
+
+/// A way through the rooms: [`Heard::route`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Route {
+    pub via: Vec3,
+    pub length: f32,
 }
 
 /// How a sound at `position` playing at `volume` is heard by `listener`.
 pub fn mix(listener: &Listener, position: Vec3, volume: f32, spatial: &Spatial) -> SpatialMix {
+    mix_heard(listener, position, volume, spatial, &Heard::default())
+}
+
+/// [`mix`] for a sound that reaches the listener as `heard` says: from the first portal on its
+/// way and as far away as the way is long, and quieter by its occlusion.
+pub fn mix_heard(
+    listener: &Listener,
+    position: Vec3,
+    volume: f32,
+    spatial: &Spatial,
+    heard: &Heard,
+) -> SpatialMix {
     let spatial = spatial.clamped();
+    let (position, travelled) = match heard.route {
+        Some(route) => (route.via, Some(route.length)),
+        None => (position, None),
+    };
     let offset = position - listener.position;
     let distance = offset.length();
-    let gain = volume.max(0.0) * spatial.attenuation(distance);
-    let pan = if distance > 1e-6 && distance.is_finite() {
-        let side = (offset / distance).dot(listener.right).clamp(-1.0, 1.0);
-        // Pulled towards the middle inside the minimum distance.
-        side * (distance / spatial.min_distance).min(1.0)
+    let mut gain = volume.max(0.0)
+        * spatial.attenuation(travelled.unwrap_or(distance))
+        * heard.gain.clamp(0.0, 1.0);
+    let (pan, rear) = if distance > 1e-6 && distance.is_finite() {
+        let to = offset / distance;
+        let side = to.dot(listener.right);
+        let ahead = to.dot(listener.forward);
+        // The angle from straight ahead, mirrored front to back: a sound behind and to the
+        // left pans as one ahead and to the left.
+        let angle = side.atan2(ahead.abs());
+        let near = (distance / spatial.min_distance).min(1.0);
+        let pan = (angle / std::f32::consts::FRAC_PI_2).clamp(-1.0, 1.0) * near;
+        (pan, (-ahead).max(0.0) * near)
     } else {
-        0.0
+        (0.0, 0.0)
     };
+    gain *= 10f32.powf(REAR_DB * rear / 20.0);
     let [left, right] = stereo_gains(gain, pan);
     SpatialMix {
         gain,
         pan,
         left,
         right,
+        pitch: doppler(listener, position, heard.velocity, heard.doppler),
+        rear,
     }
 }
 
@@ -223,6 +330,7 @@ mod tests {
         // Turned round, the same sound is on the other side.
         let turned = Listener {
             right: -Vec3::X,
+            forward: Vec3::Z,
             ..listener
         };
         let behind = mix(&turned, Vec3::new(-5.0, 0.0, 0.0), 1.0, &Spatial::default());
@@ -238,14 +346,15 @@ mod tests {
         };
         let listener = Listener::default();
         for distance in [20.0, 21.0, 1000.0, f32::INFINITY] {
-            let far = mix(&listener, Vec3::new(0.0, 0.0, distance), 1.0, &spatial);
+            let far = mix(&listener, Vec3::new(0.0, 0.0, -distance), 1.0, &spatial);
             assert_eq!(
                 (far.gain, far.left, far.right),
                 (0.0, 0.0, 0.0),
                 "{distance}"
             );
         }
-        let near = mix(&listener, Vec3::new(0.0, 0.0, 1.5), 0.8, &spatial);
+        // Ahead, so the rear cue (Phase 40c) has no part in it.
+        let near = mix(&listener, Vec3::new(0.0, 0.0, -1.5), 0.8, &spatial);
         assert_eq!(near.gain, 0.8);
     }
 
@@ -313,5 +422,85 @@ mod tests {
         assert!((close.pan - 0.25).abs() < 1e-6, "{close:?}");
         let on_top = mix(&listener, Vec3::ZERO, 1.0, &spatial);
         assert_eq!(on_top.pan, 0.0);
+    }
+
+    #[test]
+    fn a_source_behind_is_quieter_in_both_ears_than_one_in_front() {
+        let listener = Listener::default();
+        let spatial = Spatial::default();
+        let front = mix(&listener, Vec3::new(0.0, 0.0, -5.0), 1.0, &spatial);
+        let behind = mix(&listener, Vec3::new(0.0, 0.0, 5.0), 1.0, &spatial);
+        assert!(behind.left < front.left && behind.right < front.right);
+        let lost = 20.0 * (behind.left / front.left).log10();
+        assert!((lost - REAR_DB).abs() < 1e-3, "{lost}");
+        assert_eq!((front.rear, behind.rear), (0.0, 1.0));
+        // Behind and to the left is still on the left.
+        let back_left = mix(&listener, Vec3::new(-3.0, 0.0, 3.0), 1.0, &spatial);
+        assert!(back_left.left > back_left.right);
+    }
+
+    #[test]
+    fn the_pan_follows_the_angle_in_a_straight_line_at_equal_power() {
+        let listener = Listener::default();
+        let spatial = Spatial::default();
+        for degrees in [0.0f32, 15.0, 30.0, 45.0, 60.0, 90.0] {
+            let a = degrees.to_radians();
+            let at = Vec3::new(a.sin(), 0.0, -a.cos()) * 10.0;
+            let m = mix(&listener, at, 1.0, &spatial);
+            assert!(
+                (m.pan - degrees / 90.0).abs() < 1e-4,
+                "{degrees}: {}",
+                m.pan
+            );
+            let power = m.left * m.left + m.right * m.right;
+            assert!((power - 2.0 * m.gain * m.gain).abs() < 1e-4, "{degrees}");
+        }
+    }
+
+    #[test]
+    fn a_source_passing_rises_then_falls_by_the_doppler_ratio() {
+        let listener = Listener::default();
+        let speed = 30.0;
+        let velocity = Vec3::new(speed, 0.0, 0.0);
+        let heard = |x: f32| {
+            mix_heard(
+                &listener,
+                Vec3::new(x, 0.0, -2.0),
+                1.0,
+                &Spatial::default(),
+                &Heard {
+                    velocity,
+                    ..Heard::default()
+                },
+            )
+            .pitch
+        };
+        let (coming, abreast, going) = (heard(-400.0), heard(0.0), heard(400.0));
+        assert!(coming > 1.0 && going < 1.0);
+        assert!((abreast - 1.0).abs() < 1e-6, "no shift side on: {abreast}");
+        // Far off the line is all but straight: c / (c - v) coming and c / (c + v) going.
+        let c = SPEED_OF_SOUND;
+        assert!((coming - c / (c - speed)).abs() < 1e-3, "{coming}");
+        assert!((going - c / (c + speed)).abs() < 1e-3, "{going}");
+        assert!((coming / going - (c + speed) / (c - speed)).abs() < 1e-3);
+        // A listener moving towards a still source hears it higher too.
+        let running = Listener {
+            velocity: Vec3::new(0.0, 0.0, -10.0),
+            ..listener
+        };
+        let ahead = doppler(&running, Vec3::new(0.0, 0.0, -50.0), Vec3::ZERO, 1.0);
+        assert!((ahead - (c + 10.0) / c).abs() < 1e-4, "{ahead}");
+        assert_eq!(
+            doppler(&running, Vec3::new(0.0, 0.0, -50.0), Vec3::ZERO, 0.0),
+            1.0
+        );
+        // Clamped to an octave.
+        let fast = doppler(
+            &listener,
+            Vec3::new(0.0, 0.0, -50.0),
+            Vec3::new(0.0, 0.0, 1000.0),
+            1.0,
+        );
+        assert!(fast <= MAX_DOPPLER);
     }
 }

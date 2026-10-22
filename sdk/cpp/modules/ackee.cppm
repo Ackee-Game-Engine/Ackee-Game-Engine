@@ -8,7 +8,11 @@
 // `import ackee;` expose the same entities and can be mixed in one program.
 module;
 
+// ease.hpp and mathf.hpp leave out their GCC optimize pragmas here (see either header).
+#define ACKEE_BUILDING_MODULE
 #include <ackee/core.hpp>
+#include <ackee/mathf.hpp>
+#include <ackee/strings.hpp>
 
 export module ackee;
 
@@ -104,6 +108,60 @@ using ackee::ease::quint_out;
 using ackee::ease::smootherstep;
 using ackee::ease::smoothstep;
 } // namespace ease
+namespace mathf {
+using ackee::mathf::angle;
+using ackee::mathf::clamp_length;
+using ackee::mathf::clamp01;
+using ackee::mathf::exp;
+using ackee::mathf::fingerprint;
+using ackee::mathf::fingerprint_value;
+using ackee::mathf::forward;
+using ackee::mathf::frac;
+using ackee::mathf::in_range;
+using ackee::mathf::interp_alpha;
+using ackee::mathf::interp_to;
+using ackee::mathf::log;
+using ackee::mathf::log2;
+using ackee::mathf::map_range;
+using ackee::mathf::map_range_clamped;
+using ackee::mathf::nearly_equal;
+using ackee::mathf::project;
+using ackee::mathf::project_on_plane;
+using ackee::mathf::quat_from_euler;
+using ackee::mathf::quat_to_euler;
+using ackee::mathf::reflect;
+using ackee::mathf::right;
+using ackee::mathf::rotate;
+using ackee::mathf::rotate_around;
+using ackee::mathf::sign;
+using ackee::mathf::sign_i32;
+using ackee::mathf::smooth_step;
+using ackee::mathf::step;
+using ackee::mathf::Stream;
+using ackee::mathf::up;
+using ackee::mathf::wrap;
+} // namespace mathf
+namespace strings {
+using ackee::strings::compare;
+using ackee::strings::ends_with;
+using ackee::strings::find;
+using ackee::strings::fingerprint;
+using ackee::strings::fingerprint_value;
+using ackee::strings::format;
+using ackee::strings::is_decimal;
+using ackee::strings::is_space;
+using ackee::strings::join;
+using ackee::strings::length;
+using ackee::strings::lower;
+using ackee::strings::parse_float;
+using ackee::strings::parse_int;
+using ackee::strings::replace;
+using ackee::strings::split;
+using ackee::strings::starts_with;
+using ackee::strings::substring;
+using ackee::strings::trim;
+using ackee::strings::upper;
+} // namespace strings
 
 // The window's mode and the monitors (ABI 1.20).
 using ackee::DisplayMode;
@@ -137,6 +195,34 @@ using ackee::RagdollState;
 using ackee::Shape;
 using ackee::ShapeHit;
 using ackee::TerrainLayer;
+
+// Gameplay frameworks, local players, connections, destruction, crowds, synths and reactivity
+// (ABI 1.37 to 1.48).
+using ackee::CellKind;
+using ackee::ConnectionEvent;
+using ackee::CrowdAgent;
+using ackee::CrowdMember;
+using ackee::DestructibleState;
+using ackee::Observe;
+using ackee::PadCapabilities;
+using ackee::PadMotion;
+using ackee::PlayerEvent;
+using ackee::PlayerInfo;
+using ackee::SmartSlot;
+using ackee::SynthHandle;
+using ackee::TableCell;
+using ackee::TalkMode;
+using ackee::TriggerEffect;
+using ackee::WorldOrigin;
+
+// The equalisers, an action's bindings, widgets for a screen reader, crowds' bands and impostors
+// (ABI 1.49).
+using ackee::AccessRole;
+using ackee::CrowdBands;
+using ackee::EqBand;
+using ackee::Impostor;
+using ackee::InputBinding;
+using ackee::Wheel;
 
 // Reflection v2.
 using ackee::Array;

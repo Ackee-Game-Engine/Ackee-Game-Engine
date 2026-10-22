@@ -529,3 +529,215 @@ fn live_tools_need_the_live_permission() {
         "{result}"
     );
 }
+
+// ----- The graph debugger on a running graph (Phase 38d) ----------------------------------------
+
+/// A graph project with two counters: Tick adds one to `count`, at node 2.
+fn counter_harness(
+    name: &str,
+) -> (
+    std::path::PathBuf,
+    ackee_mcp::session::Shared,
+    ackee_mcp::testing::Harness,
+) {
+    let dir = support::root()
+        .join("target/ackee-test-scratch/mcp")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("graphs")).unwrap();
+    std::fs::write(
+        dir.join("graphs/Counter.graph.ron"),
+        r#"(
+    version: 1,
+    kind: Component,
+    variables: [(name: "count", type: "i32")],
+    event_graphs: [(
+        name: "EventGraph",
+        nodes: [
+            (id: 1, key: "event.Tick"),
+            (id: 2, key: "self.set.count"),
+            (id: 3, key: "math.Add.i32", pins: {"B": 1.0}),
+            (id: 4, key: "self.get.count"),
+        ],
+        links: [
+            (from: (1, "then"), to: (2, "exec")),
+            (from: (4, "Value"), to: (3, "A")),
+            (from: (3, "Result"), to: (2, "Value")),
+        ],
+    )],
+)"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [(name: Some("Counter"), components: [(type: "probe.Counter")])])"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("ackee.toml"),
+        "[project]\nname = \"probe\"\nlanguage = \"graph\"\n\n[game]\nscene = \"level.ron\"\n\n\
+         [[graphs]]\nname = \"probe\"\ndir = \"graphs\"\n",
+    )
+    .unwrap();
+    let mut session = ackee_mcp::session::Session::open(ackee_mcp::session::SessionOptions {
+        project: dir.clone(),
+        ..Default::default()
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+    session.set_library(Box::new(support::Offline), dir.join("library-cache"));
+    let shared = session.shared();
+    let mut harness = ackee_mcp::testing::Harness::sets(
+        |server| {
+            ackee_mcp::tools::add_all(server, shared.clone(), Some(support::logs()));
+        },
+        Permission::ALL.to_vec(),
+    );
+    harness.initialize();
+    (dir, shared, harness)
+}
+
+/// `graph.breakpoint` with a condition and a hit count, `graph.data_breakpoint` and
+/// `graph.watch` reach the editor's debugger and a running graph: the condition decides where
+/// play pauses, the hit count which time, the write where a data breakpoint stops, and the
+/// watches read the stopped run.
+#[test]
+fn breakpoint_conditions_hit_counts_data_breakpoints_and_watches_are_tools() {
+    use ackee_editor_core::graph_debug::{GraphBreakpoint, GraphHitCount, GraphSection};
+    let (_dir, session, mut harness) = counter_harness("live_graph_debug");
+    let frame = Duration::from_millis(16);
+
+    // A condition and a hit count, read back from the editor's own debugger.
+    let result = harness.call(
+        "graph.breakpoint",
+        json!({
+            "graph": "probe.Counter",
+            "section": "event:EventGraph",
+            "node": 2,
+            "condition": "count >= 2",
+            "hit_count": "=2",
+        }),
+    );
+    assert_eq!(ok(&result)["breakpoints"][0]["node"], 2);
+    let breakpoint = GraphBreakpoint {
+        graph: "probe.Counter".into(),
+        section: GraphSection::EventGraph("EventGraph".into()),
+        node: 2,
+    };
+    let options = session
+        .borrow()
+        .editor()
+        .graph_breakpoint_options(&breakpoint);
+    assert_eq!(options.condition.as_deref(), Some("count >= 2"));
+    assert_eq!(options.hit_count, Some(GraphHitCount::Equals(2)));
+    for (condition, hit_count, refusal) in [
+        ("count >=", "=1", "condition"),
+        ("count > 1", "x3", "hit count"),
+    ] {
+        let message = failed(&harness.call(
+            "graph.breakpoint",
+            json!({
+                "graph": "probe.Counter",
+                "section": "event:EventGraph",
+                "node": 2,
+                "condition": condition,
+                "hit_count": hit_count,
+            }),
+        ));
+        assert!(
+            message.to_lowercase().contains(refusal) || message.contains(condition),
+            "{message}"
+        );
+    }
+
+    // Play: the condition first holds on the third tick (count 2), and the hit count lets
+    // only its second time stop, the fourth tick.
+    harness.call("editor.play", json!({}));
+    let mut frames = 0;
+    while session.borrow().editor().graph_pause().is_none() && frames < 20 {
+        session.borrow_mut().editor_mut().update(frame);
+        frames += 1;
+    }
+    assert_eq!(frames, 4, "paused on the fourth tick");
+    let result = harness.call(
+        "graph.watch",
+        json!({ "expressions": ["count", "count * 10", "count >"] }),
+    );
+    let values = ok(&result).as_array().expect("values").clone();
+    assert_eq!(values[0], json!({ "expression": "count", "value": "3" }));
+    assert_eq!(
+        values[1],
+        json!({ "expression": "count * 10", "value": "30" })
+    );
+    assert!(values[2]["error"].is_string(), "{values:?}");
+    // The watches the tool computed are not left in the user's own list.
+    assert!(session.borrow().editor().graph_watches().is_empty());
+
+    // Off, and a data breakpoint instead: it stops right after the write, naming the writer.
+    harness.call(
+        "graph.breakpoint",
+        json!({ "graph": "probe.Counter", "section": "event:EventGraph", "node": 2, "on": false }),
+    );
+    let result = harness.call(
+        "graph.data_breakpoint",
+        json!({ "graph": "probe.Counter", "variable": "count" }),
+    );
+    assert_eq!(
+        ok(&result)["data_breakpoints"],
+        json!([{ "graph": "probe.Counter", "variable": "count" }])
+    );
+    // Continuing takes effect on the next frame, which runs the write.
+    harness.call("graph.step", json!({ "mode": "continue" }));
+    let mut frames = 0;
+    loop {
+        session.borrow_mut().editor_mut().update(frame);
+        frames += 1;
+        if session.borrow().editor().graph_pause().is_some() || frames >= 5 {
+            break;
+        }
+    }
+    assert_eq!(frames, 1);
+    let reason = session.borrow_mut().editor_mut().graph_stop_reason();
+    assert!(
+        matches!(&reason, Some(ackee_engine::graph::vm::StopReason::Write { variable, .. }) if variable == "count"),
+        "{reason:?}"
+    );
+    let result = harness.call(
+        "graph.data_breakpoint",
+        json!({ "graph": "probe.Counter", "variable": "count", "on": false }),
+    );
+    assert_eq!(ok(&result)["data_breakpoints"], json!([]));
+    harness.call("graph.step", json!({ "mode": "continue" }));
+    harness.call("editor.stop", json!({}));
+    let message = failed(&harness.call("graph.watch", json!({ "expressions": ["count"] })));
+    assert!(message.contains("no graph is stopped"), "{message}");
+}
+
+/// Phase 39a: `game.load` of a damaged slot loads its backup and says why, as the game's own
+/// load does, rather than dropping the reason.
+#[test]
+fn loading_a_damaged_slot_says_it_fell_back_to_the_backup() {
+    let (_dir, _session, mut harness) =
+        harness_with("live_fell_back", vec![support::demo_module()]);
+    harness.call("editor.play", json!({}));
+    harness.call("editor.step", json!({ "frames": 1 }));
+    let result = harness.call("game.save", json!({ "slot": "fb" }));
+    let path = ok(&result)["path"].as_str().expect("the file").to_owned();
+    // A clean load says nothing fell back.
+    let result = harness.call("game.load", json!({ "slot": "fb" }));
+    let loaded = ok(&result);
+    assert!(loaded["fell_back"].is_null(), "{loaded}");
+    assert!(loaded["entities"].as_u64().unwrap() > 0, "{loaded}");
+
+    // A second save keeps the first as the backup; then a byte of the slot flips.
+    harness.call("game.save", json!({ "slot": "fb" }));
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0x20;
+    std::fs::write(&path, &bytes).unwrap();
+    let result = harness.call("game.load", json!({ "slot": "fb" }));
+    let loaded = ok(&result);
+    let why = loaded["fell_back"].as_str().unwrap_or_default();
+    assert!(why.contains("damaged"), "{loaded}");
+    assert!(loaded["entities"].as_u64().unwrap() > 0, "{loaded}");
+    harness.call("editor.stop", json!({}));
+}

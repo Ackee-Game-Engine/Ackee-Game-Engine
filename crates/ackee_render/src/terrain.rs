@@ -29,8 +29,9 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::gpu_scene::{Aabb, Frustum};
 
-/// Tile slots a terrain can hold at most.
-pub const MAX_TERRAIN_SLOTS: u32 = 64;
+/// Tile slots a terrain can hold at most (Phase 55b raised it from 64): its splat array has two
+/// layers a slot, and 256 layers is the least a device the engine runs on allows.
+pub const MAX_TERRAIN_SLOTS: u32 = 128;
 /// Shadow cascades use this share of the camera's detail (never below the minimum of 2).
 pub const SHADOW_DETAIL_SCALE: f32 = 0.5;
 
@@ -214,6 +215,10 @@ impl GpuTerrain {
 impl LodSource for GpuTerrain {
     fn bounds(&self, x: u32, z: u32) -> Option<&TileBounds> {
         self.tiles.get(&(x, z)).map(|(_, bounds)| bounds)
+    }
+
+    fn loaded(&self) -> Option<Vec<(u32, u32)>> {
+        Some(self.tiles.keys().copied().collect())
     }
 }
 
@@ -712,7 +717,8 @@ impl TerrainFactory {
     ) -> GpuTerrain {
         // Arrays keep at least two layers: GL can't bind a single-layer texture as an array.
         let tiles = desc.tiles.0 * desc.tiles.1;
-        let slots = desc.slots.clamp(2, MAX_TERRAIN_SLOTS).min(tiles.max(2));
+        let most = MAX_TERRAIN_SLOTS.min(device.limits().max_texture_array_layers / 2);
+        let slots = desc.slots.clamp(2, most).min(tiles.max(2));
         let array = |label, size: u32, layers: u32, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),

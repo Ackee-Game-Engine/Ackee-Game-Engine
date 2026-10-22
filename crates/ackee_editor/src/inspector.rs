@@ -36,6 +36,7 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         crate::asset::inspector(ui, editor, state, &path);
         return;
     }
+    prefab_banner(ui, editor, state);
     let Some(entity) = editor.selection() else {
         widgets::empty_state(
             ui,
@@ -45,6 +46,10 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         );
         return;
     };
+    prefab_overrides(ui, editor, state, entity);
+    set_override_marks(ui, editor, entity);
+    // The project's own inspectors for the entity's components (Phase 47e), first.
+    crate::extension_ui::inspectors(ui, editor, entity);
     let Some(original) = editor.description(entity) else {
         return;
     };
@@ -55,6 +60,10 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         desc.transform = TransformDesc::from_transform(&live);
     }
     let shown = desc.clone();
+    // The fracture tool's button asks; the request runs once the panel is drawn (Phase 62a).
+    let mut fracture_request: Option<ackee_engine::scene::destruction::FractureSettings> = None;
+    // The VAT tool's model, when its Bake button was pressed (Phase 63b).
+    let mut vat_request: Option<String> = None;
     let layer_names: Vec<String> = editor
         .collision_layers()
         .map(|layers| layers.names().to_vec())
@@ -352,6 +361,16 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                 );
                 optional(
                     ui,
+                    "Trail",
+                    &mut desc.trail,
+                    !inherited(|t| t.trail.is_some()),
+                    |ui, trail| {
+                        with_baseline(ui, template.as_ref().and_then(|t| t.trail.as_ref()));
+                        reflected_ui(ui, "trail", trail, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
                     "Wind Zone",
                     &mut desc.wind_zone,
                     !inherited(|t| t.wind_zone.is_some()),
@@ -368,6 +387,19 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     |ui, zone| {
                         with_baseline(ui, template.as_ref().and_then(|t| t.reverb_zone.as_ref()));
                         reflected_ui(ui, "reverb zone", zone, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
+                    "Streaming Volume",
+                    &mut desc.streaming_volume,
+                    !inherited(|t| t.streaming_volume.is_some()),
+                    |ui, volume| {
+                        with_baseline(
+                            ui,
+                            template.as_ref().and_then(|t| t.streaming_volume.as_ref()),
+                        );
+                        reflected_ui(ui, "streaming volume", volume, editor.asset_root())
                     },
                 );
                 optional(
@@ -441,6 +473,86 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.socket.is_some()),
                     |ui, socket| socket_ui(ui, socket, editor, entity),
                 );
+                optional(
+                    ui,
+                    "Weather Volume",
+                    &mut desc.weather_volume,
+                    !inherited(|t| t.weather_volume.is_some()),
+                    crate::weather_map::volume_ui,
+                );
+                optional(
+                    ui,
+                    "Storm Cell",
+                    &mut desc.storm_cell,
+                    !inherited(|t| t.storm_cell.is_some()),
+                    crate::weather_map::storm_ui,
+                );
+                optional(
+                    ui,
+                    "Wind Motor",
+                    &mut desc.wind_motor,
+                    !inherited(|t| t.wind_motor.is_some()),
+                    crate::weather_map::motor_ui,
+                );
+                let root = editor.asset_root().to_owned();
+                optional(
+                    ui,
+                    "Gameplay Tags",
+                    &mut desc.tags,
+                    !inherited(|t| t.tags.is_some()),
+                    |ui, tags| crate::gameplay::tags_ui(ui, tags, &root),
+                );
+                optional(
+                    ui,
+                    "Attributes",
+                    &mut desc.attributes,
+                    !inherited(|t| t.attributes.is_some()),
+                    crate::gameplay::attributes_ui,
+                );
+                optional(
+                    ui,
+                    "Smart Object",
+                    &mut desc.smart_object,
+                    !inherited(|t| t.smart_object.is_some()),
+                    |ui, object| crate::gameplay::smart_object_ui(ui, object, &root),
+                );
+                let request = &mut fracture_request;
+                optional(
+                    ui,
+                    "Destructible",
+                    &mut desc.destructible,
+                    !inherited(|t| t.destructible.is_some()),
+                    |ui, section| destructible_ui(ui, section, &root, request),
+                );
+                optional(
+                    ui,
+                    "Soft Body",
+                    &mut desc.soft_body,
+                    !inherited(|t| t.soft_body.is_some()),
+                    soft_body_ui,
+                );
+                optional(
+                    ui,
+                    "Lens Flare",
+                    &mut desc.lens_flare,
+                    !inherited(|t| t.lens_flare.is_some()),
+                    |ui, section| lens_flare_ui(ui, section, &root),
+                );
+                optional(
+                    ui,
+                    "Impostor",
+                    &mut desc.impostor,
+                    !inherited(|t| t.impostor.is_some()),
+                    impostor_ui,
+                );
+                let request = &mut vat_request;
+                optional(
+                    ui,
+                    "Crowd",
+                    &mut desc.vat_crowd,
+                    !inherited(|t| t.vat_crowd.is_some()),
+                    |ui, section| crowd_ui(ui, section, &root, request),
+                );
             });
 
             // Everything about what the entity draws: the import report, the skeleton, the
@@ -448,6 +560,13 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
             if let Some(path) = crate::model::model_path_of(editor, entity) {
                 section(ui, "Model", true, |ui| {
                     crate::model::model_ui(ui, editor, state, &path)
+                });
+            }
+
+            // A body of water: its file, edited here (Phase 52h).
+            if let Some((_, body)) = editor.water_body(entity) {
+                section(ui, "Water", editing, |ui| {
+                    crate::water::water_ui(ui, editor, state, entity, body)
                 });
             }
 
@@ -461,6 +580,34 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
             });
         });
 
+    if let Some(model) = vat_request.filter(|_| editing) {
+        if let Some(preview) = state.report(editor.bake_vat(entity, &model, Vec::new())) {
+            state.push_notice(
+                format!(
+                    "`{}`: {} vertices, {} frames, {}×{} texels",
+                    preview.asset,
+                    preview.vertices,
+                    preview.frames,
+                    preview.texture.0,
+                    preview.texture.1
+                ),
+                false,
+            );
+        }
+        return;
+    }
+    if let Some(settings) = fracture_request.filter(|_| editing) {
+        if let Some(preview) = state.report(editor.fracture(entity, settings)) {
+            state.push_notice(
+                format!(
+                    "`{}`: {} pieces, {} connections",
+                    preview.asset, preview.pieces, preview.connections
+                ),
+                false,
+            );
+        }
+        return;
+    }
     if desc == shown {
         return;
     }
@@ -641,7 +788,8 @@ fn component_icon(title: &str) -> (Icon, Color32) {
         "Replicated" => (Icon::Network, theme::BLUE),
         "Sprite" => (Icon::Image, Color32::from_rgb(0xF0, 0x96, 0x6E)),
         "Particles" => (Icon::Particles, Color32::from_rgb(0xFF, 0x96, 0x3C)),
-        "Wind Zone" => (Icon::Wind, theme::BLUE),
+        "Wind Zone" | "Wind Motor" => (Icon::Wind, theme::BLUE),
+        "Weather Volume" | "Storm Cell" => (Icon::Wind, Color32::from_rgb(0xAA, 0x8C, 0xFF)),
         "Reverb Zone" => (Icon::Sound, Color32::from_rgb(0x78, 0xC8, 0xB4)),
         _ => (Icon::Box, theme::TEXT_SECONDARY),
     }
@@ -686,6 +834,48 @@ struct CopiedComponent {
     json: String,
 }
 
+/// The sections and components the selected prefab instance overrides (Phase 47a), kept in
+/// egui's memory for the frame so each card can mark itself.
+fn override_marks_id() -> egui::Id {
+    egui::Id::new("prefab override marks")
+}
+
+fn set_override_marks(ui: &mut Ui, editor: &Editor, entity: Entity) {
+    use ackee_editor_core::prefab_edit::PrefabOverride;
+    let marks: std::collections::BTreeSet<String> = editor
+        .prefab_overrides(entity)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| match item {
+            PrefabOverride::Section(name) | PrefabOverride::Component(name) => name,
+        })
+        .collect();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(override_marks_id(), std::sync::Arc::new(marks)));
+}
+
+/// The section a card's title names in a scene file (`Point Light` is `point_light`).
+pub(crate) fn section_key(title: &str) -> String {
+    title.to_ascii_lowercase().replace([' ', '-'], "_")
+}
+
+/// Whether the card titled `title` (an engine section, or a gameplay component's type) is one
+/// the selected prefab instance overrides.
+fn is_overridden(ui: &Ui, title: &str) -> bool {
+    let marks: Option<std::sync::Arc<std::collections::BTreeSet<String>>> =
+        ui.ctx().data(|d| d.get_temp(override_marks_id()));
+    marks.is_some_and(|marks| marks.contains(&section_key(title)) || marks.contains(title))
+}
+
+/// The mark an overridden card shows in its header: the instance sets this, not its prefab.
+fn override_mark(ui: &mut Ui) {
+    ui.label(RichText::new("● Override").small().color(theme::ACCENT))
+        .on_hover_text(
+            "This instance overrides its prefab here: apply it to the prefab or revert it in the \
+             card's menu or under Overrides",
+        );
+}
+
 fn optional<T>(
     ui: &mut Ui,
     title: &str,
@@ -710,6 +900,7 @@ fn optional<T>(
     // What "Reset to Defaults" resets to: the value an empty entry in a scene file gives.
     let default = || serde_json::from_value::<T>(serde_json::json!({})).ok();
     let (icon, tint) = component_icon(title);
+    let overridden = is_overridden(ui, title);
     widgets::card(
         ui,
         title,
@@ -719,6 +910,9 @@ fn optional<T>(
         // A prefab's own components stay with it: they can be overridden, not removed.
         (!removable).then_some(("PREFAB", theme::BLUE)),
         |ui| {
+            if overridden {
+                override_mark(ui);
+            }
             widgets::kebab_menu(ui, |ui| {
                 if ui
                     .button("Copy Values")
@@ -908,6 +1102,206 @@ fn grid(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
         .spacing([10.0, 4.0])
         .striped(false)
         .show(ui, add);
+}
+
+/// A `destructible` section, and the fracture tool: a pattern and a seed, broken into a
+/// `fractures/<name>.fracture.ron` for the entity's shape (Phase 62a).
+fn destructible_ui(
+    ui: &mut Ui,
+    section: &mut ackee_engine::scene::destruction::DestructibleDesc,
+    root: &Path,
+    request: &mut Option<ackee_engine::scene::destruction::FractureSettings>,
+) {
+    use ackee_engine::scene::destruction::{FractureSettings, Pattern};
+    ui.horizontal(|ui| {
+        ui.label("Fracture");
+        asset_field(ui, &mut section.fracture, root);
+    });
+    ui.checkbox(&mut section.anchored, "Anchored (its bottom stays put)");
+    egui::Grid::new("destructible")
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            drag(
+                ui,
+                "Force threshold (N)",
+                &mut section.force_threshold,
+                10.0,
+            );
+            drag(
+                ui,
+                "Impact damage (per N)",
+                &mut section.impact_damage,
+                0.001,
+            );
+            drag(ui, "Debris lasts (s)", &mut section.debris_seconds, 0.5);
+        });
+    if !section.broken.is_empty() {
+        ui.label(format!(
+            "{} connections broken (from a save)",
+            section.broken.len()
+        ));
+    }
+    // The tool: how to break the entity's shape.
+    let id = ui.id().with("fracture tool");
+    let mut tool: (u32, u32, u64) = ui.data(|d| d.get_temp(id)).unwrap_or((16, 0, 1));
+    ui.horizontal(|ui| {
+        ui.label("Pieces");
+        ui.add(egui::DragValue::new(&mut tool.0).range(2..=256));
+        ui.label("Clusters");
+        ui.add(egui::DragValue::new(&mut tool.1).range(0..=32));
+        ui.label("Seed");
+        ui.add(egui::DragValue::new(&mut tool.2));
+    });
+    ui.data_mut(|d| d.insert_temp(id, tool));
+    if ui
+        .button("Fracture")
+        .on_hover_text("Write a fracture asset for this entity's shape and use it")
+        .clicked()
+    {
+        let pattern = match tool.1 {
+            0 => Pattern::Voronoi { pieces: tool.0 },
+            clusters => Pattern::Clustered {
+                clusters,
+                pieces: (tool.0 / clusters).max(1),
+            },
+        };
+        *request = Some(FractureSettings {
+            pattern,
+            seed: tool.2,
+            ..Default::default()
+        });
+    }
+}
+
+/// A `lens_flare` section (Phase 63a): its flare asset (or the default flare) and how strong.
+fn lens_flare_ui(
+    ui: &mut Ui,
+    section: &mut ackee_engine::scene::render_extras::LensFlareDesc,
+    root: &Path,
+) {
+    let mut asset = section.flare.clone().unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label("Flare");
+        if asset_field(ui, &mut asset, root) {
+            section.flare = (!asset.is_empty()).then_some(asset.clone());
+        }
+    });
+    if section.flare.is_none() {
+        ui.label("The default flare: a glow, a halo and four ghosts");
+    }
+    egui::Grid::new("lens flare")
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| drag(ui, "Intensity", &mut section.intensity, 0.05));
+}
+
+/// An `impostor` section (Phase 51g): where the model gives way to its impostor, over how far,
+/// how finely the impostor is baked, and whether it casts the shadow.
+fn impostor_ui(ui: &mut Ui, section: &mut ackee_engine::scene::render_extras::ImpostorDesc) {
+    egui::Grid::new("impostor")
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            drag(ui, "Distance (m)", &mut section.distance, 1.0);
+            drag(ui, "Fade (m)", &mut section.fade, 0.25);
+            ui.label("Views a side");
+            ui.add(egui::DragValue::new(&mut section.frames).range(2..=32));
+            ui.end_row();
+            ui.label("Pixels a view");
+            ui.add(egui::DragValue::new(&mut section.resolution).range(8..=512));
+            ui.end_row();
+            ui.label("From above only");
+            ui.checkbox(&mut section.hemisphere, "");
+            ui.end_row();
+            ui.label("Casts shadows");
+            ui.checkbox(&mut section.shadows, "");
+            ui.end_row();
+        });
+}
+
+/// A `vat_crowd` section (Phase 63b), and the VAT tool: a skinned model baked into a
+/// `crowds/<name>.vat.ron` with every clip it has, used by the crowd.
+fn crowd_ui(
+    ui: &mut Ui,
+    section: &mut ackee_engine::scene::render_extras::VatCrowdDesc,
+    root: &Path,
+    request: &mut Option<String>,
+) {
+    use ackee_engine::scene::render_extras::VatGridDesc;
+    ui.horizontal(|ui| {
+        ui.label("VAT");
+        asset_field(ui, &mut section.vat, root);
+    });
+    ui.checkbox(&mut section.shadows, "Casts shadows");
+    ui.label(format!(
+        "{} members placed one by one",
+        section.instances.len()
+    ));
+    let mut gridded = section.grid.is_some();
+    if ui.checkbox(&mut gridded, "A grid of members").changed() {
+        section.grid = gridded.then(VatGridDesc::default);
+    }
+    if let Some(grid) = &mut section.grid {
+        egui::Grid::new("crowd grid")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Columns");
+                ui.add(egui::DragValue::new(&mut grid.columns).range(1..=200));
+                ui.end_row();
+                ui.label("Rows");
+                ui.add(egui::DragValue::new(&mut grid.rows).range(1..=200));
+                ui.end_row();
+                drag(ui, "Spacing (m)", &mut grid.spacing, 0.05);
+                ui.label("Clip");
+                ui.text_edit_singleline(&mut grid.clip);
+                ui.end_row();
+                ui.label("Seed");
+                ui.add(egui::DragValue::new(&mut grid.seed));
+                ui.end_row();
+            });
+    }
+    // The tool: which model to bake.
+    let id = ui.id().with("vat tool");
+    let mut model: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label("Model");
+        asset_field(ui, &mut model, root);
+    });
+    ui.data_mut(|d| d.insert_temp(id, model.clone()));
+    if ui
+        .add_enabled(!model.is_empty(), egui::Button::new("Bake"))
+        .on_hover_text("Bake every clip of this skinned model into a VAT and use it")
+        .clicked()
+    {
+        *request = Some(model);
+    }
+}
+
+/// A `soft_body` section.
+fn soft_body_ui(ui: &mut Ui, soft: &mut ackee_engine::scene::destruction::SoftBodyDesc) {
+    egui::Grid::new("soft body")
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Cells across");
+            ui.add(egui::DragValue::new(&mut soft.resolution).range(1..=12));
+            ui.end_row();
+            drag(ui, "Mass (kg)", &mut soft.mass, 0.1);
+            drag(ui, "Edge compliance", &mut soft.edge_compliance, 0.0001);
+            drag(
+                ui,
+                "Volume compliance",
+                &mut soft.volume_compliance,
+                0.0000001,
+            );
+            drag(ui, "Damping", &mut soft.damping, 0.01);
+            drag(ui, "Friction", &mut soft.friction, 0.01);
+            ui.label("Substeps");
+            ui.add(egui::DragValue::new(&mut soft.substeps).range(1..=32));
+            ui.end_row();
+        });
 }
 
 fn drag(ui: &mut Ui, label: &str, value: &mut f32, speed: f32) {
@@ -1732,7 +2126,7 @@ fn ragdoll_ui(
         ui.add(egui::Slider::new(&mut ragdoll.strength, 0.0..=1.0));
         ui.end_row();
         ui.label("On clients").on_hover_text(
-            "Cosmetic: clients simulate their own from the server's hits and mode changes.              Replicated: clients show the server's pose.",
+            "Cosmetic: clients simulate their own from the server's hits and mode changes. Replicated: clients show the server's pose.",
         );
         egui::ComboBox::from_id_salt("ragdoll_network")
             .selected_text(match ragdoll.network {
@@ -2451,6 +2845,16 @@ fn gameplay_component(
     }
     let mut remove = false;
     let removable = editing && !component.inherited;
+    // A prefab instance's component that sets its own properties (Phase 47a): marked, with
+    // Apply and Revert for this component alone.
+    let item =
+        ackee_editor_core::prefab_edit::PrefabOverride::Component(component.type_name.clone());
+    let overridden = editing
+        && editor
+            .prefab_overrides(entity)
+            .is_ok_and(|items| items.contains(&item));
+    let mut apply = false;
+    let mut revert = false;
     widgets::card(
         ui,
         ("gameplay", &component.type_name),
@@ -2459,9 +2863,28 @@ fn gameplay_component(
         &component.type_name,
         tag,
         |ui| {
-            if removable {
+            if overridden {
+                override_mark(ui);
+            }
+            if removable || overridden {
                 widgets::kebab_menu(ui, |ui| {
-                    if ui.button("Remove component").clicked() {
+                    if overridden {
+                        if ui
+                            .button("Apply to Prefab")
+                            .on_hover_text("Write these properties into the prefab")
+                            .clicked()
+                        {
+                            apply = true;
+                        }
+                        if ui
+                            .button("Revert to Prefab")
+                            .on_hover_text("Take this instance's properties off")
+                            .clicked()
+                        {
+                            revert = true;
+                        }
+                    }
+                    if removable && ui.button("Remove component").clicked() {
                         remove = true;
                     }
                 });
@@ -2504,6 +2927,12 @@ fn gameplay_component(
     if remove {
         let result = editor.remove_component(entity, &component.type_name);
         state.report(result);
+    }
+    if apply {
+        state.report(editor.apply_override(entity, &item));
+    }
+    if revert {
+        state.report(editor.revert_override(entity, &item));
     }
 }
 
@@ -2829,7 +3258,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 33] = [
+        let engine: [(&str, bool, AddComponent); 46] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -2903,11 +3332,51 @@ fn add_component_menu(
             ("Particles", desc.particles.is_some(), |d| {
                 d.particles = Some(ParticlesDesc::default())
             }),
+            ("Trail", desc.trail.is_some(), |d| {
+                d.trail = Some(ackee_engine::scene::format::TrailDesc::default())
+            }),
             ("Wind Zone", desc.wind_zone.is_some(), |d| {
                 d.wind_zone = Some(WindZoneDesc::default())
             }),
+            ("Wind Motor", desc.wind_motor.is_some(), |d| {
+                d.wind_motor = Some(Default::default())
+            }),
+            ("Weather Volume", desc.weather_volume.is_some(), |d| {
+                d.weather_volume = Some(Default::default())
+            }),
+            ("Storm Cell", desc.storm_cell.is_some(), |d| {
+                d.storm_cell = Some(Default::default())
+            }),
+            ("Gameplay Tags", desc.tags.is_some(), |d| {
+                d.tags = Some(Vec::new())
+            }),
+            ("Attributes", desc.attributes.is_some(), |d| {
+                d.attributes = Some(Default::default())
+            }),
+            ("Smart Object", desc.smart_object.is_some(), |d| {
+                d.smart_object = Some(Default::default())
+            }),
+            ("Destructible", desc.destructible.is_some(), |d| {
+                d.destructible = Some(Default::default())
+            }),
+            ("Soft Body", desc.soft_body.is_some(), |d| {
+                d.soft_body = Some(Default::default())
+            }),
+            ("Lens Flare", desc.lens_flare.is_some(), |d| {
+                d.lens_flare = Some(Default::default())
+            }),
+            ("Crowd", desc.vat_crowd.is_some(), |d| {
+                d.vat_crowd = Some(Default::default())
+            }),
+            ("Impostor", desc.impostor.is_some(), |d| {
+                d.impostor = Some(Default::default())
+            }),
             ("Reverb Zone", desc.reverb_zone.is_some(), |d| {
                 d.reverb_zone = Some(ReverbZoneDesc::default())
+            }),
+            ("Streaming Volume", desc.streaming_volume.is_some(), |d| {
+                d.streaming_volume =
+                    Some(ackee_engine::scene::format::StreamingVolumeDesc::default())
             }),
             ("Room", desc.room.is_some(), |d| {
                 d.room = Some(RoomDesc::default())
@@ -2968,4 +3437,68 @@ fn add_component_menu(
             }
         }
     });
+}
+
+/// While a prefab is open on its own (Phase 47a): which, and the way back to the scene.
+fn prefab_banner(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
+    let Some(prefab) = editor.editing_prefab().map(Path::to_path_buf) else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(format!(
+                "Editing prefab {}",
+                prefab.file_name().unwrap_or_default().to_string_lossy()
+            ))
+            .strong(),
+        );
+        if ui.button("Save").clicked() {
+            state.report(editor.save());
+        }
+        if ui.button("Back to Scene").clicked() {
+            state.report(editor.close_prefab());
+        }
+    });
+    ui.separator();
+}
+
+/// A prefab instance's overrides, each applied to the prefab or reverted on its own (47a).
+fn prefab_overrides(ui: &mut Ui, editor: &mut Editor, state: &mut UiState, entity: Entity) {
+    use ackee_editor_core::prefab_edit::PrefabOverride;
+    let Ok(overrides) = editor.prefab_overrides(entity) else {
+        return;
+    };
+    if overrides.is_empty()
+        || editor
+            .description(entity)
+            .is_none_or(|d| d.prefab.is_none())
+    {
+        return;
+    }
+    egui::CollapsingHeader::new(format!("Overrides ({})", overrides.len()))
+        .id_salt("prefab overrides")
+        .show(ui, |ui| {
+            for item in overrides {
+                let name = match &item {
+                    PrefabOverride::Section(name) | PrefabOverride::Component(name) => name.clone(),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    if ui
+                        .small_button("Apply")
+                        .on_hover_text("Write it into the prefab: every instance gets it")
+                        .clicked()
+                    {
+                        state.report(editor.apply_override(entity, &item));
+                    }
+                    if ui
+                        .small_button("Revert")
+                        .on_hover_text("Take it off this instance: the prefab's shows through")
+                        .clicked()
+                    {
+                        state.report(editor.revert_override(entity, &item));
+                    }
+                });
+            }
+        });
 }

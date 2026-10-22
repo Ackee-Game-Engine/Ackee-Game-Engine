@@ -10,6 +10,8 @@ use std::time::Duration;
 /// snapshot_rate = 30  # snapshots per second sent to each client
 /// port = 7777         # the server's UDP port
 /// max_clients = 16
+/// rejoin_grace = 30
+/// host_migration = false
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetConfig {
@@ -22,6 +24,17 @@ pub struct NetConfig {
     pub port: u16,
     /// Clients a server accepts at once.
     pub max_clients: u32,
+    /// How long a server keeps a dropped client's seat, its entities and its owner, for it to
+    /// rejoin (Phase 61a); zero lets clients go at once.
+    pub rejoin_grace: Duration,
+    /// Whether players' microphones are opened for voice chat (Phase 61c). Voices from
+    /// others are played either way; a game can feed its own samples without a microphone.
+    pub voice_chat: bool,
+    /// Whether the clients of a listen server carry the game on when its host leaves (Phase
+    /// 61b): the one with the lowest id takes over and the others reconnect to it. Off unless
+    /// a game asks, since its gameplay must cope with a new host (the old host's player goes
+    /// as a departed client's does, and values only the old host knew start again).
+    pub host_migration: bool,
 }
 
 impl Default for NetConfig {
@@ -31,6 +44,9 @@ impl Default for NetConfig {
             snapshot_rate: 30,
             port: 7777,
             max_clients: 16,
+            rejoin_grace: Duration::from_secs(30),
+            voice_chat: false,
+            host_migration: false,
         }
     }
 }

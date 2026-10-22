@@ -33,9 +33,11 @@
 
 mod bones;
 mod debug_draw;
+pub mod floating;
 mod joints;
 mod queries;
 mod terrain;
+pub mod vehicle;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -53,11 +55,13 @@ pub use ackee_scene::format::{
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 pub use bones::{BoneBodyDesc, BoneId, BoneJointDesc, BoneJointId};
 pub use debug_draw::{PhysicsDebugLine, PhysicsDebugMode};
+pub use floating::{Floating, Swimmer, WaterQuery};
 pub use joints::{Joint, JointBroken};
-pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
+pub use queries::{Contact, ContactForceEvent, ContactPoint, PendingColliders, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
 pub use terrain::{TerrainSurface, TerrainTileShape, TreeCapsule};
+pub use vehicle::{Vehicle, VehicleDesc, VehicleInput, VehicleState, WheelState};
 
 /// Whether this build uses cross-platform deterministic floating point (the `deterministic`
 /// cargo feature).
@@ -352,6 +356,14 @@ pub struct Physics {
     events: Vec<ContactEvent>,
     layers: CollisionLayers,
     force_events: Vec<ContactForceEvent>,
+    /// The force-event threshold colliders that ask for none get (Phase 40f's impact sounds);
+    /// `None` leaves them without force events.
+    impact_threshold: Option<f32>,
+    /// The thresholds colliders asked for themselves, by entity: what decides which force
+    /// events gameplay hears.
+    own_thresholds: HashMap<Entity, f32>,
+    /// The pairs above one of their own thresholds last step, for gameplay's `started`.
+    above: HashSet<(Entity, Entity)>,
     joints: HashMap<Entity, joints::JointRecord>,
     /// A fixed body for joints to the world, made when the first one is.
     world_anchor: Option<RigidBodyHandle>,
@@ -371,6 +383,20 @@ pub struct Physics {
     /// The world's change tick at the last [`Physics::sync`]: only bodies under a transform
     /// changed since then can have been teleported. `None` checks every body.
     synced_tick: Option<u64>,
+    /// Characters standing on a kinematic body after their last move, with where that body
+    /// was then (Phase 39d): the next move carries them as far as it has moved since.
+    platforms: HashMap<Entity, (Entity, Transform)>,
+    /// Vehicles by chassis entity (Phase 46a): their input as of the last sync and their
+    /// state, which a snapshot keeps.
+    vehicles: HashMap<Entity, vehicle::VehicleRecord>,
+    /// The water bodies floating bodies float on (Phase 52f), and its clock.
+    water: floating::WaterState,
+    /// Whether a step has run since the physics was made or last cleared: see
+    /// [`Physics::has_stepped`].
+    stepped: bool,
+    /// Colliders made since the last step, which are in rapier's sets but not yet in the
+    /// broad phase queries search (Phase 45): see [`Physics::pending_colliders`].
+    fresh: Vec<ColliderHandle>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -419,6 +445,11 @@ pub struct PhysicsSnapshot {
     bone_joints: HashMap<Entity, Vec<ImpulseJointHandle>>,
     bone_by_collider: HashMap<ColliderHandle, u16>,
     terrain_tiles: HashMap<(Entity, (u32, u32)), terrain::TerrainTileRecord>,
+    vehicles: HashMap<Entity, vehicle::VehicleRecord>,
+    /// The characters riding a kinematic body, and where that body was (Phase 39d): a
+    /// rewind on a lift must carry the character from where the lift was then.
+    platforms: HashMap<Entity, (Entity, Transform)>,
+    water_time: f64,
 }
 
 impl std::fmt::Debug for PhysicsSnapshot {
@@ -444,6 +475,9 @@ impl Physics {
             events: Vec::new(),
             layers: CollisionLayers::default(),
             force_events: Vec::new(),
+            impact_threshold: None,
+            own_thresholds: HashMap::new(),
+            above: HashSet::new(),
             joints: HashMap::new(),
             world_anchor: None,
             broken_joints: Vec::new(),
@@ -455,6 +489,11 @@ impl Physics {
             rewound: Vec::new(),
             terrain_tiles: HashMap::new(),
             synced_tick: None,
+            platforms: HashMap::new(),
+            vehicles: HashMap::new(),
+            water: floating::WaterState::default(),
+            stepped: false,
+            fresh: Vec::new(),
         }
     }
 
@@ -542,6 +581,47 @@ impl Physics {
         &self.events
     }
 
+    /// Gives every collider that asks for no force events of its own a threshold of
+    /// `threshold` newtons (Phase 40f: impact sounds hear every collision that hard), now and
+    /// as colliders are made; `None` takes it away again. The events this adds are marked
+    /// [`ContactForceEvent::asked`] false, so gameplay hears exactly what it did before.
+    pub fn set_impact_threshold(&mut self, threshold: Option<f32>) {
+        let threshold = threshold.filter(|t| t.is_finite() && *t >= 0.0);
+        if self.impact_threshold == threshold {
+            return;
+        }
+        self.impact_threshold = threshold;
+        let handles: Vec<(ColliderHandle, Entity)> = self
+            .entity_by_collider
+            .iter()
+            .map(|(h, e)| (*h, *e))
+            .collect();
+        for (handle, entity) in handles {
+            if self.own_thresholds.contains_key(&entity) {
+                continue;
+            }
+            if let Some(collider) = self.world.colliders.get_mut(handle) {
+                match threshold {
+                    Some(t) => {
+                        collider.set_active_events(
+                            ActiveEvents::COLLISION_EVENTS | ActiveEvents::CONTACT_FORCE_EVENTS,
+                        );
+                        collider.set_contact_force_event_threshold(t);
+                    }
+                    None => {
+                        collider.set_active_events(ActiveEvents::COLLISION_EVENTS);
+                        collider.set_contact_force_event_threshold(f32::MAX);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The impact threshold, if one is set.
+    pub fn impact_threshold(&self) -> Option<f32> {
+        self.impact_threshold
+    }
+
     /// Length of one simulation step.
     pub fn fixed_step(&self) -> Duration {
         self.fixed.step()
@@ -581,7 +661,21 @@ impl Physics {
         self.write_back(world);
     }
 
+    /// Whether a step has run since the physics was made or last cleared. Until one has, the
+    /// queries search an empty world: a scene's colliders are taken in by the first step's
+    /// sync, and rays and shape casts made before it pass through them.
+    pub fn has_stepped(&self) -> bool {
+        self.stepped
+    }
+
     fn simulate(&mut self) {
+        self.stepped = true;
+        // The step puts every collider made since the last one into the broad phase.
+        self.fresh.clear();
+        // Wheels push the chassis before the solver runs (Phase 46a), and the water pushes
+        // what floats (Phase 52f).
+        self.update_vehicles(self.world.integration_parameters.dt);
+        self.update_floats(self.world.integration_parameters.dt);
         let (collision_send, collision_recv) = std::sync::mpsc::channel();
         let (force_send, force_recv) = std::sync::mpsc::channel();
         let collector = ChannelEventCollector::new(collision_send, force_send);
@@ -613,11 +707,32 @@ impl Physics {
                 });
             }
         }
+        let mut above = HashSet::new();
         while let Ok(event) = force_recv.try_recv() {
             if let (Some(&a), Some(&b)) = (
                 self.entity_by_collider.get(&event.collider1),
                 self.entity_by_collider.get(&event.collider2),
             ) {
+                // Gameplay hears a force over one of the pair's own thresholds, as it did before
+                // impact thresholds existed, and `started` the first step it is over it.
+                let own = [a, b]
+                    .iter()
+                    .filter_map(|e| self.own_thresholds.get(e).copied())
+                    .reduce(f32::min);
+                let asked = own.is_some_and(|t| event.total_force_magnitude > t);
+                let pair = if a.to_bits() <= b.to_bits() {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                let started = if self.impact_threshold.is_some() && own.is_some() {
+                    asked && !self.above.contains(&pair)
+                } else {
+                    event.started
+                };
+                if asked {
+                    above.insert(pair);
+                }
                 self.force_events.push(ContactForceEvent {
                     a,
                     b,
@@ -625,10 +740,13 @@ impl Physics {
                     total_force_magnitude: event.total_force_magnitude,
                     max_force_magnitude: event.max_force_magnitude,
                     max_force_direction: event.max_force_direction,
-                    started: event.started,
+                    started,
+                    asked,
+                    impact_started: event.started,
                 });
             }
         }
+        self.above = above;
         self.break_joints();
         // Forces and torques added by gameplay act for one step.
         for (_, body) in self.world.bodies.iter_mut() {
@@ -643,14 +761,52 @@ impl Physics {
 
     /// Creates rapier objects for new physics entities, removes those of despawned
     /// entities, and applies transforms changed by gameplay code.
+    /// Moves the whole simulation by `-delta` (Phase 55c): a floating origin's rebase. Every
+    /// body (dynamic, fixed, kinematic, ragdoll bones, the world-joint anchor) and every free
+    /// collider (terrain tiles) is placed `delta` nearer the origin, velocities untouched, and
+    /// what each record last synced moves with it, so the entity transforms the engine shifts
+    /// in the same step read as unmoved rather than as teleports. Kinematic bodies are placed,
+    /// not driven there: a rebase is no velocity.
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        if delta == Vec3::ZERO {
+            return;
+        }
+        for (_, body) in self.world.bodies.iter_mut() {
+            let mut pose = *body.position();
+            pose.translation -= delta;
+            body.set_position(pose, false);
+            if body.is_kinematic() {
+                body.set_next_kinematic_position(pose);
+            }
+        }
+        for (_, collider) in self.world.colliders.iter_mut() {
+            if collider.parent().is_none() {
+                collider.set_translation(collider.translation() - delta);
+            }
+        }
+        for record in self.records.values_mut() {
+            record.synced.translation -= delta;
+        }
+        for (_, then) in self.platforms.values_mut() {
+            then.translation -= delta;
+        }
+        for (_, at, _) in &mut self.rewound {
+            *at -= delta;
+        }
+        self.water.shift_origin(delta);
+    }
+
     pub fn sync(&mut self, world: &mut World) {
-        let dead: Vec<Entity> = self
+        let mut dead: Vec<Entity> = self
             .records
             .keys()
             .chain(self.attached.keys())
             .copied()
             .filter(|e| !world.is_alive(*e))
             .collect();
+        // In entity order, not the maps': the order bodies and colliders leave rapier's arenas
+        // decides the handles the next ones get, and so the solver's order (Phase 62b).
+        dead.sort_by_key(|e| e.to_bits());
         for entity in dead {
             self.remove(entity);
         }
@@ -748,6 +904,8 @@ impl Physics {
                 collider.set_position_wrt_parent(offset);
             }
         }
+        self.sync_vehicles(world);
+        self.sync_floats(world);
     }
 
     /// A body for `entity`, with its own collider if it has one.
@@ -831,6 +989,7 @@ impl Physics {
                 .world
                 .insert_collider(collider_builder, Some(body_handle));
             self.entity_by_collider.insert(handle, entity);
+            self.fresh.push(handle);
             handle
         });
         self.records.insert(
@@ -862,6 +1021,7 @@ impl Physics {
             .world
             .insert_collider(builder.position(offset), Some(body));
         self.entity_by_collider.insert(handle, entity);
+        self.fresh.push(handle);
         self.attached.insert(
             entity,
             AttachedRecord {
@@ -880,6 +1040,14 @@ impl Physics {
         entity: Entity,
         c: &ColliderDesc,
     ) -> Option<ColliderBuilder> {
+        match c.force_event_threshold {
+            Some(threshold) => {
+                self.own_thresholds.insert(entity, threshold);
+            }
+            None => {
+                self.own_thresholds.remove(&entity);
+            }
+        }
         let scale = world_transform(world, entity).map_or(Vec3::ONE, |t| t.scale);
         let mesh = world.get::<ColliderMesh>(entity).map(|m| m.0.clone());
         let shape = match &c.shape {
@@ -950,11 +1118,15 @@ impl Physics {
             .restitution_combine_rule(combine_rule(c.restitution_combine))
             .density(c.density)
             .sensor(c.sensor)
-            .active_events(match c.force_event_threshold {
+            .active_events(match c.force_event_threshold.or(self.impact_threshold) {
                 Some(_) => ActiveEvents::COLLISION_EVENTS | ActiveEvents::CONTACT_FORCE_EVENTS,
                 None => ActiveEvents::COLLISION_EVENTS,
             })
-            .contact_force_event_threshold(c.force_event_threshold.unwrap_or(f32::MAX))
+            .contact_force_event_threshold(
+                c.force_event_threshold
+                    .or(self.impact_threshold)
+                    .unwrap_or(f32::MAX),
+            )
             .user_data(u128::from(entity.to_bits()));
         if c.sensor {
             // Detect overlaps with kinematic characters and fixed geometry too.
@@ -1014,6 +1186,9 @@ impl Physics {
             bone_joints: self.bone_joints.clone(),
             bone_by_collider: self.bone_by_collider.clone(),
             terrain_tiles: self.terrain_tiles.clone(),
+            vehicles: self.vehicles.clone(),
+            platforms: self.platforms.clone(),
+            water_time: self.water.time,
         }
     }
 
@@ -1046,7 +1221,14 @@ impl Physics {
         self.bone_joints = s.bone_joints;
         self.bone_by_collider = s.bone_by_collider;
         self.terrain_tiles = s.terrain_tiles;
+        self.vehicles = s.vehicles;
+        // What each character stood on at the snapshot, not what it stands on now: riding
+        // carries it by how far the platform moved since then.
+        self.platforms = s.platforms;
+        self.water.time = s.water_time;
         self.broken_joints.clear();
+        // The restored broad phase is the snapshot's, with every collider it had in it.
+        self.fresh.clear();
         self.fixed = s.fixed;
         self.events.clear();
         for (entity, transform) in s.transforms {
@@ -1091,6 +1273,7 @@ impl Physics {
                 .iter()
                 .for_each(|x| hash.write_u32(x.to_bits()));
         }
+        vehicle::hash_vehicles(&self.vehicles, &mut |x| hash.write_u32(x));
         hash.0
     }
 
@@ -1099,8 +1282,13 @@ impl Physics {
         for terrain in self.terrain_entities() {
             self.remove_terrain(terrain);
         }
-        let entities: Vec<Entity> = self.records.keys().copied().collect();
-        let joints: Vec<Entity> = self.joints.keys().copied().collect();
+        // In entity order, not the maps': the order bodies, colliders and joints leave rapier's
+        // arenas decides the handles the next scene's get, and so the solver's order. In the
+        // maps' order a replay that loads a scene repeats only until it does.
+        let mut entities: Vec<Entity> = self.records.keys().copied().collect();
+        entities.sort_by_key(|e| e.to_bits());
+        let mut joints: Vec<Entity> = self.joints.keys().copied().collect();
+        joints.sort_by_key(|e| e.to_bits());
         for entity in joints {
             self.remove_joint(entity);
         }
@@ -1110,12 +1298,17 @@ impl Physics {
         for entity in self.bone_entities() {
             self.remove_bones(entity);
         }
+        self.vehicles.clear();
+        self.platforms.clear();
+        self.fresh.clear();
         self.events.clear();
         self.force_events.clear();
         self.broken_joints.clear();
+        self.stepped = false;
     }
 
     fn write_back(&mut self, world: &mut World) {
+        self.write_back_vehicles(world);
         // Parents before children: a child body's local transform is taken relative to its
         // parent's pose, so the parent must already be in place. Fixed bodies never move, so
         // only the others are ordered (and written).
@@ -1479,6 +1672,19 @@ impl Physics {
                 .then_some(CharacterLength::Absolute(controller_desc.snap_to_ground)),
             ..Default::default()
         };
+        // Riding: a character that stood on a kinematic body (a lift, a train) goes where the
+        // body took the point it stood on, before its own move, turning with it too.
+        let mut transform = transform;
+        if let Some((ground, then)) = self.platforms.get(&entity).copied()
+            && let Some(now) = world_transform(world, ground)
+            && (now.translation != then.translation || now.rotation != then.rotation)
+        {
+            let local = then.rotation.inverse() * (transform.translation - then.translation);
+            let carried = now.translation + now.rotation * local;
+            let turn = now.rotation * then.rotation.inverse();
+            transform.translation = carried;
+            transform.rotation = (turn * transform.rotation).normalize();
+        }
         let pose = Pose::from_parts(transform.translation, transform.rotation);
         // The character hits what its layer collides with.
         let groups = self
@@ -1499,6 +1705,42 @@ impl Physics {
             .exclude_sensors()
             .groups(groups)
             .predicate(&not_its_own);
+        // rapier's controller drags a character along a kinematic body it touches (its
+        // "kinematic friction", sideways only and only while there are contacts); the riding
+        // above already carried it, so the platform's velocity is set aside for this move.
+        let ridden = self
+            .platforms
+            .get(&entity)
+            .and_then(|(ground, _)| self.records.get(ground))
+            .map(|record| record.body)
+            .and_then(|handle| {
+                // Its colliders go where its transform is now (the step would put them there),
+                // so the character meets the platform where it stands rather than a frame back.
+                if let Some((ground, _)) = self.platforms.get(&entity)
+                    && let Some(now) = world_transform(world, *ground)
+                {
+                    let pose = Pose::from_parts(now.translation, now.rotation);
+                    let colliders: Vec<ColliderHandle> =
+                        self.world.bodies.get(handle)?.colliders().to_vec();
+                    for collider in colliders {
+                        if let Some(collider) = self.world.colliders.get_mut(collider) {
+                            let local = collider.position_wrt_parent().copied().unwrap_or_default();
+                            collider.set_position(pose * local);
+                        }
+                    }
+                }
+                let body = self.world.bodies.get_mut(handle)?;
+                // A position-based kinematic body ignores velocities set on it: it is made
+                // velocity-based for the move, and put back as it was after.
+                let kind = body.body_type();
+                let saved = (body.linvel(), body.angvel());
+                body.set_body_type(RigidBodyType::KinematicVelocityBased, false);
+                body.set_linvel(Vec3::ZERO, false);
+                body.set_angvel(Vec3::ZERO, false);
+                Some((handle, kind, saved))
+            });
+        // A swimmer in deep water swims rather than walks (Phase 52f).
+        let desired = self.swim(world, entity, transform.translation, desired, dt);
         let mut collisions = Vec::new();
         let movement = {
             let queries = self.world.query_pipeline_with_filter(filter);
@@ -1523,9 +1765,17 @@ impl Physics {
             );
         }
 
+        if let Some((handle, kind, (linvel, angvel))) = ridden
+            && let Some(body) = self.world.bodies.get_mut(handle)
+        {
+            body.set_linvel(linvel, false);
+            body.set_angvel(angvel, false);
+            body.set_body_type(kind, false);
+        }
         let new_translation = transform.translation + movement.translation;
         if let Some(body) = self.world.bodies.get_mut(body_handle) {
             body.set_next_kinematic_translation(new_translation);
+            body.set_next_kinematic_rotation(transform.rotation);
         }
         let mut moved = transform;
         moved.translation = new_translation;
@@ -1536,9 +1786,44 @@ impl Physics {
             }
         } else if let Some(t) = world.get_mut::<Transform>(entity) {
             t.translation = new_translation;
+            t.rotation = moved.rotation;
             let synced = *t;
             if let Some(record) = self.records.get_mut(&entity) {
                 record.synced = synced;
+            }
+        }
+        // What it stands on now, when that is a kinematic body: the next move rides it.
+        let platform = movement
+            .grounded
+            .then(|| {
+                let options = rapier3d::parry::query::ShapeCastOptions {
+                    max_time_of_impact: controller_desc.snap_to_ground.max(0.05) + 0.02,
+                    target_distance: 0.0,
+                    stop_at_penetration: true,
+                    compute_impact_geometry_on_penetration: false,
+                };
+                let below = Pose::from_parts(new_translation, transform.rotation);
+                self.world
+                    .cast_shape(&below, Vec3::NEG_Y, &*shape, options, filter)
+                    .map(|(handle, _)| handle)
+            })
+            .flatten()
+            .and_then(|handle| {
+                let body = self.world.colliders.get(handle)?.parent()?;
+                self.world
+                    .bodies
+                    .get(body)?
+                    .is_kinematic()
+                    .then(|| self.entity_by_collider.get(&handle).copied())
+                    .flatten()
+            })
+            .and_then(|ground| Some((ground, world_transform(world, ground)?)));
+        match platform {
+            Some(platform) => {
+                self.platforms.insert(entity, platform);
+            }
+            None => {
+                self.platforms.remove(&entity);
             }
         }
         if let Some(cc) = world.get_mut::<CharacterController>(entity) {
@@ -1548,6 +1833,97 @@ impl Physics {
             translation: movement.translation,
             grounded: movement.grounded,
         })
+    }
+
+    /// Makes a character's capsule `half_height` tall (from its centre to each end's centre;
+    /// Phase 39d), keeping its feet where they are: a crouch, and standing up again. Growing
+    /// is refused, answering `false` and changing nothing, when the taller capsule would
+    /// overlap something solid its layer collides with (a low ceiling). Only a capsule
+    /// collider on the character's own body resizes.
+    pub fn resize_character(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        half_height: f32,
+    ) -> bool {
+        self.sync(world);
+        let Some(record) = self.records.get(&entity) else {
+            return false;
+        };
+        let (Some(collider_handle), body_handle) = (record.collider, record.body) else {
+            return false;
+        };
+        let Some(Collider(desc)) = world.get::<Collider>(entity).cloned() else {
+            return false;
+        };
+        let ShapeDesc::Capsule {
+            half_height: old,
+            radius,
+        } = desc.shape
+        else {
+            return false;
+        };
+        if !(half_height.is_finite() && half_height >= 0.0) {
+            return false;
+        }
+        let Some(transform) = world_transform(world, entity) else {
+            return false;
+        };
+        let up = transform.rotation * Vec3::Y;
+        let center = transform.translation + up * (half_height - old);
+        if half_height > old {
+            let groups = match self.world.colliders.get(collider_handle) {
+                Some(collider) => collider.collision_groups(),
+                None => return false,
+            };
+            let excluded = self.excluded_bodies(Some(entity));
+            let not_its_own = |_: ColliderHandle, collider: &rapier3d::geometry::Collider| {
+                collider
+                    .parent()
+                    .is_none_or(|body| !excluded.contains(&body))
+            };
+            let filter = QueryFilter::default()
+                .exclude_rigid_body(body_handle)
+                .exclude_sensors()
+                .groups(groups)
+                .predicate(&not_its_own);
+            let taller = SharedShape::capsule_y(half_height, radius);
+            let blocked = self
+                .world
+                .intersect_shape(
+                    Pose::from_parts(center, transform.rotation),
+                    &*taller,
+                    filter,
+                )
+                .next()
+                .is_some();
+            if blocked {
+                return false;
+            }
+        }
+        if let Some(collider) = self.world.colliders.get_mut(collider_handle) {
+            collider.set_shape(SharedShape::capsule_y(half_height, radius));
+        }
+        if let Some(Collider(desc)) = world.get_mut::<Collider>(entity) {
+            desc.shape = ShapeDesc::Capsule {
+                half_height,
+                radius,
+            };
+        }
+        if let Some(body) = self.world.bodies.get_mut(body_handle) {
+            body.set_next_kinematic_translation(center);
+        }
+        let mut moved = transform;
+        moved.translation = center;
+        if world.has::<Parent>(entity) {
+            set_world_transform(world, entity, moved);
+        } else if let Some(t) = world.get_mut::<Transform>(entity) {
+            t.translation = center;
+        }
+        if let Some(record) = self.records.get_mut(&entity) {
+            record.synced = world_transform(world, entity).unwrap_or(moved);
+        }
+        true
     }
 
     /// Casts a ray and returns the closest hit on any layer (sensors are ignored).
@@ -1636,7 +2012,8 @@ impl Physics {
         self.overlapping_layers(entity, LayerMask::ALL)
     }
 
-    /// [`Physics::overlapping`], keeping colliders on the layers in `mask`.
+    /// [`Physics::overlapping`], keeping colliders on the layers in `mask`. Each entity once,
+    /// in the entities' order, as [`Physics::overlap_shape`] answers.
     pub fn overlapping_layers(&self, entity: Entity, mask: LayerMask) -> Vec<Entity> {
         let collider = match self.records.get(&entity) {
             Some(record) => record.collider,
@@ -1645,7 +2022,8 @@ impl Physics {
         let Some(collider) = collider else {
             return Vec::new();
         };
-        self.world
+        let found = self
+            .world
             .intersection_pairs_with(collider)
             .filter(|(.., intersecting)| *intersecting)
             .filter_map(|(h1, _, h2, _, _)| {
@@ -1660,7 +2038,8 @@ impl Physics {
                     .then(|| self.entity_by_collider.get(&other).copied())
                     .flatten()
             })
-            .collect()
+            .collect();
+        queries::entity_order(found)
     }
 }
 

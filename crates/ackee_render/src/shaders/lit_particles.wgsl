@@ -4,17 +4,12 @@
 // ambient light of the environment or the light probes.
 
 #include "common/lighting.wgsl"
-
-struct View {
-    view_proj: mat4x4<f32>,
-    // xyz: the camera's right and up in world space
-    right: vec4<f32>,
-    up: vec4<f32>,
-};
+#include "common/particle_look.wgsl"
 
 @group(1) @binding(0) var color_texture: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
 @group(2) @binding(0) var<uniform> view: View;
+@group(2) @binding(1) var scene_depth: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -23,6 +18,8 @@ struct VertexOut {
     @location(2) world_position: vec3<f32>,
     // Where on the billboard this pixel is, from -1 to 1.
     @location(3) corner: vec2<f32>,
+    // x: flipbook frame, yz: sheet, w: soft fade metres
+    @location(4) look: vec4<f32>,
 };
 
 @vertex
@@ -31,25 +28,39 @@ fn vs_lit_particle(
     @location(0) center: vec3<f32>,
     @location(1) size: f32,
     @location(2) color: vec4<f32>,
+    // radians (Phase 41a); 0 leaves the corner exactly where it was
+    @location(3) rotation: f32,
+    @location(4) frame: f32,
+    @location(5) sheet: vec2<f32>,
+    @location(6) soft: f32,
+    // metres behind the particle its billboard stretches, in the world (Phase 41d)
+    @location(7) stretch: vec3<f32>,
 ) -> VertexOut {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
     );
     let corner = corners[corner_index];
-    let world = center + (view.right.xyz * corner.x + view.up.xyz * corner.y) * (size * 0.5);
+    let world = billboard_corner(
+        center, size, rotation, stretch, corner, view.right.xyz, view.up.xyz,
+    );
     var out: VertexOut;
     out.clip_position = view.view_proj * vec4<f32>(world, 1.0);
     out.uv = vec2<f32>(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
     out.color = color;
     out.world_position = world;
     out.corner = corner;
+    out.look = vec4<f32>(frame, sheet, soft);
     return out;
 }
 
 @fragment
 fn fs_lit_particle(in: VertexOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(color_texture, color_sampler, in.uv) * in.color;
+    let cells = flipbook_uvs(in.uv, in.look.x, in.look.yz);
+    let first = textureSample(color_texture, color_sampler, cells.first);
+    let next = textureSample(color_texture, color_sampler, cells.next);
+    var texel = (first + (next - first) * cells.blend) * in.color;
+    texel.a *= soft_fade(scene_depth, in.clip_position, in.look.w);
     if texel.a <= 0.001 {
         discard;
     }

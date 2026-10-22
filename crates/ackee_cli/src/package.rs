@@ -22,7 +22,18 @@
 //!   nvngx_dlssg.dll        Frame Generation's when they are there too, and
 //!   DLSS-LICENSE.txt       the DLSS SDK's licence, and
 //!   DLSS-NOTICES.txt       the notices NVIDIA's libraries carry (see [`dlss`])
+//!   ackee_steam.dll        only for a game with `[platform] steam_app_id`, when this
+//!   steam_api64.dll        installation has them: the Steam shim and Valve's library (on
+//!                          Linux libackee_steam.so and libsteam_api.so; see [`steam`])
 //! ```
+//!
+//! **In layers** (Phase 44a). With `--chunk` the cooked content is split by the project's
+//! `[[package.chunk]]` rules into the base pack and `<name>_<chunk>.ackpak` beside it, which
+//! `game.toml` lists as `packs` to mount over the base. With `--patch <old>`, where `<old>` is
+//! an earlier package of the game, the package also gets `patch/`: a pack of only what changed
+//! since `<old>` (with removals for what is gone) and a `game.toml` that mounts it over `<old>`'s
+//! packs. Shipping `patch/`'s two files, with this build's executable and module, over the old
+//! install makes it this version.
 //!
 //! With `--static` the module is linked into the executable instead (see
 //! [`crate::static_player`]), and there is no module library. With `--server` the directory
@@ -83,6 +94,15 @@ fn game_files(project: &Project) -> Result<GameFiles, String> {
     Ok(GameFiles { root, scene, input })
 }
 
+/// `[tools] device`, as the cook takes it.
+pub fn tool_device(project: &Project) -> ackee_gpu_jobs::ToolDevice {
+    match project.manifest.tools.device {
+        ackee_project::ToolDeviceSetting::Auto => ackee_gpu_jobs::ToolDevice::Auto,
+        ackee_project::ToolDeviceSetting::Gpu => ackee_gpu_jobs::ToolDevice::Gpu,
+        ackee_project::ToolDeviceSetting::Cpu => ackee_gpu_jobs::ToolDevice::Cpu,
+    }
+}
+
 /// Cooks the project's assets into `out`.
 pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
     let files = game_files(project)?;
@@ -97,6 +117,8 @@ pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
             cache: Some(cook_cache(project)),
             stream_textures: project.manifest.cook.stream_textures,
             stream_min_size: project.manifest.cook.stream_min_size,
+            tool_device: tool_device(project),
+            verify_gpu: project.manifest.tools.verify,
         },
         out,
     )
@@ -112,13 +134,40 @@ pub struct Packaged {
     pub dxc: Vec<PathBuf>,
     /// The DLSS libraries copied in beside the player, if any (see [`dlss`]).
     pub dlss: Vec<PathBuf>,
+    /// The Steam shim and Valve's library copied in beside the player, if any (see [`steam`]).
+    pub steam: Vec<PathBuf>,
+    /// Why a game with a Steam app id was packaged without them.
+    pub steam_missing: Option<String>,
     /// The Agility SDK's runtime and licence copied into `D3D12\`, if any (see [`agility`]).
     pub agility: Vec<PathBuf>,
     /// Where this build's debug symbols were kept, outside the package (see [`keep_symbols`]).
     pub symbols: Option<PathBuf>,
+    /// The chunk packs `--chunk` split off, beside the base (Phase 44a).
+    pub chunks: Vec<PathBuf>,
+    /// What `--patch` wrote.
+    pub patch: Option<PatchWritten>,
 }
 
-/// Builds, cooks and assembles the game in `out`, which must be empty or a previous package.
+/// How [`package_layered`] lays the content out (Phase 44a).
+#[derive(Debug, Clone, Default)]
+pub struct Layering {
+    /// Split the content by the project's `[[package.chunk]]` rules.
+    pub chunk: bool,
+    /// An earlier package of the game to write a patch against.
+    pub patch: Option<PathBuf>,
+}
+
+/// A patch `--patch` wrote.
+#[derive(Debug, Clone)]
+pub struct PatchWritten {
+    /// `patch/` in the package: the patch pack and the `game.toml` that mounts it.
+    pub dir: PathBuf,
+    pub pack: PathBuf,
+    /// Files new or changed, and files gone.
+    pub changed: usize,
+    pub removed: usize,
+}
+
 /// Where the packaged executable comes from.
 #[derive(Debug, Clone)]
 pub enum Player {
@@ -128,7 +177,15 @@ pub enum Player {
     Static,
 }
 
-pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Packaged, String> {
+/// Builds, cooks and assembles the game in `out`, which must be empty or a previous package.
+/// [`Layering`] puts the content in chunks or writes a patch against an earlier package (Phase
+/// 44a).
+pub fn package_layered(
+    project: &Project,
+    player: &Player,
+    out: &Path,
+    layering: &Layering,
+) -> Result<Packaged, String> {
     if matches!(player, Player::Static)
         && project.manifest.project.language == ackee_project::Language::Graph
     {
@@ -165,9 +222,15 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             cache: Some(cook_cache(project)),
             stream_textures: project.manifest.cook.stream_textures,
             stream_min_size: project.manifest.cook.stream_min_size,
+            tool_device: tool_device(project),
+            verify_gpu: project.manifest.tools.verify,
         },
         &pack,
     )?;
+    let chunks = match layering.chunk {
+        true => chunk_pack(project, &pack)?,
+        false => Vec::new(),
+    };
 
     let executable = out.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     // What was built for the game, whose symbols a crash report needs.
@@ -204,6 +267,7 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
     let dxc = dxc(out)?;
     let agility = agility(out)?;
     let dlss = dlss(out)?;
+    let (steam, steam_missing) = steam(project, out)?;
     let graphs = copy_graph_modules(project, out)?;
     let notices = out.join(NOTICES_FILE);
     std::fs::write(&notices, NOTICES)
@@ -217,6 +281,16 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             linked,
             graphs,
             pack: Some(pack_file_name(project)),
+            packs: chunks
+                .iter()
+                .map(|chunk| {
+                    chunk
+                        .file_name()
+                        .expect("a file")
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect(),
             scene: scene_name,
             input: input_name,
             dlss_project_id: project.manifest.project.dlss_project_id.clone(),
@@ -224,6 +298,13 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
             telemetry_endpoint: project.manifest.telemetry.endpoint.clone(),
             game_asks_consent: project.manifest.privacy.prompt
                 == ackee_project::PrivacyPrompt::Game,
+            save_version: project
+                .manifest
+                .game
+                .as_ref()
+                .map_or(0, |game| game.save_version),
+            stream_over_kb: project.manifest.audio.stream_over_kb,
+            audio: project.manifest.audio.clone(),
         },
         window: LauncherWindow {
             title: project.window_title(),
@@ -246,10 +327,16 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         ui: project.manifest.ui.clone(),
         debug: project.manifest.debug.clone(),
         server: None,
+        platform: project.manifest.platform.clone(),
     };
     let config_path = out.join(LAUNCHER_FILE);
     std::fs::write(&config_path, config.to_toml())
         .map_err(|e| format!("cannot write `{}`: {e}", config_path.display()))?;
+    let patch = layering
+        .patch
+        .as_deref()
+        .map(|old| write_patch(project, &config, out, old))
+        .transpose()?;
 
     Ok(Packaged {
         dir: out.to_owned(),
@@ -258,8 +345,123 @@ pub fn package(project: &Project, player: &Player, out: &Path) -> Result<Package
         report,
         dxc,
         dlss,
+        steam,
+        steam_missing,
         agility,
         symbols,
+        chunks,
+        patch,
+    })
+}
+
+/// Splits the cooked pack by the project's chunk rules: the base keeps what no rule takes and
+/// each chunk with files becomes `<name>_<chunk>.ackpak` beside it. The chunks' paths, in rule
+/// order.
+fn chunk_pack(project: &Project, pack: &Path) -> Result<Vec<PathBuf>, String> {
+    let rules: Vec<(String, Vec<String>)> = project
+        .manifest
+        .package
+        .chunk
+        .iter()
+        .map(|rule| (rule.name.clone(), rule.files.clone()))
+        .collect();
+    if rules.is_empty() {
+        return Err(format!(
+            "--chunk needs [[package.chunk]] rules in `{}`",
+            project.manifest_path().display()
+        ));
+    }
+    for (name, _) in &rules {
+        if !ackee_project::is_identifier(name) {
+            return Err(format!("chunk name `{name}` must be a plain identifier"));
+        }
+    }
+    let whole =
+        ackee_engine::vfs::Pack::open(pack).map_err(|e| format!("`{}`: {e}", pack.display()))?;
+    let (base, split) = ackee_engine::vfs::layers::split(&whole, &rules)
+        .map_err(|e| format!("`{}`: {e}", pack.display()))?;
+    drop(whole);
+    let write = |writer: &ackee_engine::vfs::PackWriter, path: &Path| {
+        writer
+            .write(path)
+            .map_err(|e| format!("cannot write `{}`: {e}", path.display()))
+    };
+    write(&base, pack)?;
+    let name = &project.manifest.project.name;
+    let mut chunks = Vec::new();
+    for ((chunk, _), writer) in rules.iter().zip(split) {
+        if writer.is_empty() {
+            continue;
+        }
+        let path = pack.with_file_name(format!("{name}_{chunk}.ackpak"));
+        write(&writer, &path)?;
+        chunks.push(path);
+    }
+    Ok(chunks)
+}
+
+/// The packs a package's `game.toml` mounts, opened in order.
+fn game_packs(dir: &Path, config: &LauncherConfig) -> Result<Vec<ackee_engine::vfs::Pack>, String> {
+    let layers = ackee_project::layers::content_layers(dir, &config.game, None)?;
+    layers
+        .layers
+        .iter()
+        .filter(|layer| layer.kind == ackee_project::layers::LayerKind::Game)
+        .map(|layer| {
+            ackee_engine::vfs::Pack::open(&layer.path)
+                .map_err(|e| format!("cannot open `{}`: {e}", layer.path.display()))
+        })
+        .collect()
+}
+
+/// Writes `out/patch/`: the pack that takes the content of the package in `old` to this one's,
+/// and a `game.toml` that mounts `old`'s packs and then it.
+fn write_patch(
+    project: &Project,
+    config: &LauncherConfig,
+    out: &Path,
+    old: &Path,
+) -> Result<PatchWritten, String> {
+    let old_config = LauncherConfig::load(&old.join(LAUNCHER_FILE))?;
+    if old_config.game.name != config.game.name {
+        return Err(format!(
+            "`{}` is a package of `{}`, not of `{}`",
+            old.display(),
+            old_config.game.name,
+            config.game.name
+        ));
+    }
+    let before = game_packs(old, &old_config)?;
+    let after = game_packs(out, config)?;
+    let patch = ackee_engine::vfs::layers::patch(&before, &after).map_err(|e| e.to_string())?;
+    let name = &project.manifest.project.name;
+    let mut number = 1;
+    let file = loop {
+        let file = format!("{name}_patch{number}.ackpak");
+        if !old_config.game.packs.contains(&file) && old_config.game.pack.as_ref() != Some(&file) {
+            break file;
+        }
+        number += 1;
+    };
+    let dir = out.join("patch");
+    let _ = std::fs::remove_dir_all(&dir);
+    let pack = dir.join(&file);
+    patch
+        .writer
+        .write(&pack)
+        .map_err(|e| format!("cannot write `{}`: {e}", pack.display()))?;
+    let mut patched = config.clone();
+    patched.game.pack.clone_from(&old_config.game.pack);
+    patched.game.packs = old_config.game.packs.clone();
+    patched.game.packs.push(file);
+    let config_path = dir.join(LAUNCHER_FILE);
+    std::fs::write(&config_path, patched.to_toml())
+        .map_err(|e| format!("cannot write `{}`: {e}", config_path.display()))?;
+    Ok(PatchWritten {
+        dir,
+        pack,
+        changed: patch.changed.len(),
+        removed: patch.removed.len(),
     })
 }
 
@@ -468,6 +670,46 @@ pub fn dlss_summary(copied: &[PathBuf]) -> String {
         })
         .collect();
     names.join(", ")
+}
+
+/// Copies the Steam shim and Valve's library into the package of a game with `[platform]
+/// steam_app_id` (Phase 44b), so the player finds Steam beside itself; a game without an app id
+/// gets neither, whatever this installation has. Returns what was copied, or for a game with an
+/// app id why nothing was (see [`crate::paths::steam_libraries`]): such a game still runs, on
+/// the null backend, and its log says why.
+///
+/// Valve's library is the only file of the Steamworks SDK a game carries, from its
+/// `redistributable_bin`, which the Steamworks SDK Access Agreement lets a developer
+/// distribute with their game; it asks for no notice beside it. No `steam_appid.txt` is
+/// written: the shim names the app to Steamworks itself, and Valve asks that the file not ship.
+fn steam(project: &Project, out: &Path) -> Result<(Vec<PathBuf>, Option<String>), String> {
+    if project.manifest.platform.steam_app_id.is_none() {
+        return Ok((Vec::new(), None));
+    }
+    let libraries = match crate::paths::steam_libraries() {
+        Ok(libraries) => libraries,
+        Err(reason) => return Ok((Vec::new(), Some(reason))),
+    };
+    let mut copied = Vec::new();
+    for library in &libraries {
+        let name = library
+            .file_name()
+            .ok_or("the Steam library path has no file name")?;
+        let to = out.join(name);
+        copy(library, &to)?;
+        copied.push(to);
+    }
+    Ok((copied, None))
+}
+
+/// The file names [`steam`] copied, for `ackee package` to say.
+pub fn steam_summary(copied: &[PathBuf]) -> String {
+    copied
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Adds the dedicated server to a package: `server` renamed after the game, and `server.toml`

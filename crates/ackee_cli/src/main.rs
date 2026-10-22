@@ -13,9 +13,9 @@
 //! ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
 //! ackee lipsync <audio.wav> [--rhubarb path] [--cues file.tsv] [--blend 0.06]
 //!               [--out file.facecap.ron]
-//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
+//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
 //! ackee cook [project-dir] [--out game.ackpak]
-//! ackee package [project-dir] [--out dir] [--static | --server]
+//! ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
 //! ackee parity [name...] [--samples dir] [--out dir]
 //! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
 //! ackee mcp --attach [project-dir]
@@ -23,13 +23,17 @@
 
 mod builder;
 mod face;
+mod launch;
 mod mcp;
 mod nav;
 mod package;
 mod parity;
 mod paths;
 mod static_player;
+mod strings;
 mod templates;
+mod terrain;
+mod test_runner;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -68,9 +72,10 @@ USAGE:
         `ackee mcp --attach` bridges an assistant to. With --live-link it listens for
         Blender's Ackee add-on (written to <project>/.ackee/livelink.json) for this
         session, as the Live link preference does for every session.
-    ackee render [project-dir] --out <dir> [--replay input.ron] [--frames N]
-                 [--size WxH] [--samples N]
-        Render a replay offline, one PNG a frame, as fast or as slowly as it takes: no
+    ackee render [project-dir] --out <dir> [--replay input.ron | --sequence s.sequence.ron]
+                 [--frames N] [--size WxH] [--samples N]
+        Render a replay or a sequence offline, one PNG a frame, as fast or as slowly as it
+        takes (a sequence's frames default to its length at 60 a second): no
         window, no frame budget, and none of the temporal filtering a game leans on.
         --samples accumulates that many jittered sub-frames into each frame, which is
         both the anti-aliasing and the motion blur -- a shutter open for the whole frame
@@ -115,13 +120,16 @@ USAGE:
         then on PATH, and an error says where to get it. --cues converts a TSV somebody
         else produced and needs no executable. --blend is the cross-fade into each shape
         in seconds. The duration comes from the WAV header, or the last cue without one.
-    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
+    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
         --cpu (the default) traces on the CPU, the same bytes on every machine; --gpu
         traces the same paths in a compute shader on the best GPU (Vulkan, Direct3D 12 or
         Metal), the same bytes run to run on that GPU and within a small tolerance of the
         CPU's. Prints the time taken and the probes baked a second.
+        --reflections captures the scene's reflection probes that name a `captured` file
+        instead: the scene drawn from each probe's centre into a cube on the GPU, which
+        the Downlevel tier lights a camera inside the probe's box from.
     ackee nav bake [project-dir] [--scene level.ron]
         Bake the navigation of the startup scene (or --scene, relative to the project) for
         every agent type its environment.navigation names, and write <scene>.nav beside it:
@@ -129,17 +137,35 @@ USAGE:
     ackee nav info [project-dir] [--scene level.ron]
         What <scene>.nav holds (agent types, polygons, tiles, links) and whether it is still
         current for the scene as it is now.
-    ackee cook [project-dir] [--out game.ackpak]
+    ackee terrain generate|build|import|export|scatter ...
+        Procedural terrain (see `ackee terrain` for each action).
+    ackee strings extract [project-dir]
+        Gather the string keys the project's code, graphs and scenes ask for (text_get) and
+        add the ones its default locale lacks to strings/<locale>.ron, each with its key
+        as its text, for translators.
+    ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
-    ackee package [project-dir] [--out dir] [--static | --server]
+        --gpu and --cpu choose where texture work runs over ackee.toml's [tools] device;
+        --verify runs the GPU and the CPU both, fails where they differ past a task's
+        tolerance, and packs the CPU's result.
+    ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
+                  [--gpu | --cpu] [--verify]
         Build the module in release mode, cook the assets and assemble a runnable game:
         the player (renamed after the project), the module, the pack and game.toml.
         With --static the module is linked into a player built for the game instead of
         shipped as a library (no hot reload; needed for the web and signed macOS builds).
         With --server the package also gets the dedicated server (<name>_server) and its
         server.toml, which listens on the project's [net] port.
+        With --chunk the content is split into packs by ackee.toml's [[package.chunk]]
+        rules. With --patch old-dir the package also gets patch/: a pack of only what
+        changed since the package in old-dir, and the game.toml that mounts it over it.
         Default output: <project>/dist/<name>/
+    ackee test [project-dir] [--filter text] [--jobs N]
+        Build the module and run the tests it contains (#[ackee::test] in Rust, ACKEE_TEST
+        in C++): each loads its scene headless in a process of its own, plays it (with its
+        input recording, if it names one) and reports. One line a test; a failure names
+        its frame and message, with the test's log.
     ackee parity [sample...] [--samples samples] [--out target/parity]
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
@@ -184,9 +210,12 @@ fn run(args: &[String]) -> Result<(), String> {
         "lipsync" => face::cmd_lipsync(rest, USAGE),
         "bake" => cmd_bake(rest),
         "nav" => cmd_nav(rest),
+        "terrain" => cmd_terrain(rest),
         "cook" => cmd_cook(rest),
+        "strings" => cmd_strings(rest),
         "package" => cmd_package(rest),
         "parity" => cmd_parity(rest),
+        "test" => cmd_test(rest),
         "mcp" => cmd_mcp(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
@@ -198,6 +227,37 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         other => Err(format!("unknown command `{other}`\n\n{USAGE}")),
     }
+}
+
+/// `ackee terrain <action> ...`.
+fn cmd_terrain(args: &[String]) -> Result<(), String> {
+    let Some((action, rest)) = args.split_first() else {
+        println!("{}", terrain::USAGE);
+        return Ok(());
+    };
+    let parsed = parse(
+        rest,
+        &["--water", "--gpu", "--cpu"],
+        &[
+            "--out",
+            "--seed",
+            "--world-size",
+            "--height",
+            "--region",
+            "--size",
+            "--range",
+            "--splat",
+            "--props",
+            "--threshold",
+            "--width",
+            "--depth",
+            "--min-length",
+            "--obstacles",
+            "--terrain",
+            "--node",
+        ],
+    )?;
+    terrain::cmd_terrain(action, &parsed.positional, &parsed.options)
 }
 
 /// Splits `args` into positional values and `--flag value` / `--switch` options.
@@ -274,8 +334,26 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         language.display_name(),
         dir.display()
     );
+    write_launch_configurations(&Project::load(&dir)?);
     println!("next:  ackee run {}", dir.display());
     Ok(())
+}
+
+/// Writes the project's debugger launch configurations where it has none (Phase 47f). A
+/// failure only warns: the project works without them.
+fn write_launch_configurations(project: &Project) {
+    let bin_dir = match std::env::current_exe() {
+        Ok(exe) => exe.parent().map(Path::to_path_buf).unwrap_or_default(),
+        Err(_) => return,
+    };
+    match launch::write_missing(project, &bin_dir) {
+        Ok(written) => {
+            for path in written {
+                println!("wrote {}", path.display());
+            }
+        }
+        Err(e) => eprintln!("warning: launch configurations: {e}"),
+    }
 }
 
 fn cmd_build(args: &[String]) -> Result<(), String> {
@@ -396,12 +474,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if project.manifest.privacy.prompt == ackee_project::PrivacyPrompt::Game {
         command.arg("--game-asks-consent");
     }
-    if !project.manifest.physics.layers.is_empty()
-        || project.manifest.net != ackee_project::NetSection::default()
-        || project.manifest.project.dlss_project_id.is_some()
-    {
-        command.arg("--project").arg(project.manifest_path());
-    }
+    // Always: the player takes more than layers and [net] from it ([audio], [ui], [debug],
+    // [engine]), and a project with none of the old reasons would run without them.
+    command.arg("--project").arg(project.manifest_path());
     for option in ["--listen", "--connect"] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
@@ -565,8 +640,18 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
         &["--release"],
-        &["--out", "--replay", "--frames", "--size", "--samples"],
+        &[
+            "--out",
+            "--replay",
+            "--sequence",
+            "--frames",
+            "--size",
+            "--samples",
+        ],
     )?;
+    if parsed.value("--replay").is_some() && parsed.value("--sequence").is_some() {
+        return Err("ackee render takes a replay or a sequence, not both".to_owned());
+    }
     let out = parsed
         .value("--out")
         .ok_or("ackee render needs --out <dir> to write the frames into")?;
@@ -581,6 +666,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     }
     graph_arguments(&mut command, &project);
     command.arg("--no-hot-reload").arg("--mute");
+    command.arg("--project").arg(project.manifest_path());
     if let Some(game) = &project.manifest.game {
         command.arg("--scene").arg(project.dir.join(&game.scene));
         if let Some(input) = &game.input {
@@ -604,13 +690,37 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
         "--headless-size",
         parsed.value("--size").unwrap_or("1920x1080"),
     ]);
-    command.args(["--frames", parsed.value("--frames").unwrap_or("60")]);
+    // A sequence plays to its end unless --frames says otherwise: its length at 60 a second,
+    // and the frame that shows its last key.
+    let sequence_frames = match (parsed.value("--sequence"), &project.manifest.game) {
+        (Some(path), Some(game)) => {
+            let assets = project
+                .dir
+                .join(&game.scene)
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| project.dir.clone());
+            let desc = ackee_engine::scene::format::SequenceDesc::load(&assets.join(path))?;
+            Some(((desc.duration() * 60.0).ceil() as u32 + 1).to_string())
+        }
+        (Some(_), None) => return Err("a sequence needs a project with a [game] scene".into()),
+        _ => None,
+    };
+    let frames = parsed
+        .value("--frames")
+        .map(str::to_owned)
+        .or(sequence_frames)
+        .unwrap_or_else(|| "60".to_owned());
+    command.args(["--frames", &frames]);
     command.args([
         "--capture-samples",
         parsed.value("--samples").unwrap_or("1"),
     ]);
     if let Some(replay) = parsed.value("--replay") {
         command.args(["--replay", replay]);
+    }
+    if let Some(sequence) = parsed.value("--sequence") {
+        command.args(["--sequence", sequence]);
     }
     let status = command
         .status()
@@ -862,9 +972,16 @@ fn asset_root_for(file: &Path, root: Option<&Path>) -> PathBuf {
 }
 
 fn cmd_bake(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--cpu", "--gpu"], &["--scene"])?;
-    if parsed.has("--cpu") && parsed.has("--gpu") {
-        return Err("`ackee bake` takes --cpu or --gpu, not both".to_owned());
+    let parsed = parse(args, &["--cpu", "--gpu", "--reflections"], &["--scene"])?;
+    let flags = ["--cpu", "--gpu", "--reflections"]
+        .iter()
+        .filter(|flag| parsed.has(flag))
+        .count();
+    if flags > 1 {
+        return Err("`ackee bake` takes one of --cpu, --gpu and --reflections".to_owned());
+    }
+    if parsed.has("--reflections") {
+        return bake_reflections(&parsed);
     }
     let device = match parsed.has("--gpu") {
         true => ackee_bake::BakeDevice::Gpu,
@@ -929,6 +1046,45 @@ fn cmd_bake(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `ackee bake --reflections`: the scene's reflection probes that name a `captured` file,
+/// drawn from their centres into cubes on the GPU (Phase 50f).
+fn bake_reflections(parsed: &Parsed) -> Result<(), String> {
+    let dir = parsed.project_dir()?;
+    let scene = match parsed.value("--scene") {
+        Some(scene) => dir.join(scene),
+        None => {
+            let project = Project::load(&dir)?;
+            project.scene_path().ok_or_else(|| {
+                format!(
+                    "`{}` has no [game] scene; pass --scene",
+                    project.manifest_path().display()
+                )
+            })?
+        }
+    };
+    let started = std::time::Instant::now();
+    let captured = ackee_engine::reflection_capture::capture_scene_file(&scene)?;
+    if captured.is_empty() {
+        return Err(format!(
+            "`{}` has no reflection probes that name a `captured` file",
+            scene.display()
+        ));
+    }
+    for probe in &captured {
+        println!(
+            "captured the probe at {} -> {}",
+            probe.position,
+            probe.path.display()
+        );
+    }
+    println!(
+        "captured {} reflection probes in {:.0} ms",
+        captured.len(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(())
+}
+
 fn cmd_nav(args: &[String]) -> Result<(), String> {
     let Some((action, rest)) = args.split_first() else {
         return Err(format!(
@@ -954,27 +1110,79 @@ fn cmd_nav(args: &[String]) -> Result<(), String> {
     nav::cmd_nav(scene, action)
 }
 
-fn cmd_cook(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--out"])?;
+/// `--gpu`, `--cpu` and `--verify` over the project's `[tools]` (Phase 57).
+fn apply_tool_flags(parsed: &Parsed, project: &mut Project) -> Result<(), String> {
+    if parsed.has("--gpu") && parsed.has("--cpu") {
+        return Err("--gpu and --cpu ask for different devices; pass one".into());
+    }
+    if parsed.has("--gpu") {
+        project.manifest.tools.device = ackee_project::ToolDeviceSetting::Gpu;
+    }
+    if parsed.has("--cpu") {
+        project.manifest.tools.device = ackee_project::ToolDeviceSetting::Cpu;
+    }
+    if parsed.has("--verify") {
+        project.manifest.tools.verify = true;
+    }
+    Ok(())
+}
+
+fn cmd_strings(args: &[String]) -> Result<(), String> {
+    let (action, rest) = args
+        .split_first()
+        .ok_or("usage: ackee strings extract [project-dir]")?;
+    if action != "extract" {
+        return Err(format!(
+            "`ackee strings {action}` is not a command; try `ackee strings extract`"
+        ));
+    }
+    let parsed = parse(rest, &[], &[])?;
     let project = Project::load(&parsed.project_dir()?)?;
+    let (path, added) = strings::extract(&project)?;
+    match added.len() {
+        0 => println!("{} has every key the project asks for", path.display()),
+        n => println!(
+            "added {n} key{} to {}: {}",
+            if n == 1 { "" } else { "s" },
+            path.display(),
+            added.join(", ")
+        ),
+    }
+    Ok(())
+}
+
+fn cmd_cook(args: &[String]) -> Result<(), String> {
+    let parsed = parse(args, &["--gpu", "--cpu", "--verify"], &["--out"])?;
+    let mut project = Project::load(&parsed.project_dir()?)?;
+    apply_tool_flags(&parsed, &mut project)?;
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
         None => package::default_dist(&project).join(package::pack_file_name(&project)),
     };
     let report = package::cook(&project, &out)?;
     println!("cooked {}", package::summary(&report, &out));
+    for warning in &report.warnings {
+        println!("warning: {warning}");
+    }
     Ok(())
 }
 
 fn cmd_package(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--static", "--server"], &["--out"])?;
+    let parsed = parse(
+        args,
+        &[
+            "--static", "--server", "--chunk", "--gpu", "--cpu", "--verify",
+        ],
+        &["--out", "--patch"],
+    )?;
     if parsed.has("--static") && parsed.has("--server") {
         return Err(
             "--server ships the module as a library for the server to load; it can't be combined with --static"
                 .into(),
         );
     }
-    let project = Project::load(&parsed.project_dir()?)?;
+    let mut project = Project::load(&parsed.project_dir()?)?;
+    apply_tool_flags(&parsed, &mut project)?;
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
         None => package::default_dist(&project).join(&project.manifest.project.name),
@@ -989,9 +1197,26 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         }
         package::Player::Stock(player)
     };
-    let packaged = package::package(&project, &player, &out)?;
+    let layering = package::Layering {
+        chunk: parsed.has("--chunk"),
+        patch: parsed.value("--patch").map(PathBuf::from),
+    };
+    let packaged = package::package_layered(&project, &player, &out, &layering)?;
     println!("packaged {}", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
+    for chunk in &packaged.chunks {
+        println!("  chunk {}", chunk.display());
+    }
+    if let Some(patch) = &packaged.patch {
+        println!(
+            "  patch {}: {} files new or changed, {} removed; ship {} with this build's \
+             executable and module over the old install",
+            patch.pack.display(),
+            patch.changed,
+            patch.removed,
+            patch.dir.display()
+        );
+    }
     println!("run it:  {}", packaged.executable.display());
     if let Some(symbols) = &packaged.symbols {
         println!(
@@ -1038,6 +1263,15 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             );
         }
     }
+    // Steam is the game's choice (`[platform] steam_app_id`): worth a line when its files
+    // travel, and a note when the game asked for it and they could not.
+    if !packaged.steam.is_empty() {
+        println!("  with Steam ({})", package::steam_summary(&packaged.steam));
+    } else if let Some(reason) = &packaged.steam_missing {
+        println!(
+            "note: `ackee.toml` names a Steam app id, but {reason}; the game is packaged without Steam and will run on the null backend"
+        );
+    }
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;
         println!("server:  {}", server.display());
@@ -1049,6 +1283,68 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// `ackee test`: the project's own tests (Phase 44d).
+fn cmd_test(args: &[String]) -> Result<(), String> {
+    let parsed = parse(
+        args,
+        &[],
+        &["--filter", "--jobs", "--one", "--save-dir", "--module"],
+    )?;
+    let project = Project::load(&parsed.project_dir()?)?;
+    // A child the parent started: one test, here, with the module the parent built.
+    if let Some(name) = parsed.value("--one") {
+        let save_dir = parsed
+            .value("--save-dir")
+            .map(PathBuf::from)
+            .ok_or("--one needs --save-dir")?;
+        let module = parsed.value("--module").map(PathBuf::from);
+        test_runner::run_one(&project, module, name, &save_dir)?;
+        return Ok(());
+    }
+    let jobs = match parsed.value("--jobs") {
+        Some(jobs) => jobs
+            .parse::<usize>()
+            .ok()
+            .filter(|&j| j > 0)
+            .ok_or_else(|| format!("--jobs takes a positive number, not `{jobs}`"))?,
+        None => std::thread::available_parallelism().map_or(2, |n| n.get().min(8)),
+    };
+    let outcomes = test_runner::run_all(&project, parsed.value("--filter"), jobs)?;
+    if outcomes.is_empty() {
+        println!("no tests");
+        return Ok(());
+    }
+    let mut failed = 0;
+    for outcome in &outcomes {
+        match &outcome.result {
+            Ok(result) => {
+                println!("{}", result.summary());
+                if !result.passed() {
+                    failed += 1;
+                }
+            }
+            Err(error) => {
+                println!("ERROR {error}");
+                failed += 1;
+            }
+        }
+        if !outcome.result.as_ref().is_ok_and(|r| r.passed()) && !outcome.output.trim().is_empty() {
+            for line in outcome
+                .output
+                .lines()
+                .filter(|l| !l.starts_with("ACKEE_TEST "))
+            {
+                println!("    {line}");
+            }
+        }
+    }
+    println!("{} passed, {failed} failed", outcomes.len() - failed);
+    match failed {
+        0 => Ok(()),
+        _ => Err(format!("{failed} test(s) failed")),
+    }
 }
 
 /// Fails unless `player` was built with deterministic physics.
@@ -1099,6 +1395,7 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
         ],
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
+    write_launch_configurations(&project);
     let module = builder::build(&project)?;
 
     let editor = paths::sibling_executable("ackee_editor")?;

@@ -306,7 +306,7 @@ fn the_weather_is_read_and_set_through_the_scene() {
     assert_eq!(storm["state"]["time_of_day"], 6.5, "the clock is kept");
     assert!(
         storm["state"].get("preset_applied").is_none(),
-        "the scene names the preset and the load applies it, which is what an absent          `preset_applied` means: {storm}"
+        "the scene names the preset and the load applies it, which is what an absent `preset_applied` means: {storm}"
     );
     let read = ok(&harness.call("scene.weather_get", json!({}))).clone();
     assert_eq!(read, storm, "reading it back says the same thing");
@@ -1030,6 +1030,8 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         sprite,
         camera_2d,
         particles,
+        trail,
+        property_animation,
         animator,
         character,
         socket,
@@ -1041,12 +1043,46 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         nav_link,
         nav_area,
         reverb_zone,
+        streaming_volume,
+        blackboard,
+        behaviour,
+        perception,
+        perceivable,
+        vehicle,
+        water_body,
+        buoyancy,
+        swimmer,
         room,
         portal,
+        weather_volume,
+        storm_cell,
+        wind_motor,
+        tags,
+        attributes,
+        smart_object,
+        tilemap,
+        physics_2d,
+        light_2d,
+        skeleton_2d,
+        world_canvas,
+        destructible,
+        soft_body,
+        lens_flare,
+        vat_crowd,
+        impostor,
         components,
         children,
+        level,
     );
-    let own_tools = ["id", "prefab", "transform", "components", "children"];
+    // `level` is the editor's own, never written (Phase 43b).
+    let own_tools = [
+        "id",
+        "prefab",
+        "transform",
+        "components",
+        "children",
+        "level",
+    ];
     let mut expected: Vec<&str> = fields
         .into_iter()
         .filter(|field| !own_tools.contains(field))

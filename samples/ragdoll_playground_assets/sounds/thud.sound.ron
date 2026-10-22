@@ -1,0 +1,11 @@
+// What bodies in the playground sound like hitting each other (Phase 40f): three knocks,
+// a little apart in pitch, at most six at once.
+(
+    variations: [(path: "sounds/thud1.flac"), (path: "sounds/thud2.flac"), (path: "sounds/thud3.flac")],
+    avoid_repeat: true,
+    volume: (0.8, 1.0),
+    pitch: (0.9, 1.1),
+    voice_limit: 6,
+    priority: 100,
+    spatial: Some((min_distance: 1.0, max_distance: 40.0)),
+)

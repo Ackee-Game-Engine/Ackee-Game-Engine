@@ -26,9 +26,16 @@
 //! [`EventDesc`], [`GraphAsset`]s), so it doesn't depend on the script host.
 
 mod animation;
+mod arrays;
 mod builtins;
 mod check;
+mod collections;
+mod dispatch;
 mod math;
+mod reference;
+mod structs;
+mod synth;
+mod timers;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -71,7 +78,16 @@ pub fn ease_enum() -> Arc<ackee_reflect::EnumDesc> {
 pub(crate) fn ease_pin() -> PinDef {
     PinDef::input("Ease", TypeDesc::Enum(ease_enum())).with_default(PropertyValue::Enum(0))
 }
+pub use crate::types::is_collection_name;
+pub use dispatch::{ENTITY_COMPONENT, NET_COMPONENT};
 pub use math::{MathFn, MathOp};
+pub use reference::{node_reference, node_reference_path};
+pub(crate) use structs::make_node;
+pub use structs::{EnumOp, StructOp};
+pub use synth::{
+    FILTER_MODES, NOISES, SynthNode, SynthSetting, SynthSettingKind, WAVES, synth_node, synth_nodes,
+};
+pub use timers::{TIMERS_VARIABLE, TimerOp, timer_table_type, uses_timers};
 
 /// Which way a pin faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -89,6 +105,21 @@ pub enum Accepts {
     /// Types [`latent.Tween`](NodeOp::Latent) can blend: floats, vectors, colors and
     /// rotations.
     Blendable,
+    /// A map's entries (on an `array` pin: a `map<K, V>`).
+    Map,
+    /// A set's entries (on an `array` pin: a `set<T>`).
+    Set,
+}
+
+/// Which part of its group's type a wildcard pin carries: the whole type, or, for a map's or
+/// set's entry, its key or value. A part pin never decides the group's type; the map or set
+/// pin does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Part {
+    #[default]
+    Whole,
+    Key,
+    Value,
 }
 
 /// A pin whose type comes from what is connected. Pins of one node with the same `group`
@@ -98,6 +129,7 @@ pub struct Wildcard {
     pub group: u8,
     pub array: bool,
     pub accepts: Accepts,
+    pub part: Part,
 }
 
 impl Wildcard {
@@ -106,6 +138,7 @@ impl Wildcard {
             group,
             array: false,
             accepts: Accepts::Any,
+            part: Part::Whole,
         }
     }
 }
@@ -142,13 +175,85 @@ impl fmt::Display for PinKind {
                     Accepts::Any => "",
                     Accepts::Enum => " enum",
                     Accepts::Blendable => " blendable",
+                    Accepts::Map => return write!(f, "map<wildcard {}>", w.group),
+                    Accepts::Set => return write!(f, "set<wildcard {}>", w.group),
+                };
+                let part = match w.part {
+                    Part::Whole => "",
+                    Part::Key => "key of ",
+                    Part::Value => "value of ",
                 };
                 if w.array {
-                    write!(f, "array<wildcard {}{accepts}>", w.group)
+                    write!(f, "array<{part}wildcard {}{accepts}>", w.group)
                 } else {
-                    write!(f, "wildcard {}{accepts}", w.group)
+                    write!(f, "{part}wildcard {}{accepts}", w.group)
                 }
             }
+        }
+    }
+}
+
+/// What an asset pin loads (Phase 38b): the graph editor's asset picker offers files of this
+/// type and refuses others. The engine function that takes the asset declares it; a variable,
+/// or a pin whose function declares none, takes any file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AssetType {
+    /// A sound file: WAV, Ogg Vorbis, MP3 or FLAC.
+    Sound,
+    /// A sound container (`*.sound.ron`, Phase 40b).
+    SoundContainer,
+    /// A prefab (`*.ron` holding one entity).
+    Prefab,
+    /// A scene (`*.ron` holding `entities`).
+    Scene,
+    /// An image the renderer loads as a texture.
+    Texture,
+    /// A TrueType or OpenType font.
+    Font,
+    /// A sequence (`*.sequence.ron`, Phase 42).
+    Sequence,
+    /// A property clip (`*.propclip.ron`, Phase 42).
+    PropertyClip,
+    /// An animation graph (`*.animgraph.ron`).
+    AnimationGraph,
+    /// A synth graph (`*.synth.ron`, Phase 64).
+    SynthGraph,
+    /// A recorded facial performance (`*.facecap.ron`).
+    FacePerformance,
+    /// A behaviour graph (`*.behaviour.ron`, Phase 45).
+    BehaviourTree,
+    /// An environment query (`*.query.ron`, Phase 45).
+    EnvironmentQuery,
+    /// A sky (`*.sky.ron`, or an HDR or EXR image, Phase 50).
+    Sky,
+    /// A weather forecast (`*.forecast.ron`, Phase 53).
+    Forecast,
+    /// A gameplay effect (`*.effect.ron`, Phase 54).
+    Effect,
+    /// A data table (`*.table.ron`, Phase 54).
+    Table,
+}
+
+impl AssetType {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sound => "sound",
+            Self::SoundContainer => "sound container",
+            Self::Prefab => "prefab",
+            Self::Scene => "scene",
+            Self::Texture => "texture",
+            Self::Font => "font",
+            Self::Sequence => "sequence",
+            Self::PropertyClip => "property clip",
+            Self::AnimationGraph => "animation graph",
+            Self::SynthGraph => "synth graph",
+            Self::FacePerformance => "facial performance",
+            Self::BehaviourTree => "behaviour graph",
+            Self::EnvironmentQuery => "environment query",
+            Self::Sky => "sky",
+            Self::Forecast => "forecast",
+            Self::Effect => "effect",
+            Self::Table => "data table",
         }
     }
 }
@@ -160,6 +265,8 @@ pub struct PinDef {
     pub kind: PinKind,
     /// The value of an unconnected input pin the node doesn't set.
     pub default: Option<PropertyValue>,
+    /// What an asset pin loads, where its node says (Phase 38b).
+    pub asset: Option<AssetType>,
 }
 
 impl PinDef {
@@ -185,6 +292,7 @@ impl PinDef {
             dir,
             kind,
             default: None,
+            asset: None,
         }
     }
 
@@ -196,6 +304,12 @@ impl PinDef {
     #[must_use]
     pub fn with_default(mut self, value: PropertyValue) -> Self {
         self.default = Some(value);
+        self
+    }
+
+    #[must_use]
+    pub fn with_asset(mut self, asset: Option<AssetType>) -> Self {
+        self.asset = asset;
         self
     }
 }
@@ -233,6 +347,17 @@ pub enum FlowOp {
     SwitchInt(Vec<i32>),
     SwitchString(Vec<String>),
     SwitchEnum(Arc<EnumDesc>),
+    /// [`FlowOp::ForLoop`] with a `Break` input that ends the loop after the body returns.
+    ForLoopWithBreak,
+    /// [`FlowOp::ForEach`] with a `Break` input.
+    ForEachWithBreak,
+    /// [`FlowOp::ForEach`] from the last element to the first.
+    ReverseForEach,
+    /// Runs its outputs one at a time, each once, in order or at random, until reset; then
+    /// stops or, with `Loop`, starts over.
+    MultiGate(usize),
+    /// [`FlowOp::ForEach`] over every value an enum names, in declaration order.
+    ForEachEnum(Arc<EnumDesc>),
     /// Passes a value or execution through, to tidy wires.
     Reroute {
         exec: bool,
@@ -240,11 +365,49 @@ pub enum FlowOp {
 }
 
 /// Suspending actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LatentOp {
     Delay,
+    /// [`LatentOp::Delay`], except that a run reaching it while it waits starts the wait over
+    /// instead of ending there.
+    RetriggerableDelay,
+    /// Waits until `Condition` holds, asked once per fixed tick (at once first).
+    WaitUntil,
     NextTick,
     Tween,
+    /// A latent engine function: the host starts it and the node waits, a tick at a time,
+    /// until the host says it completed or failed (see [`NativeNode::latent`]).
+    Native(String),
+}
+
+/// The host's name for the function that asks how a latent engine function is doing. It takes
+/// the handle the start returned and then the node's arguments again, and returns whether it
+/// is done, whether it succeeded, and the node's outputs.
+pub fn latent_poll_name(native: &str) -> String {
+    format!("{native}#poll")
+}
+
+/// The host's name for the function that ends a latent engine function early, for the ones
+/// whose work outlives their polls (a path being walked, a montage playing). It takes the
+/// handle and the arguments as the poll does. A behaviour tree calls it when it aborts a
+/// running task (Phase 45a); a function without one simply stops being polled.
+pub fn latent_cancel_name(native: &str) -> String {
+    format!("{native}#cancel")
+}
+
+/// An engine function as a node: how it appears in the palette and whether it waits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeNode {
+    pub function: FunctionDesc,
+    /// The palette category, below `Engine` (`Physics`, `Input|Gamepad`, ...).
+    pub category: String,
+    /// A latent node waits for the host: execution leaves by `Completed` or `Failed`. Its
+    /// call answers a `u64` handle (0 is fine), whatever `function.returns` says; the host
+    /// also offers [`latent_poll_name`] for it, and `function.returns` describes the outputs
+    /// that poll gives when it is done.
+    pub latent: bool,
+    /// What each asset parameter loads, by parameter name (Phase 38b).
+    pub assets: Vec<(String, AssetType)>,
 }
 
 /// Where an RPC runs (reflection v2's `RPC_*` function flags).
@@ -333,6 +496,8 @@ pub enum NodeOp {
     FunctionReturn,
     MacroEntry,
     MacroExit,
+    /// A signal node of a synth graph: `ackee_synth` builds it, never the bytecode compiler.
+    Synth,
     GetVariable(String),
     SetVariable(String),
     GetLocal(String),
@@ -340,6 +505,39 @@ pub enum NodeOp {
     /// A function or custom event of this graph.
     CallSelf(String),
     ExpandSelfMacro(String),
+    /// An array of this many items (`array.Make`).
+    MakeArray(usize),
+    /// A struct built, taken apart or changed (`struct.*`); `fields` are the fields its
+    /// field pins stand for, in pin order.
+    Struct {
+        op: StructOp,
+        fields: Vec<String>,
+    },
+    /// Raises one of the component graph's declared events (`event.Emit.*`).
+    Emit(String),
+    /// Binds (or unbinds) the graph's custom event `handler` to the event `event` of a
+    /// component (`component`, qualified, or `entity`) of the `Target` entity.
+    Bind {
+        bind: bool,
+        component: String,
+        event: String,
+        handler: String,
+    },
+    /// A draw from the graph's random stream, the `u64` variable `stream` (`random.*`).
+    Random {
+        func: MathFn,
+        stream: String,
+    },
+    /// A timer of the graph's (`timer.*`); `event` is the custom event `Set` runs.
+    Timer {
+        op: TimerOp,
+        event: Option<String>,
+    },
+    /// An enum value to or from its name (`enum.*`).
+    Enum {
+        op: EnumOp,
+        desc: Arc<EnumDesc>,
+    },
     CallNative(String),
     /// A component function, on the entity given by the `Target` pin (0 for this entity).
     CallComponent {
@@ -415,6 +613,30 @@ impl NodeDef {
         self.pins
             .iter()
             .position(|p| p.name == name && p.dir == dir)
+    }
+
+    /// A split struct output: `Pin.Field` names the field `Field` of the struct output `Pin`.
+    /// Answers the struct pin's index, the field's name and its type.
+    pub fn split_output<'a>(&self, name: &'a str) -> Option<(usize, &'a str, TypeDesc)> {
+        let (pin, field) = name.split_once('.')?;
+        let index = self.pin_index(pin, PinDir::Out)?;
+        let PinKind::Value(TypeDesc::Struct(desc)) = &self.pins[index].kind else {
+            return None;
+        };
+        let found = desc.fields.iter().find(|f| f.name == field)?;
+        Some((index, field, found.ty.clone()))
+    }
+
+    /// One field of a struct input, split as `Pin.Field` (Phase 38c). Answers the struct pin's
+    /// index, the field's name and its type.
+    pub fn split_input<'a>(&self, name: &'a str) -> Option<(usize, &'a str, TypeDesc)> {
+        let (pin, field) = name.split_once('.')?;
+        let index = self.pin_index(pin, PinDir::In)?;
+        let PinKind::Value(TypeDesc::Struct(desc)) = &self.pins[index].kind else {
+            return None;
+        };
+        let found = desc.fields.iter().find(|f| f.name == field)?;
+        Some((index, field, found.ty.clone()))
     }
 
     /// The pin with this name and direction.
@@ -539,6 +761,10 @@ pub struct CustomEvent {
 pub struct NodeRegistry {
     fixed: BTreeMap<String, NodeDef>,
     natives: BTreeMap<String, FunctionDesc>,
+    /// Palette categories and latency of the engine functions that have them.
+    native_nodes: BTreeMap<String, (String, bool)>,
+    /// What engine functions' asset parameters load, by function and parameter.
+    native_assets: BTreeMap<String, Vec<(String, AssetType)>>,
     components: BTreeMap<String, ComponentDesc>,
     libraries: BTreeMap<String, Vec<FunctionDesc>>,
     macro_libraries: BTreeMap<String, Vec<Macro>>,
@@ -559,7 +785,12 @@ impl NodeRegistry {
     /// lifecycle, physics and input events.
     pub fn with_builtins() -> Self {
         let mut registry = Self::default();
-        for def in builtins::fixed().into_iter().chain(math::generated()) {
+        for def in builtins::fixed()
+            .into_iter()
+            .chain(math::generated())
+            .chain(arrays::nodes())
+            .chain(collections::nodes())
+        {
             registry.add_fixed(def);
         }
         registry
@@ -576,6 +807,20 @@ impl NodeRegistry {
         for function in functions {
             if function.flags.contains(FunctionFlags::GRAPH_CALLABLE) {
                 self.natives.insert(function.name.clone(), function.clone());
+            }
+        }
+    }
+
+    /// Engine functions with their categories and latency, as `native.<name>`. A function
+    /// that isn't graph-callable is skipped, as [`NodeRegistry::add_natives`] skips it.
+    pub fn add_native_nodes(&mut self, nodes: &[NativeNode]) {
+        for node in nodes {
+            if node.function.flags.contains(FunctionFlags::GRAPH_CALLABLE) {
+                let name = node.function.name.clone();
+                self.natives.insert(name.clone(), node.function.clone());
+                self.native_assets.insert(name.clone(), node.assets.clone());
+                self.native_nodes
+                    .insert(name, (node.category.clone(), node.latent));
             }
         }
     }
@@ -686,12 +931,17 @@ impl NodeRegistry {
                     .iter()
                     .filter_map(|v| v.field(&|n| self.named_type(n)).ok())
                     .collect();
+                let events = asset
+                    .events
+                    .iter()
+                    .filter_map(|e| self.event_desc(e))
+                    .collect();
                 self.add_component(ComponentDesc {
                     name: name.to_owned(),
                     fields,
                     read_only: Vec::new(),
                     functions,
-                    events: Vec::new(),
+                    events,
                 });
             }
             GraphKind::FunctionLibrary => {
@@ -701,11 +951,37 @@ impl NodeRegistry {
                 self.macro_libraries
                     .insert(name.to_owned(), asset.macros.clone());
             }
-            // An animation graph offers nothing to other graphs: it is an asset the engine
-            // runs for an animator, not a component, library or macro library. Its own
+            // An animation or behaviour graph offers nothing to other graphs: it is an asset
+            // the engine runs for an animator or an agent, not a component, library or macro
+            // library. Its own
             // functions and macros still resolve inside it, through `ctx.asset`.
-            GraphKind::Animation => {}
+            GraphKind::Animation | GraphKind::Behaviour | GraphKind::Synth => {}
+            GraphKind::Types => {
+                // Qualified with the module, as a C++ or Rust module's types are.
+                let owner = name.split('.').next().unwrap_or(name);
+                for (type_name, ty) in declared_types(asset, &|n| self.named_type(n)).0 {
+                    self.add_type(&format!("{owner}.{type_name}"), ty);
+                }
+            }
         }
+    }
+
+    /// A declared event of a component graph, as reflection describes events; `None` when
+    /// a parameter's type doesn't resolve (the asset's compile reports it).
+    fn event_desc(&self, event: &crate::asset::EventDecl) -> Option<EventDesc> {
+        Some(EventDesc {
+            name: event.name.clone(),
+            params: event
+                .params
+                .iter()
+                .map(|p| {
+                    Some(ParamDesc {
+                        name: p.name.clone(),
+                        ty: self.resolve_type(&p.ty).ok()?,
+                    })
+                })
+                .collect::<Option<_>>()?,
+        })
     }
 
     fn params(&self, params: &[Param]) -> Option<Vec<ParamDesc>> {
@@ -820,7 +1096,7 @@ impl NodeRegistry {
 
     /// The definition of `node` where it sits.
     pub fn resolve(&self, node: &Node, ctx: &GraphContext<'_>) -> Result<NodeDef, ResolveError> {
-        if let Some(def) = self.fixed.get(&node.key) {
+        if let Some(def) = self.fixed.get(&node.key).filter(|_| !ctx.asset.is_synth()) {
             return Ok(def.clone());
         }
         let (family, rest) = node.key.split_once('.').ok_or(ResolveError::Unknown)?;
@@ -828,8 +1104,26 @@ impl NodeRegistry {
             // Pose nodes exist only where poses do.
             "anim" if ctx.asset.is_animation() => animation::node(rest, &node.settings),
             "anim" => Err(ResolveError::Unknown),
+            // Signal nodes exist only in synth graphs, and only they.
+            "synth" if ctx.asset.is_synth() => synth::node(rest, &node.settings),
+            _ if ctx.asset.is_synth() => Err(ResolveError::Unknown),
             "event" if rest == "RepNotify" => builtins::rep_notify(&node.settings, ctx),
+            "event" if rest.starts_with("Emit.") => {
+                dispatch::emit_node(self, &rest["Emit.".len()..], ctx)
+            }
+            "event" if rest.starts_with("Bind.") => {
+                dispatch::bind_node(self, true, &rest["Bind.".len()..], &node.settings, ctx)
+            }
+            "event" if rest.starts_with("Unbind.") => {
+                dispatch::bind_node(self, false, &rest["Unbind.".len()..], &node.settings, ctx)
+            }
             "flow" => builtins::flow(self, rest, &node.settings),
+            "array" => arrays::make(rest, &node.settings),
+            "struct" => structs::struct_node(self, rest, &node.settings),
+            "enum" => structs::enum_node(self, rest),
+            "random" => math::random_node(rest, &node.settings, ctx),
+            "timer" => timers::node(rest, &node.settings, ctx),
+            "string" if rest == "Format" => math::format_node(&node.settings),
             "event" => builtins::event(self, rest, &node.settings, ctx),
             "function" => builtins::function_end(self, rest, ctx),
             "macro" => match rest {
@@ -902,14 +1196,70 @@ impl NodeRegistry {
 
     fn native_node(&self, name: &str) -> Result<NodeDef, ResolveError> {
         let function = self.natives.get(name).ok_or(ResolveError::Unknown)?;
-        Ok(self.function_node(
-            format!("native.{name}"),
-            name.to_owned(),
-            "Engine",
-            function,
-            false,
-            NodeOp::CallNative(name.to_owned()),
-        ))
+        let (category, latent) = match self.native_nodes.get(name) {
+            Some((category, latent)) if !category.is_empty() => {
+                (format!("Engine|{category}"), *latent)
+            }
+            Some((_, latent)) => ("Engine".to_owned(), *latent),
+            None => ("Engine".to_owned(), false),
+        };
+        let mut def = if latent {
+            Self::latent_native_node(name, &category, function)
+        } else {
+            self.function_node(
+                format!("native.{name}"),
+                name.to_owned(),
+                &category,
+                function,
+                false,
+                NodeOp::CallNative(name.to_owned()),
+            )
+        };
+        if let Some(assets) = self.native_assets.get(name) {
+            for pin in &mut def.pins {
+                if pin.dir == PinDir::In {
+                    pin.asset = assets
+                        .iter()
+                        .find(|(param, _)| *param == pin.name)
+                        .map(|(_, ty)| *ty);
+                }
+            }
+        }
+        Ok(def)
+    }
+
+    /// A latent engine function: execution in, `Completed` and `Failed` out, its parameters
+    /// as inputs and its outputs (the fields after the poll's `done` and `ok`) as outputs.
+    fn latent_native_node(name: &str, category: &str, function: &FunctionDesc) -> NodeDef {
+        let mut pins = vec![
+            PinDef::exec_in("exec"),
+            PinDef::exec_out("Completed"),
+            PinDef::exec_out("Failed"),
+        ];
+        for param in &function.params {
+            pins.push(
+                PinDef::input(&param.name, param.ty.clone())
+                    .with_default(PropertyValue::default_for(&param.ty)),
+            );
+        }
+        match &function.returns {
+            Some(TypeDesc::Struct(outputs)) if outputs.name.ends_with(".Outputs") => {
+                for field in &outputs.fields {
+                    pins.push(PinDef::output(&field.name, field.ty.clone()));
+                }
+            }
+            Some(ty) => pins.push(PinDef::output("Result", ty.clone())),
+            None => {}
+        }
+        NodeDef {
+            key: format!("native.{name}"),
+            title: name.to_owned(),
+            category: category.to_owned(),
+            tooltip: None,
+            kind: NodeKind::Latent,
+            pins,
+            op: NodeOp::Latent(LatentOp::Native(name.to_owned())),
+        }
     }
 
     /// `Type.member` with a possibly qualified type: the member is the last segment.
@@ -1235,6 +1585,21 @@ impl NodeRegistry {
     /// registered components, libraries and the asset itself.
     pub fn catalog(&self, ctx: &GraphContext<'_>) -> Vec<CatalogEntry> {
         let mut out: Vec<CatalogEntry> = Vec::new();
+        // A synth graph holds signal nodes and nothing else.
+        if ctx.asset.is_synth() {
+            for entry in synth::synth_nodes() {
+                let node = Node::new(crate::asset::NodeId(0), entry.key, [0.0, 0.0]);
+                if let Ok(def) = self.resolve(&node, ctx) {
+                    out.push(CatalogEntry {
+                        key: def.key,
+                        title: def.title,
+                        category: def.category,
+                        settings: node.settings,
+                    });
+                }
+            }
+            return out;
+        }
         let animation = ctx.asset.is_animation();
         let mut push = |node: Node| {
             if let Ok(def) = self.resolve(&node, ctx) {
@@ -1282,6 +1647,9 @@ impl NodeRegistry {
                 push(node(format!("flow.SwitchEnum.{name}")));
             }
         }
+        for key in structs::catalog_keys(self) {
+            push(node(key));
+        }
         for name in self.natives.keys() {
             push(node(format!("native.{name}")));
         }
@@ -1319,6 +1687,17 @@ impl NodeRegistry {
         for variable in &asset.variables {
             push(node(format!("self.get.{}", variable.name)));
             push(node(format!("self.set.{}", variable.name)));
+            // Any `u64` variable can be a random stream.
+            if variable.ty == TypeExpr::Simple(ackee_reflect::PropertyType::U64) {
+                for op in ["Int", "Float", "Bool", "UnitVector", "PointInBox"] {
+                    let mut n = node(format!("random.{op}"));
+                    n.settings.insert(
+                        "stream".into(),
+                        PropertyLiteral::Text(variable.name.clone()),
+                    );
+                    push(n);
+                }
+            }
             if variable.has_flag(crate::asset::VariableFlag::Replicated) {
                 let mut n = node("event.RepNotify".to_owned());
                 n.settings.insert(
@@ -1336,6 +1715,12 @@ impl NodeRegistry {
         }
         for def in &asset.macros {
             push(node(format!("self.macro.{}", def.name)));
+        }
+        for key in timers::catalog(asset) {
+            push(key);
+        }
+        for key in dispatch::catalog(self, asset) {
+            push(key);
         }
         if let Some(function) = ctx.function() {
             for local in &function.locals {
@@ -1449,4 +1834,83 @@ fn identifier_setting(
             "the setting `{name}` must be a name (letters, digits and `_`)"
         )))
     }
+}
+
+/// What [`declared_types`] answers: each type by name, and each declaration that failed with
+/// why.
+pub type DeclaredTypes = (Vec<(String, TypeDesc)>, Vec<(String, String)>);
+
+/// The structs and enums a `Types` asset declares, described as reflection describes a
+/// module's (fields laid out as C lays them out), with what went wrong for those that can't
+/// be. Enums come first, so a struct can use any enum of the asset, and a struct can use the
+/// structs declared before it. `named` finds every other type.
+pub fn declared_types(
+    asset: &GraphAsset,
+    named: &dyn Fn(&str) -> Option<TypeDesc>,
+) -> DeclaredTypes {
+    let mut out: Vec<(String, TypeDesc)> = Vec::new();
+    let mut errors = Vec::new();
+    for decl in &asset.enums {
+        out.push((
+            decl.name.clone(),
+            TypeDesc::Enum(Arc::new(EnumDesc {
+                name: decl.name.clone(),
+                values: decl.values.clone(),
+            })),
+        ));
+    }
+    for decl in &asset.structs {
+        let mut offset = 0usize;
+        let mut align = 1usize;
+        let mut fields = Vec::new();
+        let mut failed = false;
+        for field in &decl.fields {
+            let local = |n: &str| {
+                out.iter()
+                    .find(|(name, _)| name == n)
+                    .map(|(_, ty)| ty.clone())
+                    .or_else(|| named(n))
+            };
+            if field.ty.has_collection() {
+                errors.push((
+                    decl.name.clone(),
+                    format!(
+                        "the field `{}` is a map or set, which only a graph's locals and \
+                         transient variables can be",
+                        field.name
+                    ),
+                ));
+                failed = true;
+                continue;
+            }
+            match field.ty.resolve(&local) {
+                Ok(ty) => {
+                    offset = offset.next_multiple_of(ty.align());
+                    align = align.max(ty.align());
+                    fields.push(FieldDesc::new(field.name.clone(), ty.clone(), offset));
+                    offset += ty.size();
+                }
+                Err(e) => {
+                    errors.push((
+                        decl.name.clone(),
+                        format!("the field `{}`: {e}", field.name),
+                    ));
+                    failed = true;
+                }
+            }
+        }
+        if failed {
+            continue;
+        }
+        out.push((
+            decl.name.clone(),
+            TypeDesc::Struct(Arc::new(StructDesc {
+                name: decl.name.clone(),
+                size: offset.next_multiple_of(align),
+                align,
+                fields,
+            })),
+        ));
+    }
+    (out, errors)
 }

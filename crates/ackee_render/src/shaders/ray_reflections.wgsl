@@ -104,8 +104,8 @@ fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
     if frame.environment.x <= 0.0 {
         return frame.ambient_color.rgb;
     }
-    return textureSampleLevel(environment_specular, environment_sampler, direction, 0.0).rgb
-        * frame.environment.x;
+    return textureSampleLevel(environment_specular, environment_sampler, env_dir(direction), 0.0).rgb
+        * frame.environment_tint.rgb * frame.environment.x;
 }
 
 @compute @workgroup_size(8, 8)

@@ -378,12 +378,27 @@ pub fn all() -> Vec<Limit> {
             "Reflection probes",
             "frame",
             count(ackee_render::MAX_REFLECTION_PROBES),
-            Value::Absent,
+            count(1),
             "The nearest to the camera (by distance to their boxes) are kept, with a warning \
              once; a probe keeps its slot while it stays among them. 0.5 MiB of cube array a \
-             probe.",
+             probe. The Downlevel tier traces none: a probe's cube captured at bake time \
+             (Phase 50f) lights a camera inside its box, one probe at a time, the first in \
+             entity order whose box holds the camera.",
             Some("ADR 0052"),
             "ackee_render::MAX_REFLECTION_PROBES",
+        ),
+        limit(
+            "sky-backdrop",
+            "Scene",
+            "A sky asset's backdrop, texels a face",
+            "sky",
+            count(ackee_asset::sky::MAX_BACKDROP_SIZE as usize),
+            count(ackee_render::DOWNLEVEL_MAX_BACKDROP_SIZE as usize),
+            "A sky asset asking for more is refused when it is read. The cook writes every mip \
+             (BC6H where it compresses textures); a device or tier with a smaller limit uploads \
+             the first that fits, so a 4096 sky draws from its 1024 mip on the Downlevel tier.",
+            Some("ADR 0087"),
+            "ackee_asset::sky::MAX_BACKDROP_SIZE",
         ),
         limit(
             "photometric-profiles",
@@ -478,9 +493,20 @@ pub fn all() -> Vec<Limit> {
             "terrain",
             count(ackee_terrain::manifest::MAX_TILES as usize),
             count(ackee_terrain::manifest::MAX_TILES as usize),
-            "The manifest is refused.",
+            "The manifest is refused; a larger terrain lists the tiles it has (`sparse`).",
             Some("ADR 0028"),
             "ackee_terrain::manifest::MAX_TILES",
+        ),
+        limit(
+            "terrain-sparse-tiles",
+            "Terrain",
+            "Tiles on a side of a sparse terrain",
+            "terrain",
+            count(ackee_terrain::manifest::MAX_SPARSE_TILES as usize),
+            count(ackee_terrain::manifest::MAX_SPARSE_TILES as usize),
+            "The manifest is refused. A sparse terrain lists at most 65,536 tiles.",
+            Some("ADR 0092"),
+            "ackee_terrain::manifest::MAX_SPARSE_TILES",
         ),
         limit(
             "terrain-layers",
@@ -525,6 +551,36 @@ pub fn all() -> Vec<Limit> {
             "Later levels are not drawn.",
             None,
             "ackee_render::foliage::MAX_FOLIAGE_LODS",
+        ),
+        limit(
+            "vat-texels",
+            "Scene",
+            "Texels in a vertex animation texture (vertices times frames)",
+            "baked asset",
+            Value::Count(
+                u64::from(ackee_asset::vat::VAT_WIDTH) * u64::from(ackee_asset::vat::VAT_MAX_ROWS),
+            ),
+            Value::Count(
+                u64::from(ackee_asset::vat::VAT_WIDTH) * u64::from(ackee_asset::vat::VAT_MAX_ROWS),
+            ),
+            concat!(
+                "The bake is refused: fewer frames a second, or fewer clips. On a GPU whose 2D ",
+                "textures are smaller, the rows are narrowed to fit, and an asset still too large ",
+                "is refused when its crowd is drawn, with what it would need, and the crowd is left out."
+            ),
+            Some("ADR 0098"),
+            "ackee_asset::vat::VAT_MAX_ROWS",
+        ),
+        limit(
+            "post-effect-parameters",
+            "Scene",
+            "Parameters of a game post effect",
+            "effect",
+            count(ackee_scene::render_extras::MAX_POST_PARAMETERS),
+            count(ackee_scene::render_extras::MAX_POST_PARAMETERS),
+            "The effect is refused when it loads.",
+            Some("ADR 0098"),
+            "ackee_scene::render_extras::MAX_POST_PARAMETERS",
         ),
         // Physics, networking and scripting.
         limit(

@@ -4,21 +4,36 @@
 //! file format ([`mod@format`]). Spawning scenes into a world lives in `ackee_engine`, which
 //! knows every subsystem.
 
+pub mod added;
+pub mod ai;
 pub mod character;
+pub mod destruction;
 pub mod format;
+pub mod gameplay;
 pub mod hierarchy;
 pub mod ids;
 pub mod navigation;
+pub mod night;
 pub mod preload;
 pub mod reflected;
+pub mod render_extras;
+pub mod rich_text;
+pub mod save_slot;
+pub mod sky_presets;
+pub mod strings;
 pub mod texture_settings;
 pub mod ui;
+pub mod vehicle;
 pub mod volume;
+pub mod water;
 pub mod weather;
+pub mod weather_map;
+pub mod world_origin;
 
 use ackee_core::math::{Mat4, Quat, Vec3};
 use ackee_ecs::Component;
 
+pub use added::{AddedScene, AddedScenes};
 pub use hierarchy::{Children, GlobalTransform, Interpolated, Parent};
 pub use ids::{EntityMap, SceneId};
 pub use preload::{AssetPreloads, PreloadState};
@@ -61,6 +76,20 @@ impl Component for PrefabSource {}
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Globals(pub std::collections::BTreeMap<String, f64>);
 
+/// A scene change in progress (Phase 43d; the engine's `scene_change` module runs it). A world
+/// resource, there from the frame the change was asked for in until the scene is replaced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneChange {
+    /// The scene coming, relative to the asset directory.
+    pub path: String,
+    /// How far it got, 0 to 1; never less than on the frame before.
+    pub progress: f32,
+    /// Frames it has been loading for, counting this one.
+    pub frames: u32,
+    /// The scene is replaced at the end of this frame.
+    pub swapping: bool,
+}
+
 /// Work requested by gameplay code, applied by the engine at the end of the frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EngineRequests {
@@ -80,12 +109,45 @@ pub struct EngineRequests {
     /// becomes the scene a later `reload` puts back. It comes after a `reload` asked for in
     /// the same frame and before a `load`.
     pub load_scene: Option<String>,
+    /// Replace the scene with this file once it has preloaded, the scene before it running on
+    /// (and drawing its loading screen) until then (Phase 43d). See `ackee_engine::scene_change`.
+    pub change_scene: Option<String>,
     /// Loops, fades and bus volumes, in the order they were asked for.
     ///
     /// One-shots stay in `sounds`, which is older than this and is what the game report's
     /// sound lines are made of; these are applied after them.
     pub audio: Vec<AudioRequest>,
+    /// Changes to the sky (ABI 1.33), in the order they were asked for.
+    pub sky: Vec<SkyRequest>,
+    /// Move the world so its origin is here, absolute metres (ABI 1.38's
+    /// `world_origin_rebase`): gameplay's own rebase, for a teleport across a large world.
+    pub world_origin: Option<[f64; 3]>,
 }
+
+/// A change to the sky asked for by gameplay (Phase 50h), applied by the engine at the end of
+/// the frame. Paths are relative to the asset directory; `None` is no sky.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SkyRequest {
+    Set(Option<String>),
+    Blend(Option<String>, f32),
+    /// Degrees around +Y.
+    Rotation(f32),
+    /// Stops over the scene's `sky_intensity`.
+    Exposure(f32),
+    /// How much of the scene's sky image is shown under the computed sky, 0 to 1 (ABI 1.49).
+    ImageWeight(f32),
+    /// The night over the computed sky (ABI 1.49): the Milky Way's brightness, 0 to 4, and
+    /// whether the moon is lit by its phase.
+    Night {
+        milky_way: f32,
+        moon_phase: bool,
+    },
+}
+
+/// The directory the game's save slots are in (`ackee_scene::save_slot::slot_path` names a
+/// slot's file there). The engine inserts it at startup; ABI 1.49's `save_delete` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveDir(pub std::path::PathBuf);
 
 /// A change to what is playing, asked for by gameplay and applied by the engine at the end of
 /// the frame (Phase 21).
@@ -154,6 +216,76 @@ pub enum AudioRequest {
         handle: u32,
         entity: ackee_ecs::Entity,
     },
+    /// Send a bus's filters towards new settings over a time (Phase 40a).
+    BusFilter {
+        bus: u8,
+        filter: FilterRequest,
+        seconds: f32,
+    },
+    /// Send a loop's or a positional sound's own filters towards new settings.
+    VoiceFilter {
+        handle: u32,
+        filter: FilterRequest,
+        seconds: f32,
+    },
+    /// Send one of a bus's three EQ bands (0 the low shelf, 1 the peak, 2 the high shelf)
+    /// towards a frequency, a gain in decibels and a Q over a time, leaving its cutoffs and its
+    /// other bands as they are (Phase 40a).
+    BusEq {
+        bus: u8,
+        band: u8,
+        eq: [f32; 3],
+        seconds: f32,
+    },
+    /// The same for a loop's or a positional sound's own filters.
+    VoiceEq {
+        handle: u32,
+        band: u8,
+        eq: [f32; 3],
+        seconds: f32,
+    },
+    /// Send a snapshot of the project's towards a weight over a time.
+    Snapshot {
+        name: String,
+        weight: f32,
+        seconds: f32,
+    },
+    /// Play a `*.music.ron` track on `quantize` (0 now, 1 the next beat, 2 the next bar) of
+    /// the one playing, fading that one out over `fade` seconds (Phase 40e).
+    MusicPlay {
+        path: String,
+        quantize: u8,
+        fade: f32,
+    },
+    /// Play a one-shot on a beat or bar of the music.
+    MusicStinger {
+        path: String,
+        quantize: u8,
+        volume: f32,
+    },
+    /// Send the music's intensity towards a value over a time.
+    MusicIntensity { value: f32, seconds: f32 },
+    /// Fade the music out, from a beat or bar.
+    MusicStop { quantize: u8, fade: f32 },
+    /// Play a voice of a sound container (Phase 40d): `path` is the `*.sound.ron` asset,
+    /// relative to the asset directory; at a point for a positional one.
+    Container {
+        handle: u32,
+        path: String,
+        position: Option<[f32; 3]>,
+        volume: f32,
+    },
+}
+
+/// Filter settings in a request: `ackee_audio::FilterSettings` without the dependency.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FilterRequest {
+    /// Hz; 20000 and above is off.
+    pub low_pass: f32,
+    /// Hz; 10 and below is off.
+    pub high_pass: f32,
+    /// A low shelf, a peak and a high shelf: frequency, gain in decibels and Q each.
+    pub eq: [[f32; 3]; 3],
 }
 
 /// A line segment gameplay drew for this frame only (ABI 1.22's `debug_line`), in world space

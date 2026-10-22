@@ -12,8 +12,25 @@ public:
     ACKEE_PROPERTY(float, total) = 6.0f;
     ACKEE_PROPERTY(float, shown_score) = -1.0f;
     ACKEE_PROPERTY(bool, won) = false;
+    // A second robot is in, for a second local player (Phase 60).
+    ACKEE_PROPERTY(bool, second_player) = false;
+
+    void on_begin_play() override {
+        // The opening: the sun dims and comes back (Phase 42).
+        play_sequence("cutscenes/opening.sequence.ron");
+        // Couch play (Phase 60): pads join with South or Start. The first robot keeps reading
+        // every device; a second player gets a robot of their own.
+        set_players_joining(true);
+    }
 
     void on_tick([[maybe_unused]] float dt) override {
+        if (!second_player && player_count() >= 2) {
+            second_player = true;
+            ackee::Transform at;
+            at.translation = ackee::Vec3{2.0f, 1.0f, 8.0f};
+            spawn_prefab("prefabs/robot_two.ron", at);
+            ackee::log_info("A second player joined");
+        }
         const float score = static_cast<float>(global("score"));
         if (score >= total && !won) {
             won = true;

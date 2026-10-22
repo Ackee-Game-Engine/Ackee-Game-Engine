@@ -5,14 +5,15 @@
 // rope bridge of revolute joints, a motorised prismatic elevator, and a bullet gallery firing
 // small fast balls at a thin screen with continuous collision detection.
 (
-    globals: { "hits": 0.0, "shots": 0.0, "knockdowns": 0.0, "got_up": 0.0, "bullets": 0.0, "tunneled": 0.0 },
-    environment: (seed: 3),
+    globals: { "hits": 0.0, "shots": 0.0, "knockdowns": 0.0, "got_up": 0.0, "bullets": 0.0, "tunneled": 0.0, "wall_broken": 0.0, "pieces_off": 0.0, "jelly_volume": 0.0, "crowd_members": 0.0, "dusk": 0.0 },
+    environment: (seed: 3, post_effects: ["effects/dusk.post.ron"]),
     entities: [
         // ----- Environment -----------------------------------------------------------------
         (
             name: Some("Sun"),
             transform: (rotation: (-55.0, 30.0, 0.0)),
             directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 1.2, ambient: (0.2, 0.22, 0.27), shadows: true)),
+            lens_flare: Some((flare: Some("effects/sun.flare.ron"))),
         ),
         (
             name: Some("Camera"),
@@ -140,6 +141,34 @@
             mesh: Some(Capsule(radius: 0.15, half_height: 0.3)),
             material: Some((base_color: (0.2, 0.2, 0.22, 1.0), metallic: 0.8, roughness: 0.4)),
             components: [(type: "Cannon", properties: { "speed": 200.0, "interval": 0.75, "screen_z": -6.0 })],
+        ),
+
+        // ----- Demolition corner (Phase 62): a wall struck once breaks, a soft crate is tossed -
+        (
+            name: Some("BreakableWall"),
+            transform: (translation: (7.0, 1.5, -3.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.7, 0.62, 0.55, 1.0), roughness: 0.9)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (1.5, 1.5, 0.15)), friction: 0.8)),
+            destructible: Some((fracture: "wall.fracture.ron", anchored: true, force_threshold: 3000.0, impact_damage: 0.02)),
+            components: [(type: "Wrecker")],
+        ),
+        (
+            name: Some("SoftCrate"),
+            transform: (translation: (7.0, 2.5, 1.5), scale: (0.8, 0.8, 0.8)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.85, 0.3, 0.35, 1.0), roughness: 0.4)),
+            soft_body: Some((resolution: 3, mass: 6.0, edge_compliance: 0.002)),
+            components: [(type: "Jelly")],
+        ),
+
+        // ----- Spectators (Phase 63): robots drawn from vertex animation textures ---------
+        (
+            name: Some("Crowd"),
+            transform: (translation: (-9.0, 0.0, -5.0), rotation: (0.0, 35.0, 0.0)),
+            vat_crowd: Some((vat: "robots.vat.ron", shadows: true, grid: Some((columns: 4, rows: 3, spacing: 1.4, clip: "Idle", seed: 7)))),
+            components: [(type: "Spectators")],
         ),
     ],
 )

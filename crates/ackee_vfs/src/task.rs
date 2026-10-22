@@ -148,11 +148,34 @@ impl<T> Completer<T> {
     }
 }
 
+/// Microseconds every job on the I/O workers sleeps before it starts: see [`set_worker_delay`].
+#[cfg(not(target_arch = "wasm32"))]
+static WORKER_DELAY_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Makes every job the I/O workers start from now on sleep `delay` first: a slow disk, for tests
+/// that show a run does not depend on how fast the disk was (Phase 43c). Zero (the default) is
+/// no delay. Process-wide; no effect on wasm32, which has no workers.
+pub fn set_worker_delay(delay: std::time::Duration) {
+    #[cfg(not(target_arch = "wasm32"))]
+    WORKER_DELAY_MICROS.store(
+        u64::try_from(delay.as_micros()).unwrap_or(u64::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(target_arch = "wasm32")]
+    let _ = delay;
+}
+
 /// Runs blocking work (a disk read, decoding an image) off the calling thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Pending<T> {
     let (pending, completer) = pending();
-    pool::submit(Box::new(move || completer.complete(work())));
+    pool::submit(Box::new(move || {
+        let delay = WORKER_DELAY_MICROS.load(std::sync::atomic::Ordering::Relaxed);
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_micros(delay));
+        }
+        completer.complete(work())
+    }));
     pending
 }
 

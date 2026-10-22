@@ -97,6 +97,47 @@ struct Params {
     /// to composite over the sky at all, z: how bright the stars are, w: the seconds their
     /// twinkle is sampled at.
     cloud_view: [f32; 4],
+    /// x: how much of an image sky drawn under the background shows through it (Phase 50d).
+    image: [f32; 4],
+    /// The night (Phase 50e): x 1 when a catalogue's stars replace the hashed field, y the
+    /// Milky Way's brightness, z 1 when the moon is lit for its phase, w earthshine.
+    night: [f32; 4],
+    /// The rows of the turn from the world to the night sky's equatorial frame.
+    night_rows: [[f32; 4]; 3],
+    /// xyz: the direction the moon is lit from, w: how much of it is lit.
+    moon_phase: [f32; 4],
+}
+
+/// The night sky a frame draws over the computed sky (Phase 50e). All of it is off by
+/// default, which draws the hashed star field and a flat moon, as every scene did before.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NightSkyFrame {
+    /// Whether the night sky's map holds a catalogue's stars, which then replace the hashed
+    /// field.
+    pub catalogue: bool,
+    /// How bright the map's Milky Way is drawn, 0 for none.
+    pub milky_way: f32,
+    /// The turn from the world to the equatorial frame the map is in (its rows), from the
+    /// latitude and the sidereal time.
+    pub to_equatorial: ackee_core::math::Mat3,
+    /// The direction the moon is lit from for the date's phase, and how much of it is lit;
+    /// `None` draws the flat disc.
+    pub moon_phase: Option<(Vec3, f32)>,
+    /// How bright the moon's dark side is with the Earth's light on it, as a fraction of its
+    /// lit side.
+    pub earthshine: f32,
+}
+
+impl Default for NightSkyFrame {
+    fn default() -> Self {
+        Self {
+            catalogue: false,
+            milky_way: 0.0,
+            to_equatorial: ackee_core::math::Mat3::IDENTITY,
+            moon_phase: None,
+            earthshine: 0.0,
+        }
+    }
 }
 
 /// What a frame tells the tables about where the sun is and who is looking.
@@ -116,6 +157,10 @@ pub(crate) struct AtmosphereFrame {
     pub clouds: Option<CloudBackground>,
     /// How bright the stars are (0 by day) and the seconds their twinkle is sampled at.
     pub stars: (f32, f32),
+    /// How much of an image sky drawn first shows through (Phase 50d), 0 for none.
+    pub image_weight: f32,
+    /// The night's catalogue stars, Milky Way and moon (Phase 50e).
+    pub night: NightSkyFrame,
 }
 
 /// What the sky's background pass needs to know about the cloud deck in front of it.
@@ -154,6 +199,13 @@ pub(crate) struct AtmosphereGpu {
     background_group: wgpu::BindGroup,
     downsample_groups: Vec<wgpu::BindGroup>,
     pipelines: Pipelines,
+    /// The cloud targets the background reads, kept so the group can be made again when the
+    /// night sky's map changes.
+    clouds: [wgpu::TextureView; 2],
+    /// The night sky's map (Phase 50e), or a 1x1 black cube.
+    night_sky: wgpu::TextureView,
+    /// Whether `night_sky` is a map rather than the black cube.
+    pub night_sky_present: bool,
     /// Whether the scene has asked for a procedural sky.
     pub enabled: bool,
 }
@@ -164,6 +216,8 @@ struct Pipelines {
     sky_view: wgpu::RenderPipeline,
     aerial: wgpu::RenderPipeline,
     background: wgpu::RenderPipeline,
+    /// The background over an image sky (Phase 50d): blended rather than replacing.
+    background_over: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
 }
 
@@ -289,6 +343,7 @@ impl AtmosphereGpu {
 
         let empty = crate::environment::empty_texture(device, queue);
         let empty_3d = crate::environment::empty_3d_texture(device, queue);
+        let night_sky = black_cube(device, queue);
 
         let layouts = Layouts::new(device);
         let group = |label, layout: &wgpu::BindGroupLayout, entries: Vec<wgpu::BindGroupEntry>| {
@@ -353,6 +408,7 @@ impl AtmosphereGpu {
                 texture_entry(5, fog),
                 texture_entry(6, &clouds[0]),
                 texture_entry(7, &clouds[1]),
+                texture_entry(8, &night_sky),
             ],
         );
         let downsample_groups = (0..SKY_VIEW_MIPS - 1)
@@ -389,8 +445,20 @@ impl AtmosphereGpu {
             background_group,
             downsample_groups,
             pipelines,
+            clouds: clouds.clone(),
+            night_sky,
+            night_sky_present: false,
             enabled: false,
         }
+    }
+
+    /// Gives the background a night sky's map to draw from (Phase 50e), uploaded by
+    /// [`night_sky_texture`], or takes it away (`None`, and the black cube the caller made).
+    pub fn set_night_sky(&mut self, device: &wgpu::Device, map: wgpu::TextureView, present: bool) {
+        self.night_sky_present = present;
+        self.night_sky = map;
+        let clouds = self.clouds.clone();
+        self.set_cloud_targets(device, &clouds);
     }
 
     /// Points the background pass at a new pair of cloud targets, after the clouds have been
@@ -399,6 +467,7 @@ impl AtmosphereGpu {
     /// Not once a frame: which of the two the march wrote is a number in the uniform, so the
     /// group only changes when the textures themselves do.
     pub fn set_cloud_targets(&mut self, device: &wgpu::Device, clouds: &[wgpu::TextureView; 2]) {
+        self.clouds = clouds.clone();
         let layouts = Layouts::new(device);
         self.background_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ackee sky background"),
@@ -411,6 +480,7 @@ impl AtmosphereGpu {
                 texture_entry(5, &self.fog),
                 texture_entry(6, &clouds[0]),
                 texture_entry(7, &clouds[1]),
+                texture_entry(8, &self.night_sky),
             ],
         });
     }
@@ -521,6 +591,30 @@ impl AtmosphereGpu {
                 frame.stars.0.max(0.0),
                 frame.stars.1,
             ],
+            image: [frame.image_weight.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
+            night: [
+                f32::from(u8::from(frame.night.catalogue && self.night_sky_present)),
+                match self.night_sky_present {
+                    true => frame.night.milky_way.max(0.0),
+                    false => 0.0,
+                },
+                f32::from(u8::from(frame.night.moon_phase.is_some())),
+                frame.night.earthshine.max(0.0),
+            ],
+            night_rows: {
+                let m = frame.night.to_equatorial;
+                [
+                    m.row(0).extend(0.0).to_array(),
+                    m.row(1).extend(0.0).to_array(),
+                    m.row(2).extend(0.0).to_array(),
+                ]
+            },
+            moon_phase: frame
+                .night
+                .moon_phase
+                .map_or([0.0; 4], |(lit_from, fraction)| {
+                    lit_from.normalize_or_zero().extend(fraction).to_array()
+                }),
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         for (slice, buffer) in self.slice_params.iter().enumerate() {
@@ -583,6 +677,14 @@ impl AtmosphereGpu {
     /// skybox would otherwise go.
     pub fn draw_background(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipelines.background);
+        pass.set_bind_group(0, &self.background_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// The same over an image sky the sky pass drew first (Phase 50d): the image shows through
+    /// by the frame's `image_weight`, under the clouds and the fog.
+    pub fn draw_background_over(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipelines.background_over);
         pass.set_bind_group(0, &self.background_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -711,6 +813,17 @@ impl Layouts {
                     // The cloud deck at quarter resolution, both targets of it.
                     texture(6),
                     texture(7),
+                    // The night sky's map (Phase 50e).
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 8,
+                        visibility: fragment,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::Cube,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             ),
             downsample: make(
@@ -794,6 +907,27 @@ impl Pipelines {
                 &layouts.with_both,
                 "fs_aerial",
             ),
+            background_over: background_pipeline(
+                device,
+                &layouts.with_sky_view,
+                &background_module,
+                "fs_background_over",
+                // What the image left, times the alpha, plus the air's share: the alpha says
+                // how much of the image the clouds and the fog let through.
+                Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::SrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Zero,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+                cache,
+            ),
             // The background is the one pass that draws into the frame rather than into a
             // table of its own, so it takes the forward pass's depth and colour formats.
             background: {
@@ -843,4 +977,101 @@ impl Pipelines {
             ),
         }
     }
+}
+
+/// A pipeline that draws the sky's background into the frame, behind what was drawn before it:
+/// the forward pass's depth and colour formats, at the far plane, blended as `blend` says.
+fn background_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    blend: Option<wgpu::BlendState>,
+    cache: Option<&wgpu::PipelineCache>,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ackee sky background"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ackee sky background"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_sky_background"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: crate::post::HDR_FORMAT,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache,
+    })
+}
+
+/// A 1x1 black cube: what the background binds where the scene has no night sky's map.
+pub(crate) fn black_cube(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    night_sky_texture(
+        device,
+        queue,
+        &ackee_scene::night::NightSkyMap {
+            size: 1,
+            texels: vec![[0.0; 4]; 6],
+        },
+    )
+}
+
+/// A night sky's map as a cube texture of half floats (Phase 50e).
+pub(crate) fn night_sky_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    map: &ackee_scene::night::NightSkyMap,
+) -> wgpu::TextureView {
+    use wgpu::util::DeviceExt;
+    let data: Vec<u16> = map
+        .texels
+        .iter()
+        .flat_map(|t| t.map(crate::environment::half))
+        .collect();
+    let texture = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("ackee night sky"),
+            size: wgpu::Extent3d {
+                width: map.size,
+                height: map.size,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        bytemuck::cast_slice(&data),
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::Cube),
+        ..Default::default()
+    })
 }

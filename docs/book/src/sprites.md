@@ -84,5 +84,9 @@ set_sprite_color(me, ackee::Color::rgba(1.0f, 1.0f, 1.0f, 0.5f));
 
 ## Collisions in 2D
 
-Physics is 3D, which works well for 2D: give sprites colliders (`Ball` or thin `Cuboid`s), keep
-everything at the same Z, and use sensors with `overlaps()` for hits, as Blaster does.
+There are two ways to collide in 2D:
+
+- **3D physics on a plane.** Give sprites colliders (`Ball` or thin `Cuboid`s), keep
+  everything at the same Z, and use sensors with `overlaps()` for hits, as Blaster does.
+- **2D physics.** For a game that simulates bodies in the plane, see
+  [Tilemaps, 2D physics and 2D lights](two-d.md).

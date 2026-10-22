@@ -25,6 +25,25 @@ replay = "demo_assets/replays/collect.ron"
 simulate_frames = 360
 graph = true
 
+# The demo's opening caught part way (Phase 42): at frame 60 the sun is near the bottom of its
+# dip, so the screenshot is taken inside the sequence, and the report carries the sequence's
+# time and the sun's intensity ("sequences"), in all three languages.
+[[sample]]
+name = "demo_opening"
+sample = "demo"
+frames = 60
+replay = "demo_assets/replays/collect.ron"
+simulate_frames = 60
+graph = true
+
+# The demo's couch (Phase 60): two pads join as two local players, each with a robot.
+[[sample]]
+name = "demo_couch"
+sample = "demo"
+frames = 200
+replay = "demo_assets/replays/couch.ron"
+simulate_frames = 200
+
 [[sample]]
 name = "blaster"
 frames = 600
@@ -34,8 +53,19 @@ package = true
 static = true
 
 [[sample]]
+name = "platformer"
+frames = 540
+replay = "platformer_assets/replays/run.ron"
+simulate_frames = 600
+package = true
+
+[[sample]]
 name = "lights"
 frames = 180
+# The night market's 5,000-agent crowd and its Shoppers (Phase 67), simulated headless in both
+# languages: seven seconds is three agents sent to stalls and the shopper's first trip under way.
+replay = "lights_assets/replays/idle.ron"
+simulate_frames = 420
 package = true
 
 [[sample]]
@@ -53,6 +83,15 @@ frames = 300
 replay = "ragdoll_playground_assets/replays/play.ron"
 simulate_frames = 480
 package = true
+
+[[sample]]
+name = "reach"
+# Phase 36's engine nodes held to the SDKs: the graph probe writes what the Rust and C++
+# probes write.
+frames = 60
+replay = "reach_assets/replays/idle.ron"
+simulate_frames = 120
+graph = true
 
 [[sample]]
 name = "graph_interop"
@@ -242,4 +281,44 @@ name = "nav_tower"
 frames = 600
 replay = "nav_tower_assets/replays/tour.ron"
 simulate_frames = 1200
+package = true
+
+[[sample]]
+name = "hound"
+# Phase 45: the hound is a behaviour graph, the same in both; the modules play the player and
+# the hound's bite.
+frames = 600
+replay = "hound_assets/replays/chase.ron"
+simulate_frames = 1500
+
+[[sample]]
+name = "buggy"
+# Phase 46: the vehicle is the engine's, solved in the physics step; the modules hand it the
+# player's input and draw its wheels.
+frames = 420
+replay = "terrain_assets/replays/drive.ron"
+simulate_frames = 900
+package = true
+
+[[sample]]
+# Phase 51: the highlands valley, built from its generator graph, rivers, road, rules and forest
+# scatter (its tiles are not committed: the cook and a loose run build them and check them
+# against the manifest's hashes). At frame 300 the walker has set off north from the road into
+# the forest, the camera swung round towards the river and its water; the globals record the
+# biome underfoot and the runtime ferns within five metres at every stride.
+name = "highlands"
+frames = 300
+replay = "highlands_assets/replays/walk.ron"
+simulate_frames = 480
+package = true
+
+[[sample]]
+# Phase 52: the harbour, an ocean whose waves follow the weather, a river running into it, two
+# boats moored on rope and a dinghy. At frame 300 the sailor has walked off the quay and swum
+# out to the dinghy with the storm halfway in; the globals record the sea at the breakwater's
+# mouth and its peak, the strokes swum and where the dinghy has been pushed to.
+name = "harbour"
+frames = 300
+replay = "harbour_assets/replays/swim.ron"
+simulate_frames = 480
 package = true

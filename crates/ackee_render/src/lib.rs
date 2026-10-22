@@ -23,17 +23,20 @@ pub mod cloth;
 mod cloth_pass;
 pub mod clouds;
 pub mod clustered;
+pub mod color_vision;
 mod components;
 pub mod ddgi;
 pub mod debug_lines;
 pub mod decals;
 mod device_health;
+pub mod device_memory;
 mod dlss_device;
 pub mod dynamic_resolution;
 mod environment;
 mod error;
 pub mod exposure;
 pub mod faces;
+pub mod flares;
 pub mod fog;
 pub mod foliage;
 mod frame_generation;
@@ -45,6 +48,7 @@ pub mod grading;
 pub mod graph;
 pub mod hair;
 mod hair_pass;
+pub mod impostor;
 pub mod mega_geometry;
 pub mod meshlets;
 mod morphs;
@@ -55,6 +59,7 @@ mod parameters;
 pub mod particles;
 mod pipeline_cache;
 mod post;
+pub mod post_effects;
 pub mod precipitation;
 mod presence;
 mod present_timing;
@@ -72,6 +77,7 @@ pub mod shader;
 pub mod shadows;
 mod shared_pool;
 mod skinning;
+pub mod sky_events;
 mod subsurface;
 pub mod surface_state;
 pub mod terrain;
@@ -80,8 +86,11 @@ pub mod text;
 mod texture_feedback;
 mod texture_streaming;
 pub mod toon;
+pub mod trails;
+pub mod two_d;
 pub mod ui;
 mod upscaling;
+pub mod vat;
 mod virtual_cull;
 pub mod virtual_geometry;
 mod virtual_geometry_cpu;
@@ -93,6 +102,7 @@ pub mod voxel;
 mod vulkan_device;
 #[cfg(windows)]
 mod vulkan_raw;
+pub mod water;
 
 /// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
 pub use ackee_upscale::Quality as UpscalerQuality;
@@ -121,14 +131,16 @@ pub use components::{
 pub use debug_lines::DebugLine;
 pub use dlss_device::allow_dlss;
 pub use dynamic_resolution::{DynamicResolution, FrameTiming, ResolutionController};
+pub use environment::DOWNLEVEL_MAX_BACKDROP_SIZE;
 pub use error::RenderError;
 pub use exposure::{
     AutoExposure, Exposure, MIDDLE_GREY, PhysicalCamera, ev100_from_luminance, exposure_from_ev100,
 };
 pub use faces::{EyeParams, SkinParams, SurfaceKind, TeethParams, WRINKLE_MAPS, WrinkleDrive};
+pub use flares::LensFlare;
 pub use foliage::{
-    FoliageDesc, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc, FoliageRenderer,
-    GpuFoliage, MAX_FOLIAGE_LODS,
+    FoliageDesc, FoliageImpostor, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc,
+    FoliageRenderer, GpuFoliage, MAX_FOLIAGE_LODS,
 };
 pub use frame_generation::{PresentRecord, PresentedImage};
 pub use gpu_scene::{OBJECT_CHUNK, RenderStats};
@@ -142,16 +154,18 @@ pub use hair::{
     HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
+pub use impostor::{GpuImpostor, ImpostorInstance, ImpostorSettings, MeshImpostor};
 pub use morphs::VERTEX_MORPH_SLOTS;
 pub use native_caps::NativeCaps;
 pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
-pub use particles::{Particle, ParticleEmitter};
+pub use particles::{CurveTables, Particle, ParticleDepthHit, ParticleEmitter, ParticleHit};
 pub use pipeline_cache::set_pipeline_cache_directory;
 pub use post::{
     AmbientOcclusion, AntiAliasing, DEFAULT_SHARPNESS, PostSettings, RAY_TRACED_MAX_ROUGHNESS,
     ReflectionMode, ReflectionResolution, Reflections,
 };
+pub use post_effects::{PostEffect, PostStage};
 pub use precipitation::{
     DOWNLEVEL_DROPS, OCCLUSION_CELL, OCCLUSION_EXTENT, OCCLUSION_PERIOD, OCCLUSION_SIZE_DOWNLEVEL,
     OCCLUSION_SIZE_FULL, PrecipitationCounters, PrecipitationDropGpu, PrecipitationFrame,
@@ -167,13 +181,14 @@ pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLEC
 #[doc(hidden)]
 pub use renderer::set_parallel_pipelines;
 pub use renderer::{
-    DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
-    WIND_REFERENCE_SPEED, WindFrame,
+    ALLOCATION_KINDS, AllocatorReport, GeometryMemoryReport, GpuMemoryReport, GpuMesh, GpuTexture,
+    KindUsage, Material, MaterialDesc, MaterialTexture, PassBuffer, PassImage, PassView, Readback,
+    Renderer, RendererInfo, TextureOptions, TextureStreamingStats, allocation_kind,
+    file_allocations, read_texture, read_texture_async,
 };
 pub use renderer::{
-    GeometryMemoryReport, GpuMesh, GpuTexture, Material, MaterialDesc, MaterialTexture, Readback,
-    Renderer, RendererInfo, TextureOptions, TextureStreamingStats, read_texture,
-    read_texture_async,
+    DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
+    WIND_REFERENCE_SPEED, WindFrame,
 };
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::Scalability;
@@ -188,6 +203,8 @@ pub use terrain::{
     TerrainTextureMisfit,
 };
 pub use toon::{OutlineSettings, ToonSettings};
+pub use trails::{Trail, TrailPoint, TrailRenderer};
+pub use vat::{GpuVat, VatImpostor, VatInstance, VatRenderer};
 pub use virtual_geometry::{
     PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,
     VirtualSettings,
@@ -199,8 +216,8 @@ pub use ddgi::{
     PROBE_UPDATE_FRACTION, ProbeCascade, ProbeSettings, ProbeSnapshot,
 };
 pub use voxel::{
-    VOXEL_CASCADES, VOXEL_RESOLUTION, VOXELS_PER_CASCADE, VoxelCascade, VoxelSettings,
-    VoxelSnapshot,
+    SETTLE_FRAMES, VOXEL_CASCADES, VOXEL_RESOLUTION, VOXELS_PER_CASCADE, VoxelCascade,
+    VoxelSettings, VoxelSnapshot,
 };
 
 /// Re-exported so applications can pass wgpu surface targets without a direct dependency.

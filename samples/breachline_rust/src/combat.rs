@@ -320,6 +320,8 @@ impl Game {
             .map_or(at, |t| t.translation);
         self.park_machine(ctx, index);
         self.kills += 1;
+        ctx.unlock_achievement("first_kill");
+        ctx.set_stat("kills", f64::from(self.kills));
         self.score += MACHINES[kind].score;
         self.kill_marker = 0.25;
         if kind == CRAWLER {
@@ -370,6 +372,8 @@ impl Game {
             self.warden_health = 0.0;
             self.warden_phase = 3;
             self.kills += 1;
+            ctx.unlock_achievement("warden");
+            ctx.set_stat("kills", f64::from(self.kills));
             self.score += WARDEN_SCORE;
             self.kill_marker = 0.4;
             let centre = Vec3::from(CORE);
@@ -404,15 +408,21 @@ impl Game {
             self.sound(ctx, "shield", 0.7);
             self.shield_flash = 0.5;
         }
-        self.shield -= absorbed;
         let through = amount - absorbed;
         if through > 0.0 {
-            self.health -= through;
             self.hurt = 0.6;
             self.sound(ctx, "hurt", 0.7);
         } else {
             self.shield_flash = self.shield_flash.max(0.2);
         }
+        // The hit is a gameplay effect (Phase 54b): what the shield takes and what gets through
+        // are its magnitudes, handed over in the player's `incoming_shield` and
+        // `incoming_health`, and it lands on the attributes at once.
+        let me = ctx.entity();
+        ctx.set_attribute_base(me, "incoming_shield", absorbed);
+        ctx.set_attribute_base(me, "incoming_health", through);
+        ctx.apply_effect(me, HIT_EFFECT, false);
+        self.pull_vitals(ctx);
         let to = from - ctx.transform().translation;
         let bearing = to.x.atan2(-to.z);
         self.damage_from.push((wrap(bearing + self.yaw), 1.2));

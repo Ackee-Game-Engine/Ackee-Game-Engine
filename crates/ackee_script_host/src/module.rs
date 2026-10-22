@@ -45,6 +45,23 @@ pub struct ModuleInfo {
     pub language_version: u32,
     pub toolchain: String,
     pub component_types: Vec<String>,
+    /// The module's tests (ABI 1.30, Phase 44d), in name order.
+    pub tests: Vec<ModuleTest>,
+}
+
+/// One test a module has (ABI 1.30's `AckeeTestInfo`): a component that, spawned into a scene
+/// loaded headless, plays it and reports with `test_fail` and `test_pass`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleTest {
+    pub name: String,
+    /// The component that runs it, qualified (`module.Type`).
+    pub component: String,
+    /// The scene, relative to the asset directory.
+    pub scene: String,
+    /// An input recording to replay, relative to the asset directory.
+    pub replay: Option<String>,
+    /// Frames to run at most.
+    pub frames: u32,
 }
 
 impl ModuleInfo {
@@ -78,6 +95,8 @@ pub(crate) struct ComponentDef {
     pub(crate) graph: Option<std::sync::Arc<crate::graph::GraphRuntime>>,
     /// ABI 1.9: the type's ticks may run on several threads at once, one entity per call.
     pub(crate) parallel: bool,
+    /// ABI 1.49: the components this one requires, by name as declared.
+    pub(crate) requires: Vec<String>,
 }
 
 pub(crate) struct ModuleDef {
@@ -261,6 +280,15 @@ unsafe fn read_component_exts(
         if abi_minor < ACKEE_COMPONENT_FLAGS_MINOR {
             entry.flags = 0;
         }
+        // Nor does one built before 1.49 have requirements: its entries end at 88 bytes, the
+        // last four padding where `requirement_count` is now, so they are not read at all.
+        let reaches = std::mem::offset_of!(AckeeComponentExt, requirements)
+            + size_of::<*const AckeeRequirementInfo>();
+        if abi_minor < ACKEE_REQUIREMENTS_MINOR || entry_size < reaches {
+            entry.requirement_count = 0;
+            entry.requirement_size = 0;
+            entry.requirements = std::ptr::null();
+        }
     }
     Ok(out)
 }
@@ -394,6 +422,11 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
     // (C++ components register from static initializers, which run in link order, and a
     // statically linked module links in another order), so register them by name.
     components.sort_by(|a, b| a.name.cmp(&b.name));
+    let tests = match (&ext, desc.abi_minor >= ACKEE_STOREFRONT_MINOR) {
+        // SAFETY: forwarded from the caller.
+        (Some(ext), true) => unsafe { read_tests(ext, &name, &components) }.map_err(invalid)?,
+        _ => Vec::new(),
+    };
 
     Ok(ModuleDef {
         info: ModuleInfo {
@@ -402,9 +435,63 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
             language_version: desc.language_version,
             toolchain,
             component_types: components.iter().map(|c| c.name.clone()).collect(),
+            tests,
         },
         components,
     })
+}
+
+/// The tests a module's extension lists, each run by one of its components.
+///
+/// # Safety
+/// The test table in `ext` must be valid as documented for [`AckeeTestInfo`].
+unsafe fn read_tests(
+    ext: &AckeeModuleExt,
+    module: &str,
+    components: &[ComponentDef],
+) -> Result<Vec<ModuleTest>, String> {
+    // SAFETY: forwarded.
+    let infos =
+        unsafe { crate::types::table(ext.tests, ext.test_count, ext.test_info_size as usize) }?;
+    let mut tests = Vec::with_capacity(infos.len());
+    for info in infos {
+        // SAFETY: forwarded; each string is null or NUL-terminated.
+        let (name, component, scene, replay) = unsafe {
+            (
+                crate::types::c_string(info.name),
+                crate::types::c_string(info.component),
+                crate::types::c_string(info.scene),
+                crate::types::c_string(info.replay),
+            )
+        };
+        let name = name
+            .filter(|n| is_identifier(n))
+            .ok_or("a test has no valid name")?;
+        let component = component.ok_or_else(|| format!("test `{name}` names no component"))?;
+        if !components.iter().any(|c| c.name == component) {
+            return Err(format!(
+                "test `{name}` runs `{component}`, which the module does not have"
+            ));
+        }
+        let scene = scene
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("test `{name}` names no scene"))?;
+        if info.frames == 0 {
+            return Err(format!("test `{name}` runs no frames"));
+        }
+        if tests.iter().any(|t: &ModuleTest| t.name == name) {
+            return Err(format!("test `{name}` is declared twice"));
+        }
+        tests.push(ModuleTest {
+            name,
+            component: format!("{module}.{component}"),
+            scene,
+            replay: replay.filter(|r| !r.is_empty()),
+            frames: info.frames,
+        });
+    }
+    tests.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(tests)
 }
 
 /// # Safety
@@ -450,6 +537,8 @@ unsafe fn parse_component(
     // SAFETY: forwarded from the caller.
     let events = unsafe { types.events(ext.events, ext.event_count, ext.event_size) }
         .map_err(|e| format!("`{name}`: {e}"))?;
+    // SAFETY: forwarded from the caller.
+    let requires = unsafe { requirements(ext) }.map_err(|e| format!("`{name}`: {e}"))?;
 
     Ok(ComponentDef {
         name,
@@ -470,7 +559,40 @@ unsafe fn parse_component(
         },
         graph: None,
         parallel: ext.flags & ACKEE_COMPONENT_PARALLEL != 0,
+        requires,
     })
+}
+
+/// The names of the components a component requires (ABI 1.49), each entry read up to the
+/// size the module built it with.
+///
+/// # Safety
+/// `ext.requirements` must be null or point to `requirement_count` entries of
+/// `requirement_size` bytes, whose names are valid for their lengths.
+unsafe fn requirements(ext: &AckeeComponentExt) -> Result<Vec<String>, String> {
+    if ext.requirement_count == 0 || ext.requirements.is_null() {
+        return Ok(Vec::new());
+    }
+    let size = ext.requirement_size as usize;
+    if size == 0 {
+        return Err("the requirement table has a zero entry size".into());
+    }
+    (0..ext.requirement_count as usize)
+        .map(|index| {
+            // SAFETY: caller contract; each entry is read up to what both sides know.
+            let info: AckeeRequirementInfo =
+                unsafe { read_prefix(ext.requirements.cast::<u8>().add(index * size), size) };
+            let name = info.required;
+            if name.data.is_null() || name.length == 0 {
+                return Err(format!("requirement {index} has no name"));
+            }
+            // SAFETY: caller contract.
+            let bytes = unsafe { std::slice::from_raw_parts(name.data.cast::<u8>(), name.length) };
+            std::str::from_utf8(bytes)
+                .map(str::to_owned)
+                .map_err(|_| format!("requirement {index}'s name is not UTF-8"))
+        })
+        .collect()
 }
 
 fn is_identifier(s: &str) -> bool {
@@ -614,6 +736,7 @@ mod tests {
             language_version: v,
             toolchain: String::new(),
             component_types: vec![],
+            tests: vec![],
         };
         assert_eq!(info(202002).language_label(), "C++20");
         assert_eq!(info(202302).language_label(), "C++23");

@@ -840,3 +840,342 @@ fn material_files_are_edited_as_undo_steps() {
     );
     preview.render(64).unwrap();
 }
+
+/// Phase 41f: particles files are made, edited and saved as undo steps; an entity's emitter
+/// is set as one; and the preview plays, scrubs and follows an edit, sub-emitters from their
+/// files included.
+#[test]
+fn particle_files_and_emitters_are_edited_and_previewed() {
+    use ackee_editor_core::curves;
+    use ackee_engine::scene::format::{SubEmitterDesc, SubEmitterEvent};
+    let dir = scratch("particles");
+    let mut editor = open(&dir);
+    let folder = dir.join("demo_assets");
+    let made = editor.new_particles_file(&folder).unwrap();
+    assert!(made.ends_with("New Particles.particles.ron"));
+    assert_eq!(editor.history().undo_label(), Some("New Particles"));
+    let mut desc = editor.load_particles_file(&made).unwrap();
+    assert_eq!(desc, Default::default());
+
+    // A spark file, fired by the new emitter's deaths.
+    let spark = folder.join("spark.particles.ron");
+    let mut spark_desc = editor.load_particles_file(&made).unwrap();
+    spark_desc.emitting = false;
+    spark_desc.burst = 0;
+    spark_desc.lifetime = [0.3, 0.3];
+    editor.save_particles_file(&spark, &spark_desc).unwrap();
+    desc.lifetime = [0.4, 0.4];
+    desc.rate = 20.0;
+    desc.size_curve = Some(curves::line(0.2, 0.0));
+    curves::split_at(desc.size_curve.as_mut().unwrap(), 0.5);
+    desc.sub_emitters = vec![SubEmitterDesc {
+        on: SubEmitterEvent::Death,
+        particles: "spark.particles.ron".into(),
+        count: 3,
+        inherit_velocity: 0.0,
+    }];
+    editor.save_particles_file(&made, &desc).unwrap();
+    assert_eq!(editor.load_particles_file(&made).unwrap(), desc);
+    assert_eq!(
+        editor.history().undo_label(),
+        Some("Save New Particles.particles.ron")
+    );
+
+    // The preview: sparks appear once the first particles die, and scrubbing back to the
+    // same time shows the same particles.
+    let mut preview = editor.particle_preview(&desc);
+    preview.looping = false;
+    for _ in 0..36 {
+        preview.advance(1.0 / 60.0);
+    }
+    let sparks: usize = preview
+        .emitter()
+        .children
+        .iter()
+        .map(|(_, c)| c.particles.len())
+        .sum();
+    assert!(sparks > 0, "deaths fired the spark file");
+    let at = preview.time();
+    let shown = preview.particles();
+    preview.seek(0.0);
+    preview.seek(at);
+    assert_eq!(preview.particles(), shown);
+    assert!(preview.bounds().is_some());
+
+    // Undo puts the file back the way it was made.
+    editor.undo().unwrap();
+    assert_eq!(
+        editor.load_particles_file(&made).unwrap(),
+        ackee_engine::scene::format::ParticlesDesc::default()
+    );
+
+    // An entity's emitter, set and undone. An edit spawns the entity again, so it is found
+    // by name after each.
+    let floor = find(&editor, "Floor");
+    editor.set_particles(floor, &desc).unwrap();
+    let floor = find(&editor, "Floor");
+    assert_eq!(
+        editor.description(floor).and_then(|d| d.particles),
+        Some(desc.clone())
+    );
+    editor.undo().unwrap();
+    let floor = find(&editor, "Floor");
+    assert_eq!(editor.description(floor).and_then(|d| d.particles), None);
+}
+
+/// Phase 42c: a sequence's edits undo and redo through the editor's history; scrubbing shows
+/// the sequence in the world and changes neither the scene's descriptions, the saved files
+/// nor the history, and ending it puts the world back.
+#[test]
+fn sequences_edit_as_undo_steps_and_scrubbing_saves_nothing() {
+    use ackee_editor_core::sequencer::{SequenceScrub, set_key};
+    use ackee_engine::scene::format::{PropertyLiteral, PropertyTrack};
+    let dir = scratch("sequences");
+    let mut editor = open(&dir);
+    let folder = dir.join("demo_assets");
+    let path = editor.new_sequence_file(&folder).unwrap();
+    assert!(path.ends_with("New Sequence.sequence.ron"));
+    let floor = find(&editor, "Floor");
+    let target = editor.sequence_path(floor).unwrap();
+    assert_eq!(target, "Floor");
+    let start = editor.world().get::<Transform>(floor).unwrap().translation;
+
+    // A track on the floor's position, keyed from the world at 0 and by hand at 2 s.
+    editor
+        .edit_sequence(&path, "Add Track", |desc| {
+            desc.properties.push(PropertyTrack {
+                target: target.clone(),
+                component: "Transform".into(),
+                field: "translation".into(),
+                keys: Vec::new(),
+            });
+            Ok(())
+        })
+        .unwrap();
+    editor.key_from_world(&path, 0, 0.0).unwrap();
+    let raised = start + Vec3::new(0.0, 4.0, 0.0);
+    let desc = editor
+        .edit_sequence(&path, "Key", |desc| {
+            set_key(
+                &mut desc.properties[0],
+                2.0,
+                PropertyLiteral::Vector(raised.to_array().map(f64::from).to_vec()),
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(desc.properties[0].keys.len(), 2);
+    assert_eq!(editor.history().undo_label(), Some("Key"));
+    editor.undo().unwrap();
+    assert_eq!(
+        editor.load_sequence_file(&path).unwrap().properties[0]
+            .keys
+            .len(),
+        1
+    );
+    editor.redo().unwrap();
+    let desc = editor.load_sequence_file(&path).unwrap();
+    assert_eq!(desc.properties[0].keys.len(), 2);
+
+    // Scrubbing to 1 s raises the floor half way, in the world only.
+    let scene_file = std::fs::read_to_string(dir.join("demo_assets/level.ron")).unwrap();
+    let described = editor.description(floor);
+    let undo = editor.history().undo_label().map(str::to_owned);
+    let dirty = editor.is_dirty();
+    let mut scrub = SequenceScrub::default();
+    editor.scrub_sequence(&mut scrub, &desc, 1.0);
+    let shown = editor.world().get::<Transform>(floor).unwrap().translation;
+    assert!(
+        (shown - (start + Vec3::new(0.0, 2.0, 0.0))).length() < 1e-4,
+        "{shown}"
+    );
+    editor.scrub_sequence(&mut scrub, &desc, 2.0);
+    assert!((editor.world().get::<Transform>(floor).unwrap().translation - raised).length() < 1e-4);
+    assert_eq!(
+        editor.description(floor),
+        described,
+        "the description is untouched"
+    );
+    assert_eq!(
+        editor.history().undo_label().map(str::to_owned),
+        undo,
+        "no step is made"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("demo_assets/level.ron")).unwrap(),
+        scene_file,
+        "the scene file is untouched"
+    );
+    assert_eq!(
+        editor.is_dirty(),
+        dirty,
+        "the scene is no more edited than it was"
+    );
+    editor.end_scrub(&mut scrub);
+    assert!(!scrub.is_active());
+    assert_eq!(
+        editor.world().get::<Transform>(floor).unwrap().translation,
+        start
+    );
+}
+
+/// A scene `world.ron` with two sub-levels whose files both have entities 1 and 2.
+fn scene_with_sub_levels(name: &str) -> PathBuf {
+    use ackee_engine::scene::format::{EntityDesc, SceneFile, SubLevelDesc};
+    let dir = root()
+        .join("target/ackee-test-scratch/level_tools")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("levels")).unwrap();
+    let entity = |id: u64, name: &str| EntityDesc {
+        id: Some(id),
+        name: Some(name.into()),
+        ..Default::default()
+    };
+    SceneFile {
+        entities: vec![entity(1, "Sky"), entity(2, "Player start")],
+        sub_levels: vec![
+            SubLevelDesc {
+                path: "levels/town.ron".into(),
+                loaded: true,
+            },
+            SubLevelDesc {
+                path: "levels/forest.ron".into(),
+                loaded: false,
+            },
+        ],
+        ..Default::default()
+    }
+    .save(&dir.join("world.ron"))
+    .unwrap();
+    SceneFile {
+        entities: vec![entity(1, "Inn"), entity(2, "Well")],
+        ..Default::default()
+    }
+    .save(&dir.join("levels/town.ron"))
+    .unwrap();
+    SceneFile {
+        entities: vec![entity(1, "Oak"), entity(2, "Hut")],
+        ..Default::default()
+    }
+    .save(&dir.join("levels/forest.ron"))
+    .unwrap();
+    dir
+}
+
+fn open_scene(path: &Path) -> Editor {
+    Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(path.to_path_buf()),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn sub_levels_are_edited_together_and_saved_apart() {
+    use ackee_engine::scene::format::SceneFile;
+    let dir = scene_with_sub_levels("sub_levels");
+    let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+    let names = |file: &str| -> Vec<(u64, String)> {
+        SceneFile::load(&dir.join(file))
+            .unwrap()
+            .entities
+            .iter()
+            .map(|e| (e.id.unwrap(), e.name.clone().unwrap()))
+            .collect()
+    };
+    let mut editor = open_scene(&dir.join("world.ron"));
+
+    // Every level's entities are in the one outliner, each tagged with its level.
+    let levels: Vec<(String, u32)> = editor
+        .hierarchy()
+        .into_iter()
+        .map(|row| (row.label, row.level))
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            ("Sky".to_owned(), 0),
+            ("Player start".to_owned(), 0),
+            ("Inn".to_owned(), 1),
+            ("Well".to_owned(), 1),
+            ("Oak".to_owned(), 2),
+            ("Hut".to_owned(), 2),
+        ]
+    );
+    assert_eq!(editor.level_name(1), "town");
+    assert_eq!(editor.level_name(2), "forest");
+    // The files' entity 1s are three different entities.
+    let ids: std::collections::BTreeSet<u64> = ["Sky", "Inn", "Oak"]
+        .iter()
+        .map(|n| editor.scene_id(find(&editor, n)).unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3);
+
+    // Saving without a change writes nothing.
+    let before = (
+        read("world.ron"),
+        read("levels/town.ron"),
+        read("levels/forest.ron"),
+    );
+    editor.save().unwrap();
+    assert_eq!(
+        (
+            read("world.ron"),
+            read("levels/town.ron"),
+            read("levels/forest.ron")
+        ),
+        before
+    );
+
+    // Moving the well to the forest changes those two files, and only those.
+    let well = find(&editor, "Well");
+    editor.move_to_level(well, 2).unwrap();
+    assert_eq!(editor.level_of(find(&editor, "Well")), Some(2));
+    editor.save().unwrap();
+    assert_eq!(read("world.ron"), before.0);
+    assert_eq!(names("levels/town.ron"), [(1, "Inn".to_owned())]);
+    // The well's id 2 is the forest's hut's: the well takes a free one.
+    assert_eq!(
+        names("levels/forest.ron"),
+        [
+            (3, "Well".to_owned()),
+            (1, "Oak".to_owned()),
+            (2, "Hut".to_owned())
+        ]
+    );
+
+    // Undo takes it back to the town.
+    editor.undo().unwrap();
+    assert_eq!(editor.level_of(find(&editor, "Well")), Some(1));
+
+    // New top-level entities go to the active level.
+    editor.set_active_level(2).unwrap();
+    let mushroom = editor
+        .create(
+            ackee_engine::scene::format::EntityDesc {
+                name: Some("Mushroom".into()),
+                ..Default::default()
+            },
+            "Create",
+        )
+        .unwrap();
+    assert_eq!(editor.level_of(mushroom), Some(2));
+    assert!(editor.set_active_level(3).is_err());
+    editor.save().unwrap();
+    assert_eq!(read("world.ron"), before.0);
+    assert_eq!(names("levels/town.ron").len(), 2);
+    let forest: Vec<String> = names("levels/forest.ron")
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect();
+    assert_eq!(forest, ["Oak", "Hut", "Mushroom"]);
+
+    // Opened again, the scene is what was saved.
+    let editor = open_scene(&dir.join("world.ron"));
+    assert_eq!(editor.hierarchy().len(), 7);
+    assert_eq!(editor.level_of(find(&editor, "Mushroom")), Some(2));
+}

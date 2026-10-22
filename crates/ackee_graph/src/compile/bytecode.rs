@@ -10,12 +10,13 @@
 //! [`Instr::Ret`]urns to whoever called it, and ends the event or call when nothing did.
 
 use std::fmt;
+use std::sync::Arc;
 
-use ackee_reflect::{PropertyType, PropertyValue, TypeDesc};
+use ackee_reflect::{EnumDesc, PropertyType, PropertyValue, TypeDesc};
 
 use crate::asset::{NodeId, StateMachine};
 use crate::diagnostic::Section;
-use crate::registry::{EventOp, MathFn, NetQuery};
+use crate::registry::{EnumOp, EventOp, MathFn, NetQuery, StructOp, TimerOp};
 
 /// What a register or a function output holds. Nearly everything is a reflected value; a
 /// pose is a handle into the host's arena, which reflection has no type for.
@@ -117,6 +118,22 @@ pub enum Instr {
         array: Operand,
         index: Operand,
     },
+    /// A struct built from `fields` (`Make`: `args` are their values, `outs` the struct),
+    /// taken apart (`Break`: `args` is the struct, `outs` the fields) or changed
+    /// (`SetMembers`: the struct, then the fields' new values).
+    Struct {
+        op: StructOp,
+        fields: Arc<[String]>,
+        args: Box<[Operand]>,
+        outs: Box<[Reg]>,
+    },
+    /// An enum value's name, or the value a name names and whether one does.
+    Enum {
+        op: EnumOp,
+        desc: Arc<EnumDesc>,
+        src: Operand,
+        outs: Box<[Reg]>,
+    },
     /// Reads instance variable `slot` (the asset's variable order).
     LoadVar {
         dst: Reg,
@@ -166,10 +183,12 @@ pub enum Instr {
         event: u16,
         args: Box<[Operand]>,
     },
+    /// Calls an engine function. With one output the result goes there; with more, the
+    /// result is a struct whose fields go to the outputs in order.
     CallNative {
         name: NameId,
         args: Box<[Operand]>,
-        out: Option<Reg>,
+        outs: Box<[Reg]>,
     },
     /// Calls a component function on `target` (0 for the graph's own entity).
     CallComponent {
@@ -222,10 +241,103 @@ pub enum Instr {
     },
     /// Suspends the event until the next tick.
     WaitTick,
+    /// A timer of the graph's, in the table in variable `slot`: `event` is the custom event
+    /// `Set` runs; `args` are the node's inputs; `dst` its output.
+    Timer {
+        op: TimerOp,
+        slot: u16,
+        event: u16,
+        args: Box<[Operand]>,
+        dst: Option<Reg>,
+    },
+    /// Raises the graph's declared event `event` with `args` ([`crate::vm::Host::emit_event`]).
+    Emit {
+        event: NameId,
+        args: Box<[Operand]>,
+    },
+    /// Binds or unbinds the graph's custom event `handler` to `event` of `component` on the
+    /// entity `source` (0 for this one) ([`crate::vm::Host::bind_event`]).
+    Bind {
+        bind: bool,
+        source: Operand,
+        component: NameId,
+        event: NameId,
+        handler: NameId,
+    },
+    /// Waits for the next fixed tick ([`crate::vm::fixed_tick`]).
+    WaitFixedTick,
+    /// [`Instr::WaitSeconds`], except that a run reaching it while another waits there starts
+    /// that wait over rather than ending.
+    WaitSecondsRetrigger {
+        seconds: Operand,
+    },
+    /// A MultiGate's choice: the output to run next (or -1 for none), updating the node's
+    /// state (the outputs run, the next in order, its random stream).
+    MultiGate {
+        count: u8,
+        fired: Reg,
+        next: Reg,
+        stream: Reg,
+        random: Operand,
+        looped: Operand,
+        start: Operand,
+        dst: Reg,
+    },
     /// The seconds between the last suspension and resuming.
     WaitElapsed {
         dst: Reg,
     },
+}
+
+/// Where a run can arrive other than from the instruction before: jump and call targets,
+/// event entries, the debugger's stops, and the instruction after anything that can leave
+/// the frame (a call, a wait) or jump. Only the instructions that just compute fall through
+/// to a place that isn't one.
+pub fn landings(graph: &CompiledGraph, body: &Body) -> std::collections::BTreeSet<u32> {
+    let mut at = std::collections::BTreeSet::new();
+    let index = graph.bodies.iter().position(|b| std::ptr::eq(b, body));
+    for entry in &graph.events {
+        if Some(entry.body as usize) == index {
+            at.insert(entry.entry.0);
+        }
+    }
+    for (label, _) in &body.stops {
+        at.insert(label.0);
+    }
+    for (i, instr) in body.code.iter().enumerate() {
+        let after = i as u32 + 1;
+        match instr {
+            Instr::Jump { target }
+            | Instr::JumpIf { target, .. }
+            | Instr::JumpIfNot { target, .. }
+            | Instr::CallLocal { target } => {
+                at.insert(target.0);
+            }
+            Instr::Switch { cases, default, .. } => {
+                at.insert(default.0);
+                at.extend(cases.iter().map(|(_, label)| label.0));
+            }
+            _ => {}
+        }
+        let computes = matches!(
+            instr,
+            Instr::Copy { .. }
+                | Instr::Math { .. }
+                | Instr::Convert { .. }
+                | Instr::Select { .. }
+                | Instr::ArrayLen { .. }
+                | Instr::MakeArray { .. }
+                | Instr::ArrayGet { .. }
+                | Instr::Struct { .. }
+                | Instr::Enum { .. }
+                | Instr::LoadVar { .. }
+                | Instr::StoreVar { .. }
+        );
+        if !computes {
+            at.insert(after);
+        }
+    }
+    at
 }
 
 /// The graph's own function or custom event an RPC runs here.
@@ -275,6 +387,13 @@ pub struct Body {
     pub stops: Vec<(Label, Origin)>,
     /// The registers holding nodes' value outputs, for the debugger to read.
     pub pins: Vec<PinSlot>,
+    /// Registers that start at a value rather than their type's zero: the outputs of pure
+    /// nodes whose inputs are all constants, computed when the graph was compiled.
+    pub initial: Vec<(Reg, ConstId)>,
+    /// Pure nodes' outputs holding strings, arrays or structs: an event graph's are cleared
+    /// when an event ends with no other waiting, so an old value isn't kept alive. Pure nodes
+    /// run again before anything reads them, so nothing a graph does can tell.
+    pub scratch: Vec<Reg>,
 }
 
 /// A value output pin of a node (not one inside a macro) and the register holding it.
@@ -442,6 +561,30 @@ impl fmt::Display for Disasm<'_> {
             Instr::MakeArray { dst, items } => {
                 write!(f, "MakeArray {} <- [{}]", r(dst), self.operands(items))
             }
+            Instr::Struct {
+                op,
+                fields,
+                args,
+                outs,
+            } => write!(
+                f,
+                "Struct{op:?} {} <- {} [{}]",
+                Self::regs(outs),
+                self.operands(args),
+                fields.join(", ")
+            ),
+            Instr::Enum {
+                op,
+                desc,
+                src,
+                outs,
+            } => write!(
+                f,
+                "Enum{op:?}.{} {} <- {}",
+                desc.name,
+                Self::regs(outs),
+                self.operand(src)
+            ),
             Instr::ArrayGet { dst, array, index } => write!(
                 f,
                 "ArrayGet {} <- {}[{}]",
@@ -506,12 +649,12 @@ impl fmt::Display for Disasm<'_> {
                 };
                 write!(f, "CallEvent {name} ({})", self.operands(args))
             }
-            Instr::CallNative { name, args, out } => write!(
+            Instr::CallNative { name, args, outs } => write!(
                 f,
                 "CallNative {} ({}) -> ({})",
                 self.name(*name),
                 self.operands(args),
-                out.map(|o| r(&o)).unwrap_or_default()
+                outs.iter().map(r).collect::<Vec<_>>().join(", ")
             ),
             Instr::CallComponent {
                 component,
@@ -596,6 +739,60 @@ impl fmt::Display for Disasm<'_> {
             Instr::Return { values } => write!(f, "Return ({})", self.operands(values)),
             Instr::WaitSeconds { seconds } => write!(f, "WaitSeconds {}", self.operand(seconds)),
             Instr::WaitTick => f.write_str("WaitTick"),
+            Instr::WaitFixedTick => f.write_str("WaitFixedTick"),
+            Instr::Emit { event, args } => {
+                write!(f, "Emit {} [{}]", self.name(*event), self.operands(args))
+            }
+            Instr::Bind {
+                bind,
+                source,
+                component,
+                event,
+                handler,
+            } => write!(
+                f,
+                "{} {}.{} on {} -> {}",
+                if *bind { "Bind" } else { "Unbind" },
+                self.name(*component),
+                self.name(*event),
+                self.operand(source),
+                self.name(*handler)
+            ),
+            Instr::Timer {
+                op,
+                slot,
+                event,
+                args,
+                dst,
+            } => write!(
+                f,
+                "Timer{op:?} {} <- table v{slot} event {event} [{}]",
+                dst.map_or_else(|| "-".to_owned(), |d| r(&d).to_string()),
+                self.operands(args)
+            ),
+            Instr::WaitSecondsRetrigger { seconds } => {
+                write!(f, "WaitSecondsRetrigger {}", self.operand(seconds))
+            }
+            Instr::MultiGate {
+                count,
+                fired,
+                next,
+                stream,
+                random,
+                looped,
+                start,
+                dst,
+            } => write!(
+                f,
+                "MultiGate {} <- of {count} fired {} next {} stream {} random {} loop {} start {}",
+                r(dst),
+                r(fired),
+                r(next),
+                r(stream),
+                self.operand(random),
+                self.operand(looped),
+                self.operand(start)
+            ),
             Instr::WaitElapsed { dst } => write!(f, "WaitElapsed {}", r(dst)),
         }
     }

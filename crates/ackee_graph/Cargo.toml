@@ -16,6 +16,7 @@ ackee_vfs.workspace = true
 glam.workspace = true
 ron.workspace = true
 serde.workspace = true
+web-time.workspace = true
 
 [[bench]]
 name = "dispatch"

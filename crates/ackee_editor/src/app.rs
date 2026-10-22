@@ -26,6 +26,8 @@ pub enum Tab {
     Console,
     Scene,
     Profiler,
+    /// The last frame's passes, and their textures as each pass left them (Phase 47c).
+    FrameDebugger,
     /// Networked play settings and stats.
     Network,
     /// Terrain creation, brushes and heightmaps.
@@ -34,6 +36,10 @@ pub enum Tab {
     Place,
     /// A material file with a preview.
     Material,
+    /// An emitter's settings with a live preview (Phase 41f).
+    Particles,
+    /// A sequence's tracks on a timeline (Phase 42c).
+    Sequencer,
     /// The asset selected in the content browser on its own: a model orbited, a texture a
     /// channel at a time, a material on a sphere.
     Preview,
@@ -51,15 +57,21 @@ pub enum Tab {
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
     Graph(u32),
+    /// Every graph of the project searched, and the graph bookmarks.
+    FindInGraphs,
+    /// An editor extension's panel, by its place in `Editor::extension_panels` (Phase 47e).
+    Extension(u32),
 }
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 21] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
         Self::Material,
+        Self::Particles,
+        Self::Sequencer,
         Self::Preview,
         Self::Inspector,
         Self::Content,
@@ -67,12 +79,14 @@ impl Tab {
         Self::Console,
         Self::Scene,
         Self::Profiler,
+        Self::FrameDebugger,
         Self::Network,
         Self::Terrain,
         Self::Character,
         Self::History,
         Self::Debugger,
         Self::Problems,
+        Self::FindInGraphs,
     ];
 
     pub fn title(self) -> &'static str {
@@ -84,10 +98,13 @@ impl Tab {
             Self::Console => "Console",
             Self::Scene => "Scene Settings",
             Self::Profiler => "Profiler",
+            Self::FrameDebugger => "Frame Debugger",
             Self::Network => "Network",
             Self::Terrain => "Terrain",
             Self::Place => "Place Actors",
             Self::Material => "Material",
+            Self::Particles => "Particles",
+            Self::Sequencer => "Sequencer",
             Self::Preview => "Preview",
             Self::Character => "Character",
             Self::History => "History",
@@ -96,6 +113,8 @@ impl Tab {
             Self::Library => "Library",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
+            Self::FindInGraphs => "Find in Graphs",
+            Self::Extension(_) => "Extension",
         }
     }
 }
@@ -156,6 +175,13 @@ pub enum PendingAction {
     RecoverAutosave(PathBuf),
     /// Open a graph file in the graph editor.
     OpenGraph(PathBuf),
+    /// Open a graph file at a section, and center a node or restore a view.
+    ShowGraphAt {
+        path: PathBuf,
+        section: ackee_engine::graph::Section,
+        node: Option<ackee_engine::graph::NodeId>,
+        view: Option<([f32; 2], f32)>,
+    },
     Exit,
     /// Generate the entity's ragdoll file from its skeleton.
     GenerateRagdoll(Entity),
@@ -176,6 +202,10 @@ pub enum PendingAction {
     OpenModel(PathBuf),
     /// Open a material file in the Material tab.
     OpenMaterial(PathBuf),
+    /// Open a particles file in the Particles tab.
+    OpenParticles(PathBuf),
+    /// Open a sequence in the Sequencer tab.
+    OpenSequence(PathBuf),
     /// Show an asset: its folder in the content browser, and itself in the inspector.
     ShowAsset(PathBuf),
     /// Bring a panel forward, opening it if it was closed.
@@ -287,6 +317,10 @@ pub struct UiState {
     pub pivot_here: Option<(Vec<Entity>, ackee_engine::core::math::Vec3)>,
     /// The Material tab's file, its edits and its preview.
     pub material: crate::material::MaterialPanel,
+    /// The Particles tab's emitter, its edits and its preview.
+    pub particles: crate::particles::ParticlePanel,
+    /// The Sequencer tab's sequence, its playhead and its scrub.
+    pub sequencer: crate::sequencer::SequencePanel,
     /// The Place Actors panel's search, and the presets placed lately.
     pub place_search: String,
     pub recent_presets: Vec<ackee_editor_core::Preset>,
@@ -390,6 +424,8 @@ pub struct UiState {
     pub asset: crate::asset::AssetPanel,
     /// The Library tab's searches, results and downloads.
     pub library: crate::library::LibraryPanel,
+    /// The Sky card's draft of the scene's sky asset, and the presets' thumbnails.
+    pub sky: crate::sky::SkyPanel,
     pub hierarchy_filter: String,
     /// The primary selection the hierarchy last scrolled to: when the selection changes
     /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
@@ -433,6 +469,13 @@ pub struct UiState {
     pub dialog: Option<Dialog>,
     /// Graphs open in the graph editor.
     pub graphs: crate::graph::GraphTabs,
+    /// The Find in Graphs panel's search.
+    pub graph_find: crate::graph_find::FindState,
+    /// The debugger panel's text fields.
+    pub debugger: crate::debugger::DebuggerState,
+    /// The graph tabs last written to the user file (`None` until the ones it lists were
+    /// reopened at start).
+    pub open_graphs: Option<Vec<String>>,
     pub notice: Option<(String, bool, Instant)>,
     /// Every notice, oldest first: the status bar forgets one after six seconds, this doesn't.
     pub notices: Vec<Notice>,
@@ -579,6 +622,8 @@ impl EditorApp {
                 align_to_surface: false,
                 measure: Default::default(),
                 material: Default::default(),
+                particles: Default::default(),
+                sequencer: Default::default(),
                 place_search: String::new(),
                 recent_presets: Vec::new(),
                 show: Default::default(),
@@ -628,6 +673,7 @@ impl EditorApp {
                 asset_selection: None,
                 asset: Default::default(),
                 library: Default::default(),
+                sky: Default::default(),
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
                 hierarchy_scroll: None,
@@ -651,6 +697,9 @@ impl EditorApp {
                 bake_on_gpu: false,
                 dialog: None,
                 graphs: Default::default(),
+                graph_find: Default::default(),
+                debugger: Default::default(),
+                open_graphs: None,
                 notice: None,
                 notices: Vec::new(),
                 unread: 0,
@@ -673,6 +722,11 @@ impl EditorApp {
     fn load_preferences(&mut self) {
         if let Some(project) = self.editor.project() {
             self.ui.prefs = crate::prefs::Preferences::load(&project.dir);
+            // Counting from launch: on as soon as the project's preferences say so (an
+            // `--count-memory` run turned it on before anything loaded).
+            if self.ui.prefs.count_memory {
+                ackee_engine::core::memory::set_enabled(true);
+            }
         }
         if let Some(scene) = self.editor.scene_path().map(std::path::Path::to_path_buf) {
             self.ui.prefs.opened(&scene);
@@ -845,6 +899,42 @@ impl EditorApp {
         }
         if let Some(found) = self.dock.find_tab(&tab) {
             let _ = self.dock.set_active_tab(found);
+        }
+    }
+
+    /// Reopens the graph tabs the user file lists (once, at start), then keeps the list
+    /// there current as tabs open and close.
+    fn sync_open_graphs(&mut self) {
+        let Some(project) = self.editor.project().map(|p| p.dir.clone()) else {
+            return;
+        };
+        if self.ui.open_graphs.is_none() {
+            let listed = self.editor.user_file().open_graphs;
+            for graph in &listed {
+                let path = project.join(graph);
+                if path.is_file() {
+                    let _ = self.open_graph(&path);
+                }
+            }
+            self.ui.open_graphs = Some(listed);
+            return;
+        }
+        let open: Vec<String> = self
+            .ui
+            .graphs
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.doc.path().strip_prefix(&project).ok())
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        if self.ui.open_graphs.as_ref() != Some(&open) {
+            let result = self
+                .editor
+                .update_user_file(|file| file.open_graphs.clone_from(&open));
+            if let Err(error) = result {
+                ackee_engine::core::log::warn!(%error, "cannot remember the open graphs");
+            }
+            self.ui.open_graphs = Some(open);
         }
     }
 
@@ -1057,6 +1147,14 @@ impl EditorApp {
     pub fn update(&mut self, delta: Duration) {
         self.poll_mcp();
         self.poll_live_link();
+        // Editor extensions reload when their library changes, as modules do (Phase 47e).
+        let extension_lines = self.editor.poll_extensions();
+        for line in extension_lines
+            .into_iter()
+            .chain(self.editor.take_extension_log())
+        {
+            ackee_engine::core::log::info!("{line}");
+        }
         crate::library::finish_download(&mut self.editor, &mut self.ui);
         self.autosave();
         self.ui.frame_time = delta;
@@ -1193,6 +1291,7 @@ impl EditorApp {
             ui.ctx().copy_text(text);
         }
         self.sync_client_tabs();
+        self.sync_open_graphs();
         self.follow_graph_pause();
         self.shortcuts(ui.ctx());
         crate::import::handle_drops(ui.ctx(), &mut self.editor, &mut self.ui);
@@ -1362,6 +1461,15 @@ impl EditorApp {
             Default::default()
         };
         let (rooms_overlay, room_culling) = (self.ui.rooms_overlay, self.ui.room_culling);
+        // The colour-vision preview (Phase 59e) wins over a game's own setting while it is on;
+        // off, editing shows the scene as it is and play shows what the game's setting asks.
+        let vision_preview = match self.ui.show.color_vision {
+            0 if editing => Some(ackee_engine::render::color_vision::ColorVision::Normal),
+            0 => None,
+            value => Some(
+                ackee_engine::render::color_vision::ColorVision::from_setting(f64::from(value)),
+            ),
+        };
         let world = self.editor.world_mut();
         let result = world.resource_scope::<Renderer, _>(|world, renderer| {
             if let Some([width, height]) = pixels {
@@ -1374,6 +1482,12 @@ impl EditorApp {
                 renderer.draw_debug_lines(ackee_engine::render::rooms::debug_lines(world, &report));
             }
             renderer.set_hidden(hidden);
+            if let Some(vision) = vision_preview {
+                renderer.set_color_vision(vision.matrix(
+                    ackee_engine::render::color_vision::VisionFilter::Simulate,
+                    1.0,
+                ));
+            }
             renderer.set_orthographic(if game_view { None } else { orthographic });
             renderer.set_debug_view(debug_view);
             if game_view {
@@ -1497,6 +1611,34 @@ impl EditorApp {
             PendingAction::OpenGraph(path) => {
                 let _ = self.open_graph(&path);
             }
+            PendingAction::ShowGraphAt {
+                path,
+                section,
+                node,
+                view,
+            } => {
+                if let Some(id) = self.open_graph(&path)
+                    && let Some(tab) = self.ui.graphs.tab_mut(id)
+                {
+                    if matches!(
+                        section,
+                        ackee_engine::graph::Section::EventGraph(_)
+                            | ackee_engine::graph::Section::Function(_)
+                            | ackee_engine::graph::Section::Macro(_)
+                    ) {
+                        tab.open_section(section);
+                    }
+                    if let Some((offset, zoom)) = view {
+                        tab.view.offset = egui::vec2(offset[0], offset[1]);
+                        tab.view.zoom = zoom;
+                        tab.framed = true;
+                    }
+                    if let Some(node) = node {
+                        tab.selection = [node].into_iter().collect();
+                        tab.focus_node = Some(node);
+                    }
+                }
+            }
             PendingAction::ShowGraphNode {
                 graph,
                 section,
@@ -1570,6 +1712,24 @@ impl EditorApp {
                     if self.ui.report(result).is_some() {
                         self.show_tab(Tab::Material);
                     }
+                }
+            }
+            PendingAction::OpenParticles(path) => {
+                if self.ui.particles.is_dirty() {
+                    self.ui.notify(
+                        "The open particles have unsaved changes: save or revert them first",
+                    );
+                } else {
+                    let result = self.ui.particles.open_file(&self.editor, &path);
+                    if self.ui.report(result).is_some() {
+                        self.show_tab(Tab::Particles);
+                    }
+                }
+            }
+            PendingAction::OpenSequence(path) => {
+                let result = self.ui.sequencer.open(&mut self.editor, &path);
+                if self.ui.report(result).is_some() {
+                    self.show_tab(Tab::Sequencer);
                 }
             }
             PendingAction::ShowAsset(path) => {
@@ -2096,6 +2256,21 @@ impl EditorApp {
             {
                 self.bake_lighting();
             }
+            if ui
+                .button("Capture Reflections")
+                .on_hover_text(
+                    "Draw the scene from each reflection probe that names a captured file into \
+                     its cube: what the Downlevel tier lights a room inside the probe's box from",
+                )
+                .clicked()
+                && let Some(lines) = self.ui.report(self.editor.capture_reflections())
+            {
+                for line in &lines {
+                    self.ui.log.push(format!("[capture] {line}"));
+                }
+                self.ui
+                    .notify(format!("Captured {} reflection probes", lines.len()));
+            }
             ui.add_enabled(
                 !baking,
                 egui::Checkbox::new(&mut self.ui.bake_on_gpu, "Bake Lighting on the GPU"),
@@ -2127,7 +2302,7 @@ impl EditorApp {
             if ui
                 .add_enabled(!baking, egui::Button::new("Bake from Dynamic GI"))
                 .on_hover_text(
-                    "Fill the scene's light probe volumes from the probes the viewport is                      already tracing, so WebGL2-class GPUs see the same light",
+                    "Fill the scene's light probe volumes from the probes the viewport is already tracing, so WebGL2-class GPUs see the same light",
                 )
                 .clicked()
             {
@@ -2152,11 +2327,24 @@ impl EditorApp {
                     self.show_tab(tab);
                 }
             }
+            // The project's editor extensions' panels (Phase 47e).
+            let panels = self.editor.extension_panels();
+            if !panels.is_empty() {
+                ui.separator();
+            }
+            for (index, title) in panels.iter().enumerate() {
+                let tab = Tab::Extension(index as u32);
+                let open = self.dock.find_tab(&tab).is_some();
+                if ui.add_enabled(!open, egui::Button::new(title)).clicked() {
+                    self.dock.push_to_focused_leaf(tab);
+                }
+            }
             ui.separator();
             if ui.button("Reset Layout").clicked() {
                 self.dock = default_layout();
             }
         });
+        crate::extension_ui::tools_menu(ui, &mut self.editor);
         ui.menu_button("Help", |ui| {
             if ui.button("About Ackee Editor").clicked() {
                 self.ui.dialog = Some(Dialog::About);
@@ -2232,7 +2420,7 @@ impl EditorApp {
     pub fn show_tab(&mut self, tab: Tab) {
         if self.dock.find_tab(&tab).is_none() {
             // An editor of one thing opens beside the inspector, where there is height for it.
-            if matches!(tab, Tab::Material | Tab::Preview)
+            if matches!(tab, Tab::Material | Tab::Particles | Tab::Preview)
                 && let Some(inspector) = self.dock.find_tab(&Tab::Inspector)
             {
                 self.dock
@@ -2577,7 +2765,7 @@ impl EditorApp {
         };
         let layout = self
             .dock
-            .filter_tabs(|tab| !matches!(tab, Tab::Graph(_) | Tab::Client(_)));
+            .filter_tabs(|tab| !matches!(tab, Tab::Graph(_) | Tab::Client(_) | Tab::Extension(_)));
         let written = ron::to_string(&layout)
             .map_err(|error| error.to_string())
             .and_then(|text| {
@@ -3129,6 +3317,13 @@ impl TabViewer for Panels<'_> {
                 .tab(*id)
                 .map_or_else(|| "Graph".to_owned(), crate::graph::GraphTab::title)
                 .into(),
+            Tab::Extension(index) => self
+                .editor
+                .extension_panels()
+                .get(*index as usize)
+                .cloned()
+                .unwrap_or_else(|| "Extension".to_owned())
+                .into(),
             _ => tab.title().into(),
         }
     }
@@ -3139,12 +3334,15 @@ impl TabViewer for Panels<'_> {
             Tab::Hierarchy => crate::hierarchy::show(ui, self.editor, self.ui),
             Tab::Place => crate::place::show(ui, self.editor, self.ui),
             Tab::Material => crate::material::show(ui, self.editor, self.ui),
+            Tab::Particles => crate::particles::show(ui, self.editor, self.ui),
+            Tab::Sequencer => crate::sequencer::show(ui, self.editor, self.ui),
             Tab::Preview => crate::asset::preview_tab(ui, self.editor, self.ui),
             Tab::Inspector => crate::inspector::show(ui, self.editor, self.ui),
             Tab::Content => crate::content::show(ui, self.editor, self.ui),
             Tab::Console => crate::console::show(ui, self.ui),
             Tab::Scene => crate::settings::scene_settings(ui, self.editor, self.ui),
-            Tab::Profiler => crate::profiler::show(ui, self.ui),
+            Tab::Profiler => crate::profiler::show(ui, self.editor, self.ui),
+            Tab::FrameDebugger => crate::frame_debugger::show(ui, self.editor, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::Character => crate::character::panel(ui, self.editor, self.ui),
@@ -3156,6 +3354,8 @@ impl TabViewer for Panels<'_> {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }
             Tab::Graph(id) => crate::graph::show(ui, self.editor, self.ui, *id),
+            Tab::FindInGraphs => crate::graph_find::show(ui, self.editor, self.ui),
+            Tab::Extension(index) => crate::extension_ui::panel(ui, self.editor, *index),
         }
     }
 
@@ -3206,6 +3406,7 @@ impl TabViewer for Panels<'_> {
             | Tab::Debugger
             | Tab::Preview
             | Tab::Library
+            | Tab::FindInGraphs
             | Tab::Problems => [false, false],
             _ => [true, true],
         }

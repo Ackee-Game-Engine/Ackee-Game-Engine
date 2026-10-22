@@ -204,6 +204,17 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     command = Some(AssetCommand::NewMaterial);
                     ui.close();
                 }
+                if ui.button("New Particles").clicked() {
+                    command = Some(AssetCommand::NewParticles);
+                    ui.close();
+                }
+                if ui.button("New Sequence").clicked() {
+                    command = Some(AssetCommand::NewSequence);
+                    ui.close();
+                }
+                if let Some(kind) = new_graph_menu(ui) {
+                    command = Some(AssetCommand::NewGraph(kind));
+                }
                 if ui.button("Show in File Manager").clicked() {
                     command = Some(AssetCommand::Reveal(dir.clone()));
                     ui.close();
@@ -238,12 +249,24 @@ enum AssetCommand {
     CopyPath(PathBuf),
     Assign(PathBuf),
     NewMaterial,
+    NewParticles,
+    NewSequence,
+    /// A new graph of a kind (Phase 38): a component, a library, a `Types` asset and so on.
+    NewGraph(ackee_engine::graph::GraphKind),
     Rename(PathBuf),
     Duplicate(PathBuf),
     Delete(PathBuf),
     References(PathBuf),
     NewFolder,
     Refresh,
+    /// Open the prefab on its own (Phase 47a).
+    EditPrefab(PathBuf),
+    /// Write a prefab based on this one beside it.
+    MakeVariant(PathBuf),
+    /// Write a calibrated `*.sky.ron` beside an HDRI (Phase 50).
+    MakeSky(PathBuf),
+    /// Make a sky asset the scene's sky, its sun light matched.
+    UseSky(PathBuf),
 }
 
 /// The right-click menu of a tile.
@@ -263,6 +286,21 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
         AssetCommand::Reveal(path.clone()),
     );
     item(ui, "Copy Path", AssetCommand::CopyPath(path.clone()));
+    let name = path.to_string_lossy().to_ascii_lowercase();
+    if name.ends_with(".hdr") || name.ends_with(".exr") {
+        ui.separator();
+        item(ui, "Make Sky", AssetCommand::MakeSky(path.clone()));
+    }
+    if name.ends_with(".sky.ron") {
+        ui.separator();
+        item(ui, "Use as Sky", AssetCommand::UseSky(path.clone()));
+    }
+    if entry.kind == AssetKind::Prefab {
+        ui.separator();
+        item(ui, "Edit Prefab", AssetCommand::EditPrefab(path.clone()));
+        item(ui, "Make Variant", AssetCommand::MakeVariant(path.clone()));
+        ui.separator();
+    }
     if matches!(entry.kind, AssetKind::Material | AssetKind::Texture) {
         item(
             ui,
@@ -295,6 +333,37 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
     ui.separator();
     item(ui, "New Folder", AssetCommand::NewFolder);
     item(ui, "New Material", AssetCommand::NewMaterial);
+    item(ui, "New Particles", AssetCommand::NewParticles);
+    item(ui, "New Sequence", AssetCommand::NewSequence);
+    if let Some(kind) = new_graph_menu(ui) {
+        chosen = Some(AssetCommand::NewGraph(kind));
+    }
+    chosen
+}
+
+/// The New Graph submenu: one item for each kind of graph a project can hold.
+fn new_graph_menu(ui: &mut egui::Ui) -> Option<ackee_engine::graph::GraphKind> {
+    use ackee_engine::graph::GraphKind;
+    let mut chosen = None;
+    ui.menu_button("New Graph", |ui| {
+        for kind in [
+            GraphKind::Component,
+            GraphKind::FunctionLibrary,
+            GraphKind::MacroLibrary,
+            GraphKind::Types,
+            GraphKind::Animation,
+            GraphKind::Behaviour,
+            GraphKind::Synth,
+        ] {
+            if ui
+                .button(ackee_editor_core::graph_editor::kind_label(kind))
+                .clicked()
+            {
+                chosen = Some(kind);
+                ui.close();
+            }
+        }
+    });
     chosen
 }
 
@@ -365,6 +434,56 @@ fn run(
                 .unwrap_or_default();
             state.dialog = Some(Dialog::RenameAsset { path, name });
         }
+        AssetCommand::MakeSky(path) => {
+            let made = editor.make_sky(&path, ackee_editor_core::sky_tools::DEFAULT_SKY_LUX);
+            if let Some(sky) = state.report(made) {
+                state.notify(format!(
+                    "Made {}; Use as Sky makes it the scene's",
+                    sky.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            refresh(state);
+        }
+        AssetCommand::UseSky(path) => {
+            if let Some(sun) = state.report(editor.use_sky(&path)) {
+                state.notify(match sun {
+                    Some(sun) => format!(
+                        "The sky and its sun ({:.1} klx) are the scene's",
+                        sun.illuminance
+                    ),
+                    None => "The sky is the scene's; it has no sun to match".to_owned(),
+                });
+            }
+        }
+        AssetCommand::EditPrefab(path) => {
+            if state.report(editor.open_prefab(&path)).is_some() {
+                state.notify(format!(
+                    "Editing {} on its own; save writes the prefab",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+        }
+        AssetCommand::MakeVariant(path) => {
+            let stem = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let variant = (1..)
+                .map(|n| match n {
+                    1 => path.with_file_name(format!("{stem}_variant.ron")),
+                    n => path.with_file_name(format!("{stem}_variant_{n}.ron")),
+                })
+                .find(|p| !p.exists())
+                .expect("a free name");
+            if state.report(editor.make_variant(&path, &variant)).is_some() {
+                state.notify(format!(
+                    "Made {}",
+                    variant.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            refresh(state);
+        }
         AssetCommand::Duplicate(path) => {
             if let Some(copy) = state.report(asset_ops::duplicate(&path)) {
                 state.notify(format!(
@@ -419,6 +538,26 @@ fn run(
         AssetCommand::NewMaterial => {
             if let Some(path) = state.report(editor.new_material_file(dir)) {
                 state.pending = Some(PendingAction::OpenMaterial(path));
+            }
+            refresh(state);
+        }
+        AssetCommand::NewSequence => {
+            if let Some(path) = state.report(editor.new_sequence_file(dir)) {
+                state.pending = Some(PendingAction::OpenSequence(path));
+            }
+            refresh(state);
+        }
+        AssetCommand::NewParticles => {
+            if let Some(path) = state.report(editor.new_particles_file(dir)) {
+                state.pending = Some(PendingAction::OpenParticles(path));
+            }
+            refresh(state);
+        }
+        AssetCommand::NewGraph(kind) => {
+            if let Some(path) =
+                state.report(ackee_editor_core::graph_editor::new_graph_file(dir, kind))
+            {
+                state.pending = Some(PendingAction::OpenGraph(path));
             }
             refresh(state);
         }
@@ -621,7 +760,8 @@ pub(crate) fn dialog(
                                 match entry.kind {
                                     AssetKind::Scene
                                     | AssetKind::Graph
-                                    | AssetKind::AnimationGraph => {
+                                    | AssetKind::AnimationGraph
+                                    | AssetKind::SynthGraph => {
                                         open(editor, state, entry);
                                     }
                                     _ => state.content_dir = file.parent().map(Path::to_path_buf),
@@ -866,7 +1006,7 @@ pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) 
         }
         // Both graph kinds go to the graph editor: an animation graph is the same document
         // with pose pins.
-        AssetKind::Graph | AssetKind::AnimationGraph => {
+        AssetKind::Graph | AssetKind::AnimationGraph | AssetKind::SynthGraph => {
             state.pending = Some(PendingAction::OpenGraph(entry.path))
         }
         AssetKind::CharacterRecipe => {
@@ -904,6 +1044,8 @@ pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) 
             None => state.error("select an entity to assign the texture to"),
         },
         AssetKind::Material => state.pending = Some(PendingAction::OpenMaterial(entry.path)),
+        AssetKind::Particles => state.pending = Some(PendingAction::OpenParticles(entry.path)),
+        AssetKind::Sequence => state.pending = Some(PendingAction::OpenSequence(entry.path)),
         _ => {}
     }
 }
@@ -923,6 +1065,8 @@ pub(crate) fn look(kind: AssetKind) -> (Icon, Color32) {
         AssetKind::Ragdoll => (Icon::Person, Color32::from_rgb(210, 160, 120)),
         AssetKind::Terrain => (Icon::Mountain, Color32::from_rgb(140, 190, 110)),
         AssetKind::Foliage => (Icon::Particles, Color32::from_rgb(110, 170, 90)),
+        AssetKind::Particles => (Icon::Spark, Color32::from_rgb(250, 190, 90)),
+        AssetKind::Sequence => (Icon::Play, Color32::from_rgb(150, 200, 250)),
         AssetKind::Texture => (Icon::Image, Color32::from_rgb(240, 150, 110)),
         AssetKind::Sound => (Icon::Sound, Color32::from_rgb(110, 210, 220)),
         AssetKind::InputMap | AssetKind::InputRecording => {
@@ -930,6 +1074,7 @@ pub(crate) fn look(kind: AssetKind) -> (Icon, Color32) {
         }
         AssetKind::Graph => (Icon::Graph, theme::GRAPH),
         AssetKind::AnimationGraph => (Icon::Graph, Color32::from_rgb(230, 150, 210)),
+        AssetKind::SynthGraph => (Icon::Sound, Color32::from_rgb(150, 220, 170)),
         AssetKind::Rig => (Icon::Person, Color32::from_rgb(200, 180, 140)),
         AssetKind::Retarget => (Icon::Person, Color32::from_rgb(190, 170, 200)),
         AssetKind::FaceCapture => (Icon::File, Color32::from_rgb(240, 170, 190)),
@@ -956,7 +1101,7 @@ fn hint(kind: AssetKind) -> &'static str {
         AssetKind::Ragdoll => "\nName it in an entity's ragdoll field",
         AssetKind::Terrain => "\nName it in an entity's terrain field",
         AssetKind::Foliage => "\nName it in a terrain manifest's grass or trees",
-        AssetKind::Graph | AssetKind::AnimationGraph => {
+        AssetKind::Graph | AssetKind::AnimationGraph | AssetKind::SynthGraph => {
             "\nDouble-click to open in the graph editor"
         }
         AssetKind::Character => "\nDouble-click to inspect and preview it",

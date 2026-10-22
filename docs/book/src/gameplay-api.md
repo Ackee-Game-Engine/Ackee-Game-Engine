@@ -72,6 +72,15 @@ A focus pull is `set_camera_focus` called every tick with a number that moves; a
 | `ctx.elapsed()` | `elapsed()` | Seconds of game time since the game started: it stands still while the game is [paused](#pausing-slow-motion-and-preloading) |
 | `ctx.random()` / `ctx.random_range(min, max)` | `random()` / `random_range(min, max)` | Seeded by the scene's `environment.seed` |
 
+**Saves can't be half written.** A slot is written to a temporary file beside it, flushed and
+renamed over the slot, and the slot it replaces is kept as `<slot>.ron.bak`; a crash or power
+cut in the middle leaves one of the two whole. Each slot starts with a line recording the
+project's `[game] save_version` (from `ackee.toml`, 0 when not set) and a checksum of the rest.
+`save_peek(slot, "@version")` reads the version without loading the slot, so a game can
+migrate an older save or refuse it. Loading checks the checksum: a damaged slot loads its
+`.bak` instead, and the log says why (an error, so the editor's Problems panel lists it).
+Saves written before this still load, unchecked, as version 0.
+
 Use the engine's random generator instead of your language's. It is seeded from the scene, so a
 recorded input plays out the same way every time, in both languages.
 
@@ -311,10 +320,12 @@ names (ABI 1.18; see [Navigation](navigation.md)).
 | `ctx.apply_impulse(e, impulse)`, `apply_impulse_at_point(e, impulse, point)`, `apply_torque_impulse(e, impulse)` | same names |
 | `ctx.add_force(e, force)`, `add_force_at_point(e, force, point)`, `add_torque(e, torque)` | same names (call every fixed tick) |
 | `ctx.move_character(desired, dt)` | `move_character(desired, dt)` |
+| `ctx.resize_character(half_height)` (ABI 1.26) | `resize_character(half_height)` |
 | `ctx.raycast(origin, dir, max, exclude)` | `raycast(origin, dir, max, exclude)` |
 | `ctx.layer_mask(&["enemy", "default"])` | `layer_mask({"enemy", "default"})` |
 | `ctx.raycast_layers(origin, dir, max, exclude, mask)` | `raycast_layers(origin, dir, max, exclude, mask)` |
 | `ctx.overlaps()` / `ctx.overlaps_layers(mask)` / `ctx.overlaps_of(e, mask)` | `overlaps()` / `overlaps_layers(mask)` / `overlaps_of(e, mask)` |
+| `ctx.overlap_sphere(center, radius, mask)` / `ctx.overlap_box(center, half, rotation, mask)` / `ctx.overlap_capsule(center, half_height, radius, rotation, mask)` (ABI 1.26) | `overlap_sphere(center, radius)` / `overlap_box(...)` / `overlap_capsule(...)` |
 | `ctx.shape_cast(Shape::Ball { radius }, pos, rot, dir, max, exclude, mask)` | `shape_cast(ackee::Shape::ball(radius), pos, rot, dir, max, exclude, mask)` |
 | `ctx.joint_position(e, JointAxis::AngularX)` | `joint_position(e, ackee::JointAxis::AngularX)` |
 | `ctx.set_joint_motor_target(e, axis, position, velocity)` | `set_joint_motor_target(e, axis, position, velocity)` |
@@ -409,6 +420,22 @@ either way each is offered exactly once. See [Clip events](animation-graphs.md#c
 |---|---|
 | `ctx.play_sound("sounds/jump.wav", volume)` | `play_sound("sounds/jump.wav", volume)` |
 | `ctx.set_bus_reverb(Bus::Sfx, Reverb::CAVERN, 0.5)` / `ctx.clear_bus_reverb(Bus::Sfx, 0.5)` (ABI 1.19) | `set_bus_reverb(ackee::Bus::Sfx, ackee::Reverb::cavern(), 0.5f)` / `clear_bus_reverb(...)` |
+| `ctx.set_bus_volume(Bus::Music, 0.3)` / `ctx.bus_volume(Bus::Music)` (ABI 1.26; kept in the player's settings) | `set_bus_volume(ackee::Bus::Music, 0.3f)` / `bus_volume(ackee::Bus::Music)` |
+| `ctx.find_bus("dialogue")` / `ctx.set_bus_filter(bus, 800.0, 0.0, 0.5)` / `ctx.blend_snapshot("underwater", 1.0, 0.5)` (ABI 1.27) | `find_bus("dialogue")` / `set_bus_filter(bus, 800.0f, 0.0f, 0.5f)` / `blend_snapshot("underwater", 1.0f, 0.5f)` |
+| `ctx.play_container("sounds/steps.sound.ron", 1.0)` / `ctx.play_container_at(path, position, 1.0)` / `ctx.set_sound_filter(sound, 900.0, 0.0, 0.25)` (ABI 1.27) | `play_container("sounds/steps.sound.ron")` / `play_container_at(path, position)` / `set_sound_filter(sound, 900.0f, 0.0f)` |
+| `ctx.play_music("music/boss.music.ron", Quantize::Bar, 1.5)` / `ctx.music_stinger(path, Quantize::Beat, 1.0)` / `ctx.set_music_intensity(0.8, 2.0)` / `ctx.stop_music(Quantize::Bar, 3.0)` (ABI 1.27) | `play_music(path, ackee::Quantize::Bar, 1.5f)` / `music_stinger(path)` / `set_music_intensity(0.8f, 2.0f)` / `stop_music()` |
+| `ctx.play_sequence("cutscenes/intro.sequence.ron")` / `ctx.sequence_time(handle)` / `ctx.stop_sequence(handle)` (ABI 1.28) | `play_sequence("cutscenes/intro.sequence.ron")` / `sequence_time(handle)` / `stop_sequence(handle)` |
+| `ctx.play_property_clip(door, "clips/door.propclip.ron")` / `ctx.stop_property_clip(door)` (ABI 1.28) | `play_property_clip(door, "clips/door.propclip.ron")` / `stop_property_clip(door)` |
+| `ctx.play_montage(me, "UpperBody", "montages/punch.montage.ron", None)` / `ctx.montage_state(me, id)` / `ctx.jump_montage(me, "UpperBody", "Finish")` / `ctx.stop_montage(me, "UpperBody", 0.2)` (ABI 1.28) | `play_montage(me, "UpperBody", "montages/punch.montage.ron")` / `montage_state(me, id)` / `jump_montage(me, "UpperBody", "Finish")` / `stop_montage(me, "UpperBody")` |
+| `ctx.add_scene("levels/town.ron")` / `ctx.added_scene(handle)` / `ctx.remove_scene(handle)` (ABI 1.29) | `add_scene("levels/town.ron")` / `added_scene(handle)` / `remove_scene(handle)` |
+| `ctx.change_scene("levels/next.ron")` / `ctx.scene_change_progress()` (ABI 1.29) | `change_scene("levels/next.ron")` / `scene_change_progress()` |
+| `ctx.unlock_achievement("first_kill")` / `ctx.set_stat("kills", 7.0)` / `ctx.submit_score("score", 4210)` / `ctx.set_presence("status", "Cargo Bay")` (ABI 1.30) | same names |
+| `ctx.create_lobby(4, true)` / `ctx.join_lobby(id)` / `ctx.host_over_relay()` / `ctx.join_over_relay()` (ABI 1.30) | same names |
+| `ctx.test_fail("...")` / `ctx.check(ok, "...")` / `ctx.test_pass()` in a `#[ackee::test]` component (ABI 1.30) | the same in an `ACKEE_TEST` component |
+| `ctx.blackboard_float(me, "alarm")` / `ctx.set_blackboard_entity(me, "target", Some(e))` / `ctx.blackboard_is_set(me, "target")` (ABI 1.31) | `blackboard_float(me, "alarm")` (an `std::optional`), the same names |
+| `ctx.start_behaviour(me, "ai/hound.behaviour.ron")` / `ctx.behaviour_task(me)` / `ctx.finish_behaviour_task(me, "bite", true)` (ABI 1.31) | same names |
+| `ctx.report_noise(at, 14.0, Some(me))` / `ctx.report_damage(victim, Some(me), 25.0)` / `ctx.perception_target(me)` / `ctx.env_query(me, "ai/cover.query.ron")` (ABI 1.31) | same names |
+| `ctx.set_vehicle_input(me, VehicleInput { throttle, brake, steer, handbrake })` / `ctx.vehicle_state(me)` / `ctx.vehicle_wheel(me, 0)` (ABI 1.32) | same names (`vehicle_state` an `std::optional`) |
 | `ctx.play_sprite(e, "Run")`, `set_sprite_frame`, `set_sprite_color`, `set_sprite_flip` | same names |
 | `ctx.burst_particles(e, count)`, `set_particles_emitting(e, on)` | same names |
 | `ctx.play_animation(e, "Walk", blend_seconds, looping)`, `set_animation_speed`, `animation_time` | same names |

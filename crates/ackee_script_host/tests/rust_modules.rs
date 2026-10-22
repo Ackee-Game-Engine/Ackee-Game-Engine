@@ -35,24 +35,59 @@ fn loads_module_and_runs_lifecycle() {
         host.type_names(),
         [
             "probe_rust.Actor",
+            "probe_rust.Agent",
+            "probe_rust.AlarmReader",
             "probe_rust.Concierge",
+            "probe_rust.Couch",
+            "probe_rust.Crowded",
+            "probe_rust.Crowder",
             "probe_rust.Despawner",
+            "probe_rust.Director",
+            "probe_rust.Diver",
+            "probe_rust.Driver",
+            "probe_rust.FailsOnFrame",
+            "probe_rust.FollowUp",
+            "probe_rust.Forager",
+            "probe_rust.Forecaster",
             "probe_rust.Gamer",
+            "probe_rust.Heard",
             "probe_rust.Inventory",
+            "probe_rust.Lifeline",
+            "probe_rust.Listener",
+            "probe_rust.Mechanic",
+            "probe_rust.Medic",
+            "probe_rust.Menus",
             "probe_rust.Mixer",
             "probe_rust.Mover",
             "probe_rust.Navigator",
             "probe_rust.Netter",
+            "probe_rust.Observer",
             "probe_rust.Parallel",
+            "probe_rust.PassesQuietly",
+            "probe_rust.Patient",
+            "probe_rust.Placard",
+            "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Reacher",
             "probe_rust.Rig",
+            "probe_rust.Rubble",
+            "probe_rust.Ruler",
+            "probe_rust.SavesFirst",
+            "probe_rust.SavesSecond",
             "probe_rust.Screener",
+            "probe_rust.Shipper",
+            "probe_rust.Skywatcher",
             "probe_rust.Steward",
+            "probe_rust.Storefront",
+            "probe_rust.Streamer",
             "probe_rust.Strider",
             "probe_rust.Surveyor",
+            "probe_rust.Synthesist",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
+            "probe_rust.Waiter",
+            "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
         ]
     );
@@ -249,6 +284,71 @@ fn frozen_abi_1_23_module_still_loads() {
     host.unload_all(&mut world);
 }
 
+/// A module built against ABI 1.25 (Phase 37f's bindings and component calls) loads on a
+/// newer host and finds `component_has` where 1.25 put it (Phase 39e).
+/// A module built against ABI 1.24 (Phase 35's foot features) loads on a newer host and finds
+/// `foot_features_set` and `foot_state` where 1.24 put them (Phase 37f, which took 1.25).
+#[test]
+fn frozen_abi_1_24_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_24())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_24");
+    let ty = "probe_abi_1_24.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("height"), Some(PropertyValue::F32(5.0)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("table_holds_1_24"), Some(PropertyValue::Bool(true)));
+    // No rig on the entity: both calls fail, from where 1.24 put them, and write nothing.
+    assert_eq!(get("features_refused"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("state_refused"), Some(PropertyValue::Bool(true)));
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn frozen_abi_1_25_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_25())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_25");
+    let ty = "probe_abi_1_25.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("height"), Some(PropertyValue::F32(5.0)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("table_holds_1_25"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("has_itself"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("has_nothing"), Some(PropertyValue::Bool(false)));
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn fixed_ticks_and_hierarchy() {
     let path = common::probe_rust("a");
@@ -412,6 +512,548 @@ fn bus_reverb_from_gameplay_code() {
     host.unload_all(&mut world);
 }
 
+/// A module built against ABI 1.27 (Phase 40's calls) loads on a newer host and finds
+/// `audio_bus_find` where 1.27 put it (Phase 42e).
+#[test]
+fn frozen_abi_1_27_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_27())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_27");
+    let ty = "probe_abi_1_27.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_27"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("has_itself"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("music_bus"),
+        Some(PropertyValue::I32(3)),
+        "the music bus by name"
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.29 (Phase 43's calls) loads on a newer host and finds
+/// `scene_change_progress` where 1.29 put it (Phase 44e).
+#[test]
+fn frozen_abi_1_29_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_29())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_29");
+    assert!(info.tests.is_empty(), "a 1.29 module has no test table");
+    let ty = "probe_abi_1_29.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_29"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("no_change"),
+        Some(PropertyValue::F32(-1.0)),
+        "no scene change in progress"
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.30 (Phase 44's calls) loads on a newer host and finds
+/// `achievement_unlocked` and `overlay_active` where 1.30 put them (Phase 45e).
+#[test]
+fn frozen_abi_1_30_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_30())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_30");
+    assert!(info.tests.is_empty(), "the frozen probe lists no tests");
+    let ty = "probe_abi_1_30.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_30"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("no_change"), Some(PropertyValue::F32(-1.0)));
+    assert_eq!(
+        get("unlocked_nothing"),
+        Some(PropertyValue::Bool(false)),
+        "nothing is unlocked"
+    );
+    assert_eq!(
+        get("overlay"),
+        Some(PropertyValue::Bool(false)),
+        "no overlay"
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.31 (Phase 45's calls) loads on a newer host and finds
+/// `blackboard_is_set` and `behaviour_running` where 1.31 put them (Phase 46b).
+#[test]
+fn frozen_abi_1_31_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_31())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_31");
+    let ty = "probe_abi_1_31.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_31"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("overlay"), Some(PropertyValue::Bool(false)));
+    assert_eq!(
+        get("key_set"),
+        Some(PropertyValue::Bool(false)),
+        "no blackboard"
+    );
+    assert_eq!(get("thinking"), Some(PropertyValue::Bool(false)), "no tree");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.31: blackboards, behaviour trees, perception and queries from Rust gameplay code,
+/// against `common::FakeAgents`. The C++ half is `cpp_agents_from_gameplay_code`; both go
+/// through `common::check_agents`.
+#[test]
+fn agents_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_agents(&mut host, &mut world, "probe_rust.Agent");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.32 (Phase 46's calls) loads on a newer host and finds
+/// `vehicle_state` where 1.32 put it (Phase 50h).
+#[test]
+fn frozen_abi_1_32_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_32())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_32");
+    let ty = "probe_abi_1_32.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_32"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("thinking"), Some(PropertyValue::Bool(false)), "no tree");
+    assert_eq!(
+        get("vehicle_found"),
+        Some(PropertyValue::Bool(false)),
+        "not a vehicle"
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.33 (Phase 50's sky) loads on a newer host and finds
+/// `sky_set` where 1.33 put it (Phase 51i).
+#[test]
+fn frozen_abi_1_33_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_33())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_33");
+    let ty = "probe_abi_1_33.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_33"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("vehicle_found"),
+        Some(PropertyValue::Bool(false)),
+        "not a vehicle"
+    );
+    assert_eq!(get("sky_taken"), Some(PropertyValue::Bool(true)));
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.38: a floating origin from Rust gameplay code. The C++ half is
+/// `cpp_world_origin_from_gameplay_code`; both go through `common::check_world_origin`.
+#[test]
+fn world_origin_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_world_origin(&mut host, &mut world, "probe_rust.Wayfarer");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.37 (Phase 54's gameplay frameworks) loads on a newer host and
+/// finds `tag_has` where 1.37 put it (Phase 55c).
+#[test]
+fn frozen_abi_1_37_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_37())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_37");
+    let ty = "probe_abi_1_37.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_37"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("season_found"),
+        Some(PropertyValue::Bool(false)),
+        "no weather"
+    );
+    assert_eq!(get("tagged"), Some(PropertyValue::Bool(false)), "no tags");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.37: gameplay frameworks from Rust gameplay code. The C++ half is
+/// `cpp_frameworks_from_gameplay_code`; both go through `common::check_frameworks`.
+#[test]
+fn frameworks_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_frameworks(&mut host, &mut world, "probe_rust.Ruler");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.36: the weather over the world from Rust gameplay code. The C++ half is
+/// `cpp_weather_map_from_gameplay_code`; both go through `common::check_weather_map`.
+#[test]
+fn weather_map_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_weather_map(&mut host, &mut world, "probe_rust.Forecaster");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.36 (Phase 53's weather map) loads on a newer host and finds
+/// `season_get` where 1.36 put it (Phase 54f).
+#[test]
+fn frozen_abi_1_36_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_36())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_36");
+    let ty = "probe_abi_1_36.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_36"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("wet"), Some(PropertyValue::Bool(false)), "no water");
+    assert_eq!(
+        get("season_found"),
+        Some(PropertyValue::Bool(false)),
+        "no weather"
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.35 (Phase 52's water) loads on a newer host and finds
+/// `in_water` where 1.35 put it (Phase 53i).
+#[test]
+fn frozen_abi_1_35_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_35())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_35");
+    let ty = "probe_abi_1_35.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_35"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("ferns"), Some(PropertyValue::I32(0)), "no terrain");
+    assert_eq!(get("wet"), Some(PropertyValue::Bool(false)), "no water");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.35: water from Rust gameplay code. The C++ half is `cpp_water_from_gameplay_code`;
+/// both go through `common::check_water`.
+#[test]
+fn water_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_water(&mut host, &mut world, "probe_rust.Diver");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.34 (Phase 51's terrain queries) loads on a newer host and
+/// finds `terrain_scatter_near` where 1.34 put it (Phase 52i).
+#[test]
+fn frozen_abi_1_34_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_34())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_34");
+    let ty = "probe_abi_1_34.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_34"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("sky_taken"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("ferns"), Some(PropertyValue::I32(0)), "no terrain");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.34: procedural terrain from Rust gameplay code. The C++ half is
+/// `cpp_terrain_gen_from_gameplay_code`; both go through `common::check_terrain_gen`.
+#[test]
+fn terrain_gen_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_terrain_gen(&mut host, &mut world, "probe_rust.Forager");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.33: the sky from Rust gameplay code. The C++ half is `cpp_sky_from_gameplay_code`;
+/// both go through `common::check_sky`.
+#[test]
+fn sky_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_sky(&mut host, &mut world, "probe_rust.Skywatcher");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.32: vehicles from Rust gameplay code. The C++ half is
+/// `cpp_vehicles_from_gameplay_code`; both go through `common::check_vehicles`.
+#[test]
+fn vehicles_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_vehicles(&mut host, &mut world, "probe_rust.Mechanic");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.30: platform services from Rust gameplay code. The C++ half is
+/// `cpp_storefront_from_gameplay_code`; both go through `common::check_storefront`.
+#[test]
+fn storefront_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_storefront(&mut host, &mut world, "probe_rust.Storefront");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.30: a module lists its tests, each run by one of its components.
+#[test]
+fn a_module_lists_its_tests() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host.load_module(&mut world, &path).unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    let tests: Vec<(&str, &str, &str, u32)> = info
+        .tests
+        .iter()
+        .map(|t| {
+            (
+                t.name.as_str(),
+                t.component.as_str(),
+                t.scene.as_str(),
+                t.frames,
+            )
+        })
+        .collect();
+    assert_eq!(
+        tests,
+        [
+            ("fails_on_frame", "probe_rust.FailsOnFrame", "level.ron", 30),
+            (
+                "passes_quietly",
+                "probe_rust.PassesQuietly",
+                "level.ron",
+                10
+            ),
+            ("saves_first", "probe_rust.SavesFirst", "level.ron", 20),
+            ("saves_second", "probe_rust.SavesSecond", "level.ron", 20),
+        ]
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.28 (Phase 42's calls) loads on a newer host and finds
+/// `sequence_time` where 1.28 put it (Phase 43e).
+#[test]
+fn frozen_abi_1_28_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_28())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_28");
+    let ty = "probe_abi_1_28.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_28"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("has_itself"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("music_bus"), Some(PropertyValue::I32(3)));
+    assert_eq!(
+        get("no_sequence"),
+        Some(PropertyValue::F32(-1.0)),
+        "a sequence that never played"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.29: additive scenes and scene changes from Rust gameplay code. The C++ half is
+/// `cpp_streaming_from_gameplay_code`; both go through `common::check_streaming`.
+#[test]
+fn streaming_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_streaming(&mut host, &mut world, "probe_rust.Streamer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.28: sequences, property clips and montages from Rust gameplay code. The C++ half is
+/// `cpp_action_from_gameplay_code`; both go through `common::check_action`.
+#[test]
+fn action_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_action(&mut host, &mut world, "probe_rust.Director");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.26 (Phase 39's calls) loads on a newer host and finds
+/// `audio_bus_volume_get` where 1.26 put it (Phase 40g).
+#[test]
+fn frozen_abi_1_26_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_26())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_26");
+    let ty = "probe_abi_1_26.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_26"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("has_itself"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("music_volume"),
+        Some(PropertyValue::F32(1.0)),
+        "a bus never set is at 1"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.27: the mix, sound containers and music from Rust gameplay code. The C++ half is
+/// `cpp_heard_from_gameplay_code`; both go through `common::check_heard`.
+#[test]
+fn heard_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_heard(&mut host, &mut world, "probe_rust.Heard");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.26: bus volumes, overlap queries and a crouch from Rust gameplay code. The C++ half
+/// is `cpp_shipshape_from_gameplay_code`; both go through `common::check_shipshape`.
+#[test]
+fn shipshape_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_shipshape(&mut host, &mut world, "probe_rust.Shipper");
+    host.unload_all(&mut world);
+}
+
 /// ABI 1.18: navigation from Rust gameplay code. The C++ half is
 /// `cpp_navigation_from_gameplay_code`, and both go through `common::check_navigation`.
 #[test]
@@ -556,9 +1198,27 @@ fn hot_reload_swaps_code_and_preserves_properties() {
         Some(PropertyValue::Bool(false))
     );
 
+    // What `Patient` declares it requires (ABI 1.49): its medic, and a shield no bridge knows.
+    let patient = |host: &ScriptHost| {
+        host.declared_requirements()
+            .into_iter()
+            .filter(|(component, ..)| component == "probe_rust.Patient")
+            .map(|(_, required, met)| (required, met))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        patient(&host),
+        [("Medic".to_owned(), true), ("Shield".to_owned(), false)]
+    );
+
     // Replace the library on disk, as a rebuild would, while the old copy is loaded.
     common::copy(&common::probe_rust("b"), &module);
     let report = host.reload_module(&mut world, id).unwrap();
+    assert_eq!(
+        patient(&host),
+        [("Medic".to_owned(), true)],
+        "variant b's declarations, read again"
+    );
 
     assert_eq!(report.module, "probe_rust");
     assert_eq!(
@@ -572,23 +1232,58 @@ fn hot_reload_swaps_code_and_preserves_properties() {
         [
             "probe_rust.Actor",
             "probe_rust.Added",
+            "probe_rust.Agent",
+            "probe_rust.AlarmReader",
             "probe_rust.Concierge",
+            "probe_rust.Couch",
+            "probe_rust.Crowded",
+            "probe_rust.Crowder",
+            "probe_rust.Director",
+            "probe_rust.Diver",
+            "probe_rust.Driver",
+            "probe_rust.FailsOnFrame",
+            "probe_rust.FollowUp",
+            "probe_rust.Forager",
+            "probe_rust.Forecaster",
             "probe_rust.Gamer",
+            "probe_rust.Heard",
             "probe_rust.Inventory",
+            "probe_rust.Lifeline",
+            "probe_rust.Listener",
+            "probe_rust.Mechanic",
+            "probe_rust.Medic",
+            "probe_rust.Menus",
             "probe_rust.Mixer",
             "probe_rust.Mover",
             "probe_rust.Navigator",
             "probe_rust.Netter",
+            "probe_rust.Observer",
             "probe_rust.Parallel",
+            "probe_rust.PassesQuietly",
+            "probe_rust.Patient",
+            "probe_rust.Placard",
+            "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Reacher",
             "probe_rust.Rig",
+            "probe_rust.Rubble",
+            "probe_rust.Ruler",
+            "probe_rust.SavesFirst",
+            "probe_rust.SavesSecond",
             "probe_rust.Screener",
+            "probe_rust.Shipper",
+            "probe_rust.Skywatcher",
             "probe_rust.Steward",
+            "probe_rust.Storefront",
+            "probe_rust.Streamer",
             "probe_rust.Strider",
             "probe_rust.Surveyor",
+            "probe_rust.Synthesist",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
+            "probe_rust.Waiter",
+            "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
         ]
     );
@@ -799,4 +1494,568 @@ fn a_parallel_component_reports_the_same_on_any_thread_count() {
         one.contains("F32(7.0)"),
         "each read its own transform: {one}"
     );
+}
+
+/// ABI 1.39: 2D from Rust gameplay code. The C++ half is `cpp_two_d_from_gameplay_code`; both
+/// go through `common::check_two_d`.
+#[test]
+fn two_d_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_two_d(&mut host, &mut world, "probe_rust.Plateau");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.40: UI and accessibility from Rust gameplay code. The C++ half is
+/// `cpp_ui_from_gameplay_code`; both go through `common::check_ui`.
+#[test]
+fn ui_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_ui(&mut host, &mut world, "probe_rust.Placard");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.41: local players and the pads' extras from Rust gameplay code. The C++ half is
+/// `cpp_players_from_gameplay_code`; both go through `common::check_players`.
+#[test]
+fn players_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_players(&mut host, &mut world, "probe_rust.Couch");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.42: voice chat's controls and the connection's events from Rust gameplay code. The C++
+/// half is `cpp_connection_from_gameplay_code`; both go through `common::check_connection`.
+#[test]
+fn connection_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_connection(&mut host, &mut world, "probe_rust.Lifeline");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.43: destruction and soft bodies from Rust gameplay code. The C++ half is
+/// `cpp_destruction_from_gameplay_code`; both go through `common::check_destruction`.
+#[test]
+fn destruction_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_destruction(&mut host, &mut world, "probe_rust.Rubble");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.47: required components and observers from Rust gameplay code. The C++ half is
+/// `cpp_reactivity_from_gameplay_code`; both go through `common::check_reactivity`.
+#[test]
+fn reactivity_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_reactivity(&mut host, &mut world, "probe_rust.Observer");
+    common::check_requirements_end_with_modules(&mut host, &mut world);
+}
+
+/// ABI 1.49: every call the phases since 1.44 left for one, from Rust gameplay code. The C++
+/// half is `cpp_follow_ups_from_gameplay_code`; both go through `common::check_follow_ups`.
+#[test]
+fn follow_ups_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_follow_ups(&mut host, &mut world, "probe_rust.FollowUp");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.49 (Phase 66a): what a Rust module's components say they require, met at load,
+/// pending until a later module loads, read again on that module's reload and ended with the
+/// modules. The C++ half is `cpp_declared_requirements`.
+#[test]
+fn declared_requirements_from_a_rust_module() {
+    common::check_declared_requirements(
+        &common::probe_rust("a"),
+        "probe_rust",
+        ["Patient", "Medic", "Waiter"],
+    );
+}
+
+/// A module built against ABI 1.48 (Phase 67's crowd agents) loads on a newer host, finds
+/// `crowd_agent_count` where 1.48 put it, and has no requirements read from the padding where
+/// 1.49's are (ABI 1.49).
+#[test]
+fn frozen_abi_1_48_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_48())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_48");
+    assert!(host.declared_requirements().is_empty());
+    let ty = "probe_abi_1_48.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_48"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("triggered"), Some(PropertyValue::Bool(false)));
+    assert_eq!(
+        get("agents"),
+        Some(PropertyValue::I32(0)),
+        "not a walking crowd"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.48: a walking crowd's agents from Rust gameplay code. The C++ half is
+/// `cpp_crowd_agents_from_gameplay_code`; both go through `common::check_crowd_agents`.
+#[test]
+fn crowd_agents_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_crowd_agents(&mut host, &mut world, "probe_rust.Crowder");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.47 (Phase 66's reactivity) loads on a newer host and finds
+/// `event_trigger` where 1.47 put it (Phase 67).
+#[test]
+fn frozen_abi_1_47_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_47())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_47");
+    let ty = "probe_abi_1_47.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_47"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("solved"), Some(PropertyValue::Bool(false)));
+    assert_eq!(
+        get("triggered"),
+        Some(PropertyValue::Bool(false)),
+        "an event with no name"
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.46 (Phase 65's full-body IK) loads on a newer host and finds
+/// `fbik_effector_error` where 1.46 put it (Phase 66).
+#[test]
+fn frozen_abi_1_46_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_46())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_46");
+    let ty = "probe_abi_1_46.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_46"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("solved"),
+        Some(PropertyValue::Bool(false)),
+        "not a humanoid"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.46: full-body IK from Rust gameplay code. The C++ half is
+/// `cpp_full_body_from_gameplay_code`; both go through `common::check_full_body`.
+#[test]
+fn full_body_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_full_body(&mut host, &mut world, "probe_rust.Reacher");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.45 (Phase 64's synths) loads on a newer host and finds
+/// `synth_playing` where 1.45 put it (Phase 65).
+#[test]
+fn frozen_abi_1_45_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_45())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_45");
+    let ty = "probe_abi_1_45.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_45"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("playing"),
+        Some(PropertyValue::Bool(false)),
+        "no synth here"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.45: synths from Rust gameplay code. The C++ half is
+/// `cpp_synths_from_gameplay_code`; both go through `common::check_synth`.
+#[test]
+fn synths_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_synth(&mut host, &mut world, "probe_rust.Synthesist");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.44 (Phase 63's crowds and post effects) loads on a newer host
+/// and finds `post_effect_enable` where 1.44 put it (Phase 64).
+#[test]
+fn frozen_abi_1_44_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_44())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_44");
+    let ty = "probe_abi_1_44.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_44"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("enabled"),
+        Some(PropertyValue::Bool(false)),
+        "no post effect here"
+    );
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.44: crowds and post effects from Rust gameplay code. The C++ half is
+/// `cpp_render_extras_from_gameplay_code`; both go through `common::check_render_extras`.
+#[test]
+fn render_extras_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_render_extras(&mut host, &mut world, "probe_rust.Crowded");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.43 (Phase 62's destruction) loads on a newer host and finds
+/// `soft_body_set_compliance` where 1.43 put it (Phase 63).
+#[test]
+fn frozen_abi_1_43_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_43())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_43");
+    let ty = "probe_abi_1_43.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_43"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("softened"),
+        Some(PropertyValue::Bool(false)),
+        "no soft body here"
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.42 (Phase 61's voice and connections) loads on a newer host and
+/// finds `net_reconnecting` where 1.42 put it (Phase 62).
+#[test]
+fn frozen_abi_1_42_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_42())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_42");
+    let ty = "probe_abi_1_42.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_42"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("players"), Some(PropertyValue::I32(0)));
+    assert_eq!(
+        get("reconnecting"),
+        Some(PropertyValue::Bool(false)),
+        "not networked"
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.41 (Phase 60's local players) loads on a newer host and finds
+/// `player_count` where 1.41 put it (Phase 61).
+#[test]
+fn frozen_abi_1_41_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_41())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_41");
+    // Two local players have joined, so the count the module reads is the host's answer and
+    // not the zero a missing call would leave.
+    let (input, map) = (
+        ackee_platform::Input::default(),
+        ackee_platform::InputMap::default(),
+    );
+    let mut players = ackee_platform::LocalPlayers::default();
+    for device in [
+        ackee_platform::PlayerDevice::KeyboardMouse,
+        ackee_platform::PlayerDevice::Pad(0),
+    ] {
+        players.add(device, &input, &map).unwrap();
+    }
+    world.insert_resource(input);
+    world.insert_resource(map);
+    world.insert_resource(players);
+    let ty = "probe_abi_1_41.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_41"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("locale_length"), Some(PropertyValue::I32(2)));
+    assert_eq!(
+        get("players"),
+        Some(PropertyValue::I32(2)),
+        "the two who joined, through 1.41's player_count"
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.40 (Phase 59's UI) loads on a newer host and finds
+/// `locale_get` where 1.40 put it (Phase 60).
+#[test]
+fn frozen_abi_1_40_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_40())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_40");
+    let ty = "probe_abi_1_40.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_40"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("moving_2d"),
+        Some(PropertyValue::Bool(false)),
+        "no 2D body"
+    );
+    assert_eq!(
+        get("locale_length"),
+        Some(PropertyValue::I32(2)),
+        "`en` without string tables"
+    );
+    host.unload_all(&mut world);
+}
+
+/// The widget kit's scripted run from Rust (Phase 59f). The C++ half is
+/// `cpp_widgets_run_the_same`; both go through `common::check_widgets`.
+#[test]
+fn widgets_run_a_script() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_widgets(&mut host, &mut world, "probe_rust.Menus");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.39 (Phase 58's 2D) loads on a newer host and finds
+/// `body2d_velocity` where 1.39 put it (Phase 59).
+#[test]
+fn frozen_abi_1_39_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_39())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_39");
+    let ty = "probe_abi_1_39.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_39"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("floating"),
+        Some(PropertyValue::Bool(false)),
+        "an origin that never moved"
+    );
+    assert_eq!(
+        get("moving_2d"),
+        Some(PropertyValue::Bool(false)),
+        "no 2D body"
+    );
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.38 (Phase 55's floating origin) loads on a newer host and
+/// finds `world_origin_get` where 1.38 put it (Phase 58e).
+#[test]
+fn frozen_abi_1_38_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_38())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_38");
+    let ty = "probe_abi_1_38.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_38"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("tagged"), Some(PropertyValue::Bool(false)), "no tags");
+    assert_eq!(
+        get("floating"),
+        Some(PropertyValue::Bool(false)),
+        "an origin that never moved"
+    );
+    host.unload_all(&mut world);
+}
+
+/// Phase 54c: a data table's `row_type` is checked against the struct a module reflects, the
+/// first time it is read: `probe_rust.Stats` (health, level, title and a mood enum) against a
+/// table whose columns are its fields and one whose columns are not.
+#[test]
+fn a_tables_row_type_is_checked_against_the_reflected_struct() {
+    use ackee_gameplay::tables::ColumnType;
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    let fields = host
+        .table_row_fields("probe_rust.Stats")
+        .expect("reflected");
+    assert_eq!(
+        fields,
+        [
+            ("health".to_owned(), Some(ColumnType::Float)),
+            ("level".to_owned(), Some(ColumnType::Int)),
+            ("title".to_owned(), Some(ColumnType::Text)),
+            ("mood".to_owned(), Some(ColumnType::Int)),
+        ]
+    );
+    assert!(host.table_row_fields("probe_rust.Nothing").is_none());
+    assert!(host.table_row_fields("elsewhere.Stats").is_none());
+
+    let root = std::env::temp_dir().join(format!("ackee_row_types_{}", std::process::id()));
+    std::fs::create_dir_all(root.join("tables")).unwrap();
+    std::fs::write(
+        root.join("tables/good.table.ron"),
+        r#"(row_type: Some("probe_rust.Stats"),
+            columns: [(name: "health", type: Float), (name: "level", type: Int),
+                      (name: "title", type: Text), (name: "mood", type: Int)],
+            rows: [("rookie", [Float(100.0), Int(1), Text("Rookie"), Int(0)])])"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tables/bad.table.ron"),
+        r#"(row_type: Some("probe_rust.Stats"),
+            columns: [(name: "health", type: Int), (name: "level", type: Int), (name: "speed", type: Float)],
+            rows: [("rookie", [Int(100), Int(1), Float(2.0)])])"#,
+    )
+    .unwrap();
+    ackee_scene::gameplay::install(&mut world, &root);
+    let check = |world: &mut World, table: &str| {
+        let fields = |row_type: &str| host.table_row_fields(row_type);
+        ackee_scene::gameplay::check_table_row_type(world, table, &fields)
+    };
+    assert_eq!(check(&mut world, "tables/good.table.ron"), Some(Ok(())));
+    let error = check(&mut world, "tables/bad.table.ron")
+        .expect("checked")
+        .unwrap_err();
+    for part in [
+        "the column `health` is Int, and the field of `probe_rust.Stats` is Float",
+        "the column `speed` is not a field",
+        "the field `title` of `probe_rust.Stats` has no column",
+        "the field `mood` of `probe_rust.Stats` has no column",
+    ] {
+        assert!(error.contains(part), "{part} in {error}");
+    }
+    // The table is still read by its columns.
+    assert_eq!(
+        ackee_scene::gameplay::table_cell(&mut world, "tables/bad.table.ron", "rookie", "speed"),
+        Some(ackee_gameplay::tables::Cell::Float(2.0))
+    );
+    host.unload_all(&mut world);
 }

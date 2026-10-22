@@ -19,3 +19,9 @@ close_on_escape = false
 names = ["player", "enemy", "debris"]
 # Enemies are moved by the game and keep their own distance, so nothing needs them to collide.
 ignore = [["enemy", "enemy"], ["player", "enemy"], ["enemy", "debris"]]
+
+# Phase 44a: `ackee package --chunk` puts the sounds in a pack of their own, which a patch that
+# changes only the level leaves alone.
+[[package.chunk]]
+name = "sounds"
+files = ["sounds/**"]

@@ -94,6 +94,130 @@ impl GraphAsset {
                     ));
                 }
             }
+            GraphKind::Types => {
+                if !self.variables.is_empty()
+                    || !self.event_graphs.is_empty()
+                    || !self.functions.is_empty()
+                    || !self.macros.is_empty()
+                {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a types asset holds only structs and enums",
+                    ));
+                }
+                let mut names = std::collections::BTreeSet::new();
+                for name in self
+                    .structs
+                    .iter()
+                    .map(|s| &s.name)
+                    .chain(self.enums.iter().map(|e| &e.name))
+                {
+                    if !is_identifier(name) {
+                        out.push(Diagnostic::error(
+                            asset(),
+                            format!("`{name}` is not a valid type name"),
+                        ));
+                    } else if !names.insert(name.as_str()) {
+                        out.push(Diagnostic::error(
+                            asset(),
+                            format!("the type `{name}` is declared twice"),
+                        ));
+                    }
+                }
+                for decl in &self.structs {
+                    let mut fields = std::collections::BTreeSet::new();
+                    if decl.fields.is_empty() {
+                        out.push(Diagnostic::error(
+                            asset(),
+                            format!("the struct `{}` has no fields", decl.name),
+                        ));
+                    }
+                    for field in &decl.fields {
+                        if !is_identifier(&field.name) || !fields.insert(field.name.as_str()) {
+                            out.push(Diagnostic::error(
+                                asset(),
+                                format!(
+                                    "the struct `{}` has a field `{}` that is invalid or \
+                                     repeated",
+                                    decl.name, field.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+                for decl in &self.enums {
+                    let mut values = std::collections::BTreeSet::new();
+                    if decl.values.is_empty() {
+                        out.push(Diagnostic::error(
+                            asset(),
+                            format!("the enum `{}` has no values", decl.name),
+                        ));
+                    }
+                    for (name, _) in &decl.values {
+                        if !is_identifier(name) || !values.insert(name.as_str()) {
+                            out.push(Diagnostic::error(
+                                asset(),
+                                format!(
+                                    "the enum `{}` has a value `{name}` that is invalid or \
+                                     repeated",
+                                    decl.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            GraphKind::Behaviour => {
+                if !self.variables.is_empty() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a behaviour graph keeps its state in the agent's blackboard, not in \
+                         variables",
+                    ));
+                }
+                if !self.event_graphs.is_empty() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a behaviour graph runs its tree, not event graphs",
+                    ));
+                }
+                for problem in crate::behaviour::check_tree(self) {
+                    out.push(Diagnostic::error(asset(), problem));
+                }
+            }
+            GraphKind::Synth => {
+                if self.event_graphs.len() != 1 {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!(
+                            "a synth graph has one graph of signals, not {}",
+                            self.event_graphs.len()
+                        ),
+                    ));
+                }
+                if !self.variables.is_empty()
+                    || !self.functions.is_empty()
+                    || !self.macros.is_empty()
+                {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a synth graph takes gameplay's values through Parameter nodes, and has \
+                         no variables, functions or macros",
+                    ));
+                }
+                let outputs = self
+                    .event_graphs
+                    .iter()
+                    .flat_map(|g| &g.nodes)
+                    .filter(|n| n.key == "synth.Output")
+                    .count();
+                if outputs != 1 {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!("a synth graph has one Output node, not {outputs}"),
+                    ));
+                }
+            }
             GraphKind::Animation => {
                 if self.event_graphs.len() != 1 {
                     out.push(Diagnostic::error(
@@ -128,6 +252,60 @@ impl GraphAsset {
                             "the engine replicates an animator's parameters itself",
                         ));
                     }
+                }
+            }
+        }
+        if self.tree.is_some() && self.kind != GraphKind::Behaviour {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a behaviour graph has a tree",
+            ));
+        }
+        if (!self.structs.is_empty() || !self.enums.is_empty()) && self.kind != GraphKind::Types {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a types asset declares structs and enums",
+            ));
+        }
+        if !self.events.is_empty() && self.kind != GraphKind::Component {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a component graph declares events",
+            ));
+        }
+        if !self.requires.is_empty() && self.kind != GraphKind::Component {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a component graph declares the components it requires",
+            ));
+        }
+        let mut required = std::collections::BTreeSet::new();
+        for name in &self.requires {
+            if name.trim().is_empty() || !required.insert(name.as_str()) {
+                out.push(Diagnostic::error(
+                    asset(),
+                    format!("the required component `{name}` is empty or named twice"),
+                ));
+            }
+        }
+        let mut events = std::collections::BTreeSet::new();
+        for event in &self.events {
+            if !is_identifier(&event.name) || !events.insert(event.name.as_str()) {
+                out.push(Diagnostic::error(
+                    asset(),
+                    format!("the event `{}` is invalid or declared twice", event.name),
+                ));
+            }
+            for param in &event.params {
+                if param.ty.has_collection() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!(
+                            "the event `{}` has a map or set parameter, which other languages \
+                             can't take",
+                            event.name
+                        ),
+                    ));
                 }
             }
         }
@@ -279,6 +457,19 @@ impl GraphAsset {
                     format!("the default value is not of type `{}`", variable.ty),
                 ));
             }
+            // A map or set lives in the graph only (Phase 37g): reflection, saves and the
+            // replication schema have no such type.
+            if variable.ty.has_collection()
+                && (!variable.has_flag(VariableFlag::Transient)
+                    || variable.has_flag(VariableFlag::Replicated)
+                    || variable.has_flag(VariableFlag::SaveGame))
+            {
+                out.push(Diagnostic::error(
+                    here(),
+                    "a map or set variable is transient and neither replicated nor saved: \
+                     the graph keeps it, nothing else",
+                ));
+            }
             if variable.has_flag(VariableFlag::Transient)
                 && variable.has_flag(VariableFlag::SaveGame)
             {
@@ -351,6 +542,21 @@ impl GraphAsset {
                 &here,
                 out,
             );
+            let collection = function
+                .inputs
+                .iter()
+                .chain(&function.outputs)
+                .find(|p| p.ty.value().is_some_and(TypeExpr::has_collection));
+            if let Some(param) = collection {
+                out.push(Diagnostic::error(
+                    here(),
+                    format!(
+                        "`{}` is a map or set, which other languages calling the function \
+                         can't pass: use a local",
+                        param.name
+                    ),
+                ));
+            }
             let rpcs = function.flags.iter().filter(|f| f.is_rpc()).count();
             if rpcs > 1 {
                 out.push(Diagnostic::error(here(), "a function is one kind of RPC"));

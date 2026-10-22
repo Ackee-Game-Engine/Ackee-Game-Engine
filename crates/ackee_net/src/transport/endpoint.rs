@@ -128,6 +128,8 @@ pub(crate) struct ServerCore {
     pub server: RenetServer,
     sequences: HashMap<u64, Sequence>,
     events: VecDeque<TransportEvent>,
+    /// Clients dropped for silence, whose disconnect is reported as timed out.
+    timed_out: std::collections::HashSet<u64>,
 }
 
 impl ServerCore {
@@ -136,7 +138,14 @@ impl ServerCore {
             server: RenetServer::new(connection_config()),
             sequences: HashMap::new(),
             events: VecDeque::new(),
+            timed_out: Default::default(),
         }
+    }
+
+    /// Drops a client nothing has been heard from in too long.
+    pub fn time_out(&mut self, client_id: u64) {
+        self.timed_out.insert(client_id);
+        self.server.remove_connection(client_id);
     }
 
     pub fn send(
@@ -187,9 +196,14 @@ impl ServerCore {
                 }
                 ServerEvent::ClientDisconnected { client_id, reason } => {
                     self.sequences.remove(&client_id);
+                    let reason = if self.timed_out.remove(&client_id) {
+                        DisconnectReason::TimedOut
+                    } else {
+                        map_reason(reason, true)
+                    };
                     self.events.push_back(TransportEvent::Disconnected {
                         peer: PeerId(client_id),
-                        reason: map_reason(reason, true),
+                        reason,
                     });
                 }
             }

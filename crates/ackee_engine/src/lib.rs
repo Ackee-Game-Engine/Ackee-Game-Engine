@@ -16,48 +16,96 @@
 //! app.run().unwrap();
 //! ```
 
+pub mod action_api;
+pub mod added_scenes;
+pub mod agent_api;
 pub mod animation_graph;
 mod app;
 pub mod audio;
+pub mod behaviour;
+pub mod blackboard;
 pub mod character_api;
 pub mod characters;
 pub mod cloth;
+pub mod connection_api;
 pub mod cook;
+pub mod destruction;
+pub mod destruction_api;
 mod display;
 #[cfg(windows)]
 mod display_windows;
 pub mod engine_components;
+pub mod env_query;
 mod error;
 pub mod faces;
 pub mod frame_pacing;
+pub mod full_body_api;
 pub mod game;
+/// Gameplay frameworks (Phase 54): the components, libraries and systems live in `ackee_scene`,
+/// where the script host reaches them too.
+pub use ackee_scene::gameplay;
+pub mod accessibility;
+pub mod crowd_agents_api;
+pub mod crowds;
 pub mod hair;
+pub mod impact_sounds;
 pub mod import_report;
+pub mod impostors;
 #[cfg(windows)]
 mod key_labels_windows;
+pub mod level_streaming;
 pub mod lightning;
 pub mod limits;
+pub mod local_players;
+pub mod memory_report;
+pub mod music;
 pub mod navigation;
 pub mod netplay;
+pub mod perception;
 pub mod perf_overlay;
+pub mod platform_services;
 pub mod preload;
 pub mod privacy_prompt;
 pub mod probe_keyframes;
+pub mod profile_stream;
+pub mod property_animation;
+pub mod reactivity_api;
+pub mod reflection_capture;
+pub mod render_extras;
+pub mod render_extras_api;
 pub mod render_volumes;
 pub mod replication;
 pub mod reverb_zones;
 pub mod rigs;
+pub mod rollback;
 mod runner;
+pub mod scene_change;
 pub mod schedule;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod screen_reader;
 mod scripting;
+pub mod sequences;
 pub mod simulation;
+pub mod sky;
+pub mod soft_bodies;
+pub mod sound_containers;
+pub mod sound_occlusion;
+pub mod strings;
 pub mod surface;
+pub mod synth_api;
+pub mod synths;
 pub mod terrain_foliage;
 pub mod terrain_physics;
 pub mod terrain_streaming;
+pub mod testing;
 pub mod texture_settings;
+pub mod two_d;
+pub mod voice_chat;
+pub mod water;
 pub mod weather;
+pub mod weather_map;
 pub mod wind;
+pub mod world_origin;
 
 pub use app::{App, AppExit, Plugin, Simulation};
 pub use error::EngineError;
@@ -85,12 +133,16 @@ pub use ackee_render::animation;
 pub use ackee_report as report;
 pub use ackee_scene as scene;
 pub use ackee_script_host as script_host;
+pub use ackee_terragen as terragen;
 pub use ackee_terrain as terrain;
 pub use ackee_vfs as vfs;
+pub use ackee_water as water_core;
 
 /// The types most games need.
 pub mod prelude {
-    pub use crate::game::{GameAssets, GamePlugin, GameReport, InputReplay, StatusText};
+    pub use crate::game::{
+        GameAssets, GamePlugin, GameReport, InputReplay, SaveSettings, StatusText,
+    };
     pub use crate::{App, AppExit, EngineError, Plugin, ScriptHost, ScriptPlugin, Stage, system};
     pub use ackee_asset::{ImageData, MeshData, ModelData, load_gltf};
     pub use ackee_core::math::{Mat4, Quat, Vec2, Vec3, Vec4};

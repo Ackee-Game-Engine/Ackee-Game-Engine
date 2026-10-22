@@ -1,0 +1,10 @@
+[project]
+name = "harbour_cpp"
+language = "cpp"
+
+[game]
+scene = "../harbour_assets/level.ron"
+input = "../harbour_assets/input.ron"
+
+[window]
+title = "Ackee Harbour (C++)"

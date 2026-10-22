@@ -57,6 +57,11 @@ impl Game {
     pub(crate) fn enter_sector(&mut self, ctx: &mut Context<'_>, sector: usize) {
         self.sector = sector;
         self.sector_time = 0.0;
+        // What the player's friends see, and an achievement for getting off the ring (Phase 44).
+        ctx.set_presence("status", SECTORS[sector].name);
+        if sector == 1 {
+            ctx.unlock_achievement("breach");
+        }
         for spawn in SPAWNS.iter().filter(|s| s.sector == sector) {
             self.spawn_machine(ctx, sector, spawn.kind, spawn.x, spawn.z);
         }
@@ -95,6 +100,8 @@ impl Game {
         // Through the last door and into the pod: that is the game.
         if self.warden_phase == 3 && player.z < DOOR_Z[4] - 2.0 {
             self.score += (self.health as u32) * 10;
+            ctx.unlock_achievement("escape");
+            ctx.submit_score("score", i64::from(self.score));
             self.sound(ctx, "win", 0.9);
             self.open_menu(ctx, Screen::Won);
             return;
@@ -124,7 +131,7 @@ impl Game {
                 );
             }
             let near = (spot.x - player.x).hypot(spot.z - player.z) < PICKUP_RANGE;
-            if !near || !self.take(spot.kind) {
+            if !near || !self.take(ctx, spot.kind) {
                 continue;
             }
             self.taken |= 1 << index;
@@ -134,13 +141,16 @@ impl Game {
     }
 
     /// What a pickup does. False if the player has no use for it yet, and it stays where it is.
-    fn take(&mut self, kind: usize) -> bool {
+    fn take(&mut self, ctx: &mut Context<'_>, kind: usize) -> bool {
         match kind {
             0 => {
                 if self.health >= MAX_HEALTH {
                     return false;
                 }
-                self.health = (self.health + HEALTH_PICKUP).min(MAX_HEALTH);
+                // Healing is a gameplay effect too (Phase 54b); the attribute's top holds it.
+                let me = ctx.entity();
+                ctx.apply_effect(me, MEDKIT_EFFECT, false);
+                self.pull_vitals(ctx);
                 self.say(format!("+{HEALTH_PICKUP:.0} health"));
             }
             1 => {

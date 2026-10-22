@@ -383,3 +383,96 @@ fn ccd_stops_a_fast_small_ball_at_a_thin_wall() {
     let with_soft = bullet_through_wall(false, 4.0);
     assert!(with_soft < 0.0, "soft CCD catches it too: {with_soft}");
 }
+
+/// Phase 39c: an overlap query answers at once what a sensor of the same shape reports after
+/// a step, in the same order; the mask keeps its layers, and the shape is honoured.
+#[test]
+fn overlap_queries_match_a_sensor_after_a_step() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    let layers = game_layers();
+    physics.set_collision_layers(&world, layers.clone());
+    let floor = ground(&mut world, "default");
+    let crates: Vec<Entity> = (0..6)
+        .map(|i| {
+            let at = Vec3::new(-2.5 + i as f32, 0.5, (i % 2) as f32 * 0.6);
+            let layer = if i % 3 == 0 { "debris" } else { "default" };
+            cuboid(
+                &mut world,
+                at,
+                Vec3::splat(0.3),
+                layer,
+                Some(BodyKind::Dynamic),
+            )
+        })
+        .collect();
+    let far = cuboid(
+        &mut world,
+        Vec3::new(30.0, 0.5, 0.0),
+        Vec3::splat(0.3),
+        "default",
+        Some(BodyKind::Dynamic),
+    );
+    // Asked before any step, the query already knows every collider placed so far.
+    run(&mut physics, &mut world, 1);
+    let center = Vec3::new(0.0, 0.5, 0.0);
+    let half = Vec3::new(1.6, 0.6, 1.0);
+    let queried = physics.overlap_box(
+        center,
+        half,
+        ackee_core::math::Quat::IDENTITY,
+        LayerMask::ALL,
+    );
+
+    // The same box as a sensor, on a layer that collides with everything here.
+    let sensor = world.spawn_bundle((
+        Transform::from_translation(center),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: half.to_array(),
+            },
+            sensor: true,
+            ..Default::default()
+        }),
+    ));
+    run(&mut physics, &mut world, 1);
+    let sensed = physics.overlapping(sensor);
+    assert!(
+        sensed.contains(&floor) && !sensed.contains(&far),
+        "{sensed:?}"
+    );
+    assert!(sensed.len() >= 4, "{sensed:?}");
+    let queried_now = physics.overlap_box(
+        center,
+        half,
+        ackee_core::math::Quat::IDENTITY,
+        LayerMask::ALL,
+    );
+    assert_eq!(queried_now, sensed, "the same entities, in the same order");
+    assert_eq!(queried, sensed, "and the query needed no step of its own");
+
+    // The mask keeps layers; a sphere and a capsule answer by their own shapes.
+    let debris = layers.mask(&["debris"]);
+    let only_debris = physics.overlap_box(center, half, ackee_core::math::Quat::IDENTITY, debris);
+    assert_eq!(only_debris, physics.overlapping_layers(sensor, debris));
+    assert!(only_debris.iter().all(|e| crates.contains(e)));
+    let small = physics.overlap_sphere(Vec3::new(-2.5, 0.5, 0.0), 0.35, LayerMask::ALL);
+    assert_eq!(
+        small,
+        [crates[0]],
+        "the first crate alone, clear of the floor"
+    );
+    let upright = physics.overlap_capsule(
+        Vec3::new(30.0, 1.5, 0.0),
+        1.0,
+        0.4,
+        ackee_core::math::Quat::IDENTITY,
+        LayerMask::ALL,
+    );
+    assert!(upright.contains(&far), "{upright:?}");
+    assert!(
+        physics
+            .overlap_sphere(Vec3::new(0.0, 50.0, 0.0), 1.0, LayerMask::ALL)
+            .is_empty()
+    );
+}

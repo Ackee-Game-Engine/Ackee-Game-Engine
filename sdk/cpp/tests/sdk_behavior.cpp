@@ -203,6 +203,7 @@ public:
     }
 };
 ACKEE_REGISTER(Rigged);
+ACKEE_REQUIRE(Rigged, "Mover", "Transform");
 
 // Exercises reflection v2 and the ABI 1.4 function and event registry.
 enum class Level : std::int32_t { Low = 1, High = 5 };
@@ -1632,6 +1633,28 @@ struct DisplayProbe : ackee::Component {
     using ackee::Component::window_mode;
 };
 
+// ABI 1.25: bindings across entities and components by type.
+struct BindingsProbe : ackee::Component {
+    using ackee::Component::add_component;
+    using ackee::Component::bind_event;
+    using ackee::Component::entities_with;
+    using ackee::Component::has_component;
+    using ackee::Component::has_event_bindings;
+    using ackee::Component::remove_component;
+    using ackee::Component::unbind_event;
+};
+
+// ABI 1.26: bus volumes, overlap queries and a character's resize.
+struct ShipshapeProbe : ackee::Component {
+    using ackee::Component::bus_volume;
+    using ackee::Component::has_shipshape;
+    using ackee::Component::overlap_box;
+    using ackee::Component::overlap_capsule;
+    using ackee::Component::overlap_sphere;
+    using ackee::Component::resize_character;
+    using ackee::Component::set_bus_volume;
+};
+
 // ABI 1.19: the bus reverb wrappers.
 struct ReverbProbe : ackee::Component {
     using ackee::Component::clear_bus_reverb;
@@ -1716,6 +1739,1468 @@ struct WeatherProbe : ackee::Component {
     using ackee::Component::weather_changed;
     using ackee::Component::weather_events;
 };
+
+// ABI 1.25: what the binding and component calls were last asked, as the SDK sent it.
+struct FakeBindings {
+    std::uint32_t source = 0;
+    std::uint32_t listener = 0;
+    std::string event;
+    std::string component;
+    std::string function;
+    std::uint32_t binds = 0;
+    std::uint32_t unbinds = 0;
+    std::string added;
+    std::string removed;
+    std::uint32_t capacity_asked = 0;
+} g_bindings;
+
+std::string text_of(AckeeStr s) { return std::string(s.data, s.length); }
+
+AckeeStatus fake_event_bind(void*, AckeeEntity source, AckeeStr event, AckeeEntity listener, AckeeStr component,
+                            AckeeStr function) {
+    g_bindings.source = source.index;
+    g_bindings.listener = listener.index;
+    g_bindings.event = text_of(event);
+    g_bindings.component = text_of(component);
+    g_bindings.function = text_of(function);
+    g_bindings.binds += 1;
+    return g_bindings.function == "on_opened" ? ACKEE_OK : ACKEE_ERROR;
+}
+
+AckeeStatus fake_event_unbind(void*, AckeeEntity, AckeeStr event, AckeeEntity, AckeeStr, AckeeStr) {
+    g_bindings.unbinds += 1;
+    return text_of(event) == "opened" ? ACKEE_OK : ACKEE_ERROR;
+}
+
+bool fake_component_has(void*, AckeeEntity entity, AckeeStr component) {
+    return entity.index == 7 && text_of(component) == "game.Door";
+}
+
+AckeeStatus fake_component_add(void*, AckeeEntity, AckeeStr component) {
+    g_bindings.added = text_of(component);
+    return g_bindings.added == "game.Door" ? ACKEE_ERROR : ACKEE_OK;
+}
+
+AckeeStatus fake_component_remove(void*, AckeeEntity, AckeeStr component) {
+    g_bindings.removed = text_of(component);
+    return g_bindings.removed == "game.Door" ? ACKEE_OK : ACKEE_ERROR;
+}
+
+// Twenty doors: more than the SDK's first buffer holds, so it asks again with room for all.
+std::uint32_t fake_entities_with_component(void*, AckeeStr component, AckeeEntity* out, std::uint32_t capacity) {
+    g_bindings.capacity_asked = capacity;
+    if (text_of(component) != "game.Door") {
+        return 0;
+    }
+    const std::uint32_t count = 20;
+    for (std::uint32_t i = 0; i < count && i < capacity; ++i) {
+        out[i] = AckeeEntity{100 + i, 1};
+    }
+    return count;
+}
+
+// ABI 1.26: bus volumes, overlap queries and a character's resize.
+struct FakeShipshape {
+    std::uint32_t bus = 99;
+    float volume = -1.0f;
+    AckeeVec3 center{};
+    float radius = -1.0f;
+    float half_height = -1.0f;
+    AckeeVec3 half_extents{};
+    std::uint32_t mask = 0;
+} g_ship;
+AckeeStatus fake_audio_bus_volume_set(void*, std::uint32_t bus, float volume) {
+    if (bus > 4) { // the four fixed buses and the fake project's `dialogue`
+        return ACKEE_ERROR;
+    }
+    g_ship.bus = bus;
+    g_ship.volume = volume;
+    return ACKEE_OK;
+}
+float fake_audio_bus_volume_get(void*, std::uint32_t bus) { return bus == g_ship.bus ? g_ship.volume : 1.0f; }
+std::uint32_t fill_overlaps(AckeeEntity* out, std::uint32_t capacity) {
+    const AckeeEntity found[2]{{4, 1}, {9, 2}};
+    for (std::uint32_t i = 0; i < 2 && i < capacity; ++i) {
+        out[i] = found[i];
+    }
+    return 2;
+}
+std::uint32_t fake_overlap_sphere(void*, const AckeeVec3* center, float radius, std::uint32_t mask, AckeeEntity* out,
+                                  std::uint32_t capacity) {
+    g_ship.center = *center;
+    g_ship.radius = radius;
+    g_ship.mask = mask;
+    return fill_overlaps(out, capacity);
+}
+std::uint32_t fake_overlap_box(void*, const AckeeVec3* center, const AckeeVec3* half_extents, const AckeeQuat*,
+                               std::uint32_t mask, AckeeEntity* out, std::uint32_t capacity) {
+    g_ship.center = *center;
+    g_ship.half_extents = *half_extents;
+    g_ship.mask = mask;
+    return fill_overlaps(out, capacity);
+}
+std::uint32_t fake_overlap_capsule(void*, const AckeeVec3* center, float half_height, float radius, const AckeeQuat*,
+                                   std::uint32_t mask, AckeeEntity* out, std::uint32_t capacity) {
+    g_ship.center = *center;
+    g_ship.half_height = half_height;
+    g_ship.radius = radius;
+    g_ship.mask = mask;
+    return fill_overlaps(out, capacity);
+}
+bool fake_character_resize(void*, AckeeEntity, float half_height) {
+    g_ship.half_height = half_height;
+    return half_height <= 0.6f;
+}
+
+// ABI 1.27: the mix, sound containers and music.
+struct HeardProbe : ackee::Component {
+    using ackee::Component::blend_snapshot;
+    using ackee::Component::find_bus;
+    using ackee::Component::has_heard;
+    using ackee::Component::music_stinger;
+    using ackee::Component::play_container;
+    using ackee::Component::play_container_at;
+    using ackee::Component::play_music;
+    using ackee::Component::set_bus_filter;
+    using ackee::Component::set_bus_volume;
+    using ackee::Component::set_music_intensity;
+    using ackee::Component::set_sound_filter;
+    using ackee::Component::stop_music;
+};
+
+struct FakeHeard {
+    std::string last;
+    std::uint32_t bus = 99;
+    float low = -1.0f, high = -1.0f, seconds = -1.0f, weight = -1.0f, volume = -1.0f;
+    std::uint32_t sound = 0;
+    AckeeVec3 position{};
+    std::uint32_t quantize = 99;
+    float intensity = -1.0f;
+    std::uint32_t next = 40;
+} g_heard;
+std::int32_t fake_audio_bus_find(void*, const char* name, std::size_t length) {
+    const std::string_view n(name, length);
+    return n == "music" ? 3 : n == "dialogue" ? 4 : -1;
+}
+AckeeStatus fake_audio_bus_filter_set(void*, std::uint32_t bus, float low, float high, float seconds) {
+    g_heard.bus = bus;
+    g_heard.low = low;
+    g_heard.high = high;
+    g_heard.seconds = seconds;
+    return ACKEE_OK;
+}
+AckeeStatus fake_audio_snapshot_blend(void*, const char* name, std::size_t length, float weight, float seconds) {
+    g_heard.last.assign(name, length);
+    g_heard.weight = weight;
+    g_heard.seconds = seconds;
+    return g_heard.last == "underwater" ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_sound_filter_set(void*, std::uint32_t sound, float low, float high, float seconds) {
+    g_heard.sound = sound;
+    g_heard.low = low;
+    g_heard.high = high;
+    g_heard.seconds = seconds;
+    return ACKEE_OK;
+}
+std::uint32_t fake_sound_container_play(void*, const char* path, std::size_t length, float volume) {
+    g_heard.last.assign(path, length);
+    g_heard.volume = volume;
+    return ++g_heard.next;
+}
+std::uint32_t fake_sound_container_play_at(void*, const char* path, std::size_t length, const AckeeVec3* at,
+                                           float volume) {
+    g_heard.last.assign(path, length);
+    g_heard.position = *at;
+    g_heard.volume = volume;
+    return ++g_heard.next;
+}
+AckeeStatus fake_music_play(void*, const char* path, std::size_t length, std::uint32_t quantize, float fade) {
+    g_heard.last.assign(path, length);
+    g_heard.quantize = quantize;
+    g_heard.seconds = fade;
+    return quantize <= ACKEE_QUANTIZE_BAR ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_music_stinger(void*, const char* path, std::size_t length, std::uint32_t quantize, float volume) {
+    g_heard.last.assign(path, length);
+    g_heard.quantize = quantize;
+    g_heard.volume = volume;
+    return ACKEE_OK;
+}
+void fake_music_intensity_set(void*, float value, float seconds) {
+    g_heard.intensity = value;
+    g_heard.seconds = seconds;
+}
+void fake_music_stop(void*, std::uint32_t quantize, float fade) {
+    g_heard.quantize = quantize;
+    g_heard.seconds = fade;
+}
+
+// ABI 1.28: sequences, property clips and montages.
+struct ActionProbe : ackee::Component {
+    using ackee::Component::has_action;
+    using ackee::Component::jump_montage;
+    using ackee::Component::montage_state;
+    using ackee::Component::play_montage;
+    using ackee::Component::play_property_clip;
+    using ackee::Component::play_sequence;
+    using ackee::Component::sequence_time;
+    using ackee::Component::stop_montage;
+    using ackee::Component::stop_property_clip;
+    using ackee::Component::stop_sequence;
+};
+
+struct FakeAction {
+    std::string path, slot, montage, section;
+    std::uint32_t playing = 0;
+    std::uint64_t entity = 0;
+    float seconds = -1.0f;
+} g_action;
+std::uint32_t fake_sequence_play(void*, const char* path, std::size_t length) {
+    g_action.path.assign(path, length);
+    if (g_action.path != "cutscenes/intro.sequence.ron") {
+        return 0;
+    }
+    g_action.playing = 5;
+    return 5;
+}
+bool fake_sequence_stop(void*, std::uint32_t handle) {
+    const bool was = handle == g_action.playing && handle != 0;
+    g_action.playing = 0;
+    return was;
+}
+float fake_sequence_time(void*, std::uint32_t handle) { return handle == g_action.playing ? 1.25f : -1.0f; }
+std::uint32_t fake_montage_play(void*, AckeeEntity entity, const char* slot, std::size_t slot_length,
+                                const char* montage, std::size_t montage_length, const char* section,
+                                std::size_t section_length) {
+    g_action.entity = (std::uint64_t{entity.generation} << 32) | entity.index;
+    g_action.slot.assign(slot, slot_length);
+    g_action.montage.assign(montage, montage_length);
+    g_action.section.assign(section, section_length);
+    return 9;
+}
+bool fake_montage_stop(void*, AckeeEntity, const char* slot, std::size_t length, float seconds) {
+    g_action.slot.assign(slot, length);
+    g_action.seconds = seconds;
+    return true;
+}
+bool fake_montage_jump(void*, AckeeEntity, const char*, std::size_t, const char* section, std::size_t length) {
+    g_action.section.assign(section, length);
+    return g_action.section == "Finish";
+}
+std::uint32_t fake_montage_state(void*, AckeeEntity, std::uint32_t id) {
+    return id == 9 ? ACKEE_MONTAGE_INTERRUPTED : ACKEE_MONTAGE_UNKNOWN;
+}
+AckeeStatus fake_property_clip_play(void*, AckeeEntity, const char* path, std::size_t length) {
+    g_action.path.assign(path, length);
+    return g_action.path.ends_with(".propclip.ron") ? ACKEE_OK : ACKEE_ERROR;
+}
+bool fake_property_clip_stop(void*, AckeeEntity) { return true; }
+
+// ABI 1.29: additive scenes and scene changes.
+struct StreamingProbe : ackee::Component {
+    using ackee::Component::add_scene;
+    using ackee::Component::added_scene;
+    using ackee::Component::change_scene;
+    using ackee::Component::has_streaming;
+    using ackee::Component::remove_scene;
+    using ackee::Component::scene_change_progress;
+};
+
+struct FakeStreaming {
+    std::string path;
+    std::uint32_t added = 0;
+    float progress = -1.0f;
+} g_streaming;
+std::uint32_t fake_scene_add(void*, const char* path, std::size_t length) {
+    g_streaming.path.assign(path, length);
+    if (g_streaming.path.empty()) {
+        return 0;
+    }
+    g_streaming.added = 3;
+    return 3;
+}
+bool fake_scene_remove(void*, std::uint32_t handle) {
+    const bool was = handle != 0 && handle == g_streaming.added;
+    g_streaming.added = 0;
+    return was;
+}
+std::uint32_t fake_scene_added_state(void*, std::uint32_t handle) {
+    return handle != 0 && handle == g_streaming.added ? ACKEE_SCENE_LOADED : ACKEE_SCENE_NONE;
+}
+AckeeStatus fake_scene_change(void*, const char* path, std::size_t length) {
+    if (length == 0 || g_streaming.progress >= 0.0f) {
+        return ACKEE_ERROR;
+    }
+    g_streaming.path.assign(path, length);
+    g_streaming.progress = 0.25f;
+    return ACKEE_OK;
+}
+float fake_scene_change_progress(void*) { return g_streaming.progress; }
+
+// ABI 1.30: platform services, lobbies, the relay and tests.
+struct StorefrontProbe : ackee::Component {
+    using ackee::Component::achievement_unlocked;
+    using ackee::Component::check;
+    using ackee::Component::create_lobby;
+    using ackee::Component::has_storefront;
+    using ackee::Component::host_over_relay;
+    using ackee::Component::set_presence;
+    using ackee::Component::set_stat;
+    using ackee::Component::stat;
+    using ackee::Component::submit_score;
+    using ackee::Component::take_lobby_invite;
+    using ackee::Component::test_fail;
+    using ackee::Component::test_pass;
+    using ackee::Component::unlock_achievement;
+};
+
+struct FakeStorefront {
+    std::vector<std::string> calls;
+    double kills = 0.0;
+    bool has_kills = false;
+} g_store;
+bool fake_achievement_unlock(void*, const char* id, std::size_t length) {
+    g_store.calls.push_back("unlock " + std::string(id, length));
+    return std::string_view(id, length) == "first_blood";
+}
+bool fake_achievement_unlocked(void*, const char* id, std::size_t length) {
+    return std::string_view(id, length) == "first_blood";
+}
+bool fake_stat_set(void*, const char* name, std::size_t length, double value) {
+    g_store.calls.push_back("stat " + std::string(name, length));
+    g_store.kills = value;
+    g_store.has_kills = true;
+    return true;
+}
+bool fake_stat_get(void*, const char*, std::size_t, double* out) {
+    *out = g_store.kills;
+    return g_store.has_kills;
+}
+void fake_leaderboard_submit(void*, const char* board, std::size_t length, std::int64_t score) {
+    g_store.calls.push_back("score " + std::string(board, length) + " " + std::to_string(score));
+}
+void fake_presence_set(void*, const char* key, std::size_t key_length, const char* value, std::size_t value_length) {
+    g_store.calls.push_back("presence " + std::string(key, key_length) + "=" + std::string(value, value_length));
+}
+bool fake_overlay_active(void*) { return false; }
+std::uint64_t fake_lobby_create(void*, std::uint32_t max_members, bool) { return max_members > 0 ? 77 : 0; }
+bool fake_lobby_join(void*, std::uint64_t id) { return id == 77; }
+void fake_lobby_leave(void*) {}
+bool fake_lobby_invite(void*) { return true; }
+std::uint64_t fake_lobby_take_invite(void*) { return 0; }
+AckeeStatus fake_net_host_relay(void*) { return ACKEE_OK; }
+AckeeStatus fake_net_join_relay(void*) { return ACKEE_ERROR; }
+void fake_test_fail(void*, const char* message, std::size_t length) {
+    g_store.calls.push_back("fail " + std::string(message, length));
+}
+void fake_test_pass(void*) { g_store.calls.push_back("pass"); }
+
+// ABI 1.31: blackboards, behaviour trees, perception and queries.
+struct AgentsProbe : ackee::Component {
+    using ackee::Component::behaviour_task;
+    using ackee::Component::blackboard_entity;
+    using ackee::Component::blackboard_float;
+    using ackee::Component::blackboard_is_set;
+    using ackee::Component::blackboard_name;
+    using ackee::Component::blackboard_vector;
+    using ackee::Component::env_query;
+    using ackee::Component::finish_behaviour_task;
+    using ackee::Component::has_agents;
+    using ackee::Component::perception_sense;
+    using ackee::Component::perception_target;
+    using ackee::Component::report_noise;
+    using ackee::Component::set_blackboard_entity;
+    using ackee::Component::set_blackboard_float;
+    using ackee::Component::set_blackboard_name;
+    using ackee::Component::set_blackboard_vector;
+    using ackee::Component::start_behaviour;
+};
+
+struct FakeAgents {
+    float alarm = 0.0f;
+    AckeeVec3 home{};
+    AckeeEntity target{};
+    std::string mood = "calm";
+    std::string tree;
+    bool finished = false;
+    float loudness = 0.0f;
+} g_agents;
+bool key_is(const char* key, std::size_t length, std::string_view name) { return std::string_view(key, length) == name; }
+bool fake_bb_get_bool(void*, AckeeEntity, const char*, std::size_t, bool*) { return false; }
+bool fake_bb_get_int(void*, AckeeEntity, const char*, std::size_t, std::int32_t*) { return false; }
+bool fake_bb_get_float(void*, AckeeEntity, const char* key, std::size_t length, float* out) {
+    if (!key_is(key, length, "alarm")) {
+        return false;
+    }
+    *out = g_agents.alarm;
+    return true;
+}
+bool fake_bb_get_vector(void*, AckeeEntity, const char* key, std::size_t length, AckeeVec3* out) {
+    if (!key_is(key, length, "home")) {
+        return false;
+    }
+    *out = g_agents.home;
+    return true;
+}
+bool fake_bb_get_entity(void*, AckeeEntity, const char* key, std::size_t length, AckeeEntity* out) {
+    if (!key_is(key, length, "target")) {
+        return false;
+    }
+    *out = g_agents.target;
+    return true;
+}
+bool fake_bb_get_name(void*, AckeeEntity, const char* key, std::size_t length, char* out, std::size_t capacity,
+                      std::size_t* written) {
+    if (!key_is(key, length, "mood")) {
+        return false;
+    }
+    if (out != nullptr) {
+        std::memcpy(out, g_agents.mood.data(), std::min(capacity, g_agents.mood.size()));
+    }
+    *written = g_agents.mood.size();
+    return true;
+}
+bool fake_bb_set_bool(void*, AckeeEntity, const char*, std::size_t, bool) { return false; }
+bool fake_bb_set_int(void*, AckeeEntity, const char*, std::size_t, std::int32_t) { return false; }
+bool fake_bb_set_float(void*, AckeeEntity, const char* key, std::size_t length, float value) {
+    if (!key_is(key, length, "alarm")) {
+        return false;
+    }
+    g_agents.alarm = value;
+    return true;
+}
+bool fake_bb_set_vector(void*, AckeeEntity, const char* key, std::size_t length, const AckeeVec3* value) {
+    if (!key_is(key, length, "home")) {
+        return false;
+    }
+    g_agents.home = *value;
+    return true;
+}
+bool fake_bb_set_entity(void*, AckeeEntity, const char* key, std::size_t length, AckeeEntity value) {
+    if (!key_is(key, length, "target")) {
+        return false;
+    }
+    g_agents.target = value;
+    return true;
+}
+bool fake_bb_set_name(void*, AckeeEntity, const char* key, std::size_t length, const char* value,
+                      std::size_t value_length) {
+    if (!key_is(key, length, "mood")) {
+        return false;
+    }
+    g_agents.mood.assign(value, value_length);
+    return true;
+}
+bool fake_bb_clear(void*, AckeeEntity, const char*, std::size_t) { return false; }
+bool fake_bb_is_set(void*, AckeeEntity, const char* key, std::size_t length) {
+    return key_is(key, length, "target") && (g_agents.target.index != 0 || g_agents.target.generation != 0);
+}
+bool fake_behaviour_start(void*, AckeeEntity, const char* path, std::size_t length) {
+    g_agents.tree.assign(path, length);
+    return true;
+}
+bool fake_behaviour_set_running(void*, AckeeEntity, bool) { return true; }
+bool fake_behaviour_running(void*, AckeeEntity) { return !g_agents.tree.empty(); }
+std::size_t fake_behaviour_task(void*, AckeeEntity, char* out, std::size_t capacity) {
+    const std::string_view task = g_agents.finished ? "" : "taunt";
+    if (out != nullptr) {
+        std::memcpy(out, task.data(), std::min(capacity, task.size()));
+    }
+    return task.size();
+}
+bool fake_behaviour_finish_task(void*, AckeeEntity, const char* name, std::size_t length, bool) {
+    if (g_agents.finished || std::string_view(name, length) != "taunt") {
+        return false;
+    }
+    g_agents.finished = true;
+    return true;
+}
+void fake_perception_noise(void*, const AckeeVec3*, float loudness, AckeeEntity) { g_agents.loudness = loudness; }
+void fake_perception_damage(void*, AckeeEntity, AckeeEntity, float) {}
+AckeeEntity fake_perception_target(void*, AckeeEntity) { return g_agents.target; }
+std::uint32_t fake_perception_sense(void*, AckeeEntity, AckeeEntity source) {
+    return source.index == g_agents.target.index ? ACKEE_SENSE_SIGHT : ACKEE_SENSE_NONE;
+}
+bool fake_perception_forget(void*, AckeeEntity) { return true; }
+bool fake_env_query(void*, AckeeEntity, const char* path, std::size_t length, AckeeQueryItem* out,
+                    std::uint32_t capacity, std::uint32_t* count) {
+    if (std::string_view(path, length) != "cover.query.ron") {
+        return false;
+    }
+    const AckeeQueryItem items[2]{{{1.0f, 0.0f, 2.0f}, 1.5f}, {{-1.0f, 0.0f, 2.0f}, 0.5f}};
+    for (std::uint32_t i = 0; out != nullptr && i < capacity && i < 2; ++i) {
+        out[i] = items[i];
+    }
+    *count = 2;
+    return true;
+}
+
+// ABI 1.39: 2D.
+struct TwoDProbe : ackee::Component {
+    using ackee::Component::body2d_impulse;
+    using ackee::Component::body2d_velocity;
+    using ackee::Component::has_2d;
+    using ackee::Component::move_character_2d;
+    using ackee::Component::paint_terrain;
+    using ackee::Component::play_skeleton_2d;
+    using ackee::Component::raycast_2d;
+    using ackee::Component::set_body2d_velocity;
+    using ackee::Component::set_light_2d;
+    using ackee::Component::set_tile;
+    using ackee::Component::tile;
+};
+
+float g_impulse_x = 0.0f;
+std::uint32_t g_tile_set = 0;
+std::string g_terrain;
+std::string g_clip2d;
+float g_light_radius = 0.0f;
+float g_velocity_set = 0.0f;
+bool fake_body2d_velocity(void*, AckeeEntity, AckeeVec3* out) {
+    *out = AckeeVec3{1.5f, -2.0f, 0.25f};
+    return true;
+}
+bool fake_body2d_set_velocity(void*, AckeeEntity, const AckeeVec3* v) {
+    g_velocity_set = v->x;
+    return true;
+}
+bool fake_body2d_impulse(void*, AckeeEntity, float x, float) {
+    g_impulse_x = x;
+    return true;
+}
+bool fake_raycast_2d(void*, float, float, float, float, float, AckeeEntity, AckeeRayHit* out) {
+    *out = AckeeRayHit{AckeeEntity{9, 1}, 3.0f, AckeeVec3{4.0f, 0.0f, 0.0f}, AckeeVec3{0.0f, 1.0f, 0.0f}};
+    return true;
+}
+std::uint32_t fake_character2d_move(void*, AckeeEntity, float, float) {
+    return ACKEE_MOVE2D_MOVED | ACKEE_MOVE2D_GROUNDED;
+}
+std::uint32_t fake_tile_get(void*, AckeeEntity, const char*, std::size_t, std::int32_t x, std::int32_t) {
+    return x == 0 ? 46u : ACKEE_NO_TILE;
+}
+bool fake_tile_set(void*, AckeeEntity, const char*, std::size_t, std::int32_t, std::int32_t, std::uint32_t tile) {
+    g_tile_set = tile;
+    return true;
+}
+bool fake_tile_paint_terrain(void*, AckeeEntity, const char*, std::size_t, const char* terrain, std::size_t length,
+                             std::int32_t, std::int32_t) {
+    g_terrain.assign(terrain, length);
+    return true;
+}
+bool fake_skeleton2d_play(void*, AckeeEntity, const char* clip, std::size_t length) {
+    g_clip2d.assign(clip, length);
+    return true;
+}
+bool fake_light2d_set(void*, AckeeEntity, const AckeeVec3*, float, float radius) {
+    g_light_radius = radius;
+    return true;
+}
+
+// ABI 1.49: what the phases since 1.44 left for a call.
+struct FollowUpsProbe : ackee::Component {
+    using ackee::Component::clear_impostor;
+    using ackee::Component::crowd_bands;
+    using ackee::Component::delete_save;
+    using ackee::Component::has_accessible;
+    using ackee::Component::has_crowd_bands;
+    using ackee::Component::has_eq;
+    using ackee::Component::has_host_migration;
+    using ackee::Component::has_impostors;
+    using ackee::Component::has_input_bindings;
+    using ackee::Component::has_lens_drops;
+    using ackee::Component::has_particle_state;
+    using ackee::Component::has_save_delete;
+    using ackee::Component::has_services_reason;
+    using ackee::Component::has_sky_night;
+    using ackee::Component::input_bindings;
+    using ackee::Component::lens_drops;
+    using ackee::Component::net_host_migration;
+    using ackee::Component::net_set_host_migration;
+    using ackee::Component::particle_count;
+    using ackee::Component::particle_state_hash;
+    using ackee::Component::platform_services_reason;
+    using ackee::Component::set_bus_eq;
+    using ackee::Component::set_crowd_bands;
+    using ackee::Component::set_impostor;
+    using ackee::Component::set_input_bindings;
+    using ackee::Component::set_lens_drops;
+    using ackee::Component::set_sound_eq;
+    using ackee::Component::set_world_canvas_depth_test;
+    using ackee::Component::sky_image_weight;
+    using ackee::Component::sky_night;
+    using ackee::Component::ui_accessible;
+};
+
+std::string g_follow_up_calls;
+bool g_host_migration = false;
+bool g_lens_drops = true;
+std::vector<AckeeBinding> g_input_bindings{AckeeBinding{ACKEE_BINDING_KEY, ACKEE_KEY_W, 0, 0.0f},
+                                     AckeeBinding{ACKEE_BINDING_PAD_AXIS, ACKEE_PAD_AXIS_LEFT_Y, ACKEE_AXIS_POSITIVE, 0.5f}};
+bool fake_net_set_host_migration(void*, bool on) {
+    g_host_migration = on;
+    return on;
+}
+bool fake_net_host_migration(void*) { return g_host_migration; }
+std::size_t fake_platform_services_reason(void*, char* out, std::size_t capacity) {
+    const std::string_view reason = "the game has no Steam app id";
+    std::memcpy(out, reason.data(), std::min(capacity, reason.size()));
+    return reason.size();
+}
+bool fake_save_delete(void*, const char* slot, std::size_t length) {
+    g_follow_up_calls += std::format("delete {};", std::string_view(slot, length));
+    return std::string_view(slot, length) == "slot1";
+}
+void fake_sky_image_weight(void*, float weight) { g_follow_up_calls += std::format("image {};", weight); }
+void fake_sky_night_set(void*, float milky_way, bool moon_phase) {
+    g_follow_up_calls += std::format("night {} {};", milky_way, moon_phase);
+}
+AckeeStatus fake_audio_bus_eq_set(void*, std::uint32_t bus, std::uint32_t band, float freq, float gain, float q,
+                                  float seconds) {
+    g_follow_up_calls += std::format("bus eq {} {} {} {} {} {};", bus, band, freq, gain, q, seconds);
+    return band <= ACKEE_EQ_HIGH_SHELF ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_sound_eq_set(void*, std::uint32_t sound, std::uint32_t band, float freq, float gain, float q,
+                              float seconds) {
+    g_follow_up_calls += std::format("sound eq {} {} {} {} {} {};", sound, band, freq, gain, q, seconds);
+    return sound != 0 ? ACKEE_OK : ACKEE_ERROR;
+}
+void fake_weather_lens_drops_set(void*, bool enabled) { g_lens_drops = enabled; }
+bool fake_weather_lens_drops_get(void*) { return g_lens_drops; }
+std::uint32_t fake_input_bindings_get(void*, const char*, std::size_t, const char* action, std::size_t action_length,
+                                      AckeeBinding* out, std::uint32_t capacity) {
+    if (std::string_view(action, action_length) != "forward") {
+        return 0;
+    }
+    for (std::uint32_t i = 0; i < capacity && i < g_input_bindings.size(); ++i) {
+        out[i] = g_input_bindings[i];
+    }
+    return static_cast<std::uint32_t>(g_input_bindings.size());
+}
+bool fake_input_bindings_set(void*, const char* context, std::size_t context_length, const char* action,
+                             std::size_t action_length, const AckeeBinding* bindings, std::uint32_t count) {
+    g_follow_up_calls += std::format("bind {}/{}", std::string_view(context, context_length),
+                                     std::string_view(action, action_length));
+    for (std::uint32_t i = 0; i < count; ++i) {
+        g_follow_up_calls +=
+            std::format(" {}:{}:{}:{}", bindings[i].kind, bindings[i].code, bindings[i].direction, bindings[i].threshold);
+    }
+    g_follow_up_calls += ";";
+    return std::string_view(action, action_length) == "forward";
+}
+void fake_ui_accessible(void*, std::uint32_t role, const char* label, std::size_t length, bool focused) {
+    g_follow_up_calls += std::format("widget {} {} {};", role, std::string_view(label, length), focused);
+}
+bool fake_ui_world_canvas_depth_test(void*, AckeeEntity e, bool depth_test) {
+    g_follow_up_calls += std::format("depth {} {};", e.index, depth_test);
+    return e.index == 9;
+}
+bool fake_crowd_bands_set(void*, AckeeEntity e, const AckeeCrowdBands* bands) {
+    g_follow_up_calls +=
+        std::format("bands {} {} {} {};", e.index, bands->near_distance, bands->mid_distance, bands->cull_distance);
+    return e.index == 9;
+}
+bool fake_crowd_bands_get(void*, AckeeEntity e, AckeeCrowdBands* out) {
+    if (e.index != 9) {
+        return false;
+    }
+    *out = AckeeCrowdBands{20.0f, 50.0f, 300.0f};
+    return true;
+}
+bool fake_impostor_set(void*, AckeeEntity e, const AckeeImpostor* impostor) {
+    g_follow_up_calls += std::format("impostor {} {} {} {} {} {} {};", e.index, impostor->distance, impostor->fade,
+                                     impostor->frames, impostor->resolution, impostor->hemisphere, impostor->shadows);
+    return e.index == 9;
+}
+bool fake_impostor_clear(void*, AckeeEntity e) { return e.index == 9; }
+std::uint32_t fake_particle_count(void*, AckeeEntity e) { return e.index == 9 ? 42 : 0; }
+std::uint64_t fake_particle_state_hash(void*, AckeeEntity e) { return e.index == 9 ? 0x1234'5678'9abc'def0ull : 0; }
+
+// ABI 1.48: crowd agents.
+struct CrowdAgentsProbe : ackee::Component {
+    using ackee::Component::add_crowd_agent;
+    using ackee::Component::crowd_agent;
+    using ackee::Component::crowd_agent_count;
+    using ackee::Component::crowd_arrived_count;
+    using ackee::Component::has_crowd_agents;
+    using ackee::Component::remove_crowd_agent;
+    using ackee::Component::set_crowd_agent_goal;
+};
+
+std::string g_crowd_agent_calls;
+std::uint32_t fake_crowd_agent_count(void*, AckeeEntity e) { return e.index == 9 ? 30 : 0; }
+std::uint32_t fake_crowd_arrived_count(void*, AckeeEntity e) { return e.index == 9 ? 4 : 0; }
+std::uint32_t fake_crowd_agent_add(void*, AckeeEntity e, const AckeeVec3* position, const AckeeVec3* goal) {
+    g_crowd_agent_calls += std::format("add {} {} {} {} {};", e.index, position->x, position->z, goal->x, goal->z);
+    return e.index == 9 ? 30 : ACKEE_NO_CROWD_AGENT;
+}
+bool fake_crowd_agent_remove(void*, AckeeEntity e, std::uint32_t agent) {
+    g_crowd_agent_calls += std::format("remove {} {};", e.index, agent);
+    return e.index == 9 && agent < 30;
+}
+bool fake_crowd_agent_set_goal(void*, AckeeEntity e, std::uint32_t agent, const AckeeVec3* goal) {
+    g_crowd_agent_calls += std::format("goal {} {} {} {};", e.index, agent, goal->x, goal->z);
+    return e.index == 9 && agent < 30;
+}
+bool fake_crowd_agent(void*, AckeeEntity e, std::uint32_t agent, AckeeCrowdAgent* out) {
+    if (e.index != 9 || agent >= 30) {
+        return false;
+    }
+    *out = AckeeCrowdAgent{AckeeVec3{1.0f, 0.0f, 2.0f}, AckeeVec3{0.5f, 0.0f, -0.5f}, AckeeVec3{20.0f, 0.0f, 10.0f},
+                           agent == 3 ? 1u : 0u, 2};
+    return true;
+}
+
+// ABI 1.47: required components and observers.
+struct ReactivityProbe : ackee::Component {
+    using ackee::Component::has_reactivity;
+    using ackee::Component::observe;
+    using ackee::Component::require_component;
+    using ackee::Component::stop_observing;
+    using ackee::Component::trigger_event;
+};
+
+std::string g_reactivity_calls;
+bool fake_component_require(void*, const char* component, std::size_t component_length, const char* required,
+                            std::size_t required_length) {
+    const std::string_view wanted(component, component_length);
+    const std::string_view needed(required, required_length);
+    g_reactivity_calls += std::format("require {} {};", wanted, needed);
+    return wanted != needed && needed != "Nothing";
+}
+std::uint32_t fake_observer_add(void*, AckeeEntity observer, const char* component, std::size_t component_length,
+                                const char* function, std::size_t function_length, std::uint32_t kind,
+                                const char* subject, std::size_t subject_length) {
+    const std::string_view watched(subject, subject_length);
+    g_reactivity_calls += std::format("observe {} {} {} {} {};", observer.index,
+                                      std::string_view(component, component_length),
+                                      std::string_view(function, function_length), kind, watched);
+    return observer.index == 7 && watched != "Nothing" ? 40 + kind : 0;
+}
+bool fake_observer_remove(void*, std::uint32_t id) {
+    g_reactivity_calls += std::format("stop {};", id);
+    return id == 41;
+}
+bool fake_event_trigger(void*, AckeeEntity e, const char* event, std::size_t length) {
+    g_reactivity_calls += std::format("trigger {} {};", e.index, std::string_view(event, length));
+    return e.index == 6 && length != 0;
+}
+
+// ABI 1.46: full-body IK.
+struct FullBodyProbe : ackee::Component {
+    using ackee::Component::clear_effector;
+    using ackee::Component::effector_error;
+    using ackee::Component::has_full_body;
+    using ackee::Component::pin_effector;
+    using ackee::Component::set_effector;
+    using ackee::Component::set_ik_body;
+    using ackee::Component::set_ik_joint;
+};
+
+std::string g_full_body_calls;
+bool fake_fbik_set_effector(void*, AckeeEntity e, const char* effector, std::size_t length, const AckeeVec3* position,
+                            const AckeeQuat* rotation, float weight) {
+    g_full_body_calls += std::format("set {} {} {} {};", std::string_view(effector, length), position->y,
+                                     rotation != nullptr, weight);
+    return e.index == 6 && std::string_view(effector, length) != "tail";
+}
+bool fake_fbik_pin_effector(void*, AckeeEntity e, const char* effector, std::size_t length, float weight) {
+    g_full_body_calls += std::format("pin {} {};", std::string_view(effector, length), weight);
+    return e.index == 6;
+}
+bool fake_fbik_clear_effector(void*, AckeeEntity e, const char* effector, std::size_t length) {
+    g_full_body_calls += std::format("clear {};", std::string_view(effector, length));
+    return e.index == 6;
+}
+bool fake_fbik_set_joint(void*, AckeeEntity e, const char* joint, std::size_t length, float stiffness,
+                         float max_degrees) {
+    g_full_body_calls += std::format("joint {} {} {};", std::string_view(joint, length), stiffness, max_degrees);
+    return e.index == 6 && std::string_view(joint, length) == "spine";
+}
+bool fake_fbik_set_body(void*, AckeeEntity e, float body_pull, float lean) {
+    g_full_body_calls += std::format("body {} {};", body_pull, lean);
+    return e.index == 6;
+}
+bool fake_fbik_effector_error(void*, AckeeEntity e, const char* effector, std::size_t length, float* out) {
+    if (e.index != 6 || std::string_view(effector, length) != "left_hand") {
+        return false;
+    }
+    *out = 0.125f;
+    return true;
+}
+
+// ABI 1.45: synths.
+struct SynthProbe : ackee::Component {
+    using ackee::Component::fire_synth_trigger;
+    using ackee::Component::has_synths;
+    using ackee::Component::play_synth;
+    using ackee::Component::play_synth_at;
+    using ackee::Component::set_synth_parameter;
+    using ackee::Component::set_synth_position;
+    using ackee::Component::stop_synth;
+    using ackee::Component::synth_parameter;
+    using ackee::Component::synth_playing;
+};
+
+std::string g_synth_calls;
+std::uint32_t fake_synth_play(void*, const char* path, std::size_t length, float volume) {
+    g_synth_calls += std::format("play {} {};", std::string_view(path, length), volume);
+    return std::string_view(path, length) == "engine.synth.ron" ? 4 : 0;
+}
+std::uint32_t fake_synth_play_at(void*, const char*, std::size_t, const AckeeVec3* at, float) {
+    g_synth_calls += std::format("at {};", at->x);
+    return 5;
+}
+bool fake_synth_set(void*, std::uint32_t synth, const char* name, std::size_t length, float value) {
+    g_synth_calls += std::format("set {} {} {};", synth, std::string_view(name, length), value);
+    return synth == 4 && std::string_view(name, length) == "rpm";
+}
+bool fake_synth_get(void*, std::uint32_t synth, const char*, std::size_t, float* out) {
+    if (synth != 4) {
+        return false;
+    }
+    *out = 2500.0f;
+    return true;
+}
+bool fake_synth_trigger(void*, std::uint32_t synth, const char* name, std::size_t length) {
+    g_synth_calls += std::format("trigger {} {};", synth, std::string_view(name, length));
+    return synth == 4;
+}
+bool fake_synth_set_position(void*, std::uint32_t synth, const AckeeVec3* at) {
+    g_synth_calls += std::format("move {} {};", synth, at->z);
+    return synth == 5;
+}
+bool fake_synth_stop(void*, std::uint32_t synth, float seconds) {
+    g_synth_calls += std::format("stop {} {};", synth, seconds);
+    return synth == 4;
+}
+bool fake_synth_playing(void*, std::uint32_t synth) { return synth == 4; }
+
+// ABI 1.44: crowds and post effects.
+struct ExtrasProbe : ackee::Component {
+    using ackee::Component::add_crowd_member;
+    using ackee::Component::crowd_member;
+    using ackee::Component::crowd_member_count;
+    using ackee::Component::enable_post_effect;
+    using ackee::Component::has_render_extras;
+    using ackee::Component::play_crowd_clip;
+    using ackee::Component::post_effect_parameter;
+    using ackee::Component::set_crowd_member;
+    using ackee::Component::set_post_effect_parameter;
+};
+
+std::string g_extras_calls;
+std::uint32_t fake_vat_member_count(void*, AckeeEntity e) { return e.index == 9 ? 12 : 0; }
+bool fake_vat_member(void*, AckeeEntity e, std::uint32_t member, AckeeVatMember* out) {
+    if (e.index != 9 || member >= 12) {
+        return false;
+    }
+    *out = AckeeVatMember{AckeeVec3{1.0f, 0.0f, 2.0f}, 0.5f, 1.0f, 1, 0.25f, 1.5f};
+    return true;
+}
+bool fake_vat_set_member(void*, AckeeEntity e, std::uint32_t member, const AckeeVatMember* value) {
+    g_extras_calls += std::format("set {} {} {};", member, value->clip, value->speed);
+    return e.index == 9 && member < 12;
+}
+std::uint32_t fake_vat_add_member(void*, AckeeEntity e, const AckeeVatMember*) {
+    return e.index == 9 ? 12 : ACKEE_NO_MEMBER;
+}
+bool fake_vat_play(void*, AckeeEntity e, std::uint32_t member, const char* clip, std::size_t length, float time,
+                   float speed) {
+    g_extras_calls += std::format("play {} {} {} {};", member, std::string_view(clip, length), time, speed);
+    return e.index == 9;
+}
+bool fake_post_effect_set(void*, const char* effect, std::size_t effect_length, const char* parameter,
+                          std::size_t parameter_length, float x, float, float, float w) {
+    g_extras_calls += std::format("post {} {} {} {};", std::string_view(effect, effect_length),
+                                  std::string_view(parameter, parameter_length), x, w);
+    return std::string_view(effect, effect_length) == "vignette";
+}
+bool fake_post_effect_get(void*, const char* effect, std::size_t effect_length, const char*, std::size_t,
+                          float* out) {
+    if (std::string_view(effect, effect_length) != "vignette") {
+        return false;
+    }
+    out[0] = 0.4f;
+    out[1] = 0.0f;
+    out[2] = 0.0f;
+    out[3] = 1.0f;
+    return true;
+}
+bool fake_post_effect_enable(void*, const char* effect, std::size_t effect_length, bool enabled) {
+    g_extras_calls += std::format("enable {} {};", std::string_view(effect, effect_length), enabled);
+    return std::string_view(effect, effect_length) == "vignette";
+}
+
+// ABI 1.43: destruction and soft bodies.
+struct DestructionProbe : ackee::Component {
+    using ackee::Component::destructible_damage;
+    using ackee::Component::destructible_hash;
+    using ackee::Component::destructible_shatter;
+    using ackee::Component::destructible_state;
+    using ackee::Component::destruction_damage_at;
+    using ackee::Component::has_destruction;
+    using ackee::Component::soft_body_impulse;
+    using ackee::Component::soft_body_set_compliance;
+    using ackee::Component::soft_body_volume;
+};
+
+std::string g_destruction_calls;
+std::uint32_t fake_destruction_damage_at(void*, AckeeVec3 point, float radius, float amount) {
+    g_destruction_calls += std::format("area {} {} {};", point.y, radius, amount);
+    return 3;
+}
+std::uint32_t fake_destructible_damage(void*, AckeeEntity e, AckeeVec3, float, float amount) {
+    g_destruction_calls += std::format("hit {} {};", e.index, amount);
+    return e.index == 7 ? 2 : 0;
+}
+std::uint32_t fake_destructible_shatter(void*, AckeeEntity e) { return e.index == 7 ? 40 : 0; }
+bool fake_destructible_state(void*, AckeeEntity e, AckeeDestructibleState* out) {
+    if (e.index != 7) {
+        return false;
+    }
+    *out = AckeeDestructibleState{16, 5, 40, 12};
+    return true;
+}
+std::uint64_t fake_destructible_hash(void*, AckeeEntity e) { return e.index == 7 ? 0x1234'5678'9abc'def0ULL : 0; }
+bool fake_soft_body_impulse(void*, AckeeEntity e, AckeeVec3, float, AckeeVec3 impulse) {
+    g_destruction_calls += std::format("push {} {};", e.index, impulse.y);
+    return e.index == 8;
+}
+float fake_soft_body_volume(void*, AckeeEntity e) { return e.index == 8 ? 0.97f : -1.0f; }
+bool fake_soft_body_set_compliance(void*, AckeeEntity e, float edge, float) {
+    g_destruction_calls += std::format("soft {} {};", e.index, edge);
+    return e.index == 8;
+}
+
+// ABI 1.42: staying connected.
+struct ConnectionProbe : ackee::Component {
+    using ackee::Component::connection_events;
+    using ackee::Component::has_staying_connected;
+    using ackee::Component::net_reconnecting;
+    using ackee::Component::voice_mute_player;
+    using ackee::Component::voice_sending;
+    using ackee::Component::voice_set_mode;
+    using ackee::Component::voice_set_muted;
+    using ackee::Component::voice_set_push_to_talk;
+    using ackee::Component::voice_set_range;
+    using ackee::Component::voice_set_volume;
+    using ackee::Component::voice_talking;
+};
+
+std::string g_voice_calls;
+bool fake_voice_set_mode(void*, std::uint32_t mode) {
+    g_voice_calls += std::format("mode {};", mode);
+    return mode <= ACKEE_TALK_OFF;
+}
+void fake_voice_set_push_to_talk(void*, bool held) { g_voice_calls += std::format("ptt {};", held); }
+void fake_voice_set_muted(void*, bool muted) { g_voice_calls += std::format("muted {};", muted); }
+void fake_voice_mute_player(void*, std::uint32_t client, bool muted) {
+    g_voice_calls += std::format("mute {} {};", client, muted);
+}
+void fake_voice_set_volume(void*, std::uint32_t client, float volume) {
+    g_voice_calls += std::format("volume {} {};", client, volume);
+}
+void fake_voice_set_range(void*, float metres) { g_voice_calls += std::format("range {};", metres); }
+bool fake_voice_talking(void*, std::uint32_t client) { return client == 2; }
+bool fake_voice_sending(void*) { return true; }
+std::uint32_t fake_net_connection_events(void*, AckeeConnectionEvent* out, std::uint32_t capacity) {
+    const std::array<AckeeConnectionEvent, 3> events{{
+        {ACKEE_CONNECTION_REJOINED, 2, 5},
+        {ACKEE_CONNECTION_HOST_LEFT, 1, 0},
+        {99, 0, 0},
+    }};
+    for (std::uint32_t i = 0; i < capacity && i < events.size(); ++i) {
+        out[i] = events[i];
+    }
+    return static_cast<std::uint32_t>(events.size());
+}
+bool fake_net_reconnecting(void*) { return true; }
+
+// ABI 1.41: local players and the pads' extras.
+struct PlayersProbe : ackee::Component {
+    using ackee::Component::haptic_pulse;
+    using ackee::Component::has_local_players;
+    using ackee::Component::on_steam_deck;
+    using ackee::Component::pad_capabilities;
+    using ackee::Component::pad_motion;
+    using ackee::Component::player_action_down;
+    using ackee::Component::player_action_pressed;
+    using ackee::Component::player_axis;
+    using ackee::Component::player_count;
+    using ackee::Component::player_events;
+    using ackee::Component::player_info;
+    using ackee::Component::player_pop_context;
+    using ackee::Component::player_push_context;
+    using ackee::Component::player_rebind;
+    using ackee::Component::player_rumble;
+    using ackee::Component::player_vector;
+    using ackee::Component::remove_player;
+    using ackee::Component::set_players_joining;
+    using ackee::Component::set_trigger_effect;
+};
+
+bool g_joining = false;
+std::string g_player_calls;
+void fake_players_set_joining(void*, bool on) { g_joining = on; }
+std::uint32_t fake_player_count(void*) { return 2; }
+bool fake_player_info(void*, std::uint32_t player, AckeePlayerInfo* out) {
+    if (player > 1) {
+        return false;
+    }
+    *out = player == 0 ? AckeePlayerInfo{0, ACKEE_PAD_FAMILY_NONE, false}
+                       : AckeePlayerInfo{3, ACKEE_PAD_FAMILY_STEAM, true};
+    return true;
+}
+bool fake_player_remove(void*, std::uint32_t player) { return player == 1; }
+std::uint32_t fake_player_events(void*, AckeePlayerEvent* out, std::uint32_t capacity) {
+    const AckeePlayerEvent events[] = {{ACKEE_PLAYER_JOINED, 1}, {ACKEE_PLAYER_LOST, 1}};
+    for (std::uint32_t i = 0; i < 2 && i < capacity; ++i) {
+        out[i] = events[i];
+    }
+    return 2;
+}
+bool fake_player_action_down(void*, std::uint32_t player, const char* action, std::size_t length) {
+    return player == 1 && std::string_view(action, length) == "Jump";
+}
+bool fake_player_action_pressed(void*, std::uint32_t player, const char*, std::size_t) { return player == 0; }
+float fake_player_axis(void*, std::uint32_t player, const char*, std::size_t) { return player == 1 ? -0.5f : 0.0f; }
+bool fake_player_vector(void*, std::uint32_t, const char*, std::size_t, AckeeVec2* out) {
+    *out = AckeeVec2{0.25f, 1.0f};
+    return true;
+}
+bool fake_player_context_push(void*, std::uint32_t player, const char* name, std::size_t length) {
+    g_player_calls += std::format("push {} {};", player, std::string_view(name, length));
+    return true;
+}
+bool fake_player_context_pop(void*, std::uint32_t player, const char* name, std::size_t length) {
+    g_player_calls += std::format("pop {} {};", player, std::string_view(name, length));
+    return true;
+}
+bool fake_player_rebind(void*, std::uint32_t player, const char* context, std::size_t context_length,
+                        const char* action, std::size_t action_length) {
+    g_player_calls += std::format("rebind {} {}/{};", player, std::string_view(context, context_length),
+                                  std::string_view(action, action_length));
+    return true;
+}
+bool fake_player_rumble(void*, std::uint32_t player, float strong, float, float) {
+    g_player_calls += std::format("rumble {} {};", player, strong);
+    return player == 1;
+}
+std::uint32_t fake_pad_capabilities(void*, std::uint32_t pad) {
+    return pad == 4 ? ACKEE_PAD_CAP_MOTION | ACKEE_PAD_CAP_ADAPTIVE_TRIGGERS : 0;
+}
+bool fake_pad_motion(void*, std::uint32_t pad, AckeePadMotion* out) {
+    if (pad != 4) {
+        return false;
+    }
+    *out = AckeePadMotion{AckeeVec3{0.0f, 2.0f, 0.0f}, AckeeVec3{0.0f, -9.8f, 0.0f}};
+    return true;
+}
+bool fake_pad_trigger_effect(void*, std::uint32_t pad, bool right, const AckeeTriggerEffect* effect) {
+    g_player_calls += std::format("trigger {} {} {} {};", pad, right, effect->kind, effect->end);
+    return pad == 4;
+}
+bool fake_pad_haptic(void*, std::uint32_t pad, bool right, float strength, float) {
+    g_player_calls += std::format("haptic {} {} {};", pad, right, strength);
+    return false;
+}
+bool fake_steam_deck(void*) { return true; }
+
+// ABI 1.40: UI and accessibility.
+struct UiProbe : ackee::Component {
+    using ackee::Component::has_ui_v2;
+    using ackee::Component::locale;
+    using ackee::Component::show_caption;
+    using ackee::Component::text;
+    using ackee::Component::text_count;
+    using ackee::Component::ui_border;
+    using ackee::Component::ui_linear_gradient;
+    using ackee::Component::ui_nine_slice;
+    using ackee::Component::ui_on_world;
+    using ackee::Component::ui_quad;
+    using ackee::Component::ui_radial_gradient;
+    using ackee::Component::ui_rich_text;
+    using ackee::Component::ui_rounded_rect;
+    using ackee::Component::ui_world_hit;
+    using ackee::Component::ui_world_target;
+};
+
+std::string g_ui_draws;
+std::string g_caption;
+std::uint32_t g_world_target = 0;
+void fake_ui_rounded_rect(void*, const AckeeRect*, float radius, const AckeeColor*) {
+    g_ui_draws += std::format("rounded {} ", radius);
+}
+void fake_ui_border(void*, const AckeeRect*, float width, float, const AckeeColor*) {
+    g_ui_draws += std::format("border {} ", width);
+}
+void fake_ui_linear_gradient(void*, const AckeeRect*, float, const AckeeColor* from, const AckeeColor*) {
+    g_ui_draws += std::format("linear {} ", from->r);
+}
+void fake_ui_radial_gradient(void*, const AckeeRect*, const AckeeColor*, const AckeeColor* outer) {
+    g_ui_draws += std::format("radial {} ", outer->a);
+}
+void fake_ui_nine_slice(void*, const AckeeRect*, const char* path, std::size_t length, const AckeeRect* slice,
+                        const AckeeRect*, const AckeeColor*) {
+    g_ui_draws += std::format("nine {} {} ", std::string_view(path, length), slice->x);
+}
+void fake_ui_quad(void*, const AckeeVec2*, const AckeeVec2*, float rotation, const AckeeColor*, const char*,
+                  std::size_t length, const AckeeRect* uv) {
+    g_ui_draws += std::format("quad {} {} {} ", rotation, length, uv->width);
+}
+void fake_ui_rich_text(void*, const AckeeVec2*, float, const AckeeColor*, std::uint32_t align, std::uint32_t,
+                       std::uint32_t bold, const char* text, std::size_t length) {
+    g_ui_draws += std::format("rich {} {} {} ", align, bold, std::string_view(text, length));
+}
+std::size_t fake_text_get(void*, const char* key, std::size_t key_length, const AckeeStr* args,
+                          std::size_t arg_count, char* out, std::size_t capacity) {
+    std::string answer(key, key_length);
+    for (std::size_t i = 0; i < arg_count; ++i) {
+        answer += std::format(" {}={}", std::string_view(args[2 * i].data, args[2 * i].length),
+                              std::string_view(args[2 * i + 1].data, args[2 * i + 1].length));
+    }
+    // Long enough that the SDK reads twice.
+    answer += std::string(80, '.');
+    std::memcpy(out, answer.data(), std::min(capacity, answer.size()));
+    return answer.size();
+}
+std::size_t fake_locale_get(void*, char* out, std::size_t capacity) {
+    const std::string_view locale = "pt-BR";
+    std::memcpy(out, locale.data(), std::min(capacity, locale.size()));
+    return locale.size();
+}
+bool fake_caption_show(void*, const char* speaker, std::size_t speaker_length, const char* text,
+                       std::size_t text_length, float) {
+    g_caption = std::format("{}: {}", std::string_view(speaker, speaker_length), std::string_view(text, text_length));
+    return true;
+}
+bool fake_ui_world_target(void*, AckeeEntity entity) {
+    g_world_target = entity.index;
+    return entity.index != 4;
+}
+bool fake_ui_world_hit(void*, AckeeEntity entity, AckeeVec2* out) {
+    *out = AckeeVec2{12.0f, 34.0f};
+    return entity.index == 5;
+}
+
+// ABI 1.38: a floating origin.
+struct OriginProbe : ackee::Component {
+    using ackee::Component::has_world_origin;
+    using ackee::Component::rebase_world_origin;
+    using ackee::Component::world_origin;
+};
+
+double g_rebased_x = 0.0;
+bool fake_world_origin_get(void*, AckeeWorldOrigin* out) {
+    *out = AckeeWorldOrigin{30720.0, 0.0, -2048.0, 15};
+    return true;
+}
+bool fake_world_origin_rebase(void*, double x, double, double) {
+    g_rebased_x = x;
+    return true;
+}
+
+// ABI 1.37: gameplay frameworks.
+struct FrameworksProbe : ackee::Component {
+    using ackee::Component::add_tag;
+    using ackee::Component::apply_effect;
+    using ackee::Component::attribute;
+    using ackee::Component::attribute_base;
+    using ackee::Component::claim_slot;
+    using ackee::Component::find_smart_slots;
+    using ackee::Component::has_gameplay_frameworks;
+    using ackee::Component::has_tag;
+    using ackee::Component::input_vector;
+    using ackee::Component::pop_input_context;
+    using ackee::Component::push_input_context;
+    using ackee::Component::rebind_action;
+    using ackee::Component::release_slot;
+    using ackee::Component::remove_effect;
+    using ackee::Component::remove_tag;
+    using ackee::Component::reset_binding;
+    using ackee::Component::set_attribute_base;
+    using ackee::Component::settle_effect;
+    using ackee::Component::table_cell;
+    using ackee::Component::table_rows;
+};
+
+struct FakeFrameworks {
+    std::vector<std::string> tags;
+    float health = 100.0f;
+    std::string context;
+    std::string rebound;
+} g_frameworks;
+bool fake_tag_add(void*, AckeeEntity, const char* tag, std::size_t length) {
+    g_frameworks.tags.emplace_back(tag, length);
+    return true;
+}
+bool fake_tag_remove(void*, AckeeEntity, const char* tag, std::size_t length) {
+    const std::string name(tag, length);
+    const auto found = std::find(g_frameworks.tags.begin(), g_frameworks.tags.end(), name);
+    if (found == g_frameworks.tags.end()) {
+        return false;
+    }
+    g_frameworks.tags.erase(found);
+    return true;
+}
+bool fake_tag_has(void*, AckeeEntity, const char* tag, std::size_t length) {
+    const std::string query(tag, length);
+    for (const std::string& t : g_frameworks.tags) {
+        if (t == query || t.starts_with(query + ".")) {
+            return true;
+        }
+    }
+    return false;
+}
+bool fake_attribute_get(void*, AckeeEntity, const char* name, std::size_t length, float* out) {
+    if (std::string_view(name, length) != "health") {
+        return false;
+    }
+    *out = g_frameworks.health * 0.5f;
+    return true;
+}
+bool fake_attribute_base(void*, AckeeEntity, const char* name, std::size_t length, float* out) {
+    if (std::string_view(name, length) != "health") {
+        return false;
+    }
+    *out = g_frameworks.health;
+    return true;
+}
+bool fake_attribute_set_base(void*, AckeeEntity, const char*, std::size_t, float value) {
+    g_frameworks.health = value;
+    return true;
+}
+std::uint64_t fake_effect_apply(void*, AckeeEntity, const char*, std::size_t, bool predicted) {
+    return predicted ? 8 : 7;
+}
+bool fake_effect_remove(void*, AckeeEntity, std::uint64_t id) { return id == 7; }
+bool fake_effect_settle(void*, AckeeEntity, std::uint64_t id, bool) { return id == 8; }
+bool fake_table_get(void*, const AckeeTableRef* ref, AckeeTableCell* out) {
+    const std::string_view column(ref->column, ref->column_length);
+    *out = AckeeTableCell{};
+    if (column == "damage") {
+        *out = AckeeTableCell{ACKEE_CELL_FLOAT, 0, 12, 12.5};
+    } else if (column == "label") {
+        out->kind = ACKEE_CELL_TEXT;
+    } else {
+        return false;
+    }
+    return true;
+}
+std::uint32_t fake_table_text(void*, const AckeeTableRef*, char* out, std::uint32_t capacity) {
+    const std::string_view text = "Rifle, \"M4\"";
+    if (out != nullptr) {
+        std::copy_n(text.data(), std::min<std::size_t>(capacity, text.size()), out);
+    }
+    return static_cast<std::uint32_t>(text.size());
+}
+std::uint32_t fake_table_rows(void*, const char*, std::size_t) { return 2; }
+std::uint32_t fake_table_row_key(void*, const char*, std::size_t, std::uint32_t index, char* out,
+                                 std::uint32_t capacity) {
+    const std::string_view key = index == 0 ? "rifle" : "pistol";
+    if (out != nullptr) {
+        std::copy_n(key.data(), std::min<std::size_t>(capacity, key.size()), out);
+    }
+    return static_cast<std::uint32_t>(key.size());
+}
+std::uint32_t fake_smart_object_find(void*, const char*, std::size_t, AckeeVec3, float, AckeeSmartSlot* out,
+                                     std::uint32_t capacity) {
+    if (out != nullptr && capacity >= 1) {
+        out[0] = AckeeSmartSlot{AckeeEntity{9, 1}, 1, AckeeVec3{2.0f, 0.0f, 0.5f}, 90.0f, 2.06f};
+    }
+    return 1;
+}
+bool fake_smart_object_claim(void*, AckeeEntity object, std::uint32_t slot, AckeeEntity) {
+    return object.index == 9 && slot == 1;
+}
+bool fake_smart_object_release(void*, AckeeEntity, std::uint32_t, AckeeEntity) { return true; }
+bool fake_input_context_push(void*, const char* name, std::size_t length) {
+    g_frameworks.context = std::string(name, length);
+    return true;
+}
+bool fake_input_context_pop(void*, const char* name, std::size_t length) {
+    return g_frameworks.context == std::string_view(name, length);
+}
+AckeeVec2 fake_input_vector(void*, const char*, std::size_t) { return AckeeVec2{-0.5f, 0.5f}; }
+bool fake_input_rebind(void*, const char* context, std::size_t context_length, const char* action,
+                       std::size_t action_length) {
+    g_frameworks.rebound = std::string(context, context_length) + "/" + std::string(action, action_length);
+    return true;
+}
+bool fake_input_rebind_reset(void*, const char*, std::size_t, const char*, std::size_t) { return true; }
+
+// ABI 1.36: the weather over the world.
+struct WeatherMapProbe : ackee::Component {
+    using ackee::Component::has_weather_map;
+    using ackee::Component::season;
+    using ackee::Component::set_forecast;
+    using ackee::Component::spawn_storm;
+    using ackee::Component::storms;
+    using ackee::Component::weather_at;
+};
+
+struct FakeWeatherMap {
+    float storm_radius = 0.0f;
+    std::string forecast;
+} g_weather_map;
+bool fake_weather_at(void*, AckeeVec3 at, AckeeWeatherSample* out) {
+    *out = AckeeWeatherSample{};
+    out->temperature = at.y > 1000.0f ? -4.0f : 12.0f;
+    out->kind = at.y > 1000.0f ? ACKEE_PRECIPITATION_SNOW : ACKEE_PRECIPITATION_RAIN;
+    out->precipitation = 0.5f;
+    out->visibility = 800.0f;
+    return true;
+}
+std::uint64_t fake_weather_storm_spawn(void*, float, float, const AckeeStormCell* cell) {
+    g_weather_map.storm_radius = cell->radius;
+    return 42;
+}
+std::uint32_t fake_weather_storms(void*, AckeeStorm* out, std::uint32_t capacity) {
+    if (out != nullptr && capacity >= 1) {
+        out[0] = AckeeStorm{42, -300.0f, 20.0f, 12.0f, 0.5f};
+    }
+    return 1;
+}
+bool fake_weather_forecast_set(void*, const char* path, std::size_t length) {
+    g_weather_map.forecast = std::string(path, length);
+    return true;
+}
+bool fake_season_get(void*, AckeeSeason* out) {
+    *out = AckeeSeason{ACKEE_SEASON_AUTUMN, 0.25f, -0.1f};
+    return true;
+}
+
+// ABI 1.35: water.
+struct WaterProbe : ackee::Component {
+    using ackee::Component::has_water;
+    using ackee::Component::in_water;
+    using ackee::Component::set_buoyancy;
+    using ackee::Component::water_depth_at;
+    using ackee::Component::water_flow_at;
+    using ackee::Component::water_height_at;
+};
+
+struct FakeWater {
+    float density = 0.0f;
+    float linear_drag = 0.0f;
+    float angular_drag = 0.0f;
+} g_water;
+bool fake_water_height_at(void*, float x, float, float* out) {
+    *out = 1.5f + x * 0.0f;
+    return x >= 0.0f;
+}
+bool fake_water_depth_at(void*, float x, float, float* out) {
+    *out = 4.0f;
+    return x >= 0.0f;
+}
+bool fake_water_flow_at(void*, float x, float, AckeeVec3* out) {
+    *out = AckeeVec3{2.0f, 0.0f, -1.0f};
+    return x >= 0.0f;
+}
+bool fake_buoyancy_set(void*, AckeeEntity, float density, float linear_drag, float angular_drag) {
+    g_water = FakeWater{density, linear_drag, angular_drag};
+    return true;
+}
+bool fake_in_water(void*, AckeeEntity e) { return e.index == 7; }
+
+// ABI 1.34: procedural terrain.
+struct TerrainGenProbe : ackee::Component {
+    using ackee::Component::has_terrain_gen;
+    using ackee::Component::terrain_biome_at;
+    using ackee::Component::terrain_scatter_near;
+};
+
+struct FakeTerrainGen {
+    std::string layer = "unset";
+    float radius = 0.0f;
+} g_terrain_gen;
+std::int32_t fake_terrain_biome_at(void*, float x, float, char* name, std::size_t capacity, std::size_t* length) {
+    if (x < 0.0f) {
+        *length = 0;
+        return -1;
+    }
+    // A long name, so the SDK has to ask twice.
+    const std::string biome = "temperate broadleaf and mixed forest of the lower valley floor";
+    std::memcpy(name, biome.data(), std::min(capacity, biome.size()));
+    *length = biome.size();
+    return 2;
+}
+std::uint32_t fake_terrain_scatter_near(void*, const char* layer, std::size_t length, AckeeVec3 center,
+                                        float radius, AckeeScatterPoint* out, std::uint32_t capacity) {
+    g_terrain_gen.layer = std::string(layer, length);
+    g_terrain_gen.radius = radius;
+    for (std::uint32_t i = 0; i < std::min<std::uint32_t>(capacity, 3); ++i) {
+        out[i] = AckeeScatterPoint{AckeeVec3{center.x + float(i), center.y, center.z}, 0.5f * float(i), 1.0f};
+    }
+    return 3;
+}
+
+// ABI 1.33: the sky.
+struct SkyProbe : ackee::Component {
+    using ackee::Component::has_sky;
+    using ackee::Component::sky_blend;
+    using ackee::Component::sky_exposure;
+    using ackee::Component::sky_rotation;
+    using ackee::Component::sky_set;
+};
+
+struct FakeSky {
+    std::string set = "unset";
+    std::string blended = "unset";
+    float seconds = -1.0f;
+    float rotation = 0.0f;
+    float exposure = 0.0f;
+} g_sky;
+bool fake_sky_set(void*, const char* path, std::size_t length) {
+    g_sky.set = path == nullptr ? std::string("<none>") : std::string(path, length);
+    return true;
+}
+bool fake_sky_blend(void*, const char* path, std::size_t length, float seconds) {
+    g_sky.blended = path == nullptr ? std::string("<none>") : std::string(path, length);
+    g_sky.seconds = seconds;
+    return true;
+}
+void fake_sky_rotation(void*, float degrees) { g_sky.rotation = degrees; }
+void fake_sky_exposure(void*, float ev) { g_sky.exposure = ev; }
+
+// ABI 1.32: vehicles.
+struct VehicleProbe : ackee::Component {
+    using ackee::Component::has_vehicles;
+    using ackee::Component::set_vehicle_input;
+    using ackee::Component::vehicle_state;
+    using ackee::Component::vehicle_wheel;
+};
+
+struct FakeVehicle {
+    AckeeVehicleInput input{};
+} g_vehicle;
+bool fake_vehicle_set_input(void*, AckeeEntity entity, const AckeeVehicleInput* input) {
+    if (entity.index != 7) {
+        return false;
+    }
+    g_vehicle.input = *input;
+    return true;
+}
+bool fake_vehicle_state(void*, AckeeEntity entity, AckeeVehicleState* out) {
+    if (entity.index != 7) {
+        return false;
+    }
+    *out = AckeeVehicleState{2, 3100.0f, 12.5f, 0.1f, 4, 3};
+    return true;
+}
+bool fake_vehicle_wheel(void*, AckeeEntity entity, std::uint32_t wheel, AckeeVehicleWheel* out) {
+    if (entity.index != 7 || wheel >= 4) {
+        return false;
+    }
+    out->position = AckeeVec3{static_cast<float>(wheel), 0.35f, 0.0f};
+    out->rotation = AckeeQuat{0.0f, 0.0f, 0.0f, 1.0f};
+    out->suspension_length = 0.3f;
+    out->slip = 0.05f;
+    out->load = 1700.0f;
+    out->contact = wheel != 3;
+    out->sliding = false;
+    return true;
+}
 
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
@@ -1922,6 +3407,235 @@ const AckeeApi g_api{
     fake_asset_state,
     fake_foot_features_set,
     fake_foot_state,
+    fake_event_bind,
+    fake_event_unbind,
+    fake_component_has,
+    fake_component_add,
+    fake_component_remove,
+    fake_entities_with_component,
+    fake_audio_bus_volume_set,
+    fake_audio_bus_volume_get,
+    fake_overlap_sphere,
+    fake_overlap_box,
+    fake_overlap_capsule,
+    fake_character_resize,
+    fake_audio_bus_find,
+    fake_audio_bus_filter_set,
+    fake_audio_snapshot_blend,
+    fake_sound_filter_set,
+    fake_sound_container_play,
+    fake_sound_container_play_at,
+    fake_music_play,
+    fake_music_stinger,
+    fake_music_intensity_set,
+    fake_music_stop,
+    fake_sequence_play,
+    fake_sequence_stop,
+    fake_sequence_time,
+    fake_montage_play,
+    fake_montage_stop,
+    fake_montage_jump,
+    fake_montage_state,
+    fake_property_clip_play,
+    fake_property_clip_stop,
+    fake_scene_add,
+    fake_scene_remove,
+    fake_scene_added_state,
+    fake_scene_change,
+    fake_scene_change_progress,
+    fake_achievement_unlock,
+    fake_achievement_unlocked,
+    fake_stat_set,
+    fake_stat_get,
+    fake_leaderboard_submit,
+    fake_presence_set,
+    fake_overlay_active,
+    fake_lobby_create,
+    fake_lobby_join,
+    fake_lobby_leave,
+    fake_lobby_invite,
+    fake_lobby_take_invite,
+    fake_net_host_relay,
+    fake_net_join_relay,
+    fake_test_fail,
+    fake_test_pass,
+    fake_bb_get_bool,
+    fake_bb_get_int,
+    fake_bb_get_float,
+    fake_bb_get_vector,
+    fake_bb_get_entity,
+    fake_bb_get_name,
+    fake_bb_set_bool,
+    fake_bb_set_int,
+    fake_bb_set_float,
+    fake_bb_set_vector,
+    fake_bb_set_entity,
+    fake_bb_set_name,
+    fake_bb_clear,
+    fake_bb_is_set,
+    fake_behaviour_start,
+    fake_behaviour_set_running,
+    fake_behaviour_running,
+    fake_behaviour_task,
+    fake_behaviour_finish_task,
+    fake_perception_noise,
+    fake_perception_damage,
+    fake_perception_target,
+    fake_perception_sense,
+    fake_perception_forget,
+    fake_env_query,
+    fake_vehicle_set_input,
+    fake_vehicle_state,
+    fake_vehicle_wheel,
+    fake_sky_set,
+    fake_sky_blend,
+    fake_sky_rotation,
+    fake_sky_exposure,
+    fake_terrain_biome_at,
+    fake_terrain_scatter_near,
+    fake_water_height_at,
+    fake_water_depth_at,
+    fake_water_flow_at,
+    fake_buoyancy_set,
+    fake_in_water,
+    fake_weather_at,
+    fake_weather_storm_spawn,
+    fake_weather_storms,
+    fake_weather_forecast_set,
+    fake_season_get,
+    fake_tag_add,
+    fake_tag_remove,
+    fake_tag_has,
+    fake_attribute_get,
+    fake_attribute_base,
+    fake_attribute_set_base,
+    fake_effect_apply,
+    fake_effect_remove,
+    fake_effect_settle,
+    fake_table_get,
+    fake_table_text,
+    fake_table_rows,
+    fake_table_row_key,
+    fake_smart_object_find,
+    fake_smart_object_claim,
+    fake_smart_object_release,
+    fake_input_context_push,
+    fake_input_context_pop,
+    fake_input_vector,
+    fake_input_rebind,
+    fake_input_rebind_reset,
+    fake_world_origin_get,
+    fake_world_origin_rebase,
+    fake_body2d_velocity,
+    fake_body2d_set_velocity,
+    fake_body2d_impulse,
+    fake_raycast_2d,
+    fake_character2d_move,
+    fake_tile_get,
+    fake_tile_set,
+    fake_tile_paint_terrain,
+    fake_skeleton2d_play,
+    fake_light2d_set,
+    fake_ui_rounded_rect,
+    fake_ui_border,
+    fake_ui_linear_gradient,
+    fake_ui_radial_gradient,
+    fake_ui_nine_slice,
+    fake_ui_quad,
+    fake_ui_rich_text,
+    fake_text_get,
+    fake_locale_get,
+    fake_caption_show,
+    fake_ui_world_target,
+    fake_ui_world_hit,
+    fake_players_set_joining,
+    fake_player_count,
+    fake_player_info,
+    fake_player_remove,
+    fake_player_events,
+    fake_player_action_down,
+    fake_player_action_pressed,
+    fake_player_axis,
+    fake_player_vector,
+    fake_player_context_push,
+    fake_player_context_pop,
+    fake_player_rebind,
+    fake_player_rumble,
+    fake_pad_capabilities,
+    fake_pad_motion,
+    fake_pad_trigger_effect,
+    fake_pad_haptic,
+    fake_steam_deck,
+    fake_voice_set_mode,
+    fake_voice_set_push_to_talk,
+    fake_voice_set_muted,
+    fake_voice_mute_player,
+    fake_voice_set_volume,
+    fake_voice_set_range,
+    fake_voice_talking,
+    fake_voice_sending,
+    fake_net_connection_events,
+    fake_net_reconnecting,
+    fake_destruction_damage_at,
+    fake_destructible_damage,
+    fake_destructible_shatter,
+    fake_destructible_state,
+    fake_destructible_hash,
+    fake_soft_body_impulse,
+    fake_soft_body_volume,
+    fake_soft_body_set_compliance,
+    fake_vat_member_count,
+    fake_vat_member,
+    fake_vat_set_member,
+    fake_vat_add_member,
+    fake_vat_play,
+    fake_post_effect_set,
+    fake_post_effect_get,
+    fake_post_effect_enable,
+    fake_synth_play,
+    fake_synth_play_at,
+    fake_synth_set,
+    fake_synth_get,
+    fake_synth_trigger,
+    fake_synth_set_position,
+    fake_synth_stop,
+    fake_synth_playing,
+    fake_fbik_set_effector,
+    fake_fbik_pin_effector,
+    fake_fbik_clear_effector,
+    fake_fbik_set_joint,
+    fake_fbik_set_body,
+    fake_fbik_effector_error,
+    fake_component_require,
+    fake_observer_add,
+    fake_observer_remove,
+    fake_event_trigger,
+    fake_crowd_agent_count,
+    fake_crowd_arrived_count,
+    fake_crowd_agent_add,
+    fake_crowd_agent_remove,
+    fake_crowd_agent_set_goal,
+    fake_crowd_agent,
+    fake_net_set_host_migration,
+    fake_net_host_migration,
+    fake_platform_services_reason,
+    fake_save_delete,
+    fake_sky_image_weight,
+    fake_sky_night_set,
+    fake_audio_bus_eq_set,
+    fake_sound_eq_set,
+    fake_weather_lens_drops_set,
+    fake_weather_lens_drops_get,
+    fake_input_bindings_get,
+    fake_input_bindings_set,
+    fake_ui_accessible,
+    fake_ui_world_canvas_depth_test,
+    fake_crowd_bands_set,
+    fake_crowd_bands_get,
+    fake_impostor_set,
+    fake_impostor_clear,
+    fake_particle_count,
+    fake_particle_state_hash,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -2352,6 +4066,16 @@ int main() {
         const auto index = static_cast<std::size_t>(rigged - desc->components);
         const AckeeComponentExt& ext = desc->ext->component_ext[index];
         check(ext.on_fixed_tick != nullptr, "on_fixed_tick exported");
+        // ABI 1.49: what `ACKEE_REQUIRE` declared, in order.
+        check(ext.requirement_count == 2 && ext.requirement_size == sizeof(AckeeRequirementInfo) &&
+                  ext.requirements != nullptr &&
+                  std::string_view(ext.requirements[0].required.data, ext.requirements[0].required.length) ==
+                      "Mover" &&
+                  std::string_view(ext.requirements[1].required.data, ext.requirements[1].required.length) ==
+                      "Transform",
+              "Rigged's requirements");
+        const AckeeComponentExt& mover_ext = desc->ext->component_ext[static_cast<std::size_t>(mover - desc->components)];
+        check(mover_ext.requirement_count == 0 && mover_ext.requirements == nullptr, "Mover requires nothing");
         auto rigged_memory = allocate(*rigged);
         check(rigged->construct(rigged_memory.get()) == ACKEE_OK, "construct rigged");
         check(ext.on_fixed_tick(rigged_memory.get(), &ctx, 0.02f) == ACKEE_OK, "fixed tick");
@@ -2653,6 +4377,1067 @@ int main() {
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 
+    // ABI 1.25: bindings and components by type, here and on 1.24, where the SDK answers for
+    // the engine without calling it.
+    {
+        BindingsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_event_bindings(), "the fake host is ABI 1.25 or newer");
+        const ackee::Entity door{AckeeEntity{7, 3}};
+        const ackee::Entity guard{AckeeEntity{9, 1}};
+        check(probe.bind_event(door, "opened", guard, "game.Guard", "on_opened") && g_bindings.source == 7 &&
+                  g_bindings.listener == 9 && g_bindings.event == "opened" && g_bindings.component == "game.Guard",
+              "a binding goes to the engine as given");
+        check(!probe.bind_event(door, "opened", guard, "game.Guard", "nowhere"), "a refused binding is false");
+        check(probe.unbind_event(door, "opened", guard, "game.Guard", "on_opened") &&
+                  !probe.unbind_event(door, "shut", guard, "game.Guard", "on_opened"),
+              "an unbinding");
+        check(probe.has_component(door, "game.Door") && !probe.has_component(guard, "game.Door"),
+              "a component by type");
+        check(probe.add_component(guard, "game.Torch") && g_bindings.added == "game.Torch" &&
+                  !probe.add_component(door, "game.Door"),
+              "an addition, and one the entity already has refused");
+        check(probe.remove_component(door, "game.Door") && !probe.remove_component(door, "game.Torch"),
+              "a removal");
+        const auto doors = probe.entities_with("game.Door");
+        check(doors.size() == 20 && doors.front().raw().index == 100 && doors.back().raw().index == 119 &&
+                  g_bindings.capacity_asked == 20,
+              "every entity holding it, the buffer grown to fit");
+        check(probe.entities_with("game.Nothing").empty(), "none of a type nobody holds");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_EVENT_BIND_MINOR - 1;
+        old_api.event_bind = nullptr;
+        old_api.event_unbind = nullptr;
+        old_api.component_has = nullptr;
+        old_api.component_add = nullptr;
+        old_api.component_remove = nullptr;
+        old_api.entities_with_component = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        const std::uint32_t binds = g_bindings.binds;
+        check(!probe.has_event_bindings() && !probe.bind_event(door, "opened", guard, "game.Guard", "on_opened") &&
+                  !probe.unbind_event(door, "opened", guard, "game.Guard", "on_opened") &&
+                  !probe.has_component(door, "game.Door") && !probe.add_component(guard, "game.Torch") &&
+                  !probe.remove_component(door, "game.Door") && probe.entities_with("game.Door").empty() &&
+                  g_bindings.binds == binds,
+              "an older host has none of them, and nothing is called");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.26: bus volumes, overlaps without a sensor and a crouch, here and on 1.25.
+    {
+        ShipshapeProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_shipshape(), "the fake host is ABI 1.26 or newer");
+        check(probe.set_bus_volume(ackee::Bus::Music, 0.3f) && g_ship.bus == ACKEE_BUS_MUSIC && g_ship.volume == 0.3f &&
+                  probe.bus_volume(ackee::Bus::Music) == 0.3f && probe.bus_volume(ackee::Bus::Sfx) == 1.0f,
+              "a bus volume set and read back");
+        const auto sphere = probe.overlap_sphere(ackee::Vec3{1.0f, 2.0f, 3.0f}, 1.5f, ackee::LayerMask{6});
+        check(sphere.size() == 2 && sphere[0].raw().index == 4 && sphere[1].raw().index == 9 &&
+                  g_ship.center.y == 2.0f && g_ship.radius == 1.5f && g_ship.mask == 6,
+              "a sphere's overlaps, every one");
+        check(probe.overlap_box(ackee::Vec3{}, ackee::Vec3{0.5f, 1.0f, 0.5f}, ackee::Quat::identity()).size() == 2 &&
+                  g_ship.half_extents.y == 1.0f && g_ship.mask == ackee::LayerMask::all().bits,
+              "a box's");
+        check(probe.overlap_capsule(ackee::Vec3{}, 0.8f, 0.3f, ackee::Quat::identity()).size() == 2 &&
+                  g_ship.half_height == 0.8f && g_ship.radius == 0.3f,
+              "a capsule's");
+        check(probe.resize_character(0.2f) && !probe.resize_character(0.9f) && g_ship.half_height == 0.9f,
+              "a crouch, and standing up refused");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SHIPSHAPE_MINOR - 1;
+        old_api.audio_bus_volume_set = nullptr;
+        old_api.audio_bus_volume_get = nullptr;
+        old_api.overlap_sphere = nullptr;
+        old_api.overlap_box = nullptr;
+        old_api.overlap_capsule = nullptr;
+        old_api.character_resize = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_shipshape() && !probe.set_bus_volume(ackee::Bus::Music, 0.5f) &&
+                  probe.bus_volume(ackee::Bus::Music) == 1.0f && probe.overlap_sphere(ackee::Vec3{}, 1.0f).empty() &&
+                  !probe.resize_character(0.2f),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.28: sequences, property clips and montages, here and on 1.27.
+    {
+        ActionProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_action(), "the fake host is ABI 1.28 or newer");
+        const ackee::SequenceHandle intro = probe.play_sequence("cutscenes/intro.sequence.ron");
+        check(intro && intro.handle == 5 && probe.sequence_time(intro) == 1.25f, "a sequence plays");
+        check(!probe.play_sequence("missing.sequence.ron"), "one that does not load has no handle");
+        check(probe.stop_sequence(intro) && !probe.sequence_time(intro).has_value() && !probe.stop_sequence(intro),
+              "and stops once");
+        const ackee::Entity hero{AckeeEntity{12, 2}};
+        const ackee::MontageId punch = probe.play_montage(hero, "UpperBody", "montages/punch.montage.ron", "Second");
+        check(punch.id == 9 && g_action.slot == "UpperBody" && g_action.montage == "montages/punch.montage.ron" &&
+                  g_action.section == "Second" && g_action.entity == ((std::uint64_t{2} << 32) | 12),
+              "a montage into a slot, from a section");
+        probe.play_montage(hero, "UpperBody", "Wave");
+        check(g_action.section.empty(), "no section is its start");
+        check(probe.montage_state(hero, punch) == ackee::MontageState::Interrupted &&
+                  probe.montage_state(hero, ackee::MontageId{3}) == ackee::MontageState::Unknown,
+              "its state");
+        check(probe.stop_montage(hero, "UpperBody") && g_action.seconds == 0.2f, "stopped over the default blend");
+        check(probe.jump_montage(hero, "UpperBody", "Finish") && !probe.jump_montage(hero, "UpperBody", "Nowhere"),
+              "jumped to a section");
+        check(probe.play_property_clip(hero, "clips/door.propclip.ron") &&
+                  !probe.play_property_clip(hero, "clips/door.txt") && probe.stop_property_clip(hero),
+              "a property clip");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_ACTION_MINOR - 1;
+        old_api.sequence_play = nullptr;
+        old_api.sequence_stop = nullptr;
+        old_api.sequence_time = nullptr;
+        old_api.montage_play = nullptr;
+        old_api.montage_stop = nullptr;
+        old_api.montage_jump = nullptr;
+        old_api.montage_state = nullptr;
+        old_api.property_clip_play = nullptr;
+        old_api.property_clip_stop = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_action() && !probe.play_sequence("cutscenes/intro.sequence.ron") &&
+                  !probe.sequence_time(ackee::SequenceHandle{5}).has_value() &&
+                  !probe.play_montage(hero, "UpperBody", "Wave") &&
+                  probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
+                  !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.49: what the phases since 1.44 left for a call, here and on 1.48.
+    {
+        FollowUpsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_follow_up_calls.clear();
+        const ackee::Entity nine = ackee::Entity(AckeeEntity{9, 1});
+        const ackee::Entity other = ackee::Entity(AckeeEntity{3, 1});
+        check(probe.has_host_migration() && probe.net_set_host_migration(true) && probe.net_host_migration() &&
+                  !probe.net_set_host_migration(false) && !probe.net_host_migration(),
+              "host migration");
+        check(probe.has_services_reason() && probe.platform_services_reason() == "the game has no Steam app id",
+              "the store's reason");
+        check(probe.has_save_delete() && probe.delete_save("slot1") && !probe.delete_save("slot2"), "saves deleted");
+        check(probe.has_sky_night(), "the sky's night");
+        probe.sky_image_weight(0.25f);
+        probe.sky_night(2.0f, true);
+        check(probe.has_eq() && probe.set_bus_eq(ackee::Bus::Music, ackee::EqBand::Peak, 3000.0f, -6.0f, 1.4f, 0.5f) &&
+                  probe.set_sound_eq(ackee::Sound{7}, ackee::EqBand::HighShelf, 8000.0f, 3.0f, 0.7f) &&
+                  !probe.set_sound_eq(ackee::Sound{}, ackee::EqBand::LowShelf, 100.0f, 0.0f, 1.0f),
+              "equalisers");
+        check(probe.has_lens_drops() && probe.lens_drops(), "lens drops on");
+        probe.set_lens_drops(false);
+        check(!probe.lens_drops(), "lens drops off");
+        g_lens_drops = true;
+        const std::vector<ackee::InputBinding> bindings = probe.input_bindings("", "forward");
+        check(probe.has_input_bindings() && bindings.size() == 2 &&
+                  bindings[0] == ackee::InputBinding::key(ackee::Key::W) &&
+                  bindings[1] == ackee::InputBinding::pad_axis(ackee::PadAxis::LeftY, false, 0.5f) &&
+                  probe.input_bindings("", "jump").empty(),
+              "bindings read");
+        const std::vector<ackee::InputBinding> two{ackee::InputBinding::key(ackee::Key::Up),
+                                                   ackee::InputBinding::pad_axis(ackee::PadAxis::LeftY, true, 0.25f)};
+        check(probe.set_input_bindings("on_foot", "forward", two) &&
+                  !probe.set_input_bindings("", "jump", std::span<const ackee::InputBinding>{}),
+              "bindings set");
+        check(probe.has_accessible(), "widgets for a screen reader");
+        probe.ui_accessible(ackee::AccessRole::Slider, "Volume: 80%", true);
+        check(probe.set_world_canvas_depth_test(nine, true) && !probe.set_world_canvas_depth_test(other, false),
+              "a world canvas's depth test");
+        check(probe.has_crowd_bands() && probe.crowd_bands(nine) == ackee::CrowdBands{20.0f, 50.0f, 300.0f} &&
+                  !probe.crowd_bands(other) && probe.set_crowd_bands(nine, ackee::CrowdBands{10.0f, 40.0f, 0.0f}) &&
+                  !probe.set_crowd_bands(other, ackee::CrowdBands{}),
+              "a crowd's bands");
+        check(probe.has_impostors() && probe.set_impostor(nine, ackee::Impostor{}) &&
+                  !probe.set_impostor(other, ackee::Impostor{30.0f, 2.0f, 4, 64, false, false}) &&
+                  probe.clear_impostor(nine) && !probe.clear_impostor(other),
+              "impostors");
+        check(probe.has_particle_state() && probe.particle_count(nine) == 42 && probe.particle_count(other) == 0 &&
+                  probe.particle_state_hash(nine) == 0x1234'5678'9abc'def0ull && probe.particle_state_hash(other) == 0,
+              "particles");
+        check(g_follow_up_calls ==
+                  "delete slot1;delete slot2;image 0.25;night 2 true;bus eq 3 1 3000 -6 1.4 0.5;"
+                  "sound eq 7 2 8000 3 0.7 0;sound eq 0 0 100 0 1 0;bind on_foot/forward 0:44:0:0 4:1:1:0.25;"
+                  "bind /jump;widget 3 Volume: 80% true;depth 9 true;depth 3 false;bands 9 10 40 0;bands 3 0 0 0;"
+                  "impostor 9 60 6 8 128 1 1;impostor 3 30 2 4 64 0 0;",
+              std::format("the calls: {}", g_follow_up_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_REQUIREMENTS_MINOR - 1;
+        old_api.net_set_host_migration = nullptr;
+        old_api.net_host_migration = nullptr;
+        old_api.platform_services_reason = nullptr;
+        old_api.save_delete = nullptr;
+        old_api.sky_image_weight = nullptr;
+        old_api.sky_night_set = nullptr;
+        old_api.audio_bus_eq_set = nullptr;
+        old_api.sound_eq_set = nullptr;
+        old_api.weather_lens_drops_set = nullptr;
+        old_api.weather_lens_drops_get = nullptr;
+        old_api.input_bindings_get = nullptr;
+        old_api.input_bindings_set = nullptr;
+        old_api.ui_accessible = nullptr;
+        old_api.ui_world_canvas_depth_test = nullptr;
+        old_api.crowd_bands_set = nullptr;
+        old_api.crowd_bands_get = nullptr;
+        old_api.impostor_set = nullptr;
+        old_api.impostor_clear = nullptr;
+        old_api.particle_count = nullptr;
+        old_api.particle_state_hash = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        g_follow_up_calls.clear();
+        probe.sky_image_weight(0.5f);
+        probe.sky_night(1.0f, false);
+        probe.set_lens_drops(false);
+        probe.ui_accessible(ackee::AccessRole::Button, "Quit", false);
+        check(!probe.has_host_migration() && !probe.net_set_host_migration(true) && !probe.net_host_migration() &&
+                  !probe.has_services_reason() && !probe.platform_services_reason() && !probe.has_save_delete() &&
+                  !probe.delete_save("slot1") && !probe.has_sky_night() && !probe.has_eq() &&
+                  !probe.set_bus_eq(ackee::Bus::Music, ackee::EqBand::Peak, 3000.0f, -6.0f, 1.4f) &&
+                  !probe.set_sound_eq(ackee::Sound{7}, ackee::EqBand::Peak, 3000.0f, -6.0f, 1.4f) &&
+                  !probe.has_lens_drops() && !probe.lens_drops() && !probe.has_input_bindings() &&
+                  probe.input_bindings("", "forward").empty() && !probe.set_input_bindings("", "forward", two) &&
+                  !probe.has_accessible() && !probe.set_world_canvas_depth_test(nine, true) &&
+                  !probe.has_crowd_bands() && !probe.crowd_bands(nine) &&
+                  !probe.set_crowd_bands(nine, ackee::CrowdBands{}) && !probe.has_impostors() &&
+                  !probe.set_impostor(nine, ackee::Impostor{}) && !probe.clear_impostor(nine) &&
+                  !probe.has_particle_state() && probe.particle_count(nine) == 0 &&
+                  probe.particle_state_hash(nine) == 0 && g_follow_up_calls.empty() && g_lens_drops,
+              "an older host has none of the 1.49 calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.48: crowd agents, here and on 1.47.
+    {
+        CrowdAgentsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_crowd_agent_calls.clear();
+        const ackee::Entity crowd = ackee::Entity(AckeeEntity{9, 1});
+        const ackee::Entity other = ackee::Entity(AckeeEntity{3, 1});
+        check(probe.has_crowd_agents() && probe.crowd_agent_count(crowd) == 30 && probe.crowd_agent_count(other) == 0 &&
+                  probe.crowd_arrived_count(crowd) == 4 && probe.crowd_arrived_count(other) == 0,
+              "a walking crowd's counts");
+        check(probe.add_crowd_agent(crowd, ackee::Vec3{0.0f, 5.0f, -5.0f}, ackee::Vec3{20.0f, 0.0f, 10.0f}) == 30u &&
+                  !probe.add_crowd_agent(other, ackee::Vec3{}, ackee::Vec3{}),
+              "agents added");
+        const std::optional<ackee::CrowdAgent> agent = probe.crowd_agent(crowd, 3);
+        check(agent ==
+                      ackee::CrowdAgent{ackee::Vec3{1.0f, 0.0f, 2.0f}, ackee::Vec3{0.5f, 0.0f, -0.5f},
+                                        ackee::Vec3{20.0f, 0.0f, 10.0f}, true, 2} &&
+                  !probe.crowd_agent(crowd, 4)->arrived && !probe.crowd_agent(crowd, 30) &&
+                  !probe.crowd_agent(other, 0),
+              "an agent read");
+        check(probe.set_crowd_agent_goal(crowd, 3, ackee::Vec3{-20.0f, 1.0f, 10.0f}) &&
+                  !probe.set_crowd_agent_goal(crowd, 30, ackee::Vec3{}) && probe.remove_crowd_agent(crowd, 3) &&
+                  !probe.remove_crowd_agent(other, 3),
+              "agents sent and removed");
+        check(g_crowd_agent_calls ==
+                  "add 9 0 -5 20 10;add 3 0 0 0 0;goal 9 3 -20 10;goal 9 30 0 0;remove 9 3;remove 3 3;",
+              std::format("the calls: {}", g_crowd_agent_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_CROWD_AGENTS_MINOR - 1;
+        old_api.crowd_agent_count = nullptr;
+        old_api.crowd_arrived_count = nullptr;
+        old_api.crowd_agent_add = nullptr;
+        old_api.crowd_agent_remove = nullptr;
+        old_api.crowd_agent_set_goal = nullptr;
+        old_api.crowd_agent = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_crowd_agents() && probe.crowd_agent_count(crowd) == 0 &&
+                  probe.crowd_arrived_count(crowd) == 0 &&
+                  !probe.add_crowd_agent(crowd, ackee::Vec3{}, ackee::Vec3{}) && !probe.remove_crowd_agent(crowd, 3) &&
+                  !probe.set_crowd_agent_goal(crowd, 3, ackee::Vec3{}) && !probe.crowd_agent(crowd, 3),
+              "an older host has no crowd agents");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.47: required components and observers, here and on 1.46.
+    {
+        ReactivityProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_reactivity_calls.clear();
+        const ackee::Entity me = ackee::Entity(AckeeEntity{7, 3});
+        const ackee::Entity hero = ackee::Entity(AckeeEntity{6, 1});
+        check(probe.has_reactivity() && probe.require_component("Ward", "Shield") &&
+                  !probe.require_component("Ward", "Ward") && !probe.require_component("Ward", "Nothing"),
+              "requirements");
+        check(probe.observe(me, "CppObserver", "seen", ackee::Observe::added, "Shield") == 40u &&
+                  probe.observe(me, "CppObserver", "heard", ackee::Observe::event, "ping") == 43u &&
+                  !probe.observe(hero, "CppObserver", "lost", ackee::Observe::removed, "Shield") &&
+                  !probe.observe(me, "CppObserver", "seen", ackee::Observe::added, "Nothing"),
+              "observers added");
+        const std::optional<std::uint32_t> changed =
+            probe.observe(me, "CppObserver", "seen", ackee::Observe::changed, "Ward");
+        check(changed == 41u && probe.stop_observing(*changed) && !probe.stop_observing(99), "an observer stopped");
+        check(probe.trigger_event(hero, "ping") && !probe.trigger_event(hero, "") && !probe.trigger_event(me, "ping"),
+              "events triggered");
+        check(g_reactivity_calls == "require Ward Shield;require Ward Ward;require Ward Nothing;observe 7 CppObserver "
+                                    "seen 0 Shield;observe 7 CppObserver heard 3 ping;observe 6 CppObserver lost 2 "
+                                    "Shield;observe 7 CppObserver seen 0 Nothing;observe 7 CppObserver seen 1 Ward;stop "
+                                    "41;stop 99;trigger 6 ping;trigger 6 ;trigger 7 ping;",
+              std::format("the calls: {}", g_reactivity_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_REACTIVITY_MINOR - 1;
+        old_api.component_require = nullptr;
+        old_api.observer_add = nullptr;
+        old_api.observer_remove = nullptr;
+        old_api.event_trigger = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_reactivity() && !probe.require_component("Ward", "Shield") &&
+                  !probe.observe(me, "CppObserver", "seen", ackee::Observe::added, "Shield") &&
+                  !probe.stop_observing(41) && !probe.trigger_event(hero, "ping"),
+              "an older host has no reactivity");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.46: full-body IK, here and on 1.45.
+    {
+        FullBodyProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_full_body_calls.clear();
+        const ackee::Entity hero = ackee::Entity(AckeeEntity{6, 1});
+        const ackee::Entity other = ackee::Entity(AckeeEntity{3, 1});
+        check(probe.has_full_body() &&
+                  probe.set_effector(hero, "left_hand", ackee::Vec3{0.5f, 1.5f, 0.0f}, std::nullopt, 1.0f) &&
+                  probe.set_effector(hero, "head", ackee::Vec3{0.0f, 1.75f, 0.0f}, ackee::Quat::identity(), 0.5f) &&
+                  !probe.set_effector(hero, "tail", ackee::Vec3{}, std::nullopt, 1.0f) &&
+                  !probe.set_effector(other, "left_hand", ackee::Vec3{}, std::nullopt, 1.0f),
+              "effectors set");
+        check(probe.pin_effector(hero, "left_foot", 1.0f) && probe.clear_effector(hero, "head") &&
+                  probe.set_ik_joint(hero, "spine", 0.5f, 30.0f) && !probe.set_ik_joint(hero, "tail", 0.5f, 30.0f) &&
+                  probe.set_ik_body(hero, 0.25f, 0.75f) && !probe.set_ik_body(other, 1.0f, 1.0f),
+              "pins, joints and the body");
+        check(probe.effector_error(hero, "left_hand") == 0.125f && !probe.effector_error(hero, "head") &&
+                  !probe.effector_error(other, "left_hand"),
+              "an effector's error");
+        check(g_full_body_calls == "set left_hand 1.5 false 1;set head 1.75 true 0.5;set tail 0 false 1;set left_hand 0 "
+                                   "false 1;pin left_foot 1;clear head;joint spine 0.5 30;joint tail 0.5 30;body 0.25 "
+                                   "0.75;body 1 1;",
+              std::format("the calls: {}", g_full_body_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_FULL_BODY_MINOR - 1;
+        old_api.fbik_set_effector = nullptr;
+        old_api.fbik_effector_error = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_full_body() && !probe.set_effector(hero, "left_hand", ackee::Vec3{}, std::nullopt, 1.0f) &&
+                  !probe.effector_error(hero, "left_hand"),
+              "an older host has no full body");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.45: synths, here and on 1.44.
+    {
+        SynthProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_synth_calls.clear();
+        const auto engine = probe.play_synth("engine.synth.ron", 0.8f);
+        check(probe.has_synths() && engine == ackee::SynthHandle{4} && !probe.play_synth("nope.synth.ron", 1.0f),
+              "a synth starts by path");
+        const auto horn = probe.play_synth_at("horn.synth.ron", ackee::Vec3{3.0f, 0.0f, 1.0f}, 1.0f);
+        check(horn == ackee::SynthHandle{5} && probe.set_synth_position(*horn, ackee::Vec3{0.0f, 0.0f, 9.0f}),
+              "a synth at a point");
+        check(probe.set_synth_parameter(*engine, "rpm", 2500.0f) && !probe.set_synth_parameter(*engine, "load", 1.0f) &&
+                  probe.synth_parameter(*engine, "rpm") == 2500.0f && !probe.synth_parameter(*horn, "rpm") &&
+                  probe.fire_synth_trigger(*engine, "backfire") && probe.synth_playing(*engine) &&
+                  !probe.synth_playing(*horn) && probe.stop_synth(*engine, 0.5f),
+              "parameters, triggers and a stop");
+        check(g_synth_calls == "play engine.synth.ron 0.8;play nope.synth.ron 1;at 3;move 5 9;set 4 rpm 2500;set 4 load "
+                               "1;trigger 4 backfire;stop 4 0.5;",
+              std::format("the calls: {}", g_synth_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SYNTH_MINOR - 1;
+        old_api.synth_play = nullptr;
+        old_api.synth_set = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_synths() && !probe.play_synth("engine.synth.ron", 1.0f) &&
+                  !probe.set_synth_parameter(ackee::SynthHandle{4}, "rpm", 1.0f),
+              "an older host plays no synths");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.44: crowds and post effects, here and on 1.43.
+    {
+        ExtrasProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_extras_calls.clear();
+        const ackee::Entity crowd = ackee::Entity(AckeeEntity{9, 1});
+        const ackee::Entity other = ackee::Entity(AckeeEntity{3, 1});
+        check(probe.has_render_extras() && probe.crowd_member_count(crowd) == 12 &&
+                  probe.crowd_member_count(other) == 0,
+              "a crowd's size");
+        check(probe.crowd_member(crowd, 4) ==
+                      ackee::CrowdMember{ackee::Vec3{1.0f, 0.0f, 2.0f}, 0.5f, 1.0f, 1, 0.25f, 1.5f} &&
+                  !probe.crowd_member(crowd, 12) && !probe.crowd_member(other, 0),
+              "a member");
+        ackee::CrowdMember walker;
+        walker.clip = 2;
+        walker.speed = 0.5f;
+        check(probe.set_crowd_member(crowd, 3, walker) && probe.add_crowd_member(crowd, walker) == 12u &&
+                  !probe.add_crowd_member(other, walker) && probe.play_crowd_clip(crowd, 5, "wave", 0.5f, 2.0f),
+              "members placed and played");
+        check(probe.set_post_effect_parameter("vignette", "strength", {0.7f, 0.0f, 0.0f, 1.0f}) &&
+                  probe.post_effect_parameter("vignette", "strength") == std::array<float, 4>{0.4f, 0.0f, 0.0f, 1.0f} &&
+                  !probe.post_effect_parameter("grain", "amount") && probe.enable_post_effect("vignette", false),
+              "post effects");
+        check(g_extras_calls == "set 3 2 0.5;play 5 wave 0.5 2;post vignette strength 0.7 1;enable vignette false;",
+              std::format("the calls: {}", g_extras_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_RENDER_EXTRAS_MINOR - 1;
+        old_api.vat_member_count = nullptr;
+        old_api.post_effect_set = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_render_extras() && probe.crowd_member_count(crowd) == 0 &&
+                  !probe.set_post_effect_parameter("vignette", "strength", {1.0f, 0.0f, 0.0f, 0.0f}),
+              "an older host has no crowds");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.43: destruction and soft bodies, here and on 1.42.
+    {
+        DestructionProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_destruction_calls.clear();
+        const ackee::Entity wall = ackee::Entity(AckeeEntity{7, 1});
+        const ackee::Entity jelly = ackee::Entity(AckeeEntity{8, 1});
+        check(probe.has_destruction() && probe.destruction_damage_at(ackee::Vec3{0.0f, 2.0f, 0.0f}, 1.5f, 400.0f) == 3 &&
+                  probe.destructible_damage(wall, ackee::Vec3{}, 1.0f, 50.0f) == 2 &&
+                  probe.destructible_shatter(wall) == 40,
+              "blows");
+        check(probe.destructible_state(wall) == ackee::DestructibleState{16, 5, 40, 12} &&
+                  !probe.destructible_state(jelly) && probe.destructible_hash(wall) == 0x1234'5678'9abc'def0ULL,
+              "a destructible's state and hash");
+        check(probe.soft_body_impulse(jelly, ackee::Vec3{}, 0.5f, ackee::Vec3{0.0f, 9.0f, 0.0f}) &&
+                  probe.soft_body_volume(jelly) == 0.97f && !probe.soft_body_volume(wall) &&
+                  probe.soft_body_set_compliance(jelly, 0.01f, 0.0f),
+              "a soft body");
+        check(g_destruction_calls == "area 2 1.5 400;hit 7 50;push 8 9;soft 8 0.01;",
+              std::format("the calls: {}", g_destruction_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_DESTRUCTION_MINOR - 1;
+        old_api.destruction_damage_at = nullptr;
+        old_api.destructible_state = nullptr;
+        old_api.soft_body_volume = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_destruction() && probe.destruction_damage_at(ackee::Vec3{}, 1.0f, 1.0f) == 0 &&
+                  !probe.destructible_state(wall) && !probe.soft_body_volume(jelly),
+              "an older host breaks nothing");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.42: staying connected, here and on 1.41.
+    {
+        ConnectionProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_voice_calls.clear();
+        probe.voice_set_mode(ackee::TalkMode::PushToTalk);
+        probe.voice_set_push_to_talk(true);
+        probe.voice_set_muted(false);
+        probe.voice_mute_player(3, true);
+        probe.voice_set_volume(2, 1.5f);
+        probe.voice_set_range(20.0f);
+        probe.voice_set_range(std::nullopt);
+        check(g_voice_calls == "mode 1;ptt true;muted false;mute 3 true;volume 2 1.5;range 20;range 0;",
+              std::format("the voice calls: {}", g_voice_calls));
+        check(probe.has_staying_connected() && probe.voice_talking(2) && !probe.voice_talking(3) &&
+                  probe.voice_sending() && probe.net_reconnecting(),
+              "who talks, and the line");
+        const auto events = probe.connection_events();
+        check(events.size() == 2 &&
+                  events[0] == ackee::ConnectionEvent{ackee::ConnectionEvent::Kind::Rejoined, 2, 5} &&
+                  events[1].kind == ackee::ConnectionEvent::Kind::HostLeft && events[1].client == 1,
+              "the connection's events, an unknown kind skipped");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_STAYING_CONNECTED_MINOR - 1;
+        old_api.voice_set_mode = nullptr;
+        old_api.voice_talking = nullptr;
+        old_api.net_connection_events = nullptr;
+        old_api.net_reconnecting = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        g_voice_calls.clear();
+        probe.voice_set_mode(ackee::TalkMode::Off);
+        check(!probe.has_staying_connected() && !probe.voice_talking(2) && probe.connection_events().empty() &&
+                  !probe.net_reconnecting() && g_voice_calls.empty(),
+              "an older host has no voice and no events");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.41: local players and the pads' extras, here and on 1.40.
+    {
+        PlayersProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        probe.set_players_joining(true);
+        check(probe.has_local_players() && g_joining && probe.player_count() == 2, "joining and a count");
+        const auto keyboard = probe.player_info(0);
+        const auto second = probe.player_info(1);
+        check(keyboard && !keyboard->pad && !keyboard->family && !keyboard->lost, "a keyboard player");
+        check(second && second->pad == ackee::Pad::slot(2) && second->family == ackee::PadFamily::Steam &&
+                  second->lost && !probe.player_info(2),
+              "a lost Steam pad player, and nobody third");
+        const auto events = probe.player_events();
+        check(events.size() == 2 && events[0] == ackee::PlayerEvent{ackee::PlayerEvent::Kind::Joined, 1} &&
+                  events[1].kind == ackee::PlayerEvent::Kind::Lost,
+              "the frame's events");
+        check(probe.player_action_down(1, "Jump") && !probe.player_action_down(0, "Jump") &&
+                  probe.player_action_pressed(0, "Jump") && probe.player_axis(1, "MoveRight") == -0.5f &&
+                  probe.player_vector(0, "Move").y == 1.0f,
+              "a player's actions");
+        g_player_calls.clear();
+        probe.player_push_context(1, "Driving");
+        probe.player_pop_context(1, "Driving");
+        probe.player_rebind(0, "", "Jump");
+        check(probe.player_rumble(1, 0.5f, 0.0f, 0.1f) && !probe.remove_player(0) && probe.remove_player(1),
+              "rumble and removal");
+        const ackee::Pad pad = ackee::Pad::slot(3);
+        const auto caps = probe.pad_capabilities(pad);
+        check(caps.motion && caps.adaptive_triggers && !caps.hd_haptics && probe.pad_capabilities().motion == false,
+              "capabilities");
+        check(probe.pad_motion(pad)->gyro.y == 2.0f && !probe.pad_motion(), "motion");
+        check(probe.set_trigger_effect(pad, true, ackee::TriggerEffect{ackee::TriggerEffect::Kind::Weapon, 0.2f, 0.6f, 1.0f}) &&
+                  !probe.haptic_pulse(pad, false, 0.5f, 0.1f) && probe.on_steam_deck(),
+              "trigger effects, haptics and the deck");
+        check(g_player_calls == "push 1 Driving;pop 1 Driving;rebind 0 /Jump;rumble 1 0.5;trigger 4 true 2 0.6;haptic 4 false 0.5;",
+              std::format("the calls: {}", g_player_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_LOCAL_PLAYERS_MINOR - 1;
+        old_api.player_count = nullptr;
+        old_api.player_info = nullptr;
+        old_api.pad_capabilities = nullptr;
+        old_api.steam_deck = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_local_players() && probe.player_count() == 0 && !probe.player_info(0) &&
+                  probe.pad_capabilities(pad) == ackee::PadCapabilities{} && !probe.on_steam_deck(),
+              "an older host has no players and no extras");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.40: UI and accessibility, here and on 1.39.
+    {
+        UiProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Rect r{0.0f, 0.0f, 10.0f, 10.0f};
+        g_ui_draws.clear();
+        probe.ui_rounded_rect(r, 4.0f, ackee::Color::white());
+        probe.ui_border(r, 2.0f, 4.0f, ackee::Color::white());
+        probe.ui_linear_gradient(r, 0.0f, ackee::Color{0.5f, 0.0f, 0.0f, 1.0f}, ackee::Color::white());
+        probe.ui_radial_gradient(r, ackee::Color::white(), ackee::Color{0.0f, 0.0f, 0.0f, 0.0f});
+        probe.ui_nine_slice(r, "ui/panel.png", ackee::Rect{0.25f, 0.25f, 0.25f, 0.25f}, ackee::Rect{8.0f, 8.0f, 8.0f, 8.0f});
+        probe.ui_quad({5.0f, 5.0f}, {4.0f, 4.0f}, 1.5f, ackee::Color::white());
+        probe.ui_rich_text({0.0f, 0.0f}, 20.0f, "[b]Go[/b]", ackee::Color::white(), ackee::Align::Center,
+                           ackee::Font{}, ackee::Font{3});
+        check(probe.has_ui_v2() && g_ui_draws == "rounded 4 border 2 linear 0.5 radial 0 nine ui/panel.png 0.25 "
+                                                 "quad 1.5 0 1 rich 1 3 [b]Go[/b] ",
+              std::format("the draws: {}", g_ui_draws));
+        const std::string coins = probe.text_count("hud.coins", 3);
+        check(coins.starts_with("hud.coins count=3") && coins.size() == 17 + 80, "a string read twice, with its count");
+        check(probe.text("menu.play").starts_with("menu.play."), "a string without arguments");
+        check(probe.locale() == "pt-BR", "the locale");
+        check(probe.show_caption("Ada", "line.1", 2.0f) && g_caption == "Ada: line.1", "a caption");
+        bool drew = false;
+        check(probe.ui_on_world(ackee::Entity{AckeeEntity{6, 1}}, [&] { drew = true; }) && drew && g_world_target == 0,
+              "a world canvas drawn on, then the screen again");
+        drew = false;
+        check(!probe.ui_on_world(ackee::Entity{AckeeEntity{4, 1}}, [&] { drew = true; }) && !drew,
+              "no world canvas, nothing drawn");
+        const auto hit = probe.ui_world_hit(ackee::Entity{AckeeEntity{5, 1}});
+        check(hit && hit->x == 12.0f && !probe.ui_world_hit(ackee::Entity{AckeeEntity{6, 1}}), "a world hit");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_UI_MINOR - 1;
+        old_api.text_get = nullptr;
+        old_api.ui_world_hit = nullptr;
+        old_api.caption_show = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_ui_v2() && probe.text("menu.play") == "menu.play" && probe.locale() == "en" &&
+                  !probe.show_caption("", "x", 1.0f) && !probe.ui_world_hit(ackee::Entity{AckeeEntity{5, 1}}),
+              "an older host answers with the key and has no captions or world canvases");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.39: 2D, here and on 1.38.
+    {
+        TwoDProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity me{AckeeEntity{7, 3}};
+        const auto velocity = probe.body2d_velocity(me);
+        check(probe.has_2d() && velocity && velocity->linear.x == 1.5f && velocity->angular == 0.25f, "a velocity");
+        check(probe.set_body2d_velocity(me, {3.0f, 0.0f}, 0.0f) && g_velocity_set == 3.0f, "a velocity set");
+        check(probe.body2d_impulse(me, {5.0f, 0.0f}) && g_impulse_x == 5.0f, "an impulse");
+        const auto hit = probe.raycast_2d({0.0f, 0.0f}, {1.0f, 0.0f}, 10.0f);
+        check(hit && hit->distance == 3.0f && hit->point.x == 4.0f && hit->normal.y == 1.0f, "a 2D ray");
+        const auto moved = probe.move_character_2d(me, {0.1f, 0.0f});
+        check(moved.moved && moved.grounded, "a 2D move");
+        check(probe.tile(me, "ground", 0, 0) == 46u && !probe.tile(me, "ground", 1, 0), "tiles read");
+        check(probe.set_tile(me, "ground", 0, 0, std::nullopt) && g_tile_set == ACKEE_NO_TILE, "a tile emptied");
+        check(probe.paint_terrain(me, "ground", "grass", 0, 0) && g_terrain == "grass", "terrain painted");
+        check(probe.play_skeleton_2d(me, "walk") && g_clip2d == "walk", "a clip played");
+        check(probe.set_light_2d(me, {1.0f, 1.0f, 1.0f}, 2.0f, 6.0f) && g_light_radius == 6.0f, "a light set");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_TWO_D_MINOR - 1;
+        old_api.body2d_velocity = nullptr;
+        old_api.tile_get = nullptr;
+        old_api.raycast_2d = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_2d() && !probe.body2d_velocity(me) && !probe.tile(me, "ground", 0, 0) &&
+                  !probe.raycast_2d({0.0f, 0.0f}, {1.0f, 0.0f}, 1.0f),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.38: a floating origin, here and on 1.37.
+    {
+        OriginProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const auto origin = probe.world_origin();
+        check(probe.has_world_origin() && origin.floating && origin.x == 30720.0 && origin.z == -2048.0 &&
+                  origin.epoch == 15,
+              "the origin");
+        check(probe.rebase_world_origin(40960.0, 0.0, 0.0) && g_rebased_x == 40960.0, "a rebase asked for");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_WORLD_ORIGIN_MINOR - 1;
+        old_api.world_origin_get = nullptr;
+        old_api.world_origin_rebase = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_world_origin() && probe.world_origin().x == 0.0 && !probe.world_origin().floating &&
+                  !probe.rebase_world_origin(1.0, 2.0, 3.0),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.37: gameplay frameworks, here and on 1.36.
+    {
+        FrameworksProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity me{AckeeEntity{7, 3}};
+        check(probe.has_gameplay_frameworks(), "the fake host is ABI 1.37 or newer");
+        check(probe.add_tag(me, "Status.Burning") && probe.has_tag(me, "Status") && !probe.has_tag(me, "Weapon") &&
+                  probe.remove_tag(me, "Status.Burning") && !probe.has_tag(me, "Status"),
+              "tags");
+        check(probe.set_attribute_base(me, "health", 80.0f) && probe.attribute_base(me, "health") == 80.0f &&
+                  probe.attribute(me, "health") == 40.0f && !probe.attribute(me, "mana"),
+              "attributes");
+        check(probe.apply_effect(me, "effects/burn.effect.ron") == std::uint64_t{7} &&
+                  probe.apply_effect(me, "effects/hit.effect.ron", true) == std::uint64_t{8} &&
+                  probe.remove_effect(me, 7) && probe.settle_effect(me, 8, false),
+              "effects");
+        const auto damage = probe.table_cell("tables/weapons.table.ron", "rifle", "damage");
+        const auto label = probe.table_cell("tables/weapons.table.ron", "rifle", "label");
+        const auto rows = probe.table_rows("tables/weapons.table.ron");
+        check(damage && damage->kind == ackee::CellKind::Float && damage->number == 12.5 && label &&
+                  label->text == "Rifle, \"M4\"" && rows.size() == 2 && rows[1] == "pistol" &&
+                  !probe.table_cell("tables/weapons.table.ron", "rifle", "weight"),
+              "tables");
+        const auto slots = probe.find_smart_slots("Interaction.Sit, !Status.Broken", ackee::Vec3{}, 5.0f);
+        check(slots.size() == 1 && slots[0].object.index() == 9 && slots[0].slot == 1 && slots[0].yaw == 90.0f &&
+                  probe.claim_slot(slots[0].object, slots[0].slot, me) &&
+                  probe.release_slot(slots[0].object, slots[0].slot, me),
+              "smart objects");
+        check(probe.push_input_context("Vehicle") && probe.pop_input_context("Vehicle") &&
+                  probe.input_vector("Move") == ackee::Vec2{-0.5f, 0.5f} && probe.rebind_action("OnFoot", "Interact") &&
+                  g_frameworks.rebound == "OnFoot/Interact" && probe.reset_binding("", "Jump"),
+              "input contexts");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_GAMEPLAY_MINOR - 1;
+        old_api.tag_add = nullptr;
+        old_api.tag_has = nullptr;
+        old_api.attribute_get = nullptr;
+        old_api.effect_apply = nullptr;
+        old_api.table_get = nullptr;
+        old_api.smart_object_find = nullptr;
+        old_api.input_context_push = nullptr;
+        old_api.input_vector = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_gameplay_frameworks() && !probe.add_tag(me, "A") && !probe.has_tag(me, "A") &&
+                  !probe.attribute(me, "health") && !probe.apply_effect(me, "x") &&
+                  !probe.table_cell("t", "k", "c") && probe.find_smart_slots("", ackee::Vec3{}, 1.0f).empty() &&
+                  !probe.push_input_context("Vehicle") && probe.input_vector("Move") == ackee::Vec2{},
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.36: the weather over the world, here and on 1.35.
+    {
+        WeatherMapProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_weather_map(), "the fake host is ABI 1.36 or newer");
+        const auto summit = probe.weather_at(ackee::Vec3{0.0f, 2000.0f, 0.0f});
+        const auto shore = probe.weather_at(ackee::Vec3{0.0f, 2.0f, 0.0f});
+        check(summit && summit->kind == ackee::PrecipitationKind::Snow && summit->temperature == -4.0f &&
+                  shore && shore->kind == ackee::PrecipitationKind::Rain && shore->visibility == 800.0f,
+              "the weather at two places");
+        ackee::StormCell cell;
+        cell.radius = 900.0f;
+        check(probe.spawn_storm(ackee::Vec3{-300.0f, 0.0f, 20.0f}, cell) == std::uint64_t{42} &&
+                  g_weather_map.storm_radius == 900.0f,
+              "a storm spawned");
+        const auto storms = probe.storms();
+        check(storms.size() == 1 && storms[0].id == 42 && storms[0].position.x == -300.0f && storms[0].strength == 0.5f,
+              "the storms read back");
+        check(probe.set_forecast("weather/week.forecast.ron") && g_weather_map.forecast == "weather/week.forecast.ron",
+              "a forecast set");
+        const auto season = probe.season();
+        check(season && season->season == ackee::Season::Autumn && season->progress == 0.25f, "the season");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_WEATHER_MAP_MINOR - 1;
+        old_api.weather_at = nullptr;
+        old_api.weather_storm_spawn = nullptr;
+        old_api.weather_storms = nullptr;
+        old_api.weather_forecast_set = nullptr;
+        old_api.season_get = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_weather_map() && !probe.weather_at(ackee::Vec3{}) && !probe.spawn_storm(ackee::Vec3{}) &&
+                  probe.storms().empty() && !probe.set_forecast("x") && !probe.season(),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.35: water, here and on 1.34.
+    {
+        WaterProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_water(), "the fake host is ABI 1.35 or newer");
+        check(probe.water_height_at(ackee::Vec3{3.0f, 0.0f, 1.0f}) == 1.5f &&
+                  probe.water_depth_at(ackee::Vec3{3.0f, 0.0f, 1.0f}) == 4.0f,
+              "the surface and the depth");
+        const auto flow = probe.water_flow_at(ackee::Vec3{3.0f, 0.0f, 1.0f});
+        check(flow && flow->x == 2.0f && flow->z == -1.0f, "the flow");
+        check(!probe.water_height_at(ackee::Vec3{-1.0f, 0.0f, 0.0f}) && !probe.water_flow_at(ackee::Vec3{-1.0f, 0.0f, 0.0f}),
+              "no water off the bodies");
+        check(probe.set_buoyancy(ackee::Entity{AckeeEntity{9, 1}}, 1025.0f, 0.8f, 0.4f) && g_water.density == 1025.0f &&
+                  g_water.angular_drag == 0.4f,
+              "buoyancy set");
+        check(probe.in_water(ackee::Entity{AckeeEntity{7, 3}}) && !probe.in_water(ackee::Entity{AckeeEntity{8, 3}}), "in the water");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_WATER_MINOR - 1;
+        old_api.water_height_at = nullptr;
+        old_api.water_depth_at = nullptr;
+        old_api.water_flow_at = nullptr;
+        old_api.buoyancy_set = nullptr;
+        old_api.in_water = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_water() && !probe.water_height_at(ackee::Vec3{}) && !probe.in_water(ackee::Entity{AckeeEntity{7, 3}}) &&
+                  !probe.set_buoyancy(ackee::Entity{AckeeEntity{9, 1}}, 1.0f, 1.0f, 1.0f),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.34: procedural terrain, here and on 1.33.
+    {
+        TerrainGenProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_terrain_gen(), "the fake host is ABI 1.34 or newer");
+        const auto biome = probe.terrain_biome_at(ackee::Vec3{4.0f, 0.0f, 2.0f});
+        check(biome && biome->index == 2 &&
+                  biome->name == "temperate broadleaf and mixed forest of the lower valley floor",
+              "a biome and its whole name");
+        check(!probe.terrain_biome_at(ackee::Vec3{-1.0f, 0.0f, 0.0f}), "no biome off the map");
+        const auto points = probe.terrain_scatter_near("ferns", ackee::Vec3{10.0f, 1.0f, 0.0f}, 8.0f);
+        check(points.size() == 3 && points[2].position.x == 12.0f && points[1].yaw == 0.5f &&
+                  g_terrain_gen.layer == "ferns" && g_terrain_gen.radius == 8.0f,
+              "scatter points, nearest first");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_TERRAIN_GEN_MINOR - 1;
+        old_api.terrain_biome_at = nullptr;
+        old_api.terrain_scatter_near = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_terrain_gen() && !probe.terrain_biome_at(ackee::Vec3{}) &&
+                  probe.terrain_scatter_near("ferns", ackee::Vec3{}, 8.0f).empty(),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.33: the sky, here and on 1.32.
+    {
+        SkyProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_sky(), "the fake host is ABI 1.33 or newer");
+        check(probe.sky_set("skies/noon.sky.ron") && g_sky.set == "skies/noon.sky.ron", "a sky set");
+        check(probe.sky_blend("", 2.5f) && g_sky.blended == "<none>" && g_sky.seconds == 2.5f,
+              "an empty name blends to no sky");
+        probe.sky_rotation(90.0f);
+        probe.sky_exposure(-2.0f);
+        check(g_sky.rotation == 90.0f && g_sky.exposure == -2.0f, "turned and exposed");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SKY_MINOR - 1;
+        old_api.sky_set = nullptr;
+        old_api.sky_blend = nullptr;
+        old_api.sky_rotation = nullptr;
+        old_api.sky_exposure = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        probe.sky_rotation(10.0f);
+        check(!probe.has_sky() && !probe.sky_set("a.hdr") && !probe.sky_blend("a.hdr", 1.0f) &&
+                  g_sky.rotation == 90.0f,
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.32: vehicles, here and on 1.31.
+    {
+        VehicleProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity buggy{AckeeEntity{7, 3}};
+        const ackee::Entity rock{AckeeEntity{2, 1}};
+        check(probe.has_vehicles(), "the fake host is ABI 1.32 or newer");
+        check(probe.set_vehicle_input(buggy, ackee::VehicleInput{0.8f, 0.0f, -0.5f, true}) &&
+                  g_vehicle.input.throttle == 0.8f && g_vehicle.input.steer == -0.5f && g_vehicle.input.handbrake,
+              "an input reaches the vehicle");
+        check(!probe.set_vehicle_input(rock, ackee::VehicleInput{}), "a rock is no vehicle");
+        const auto state = probe.vehicle_state(buggy);
+        check(state && state->gear == 2 && state->speed == 12.5f && state->wheels_on_ground == 3,
+              "its state");
+        const auto wheel = probe.vehicle_wheel(buggy, 2);
+        check(wheel && wheel->position.x == 2.0f && wheel->contact && wheel->load == 1700.0f, "a wheel");
+        check(!probe.vehicle_wheel(buggy, 4).has_value(), "one it lacks");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_VEHICLE_MINOR - 1;
+        old_api.vehicle_set_input = nullptr;
+        old_api.vehicle_state = nullptr;
+        old_api.vehicle_wheel = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_vehicles() && !probe.set_vehicle_input(buggy, ackee::VehicleInput{}) &&
+                  !probe.vehicle_state(buggy).has_value() && !probe.vehicle_wheel(buggy, 0).has_value(),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.31: blackboards, behaviour trees, perception and queries, here and on 1.30.
+    {
+        AgentsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity self{AckeeEntity{7, 3}};
+        const ackee::Entity hero{AckeeEntity{2, 1}};
+        check(probe.has_agents(), "the fake host is ABI 1.31 or newer");
+        check(probe.set_blackboard_float(self, "alarm", 0.5f) && probe.blackboard_float(self, "alarm") == 0.5f &&
+                  !probe.blackboard_float(self, "missing").has_value() && !probe.set_blackboard_float(self, "mood", 1.0f),
+              "a float key, and keys it does not have");
+        check(probe.set_blackboard_vector(self, "home", ackee::Vec3{1.0f, 2.0f, 3.0f}) &&
+                  probe.blackboard_vector(self, "home")->z == 3.0f,
+              "a vector key");
+        check(!probe.blackboard_is_set(self, "target") && !probe.blackboard_entity(self, "target").has_value() &&
+                  probe.set_blackboard_entity(self, "target", hero) && probe.blackboard_entity(self, "target") == hero &&
+                  probe.blackboard_is_set(self, "target"),
+              "an entity key");
+        check(probe.blackboard_name(self, "mood") == "calm" && probe.set_blackboard_name(self, "mood", "furious") &&
+                  probe.blackboard_name(self, "mood") == "furious",
+              "a name key");
+        check(probe.start_behaviour(self, "ai/hound.behaviour.ron") && g_agents.tree == "ai/hound.behaviour.ron",
+              "a tree starts");
+        check(probe.behaviour_task(self) == "taunt" && probe.finish_behaviour_task(self, "taunt", true) &&
+                  !probe.behaviour_task(self).has_value() && !probe.finish_behaviour_task(self, "taunt", true),
+              "an external task is finished once");
+        probe.report_noise(ackee::Vec3{}, 12.0f);
+        check(g_agents.loudness == 12.0f, "a noise");
+        check(probe.perception_target(self) == hero && probe.perception_sense(self, hero) == ackee::Sense::Sight,
+              "what it perceives");
+        const auto items = probe.env_query(self, "cover.query.ron");
+        check(items && items->size() == 2 && (*items)[0].score == 1.5f && (*items)[1].position.x == -1.0f &&
+                  !probe.env_query(self, "missing.query.ron").has_value(),
+              "a query's points, best first");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_AGENTS_MINOR - 1;
+        old_api.blackboard_get_float = nullptr;
+        old_api.blackboard_set_float = nullptr;
+        old_api.behaviour_start = nullptr;
+        old_api.perception_target = nullptr;
+        old_api.env_query = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_agents() && !probe.blackboard_float(self, "alarm").has_value() &&
+                  !probe.set_blackboard_float(self, "alarm", 1.0f) && !probe.start_behaviour(self, "x.behaviour.ron") &&
+                  !probe.perception_target(self).has_value() && !probe.env_query(self, "cover.query.ron").has_value(),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.30: platform services, lobbies, the relay and tests, here and on 1.29.
+    {
+        StorefrontProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_storefront(), "the fake host is ABI 1.30 or newer");
+        check(probe.unlock_achievement("first_blood") && probe.achievement_unlocked("first_blood") &&
+                  !probe.achievement_unlocked("nope"),
+              "an achievement");
+        check(!probe.stat("kills").has_value() && probe.set_stat("kills", 3.0) && probe.stat("kills") == 3.0,
+              "a stat");
+        probe.submit_score("arena", 40);
+        probe.set_presence("status", "In the arena");
+        check(probe.create_lobby(4, true) == 77u && !probe.take_lobby_invite().has_value() &&
+                  probe.host_over_relay(),
+              "a lobby and its host");
+        check(probe.check(true, "fine") && !probe.check(false, "the door is shut"), "check");
+        probe.test_pass();
+        const std::vector<std::string> calls{"unlock first_blood", "stat kills", "score arena 40",
+                                             "presence status=In the arena", "fail the door is shut", "pass"};
+        check(g_store.calls == calls, "the calls, in order");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_STOREFRONT_MINOR - 1;
+        old_api.achievement_unlock = nullptr;
+        old_api.achievement_unlocked = nullptr;
+        old_api.stat_set = nullptr;
+        old_api.stat_get = nullptr;
+        old_api.lobby_create = nullptr;
+        old_api.net_host_relay = nullptr;
+        old_api.test_fail = nullptr;
+        old_api.test_pass = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        probe.test_fail("unheard");
+        probe.test_pass();
+        check(!probe.has_storefront() && !probe.unlock_achievement("first_blood") &&
+                  !probe.stat("kills").has_value() && !probe.create_lobby(4, true).has_value() &&
+                  !probe.host_over_relay() && g_store.calls.size() == calls.size(),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.29: additive scenes and scene changes, here and on 1.28.
+    {
+        StreamingProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_streaming(), "the fake host is ABI 1.29 or newer");
+        const ackee::SceneHandle east = probe.add_scene("levels/east.ron");
+        check(east && east.handle == 3 && g_streaming.path == "levels/east.ron" &&
+                  probe.added_scene(east) == ackee::AddedScene::Loaded,
+              "a scene is added");
+        check(!probe.add_scene(""), "an empty path is not");
+        check(probe.remove_scene(east) && probe.added_scene(east) == ackee::AddedScene::None &&
+                  !probe.remove_scene(east),
+              "and removed once");
+        check(!probe.scene_change_progress().has_value(), "no change in progress");
+        check(probe.change_scene("levels/next.ron") && g_streaming.path == "levels/next.ron" &&
+                  probe.scene_change_progress() == 0.25f,
+              "a scene change, with its progress");
+        check(!probe.change_scene("levels/other.ron"), "not two at once");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_STREAMING_MINOR - 1;
+        old_api.scene_add = nullptr;
+        old_api.scene_remove = nullptr;
+        old_api.scene_added_state = nullptr;
+        old_api.scene_change = nullptr;
+        old_api.scene_change_progress = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_streaming() && !probe.add_scene("levels/east.ron") &&
+                  !probe.remove_scene(ackee::SceneHandle{3}) &&
+                  probe.added_scene(ackee::SceneHandle{3}) == ackee::AddedScene::None &&
+                  !probe.change_scene("levels/next.ron") && !probe.scene_change_progress().has_value(),
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.27: the mix, sound containers and music, here and on 1.26.
+    {
+        HeardProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_heard(), "the fake host is ABI 1.27 or newer");
+        const auto dialogue = probe.find_bus("dialogue");
+        check(dialogue.has_value() && static_cast<std::uint32_t>(*dialogue) == 4 &&
+                  probe.find_bus("music") == ackee::Bus::Music && !probe.find_bus("nowhere").has_value(),
+              "buses found by name, the project's own included");
+        check(probe.set_bus_filter(*dialogue, 3000.0f, 200.0f, 0.5f) && g_heard.bus == 4 && g_heard.low == 3000.0f &&
+                  g_heard.high == 200.0f && g_heard.seconds == 0.5f,
+              "a bus's filters");
+        check(probe.set_bus_volume(*dialogue, 0.4f) && g_ship.bus == 4, "a project's bus takes a volume too");
+        check(probe.blend_snapshot("underwater", 1.0f, 2.0f) && g_heard.weight == 1.0f &&
+                  !probe.blend_snapshot("pause", 1.0f),
+              "a snapshot, and one the project has not");
+        const ackee::Sound step = probe.play_container("sounds/steps.sound.ron", 0.8f);
+        check(step.handle == 41 && g_heard.last == "sounds/steps.sound.ron" && g_heard.volume == 0.8f,
+              "a container's voice");
+        const ackee::Sound shot = probe.play_container_at("sounds/shot.sound.ron", ackee::Vec3{1.0f, 2.0f, 3.0f});
+        check(shot.handle == 42 && g_heard.position.z == 3.0f && g_heard.volume == 1.0f, "and one at a point");
+        check(probe.set_sound_filter(step, 900.0f, 0.0f) && g_heard.sound == 41 && g_heard.low == 900.0f,
+              "a loop's filters");
+        check(probe.play_music("music/combat.music.ron", ackee::Quantize::Bar, 1.5f) &&
+                  g_heard.quantize == ACKEE_QUANTIZE_BAR && g_heard.seconds == 1.5f,
+              "music on the bar");
+        check(probe.music_stinger("music/hit.ogg") && g_heard.quantize == ACKEE_QUANTIZE_BEAT,
+              "a stinger on the beat by default");
+        probe.set_music_intensity(0.7f, 2.0f);
+        check(g_heard.intensity == 0.7f && g_heard.seconds == 2.0f, "the intensity");
+        probe.stop_music(ackee::Quantize::Now, 3.0f);
+        check(g_heard.quantize == ACKEE_QUANTIZE_NOW && g_heard.seconds == 3.0f, "and a stop");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_HEARD_MINOR - 1;
+        old_api.audio_bus_find = nullptr;
+        old_api.audio_bus_filter_set = nullptr;
+        old_api.audio_snapshot_blend = nullptr;
+        old_api.sound_filter_set = nullptr;
+        old_api.sound_container_play = nullptr;
+        old_api.sound_container_play_at = nullptr;
+        old_api.music_play = nullptr;
+        old_api.music_stinger = nullptr;
+        old_api.music_intensity_set = nullptr;
+        old_api.music_stop = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        probe.set_music_intensity(0.1f);
+        probe.stop_music();
+        check(!probe.has_heard() && !probe.find_bus("music").has_value() &&
+                  !probe.set_bus_filter(ackee::Bus::Sfx, 500.0f, 0.0f) && !probe.blend_snapshot("underwater", 1.0f) &&
+                  !probe.play_container("a.sound.ron").is_valid() && !probe.play_music("a.music.ron") &&
+                  g_heard.intensity == 0.7f,
+              "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
     // ABI 1.20: the window's mode and the monitors, on this host and on one from before it.
     {
         DisplayProbe probe;
@@ -2908,6 +5693,31 @@ int main() {
               "easing curves");
         check(ackee::ease::back_in(0.2f) < 0.0f && ackee::ease::lerp(10.0f, 20.0f, 0.5f) == 15.0f,
               "back overshoots, lerp");
+    }
+
+    // Gameplay maths (Phase 37c): the Rust SDK's and the graph VM's, bit for bit.
+    {
+        check(ackee::mathf::fingerprint() == ackee::mathf::fingerprint_value, "the maths fingerprint is pinned");
+        check(ackee::mathf::wrap(370.0f, 0.0f, 360.0f) == 10.0f &&
+                  ackee::mathf::map_range_clamped(20.0f, 0.0f, 10.0f, 100.0f, 200.0f) == 200.0f,
+              "wrap, map range");
+        ackee::mathf::Stream a{9};
+        ackee::mathf::Stream b{9};
+        bool same = true;
+        for (int i = 0; i < 100; ++i) {
+            same = same && a.int_in_range(3, -3) == b.int_in_range(-3, 3);
+        }
+        check(same, "a stream follows its seed");
+    }
+
+    // Text helpers (Phase 37d): the Rust SDK's and the graph VM's, byte for byte.
+    {
+        check(ackee::strings::fingerprint() == ackee::strings::fingerprint_value, "the strings fingerprint is pinned");
+        check(ackee::strings::substring("a\xc3\xa9z", 1, 1) == "\xc3\xa9" && ackee::strings::find("a\xc3\xa9z", "z") == 2,
+              "positions count characters");
+        check(ackee::strings::format("{0} scored {1}", {"Ada", "12"}) == "Ada scored 12" &&
+                  ackee::strings::parse_int("+7") == 7 && !ackee::strings::parse_float("inf").has_value(),
+              "format and parse");
     }
 
     ackee::log_info("{} + {} = {}", 1, 2, 3);

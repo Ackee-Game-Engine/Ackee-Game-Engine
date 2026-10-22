@@ -112,6 +112,12 @@ pub struct CookOptions {
     pub stream_textures: bool,
     /// The smallest texture that streams, on its larger side.
     pub stream_min_size: u32,
+    /// Where the texture work runs (Phase 57): `auto` takes the GPU only where it gives the
+    /// CPU's bytes, so a default cook's hashes are the same on every machine.
+    pub tool_device: ackee_gpu_jobs::ToolDevice,
+    /// Runs the GPU paths and the CPU's both, fails the cook where they differ past a task's
+    /// tolerance, and packs the CPU's result.
+    pub verify_gpu: bool,
 }
 
 impl Default for CookOptions {
@@ -128,12 +134,30 @@ impl Default for CookOptions {
             cache: None,
             stream_textures: true,
             stream_min_size: ackee_asset::DEFAULT_STREAM_MIN_SIZE,
+            tool_device: ackee_gpu_jobs::ToolDevice::Auto,
+            verify_gpu: false,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CookKind {
+    /// A locale's strings (`strings/<locale>.ron`, Phase 59d), checked and stored as they are.
+    Strings,
+    /// A tile set (`*.tileset.ron`, Phase 58a), checked and stored as it is.
+    TileSet,
+    /// A fracture asset (`*.fracture.ron`, Phase 62a), stored with the geometry collection its
+    /// mesh breaks into (`<asset>.collection`).
+    Fracture,
+    /// A vertex animation texture's source (`*.vat.ron`, Phase 63b), stored with the textures
+    /// it bakes (`<asset>.vat`).
+    Vat,
+    /// A lens flare (`*.flare.ron`, Phase 63a), checked and stored as it is.
+    Flare,
+    /// A post effect (`*.post.ron`, Phase 63c), its shader checked against the interface.
+    PostEffect,
+    /// A synth graph (`*.synth.ron`, Phase 64), built to check it, its samples decoded.
+    Synth,
     Model,
     ConvexHull,
     VirtualGeometry,
@@ -181,12 +205,25 @@ pub enum CookKind {
     Lut,
     InputMap,
     Font,
+    /// A project's gameplay tags (`tags.ron`, Phase 54a).
+    Tags,
+    /// An effect (`*.effect.ron`, Phase 54b).
+    Effect,
+    /// A data table (`*.table.ron`, Phase 54c), checked cell by cell.
+    DataTable,
     Data,
 }
 
 impl CookKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Strings => "strings",
+            Self::TileSet => "tile set",
+            Self::Fracture => "fracture",
+            Self::Vat => "vertex animation",
+            Self::Flare => "lens flare",
+            Self::PostEffect => "post effect",
+            Self::Synth => "synth",
             Self::Model => "model",
             Self::ConvexHull => "convex hull",
             Self::VirtualGeometry => "virtual geometry",
@@ -221,6 +258,9 @@ impl CookKind {
             Self::OpacityMicromap => "opacity micromap",
             Self::InputMap => "input map",
             Self::Font => "font",
+            Self::Tags => "gameplay tags",
+            Self::Effect => "effect",
+            Self::DataTable => "data table",
             Self::Data => "data",
         }
     }
@@ -250,6 +290,9 @@ pub struct CookReport {
     pub files: Vec<CookedFile>,
     /// Files left out, relative to the root, with the reason.
     pub skipped: Vec<(String, &'static str)>,
+    /// What the cook found worth saying that doesn't stop it: keys a locale's strings lack
+    /// (Phase 59d).
+    pub warnings: Vec<String>,
 }
 
 impl CookReport {
@@ -282,6 +325,35 @@ impl CookReport {
     }
 }
 
+/// For each locale's strings, the keys the project's default locale has and it lacks.
+fn untranslated(root: &Path) -> Vec<String> {
+    let Ok(tables) = crate::strings::load_tables(root, &[]) else {
+        return Vec::new();
+    };
+    let strings = ackee_scene::strings::Strings {
+        default_locale: crate::strings::default_locale(&tables),
+        tables,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    for locale in strings
+        .tables
+        .keys()
+        .filter(|l| **l != strings.default_locale)
+    {
+        let missing = strings.untranslated(locale);
+        if !missing.is_empty() {
+            out.push(format!(
+                "strings/{locale}.ron lacks {} of {}'s keys: {}",
+                missing.len(),
+                strings.default_locale,
+                missing.join(", ")
+            ));
+        }
+    }
+    out
+}
+
 /// Cooks every asset under `options.root` into a pack.
 pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     let root = &options.root;
@@ -291,6 +363,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
             root.display()
         ));
     }
+    build_stacked_terrains(options)?;
     let mut files = Vec::new();
     let mut report = CookReport::default();
     collect(root, root, &mut files, &mut report.skipped)
@@ -323,8 +396,8 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     let usages = texture_usages(&entities, &names, root);
     let hulls = hull_models(&entities, root);
     let geometry = virtual_models(&entities, &names, root)?;
-    let exposure = sky_exposure_maps(options, &names);
-    let navigation = navigation_maps(options, &names);
+    let exposure = sky_exposure_maps(options, &names)?;
+    let navigation = navigation_maps(options, &names)?;
     let context = CookContext {
         options,
         root,
@@ -364,6 +437,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 .map_err(|e| format!("cannot add `{}`: {e}", entry.name))?;
         }
     }
+    report.warnings.extend(untranslated(root));
     Ok((pack, report))
 }
 
@@ -454,10 +528,16 @@ fn cook_one(
             if context.geometry.contains(name) {
                 out.extend(cook_virtual_geometry(context, name, &model, &bytes)?);
             }
-            ackee_asset::cooked::cook_model_textures(&mut model, context.options.compress_textures);
+            ackee_asset::cooked::cook_model_textures_on(
+                &mut model,
+                context.options.compress_textures,
+                context.options.tool_device,
+                context.options.verify_gpu,
+            )
+            .map_err(|e| format!("`{name}`: {e}"))?;
             // The masked primitives' opacity micromaps, from the textures as they were just
             // cooked: what the GPU will sample is what is baked.
-            out.extend(cook_micromaps(context, name, &model));
+            out.extend(cook_micromaps(context, name, &model)?);
             // Its images' top levels as side entries of their own, which a renderer with a
             // texture budget reads when a frame asks for them.
             if context.options.stream_textures {
@@ -510,12 +590,15 @@ fn cook_one(
                     // A texture with no settings file cooks as textures always have: with the
                     // default processing and an eight-bit source, `cook_source` is `cook`.
                     let settings = TextureSettings::load_for(path).map_err(|e| e.to_string())?;
-                    let texture = CookedTexture::cook_source(
+                    let (texture, _) = CookedTexture::cook_source_on(
                         &source,
                         usage,
                         &crate::texture_settings::processing(&settings),
                         context.options.compress_textures,
-                    );
+                        context.options.tool_device,
+                        context.options.verify_gpu,
+                    )
+                    .map_err(|e| format!("`{name}`: {e}"))?;
                     let streamed = context
                         .options
                         .stream_textures
@@ -552,6 +635,42 @@ fn cook_one(
                 }
             }
         }
+        "biome" => {
+            ackee_terrain::BiomeMap::decode(&bytes).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Data, bytes, true)
+        }
+        "ron" if name.ends_with(".sky.ron") => {
+            // A sky asset (Phase 50): cooked here, under its own name, to its lighting and
+            // its backdrop -- BC6H where the cook compresses textures, a face at a time, up
+            // to 4096 a face -- so a scene that names it loads the cooked sky from the pack.
+            let text = utf8(name, &bytes)?;
+            let asset =
+                ackee_asset::sky::SkyAsset::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            let source = ackee_asset::sky::load_source(&asset, path)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            // On the device the cook was asked for (Phase 57c): the GPU's sky is held to the
+            // CPU's within its tolerances, so `auto` keeps the CPU.
+            let (sky, _) = ackee_asset::sky::cook_with_on(
+                &asset,
+                &source,
+                context.options.compress_textures,
+                context.options.tool_device,
+                context.options.verify_gpu,
+            )
+            .map_err(|e| format!("`{name}`: {e}"))?;
+            (
+                CookKind::Environment,
+                ackee_asset::cooked::encode_sky(&sky),
+                true,
+            )
+        }
+        "reflection" => {
+            // A reflection probe's captured cube (Phase 50f), already a cooked environment:
+            // checked, and packed as it is.
+            ackee_asset::cooked::decode_environment(&bytes)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Environment, bytes, true)
+        }
         "hdr" => {
             let image = ackee_asset::environment::HdrImage::decode(&bytes)
                 .map_err(|e| format!("cannot decode `{name}`: {e}"))?;
@@ -585,7 +704,14 @@ fn cook_one(
             ackee_terrain::TileData::decode(&bytes).map_err(|e| format!("`{name}`: {e}"))?;
             (CookKind::TerrainTile, bytes, true)
         }
-        "wav" => (CookKind::Sound, bytes, true),
+        // A sound marked to stream (`<sound>.stream`, Phase 39b) is stored as it is, so the
+        // player reads it from the pack a piece at a time; a compressed entry could only be
+        // read whole. The formats that compress themselves gain nothing from LZ4 anyway.
+        "wav" => (
+            CookKind::Sound,
+            bytes,
+            !ackee_audio::stream_marker(path).is_file(),
+        ),
         "ogg" | "flac" | "mp3" => (CookKind::Sound, bytes, false),
         "ttf" | "otf" => (CookKind::Font, bytes, true),
         "ron" if Some(name) == context.scene_name.as_deref() => {
@@ -610,10 +736,101 @@ fn cook_one(
             ackee_platform::InputMap::load(path)?;
             (CookKind::InputMap, bytes, true)
         }
+        "ron" if name == ackee_gameplay::tags::TAGS_FILE => {
+            let text = utf8(name, &bytes)?;
+            ackee_gameplay::tags::TagRegistry::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Tags, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_gameplay::effects::EFFECT_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_gameplay::effects::EffectDesc::parse(text)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Effect, bytes, true)
+        }
+        // Every cell of the right type for its column, an error naming the line; and every
+        // asset cell an asset there is.
+        "ron" if name.ends_with(ackee_gameplay::tables::TABLE_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            let table = ackee_gameplay::tables::DataTable::parse(text)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            context.check_references(name, table_assets(&table))?;
+            (CookKind::DataTable, bytes, true)
+        }
         "ron" if name.ends_with(ackee_scene::format::MODEL_SETTINGS_SUFFIX) => {
             // Already parsed, and its model already checked, by `virtual_models`; stored so a
             // packaged game reads the same settings the cook did.
             (CookKind::ModelSettings, bytes, true)
+        }
+        "ron" if name.starts_with(&format!("{}/", ackee_scene::strings::STRINGS_DIR)) => {
+            let text = utf8(name, &bytes)?;
+            ackee_scene::strings::StringTable::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Strings, bytes, true)
+        }
+        "ron" if name.ends_with(".fracture.ron") => {
+            // The asset root: the file's path less its name's components.
+            let depth = Path::new(name).components().count();
+            let root = path
+                .ancestors()
+                .nth(depth)
+                .ok_or_else(|| format!("`{name}`: no asset root above it"))?;
+            let (_, collection) = crate::destruction::build_collection(root, name)?;
+            out.push(CookedEntry {
+                name: crate::destruction::collection_name(name),
+                kind: CookKind::Fracture,
+                source_size: 0,
+                data: collection.to_ron().into_bytes(),
+                compress: true,
+                meshlets: (0, 0),
+                clusters: (0, 0),
+            });
+            (CookKind::Fracture, bytes, true)
+        }
+        "ron" if name.ends_with(".vat.ron") => {
+            let depth = Path::new(name).components().count();
+            let root = path
+                .ancestors()
+                .nth(depth)
+                .ok_or_else(|| format!("`{name}`: no asset root above it"))?;
+            let (asset, _, _) = crate::render_extras::bake_vat(root, name)?;
+            out.push(CookedEntry {
+                name: crate::render_extras::cooked_name(name),
+                kind: CookKind::Vat,
+                source_size: 0,
+                data: asset.to_bytes(),
+                compress: true,
+                meshlets: (0, 0),
+                clusters: (0, 0),
+            });
+            (CookKind::Vat, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_graph::SYNTH_GRAPH_EXTENSION) => {
+            let depth = Path::new(name).components().count();
+            let root = path
+                .ancestors()
+                .nth(depth)
+                .ok_or_else(|| format!("`{name}`: no asset root above it"))?;
+            crate::synths::load_program(root, name)?;
+            (CookKind::Synth, bytes, true)
+        }
+        "ron" if name.ends_with(".flare.ron") => {
+            let text = utf8(name, &bytes)?;
+            ackee_scene::render_extras::FlareDesc::parse(text)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Flare, bytes, true)
+        }
+        "ron" if name.ends_with(".post.ron") => {
+            let depth = Path::new(name).components().count();
+            let root = path
+                .ancestors()
+                .nth(depth)
+                .ok_or_else(|| format!("`{name}`: no asset root above it"))?;
+            crate::render_extras::load_post_effect(root, name)?;
+            (CookKind::PostEffect, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_2d::tileset::TILESET_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_2d::tileset::TileSet::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::TileSet, bytes, true)
         }
         "ron" if name.ends_with(".physmat.ron") => {
             let text = utf8(name, &bytes)?;
@@ -904,12 +1121,12 @@ fn cook_micromaps(
     context: &CookContext<'_>,
     name: &str,
     model: &ackee_asset::ModelData,
-) -> Option<CookedEntry> {
+) -> Result<Option<CookedEntry>, String> {
     let settings = ackee_geometry::micromap::BakeSettings::default();
     if !(0..model.primitives.len())
         .any(|index| ackee_asset::micromap::is_masked_static(model, index))
     {
-        return None;
+        return Ok(None);
     }
     let key = format!(
         "{:016x}-omm-v{}",
@@ -925,7 +1142,18 @@ fn cook_micromaps(
     let data = match cached {
         Some(bytes) => bytes,
         None => {
-            let file = ackee_asset::micromap::bake_model(model, &settings)?;
+            // On the device the cook was asked for (Phase 57g): the GPU's micromaps are the
+            // CPU's bytes, so the cache does not need to know which made them.
+            let (file, _) = ackee_asset::micromap::bake_model_on(
+                model,
+                &settings,
+                context.options.tool_device,
+                context.options.verify_gpu,
+            )
+            .map_err(|e| format!("`{name}`: {e}"))?;
+            let Some(file) = file else {
+                return Ok(None);
+            };
             let bytes = ackee_geometry::micromap::encode(&file);
             if let Some(cache) = context.options.cache.as_deref()
                 && std::fs::create_dir_all(cache).is_ok()
@@ -938,7 +1166,7 @@ fn cook_micromaps(
             bytes
         }
     };
-    Some(CookedEntry {
+    Ok(Some(CookedEntry {
         name: ackee_geometry::micromap::micromap_name(name),
         kind: CookKind::OpacityMicromap,
         source_size: 0,
@@ -946,7 +1174,7 @@ fn cook_micromaps(
         compress: true,
         meshlets: (0, 0),
         clusters: (0, 0),
-    })
+    }))
 }
 
 /// The cached entries for a key, or `None` when there is no usable cache for it.
@@ -1041,25 +1269,26 @@ struct TerrainPlacement {
 /// Nothing here is fatal. A terrain that will not load, a scene that will not resolve and a
 /// map that cannot be written are all reported where they belong -- the terrain's own cook
 /// fails on a bad manifest -- and a missing map simply means open sky at run time.
-fn sky_exposure_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<u8>)> {
-    use ackee_bake::sky_exposure::{
-        SkyExposureSettings, TerrainTarget, bake_over, terrain_occluders,
-    };
+fn sky_exposure_maps(
+    options: &CookOptions,
+    names: &[String],
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    use ackee_bake::sky_exposure::{SkyExposureSettings, TerrainTarget, terrain_occluders};
 
     let root = &options.root;
     let Some(scene) = options.scene.as_deref() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Ok(scene) = std::fs::read_to_string(scene)
         .map_err(|e| e.to_string())
         .and_then(|text| SceneFile::parse(&text, scene).map_err(|e| e.to_string()))
         .and_then(|scene| scene.resolve_prefabs(root).map_err(|e| e.to_string()))
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let placements = terrain_placements(&scene.entities, root);
     if placements.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let settings = SkyExposureSettings::default();
     // What the answer depends on, beside the terrain: the geometry that can shade it. The
@@ -1147,7 +1376,16 @@ fn sky_exposure_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Ve
                 };
                 let mut occluders = scene_triangles.clone();
                 terrain_occluders(&target, &mut occluders);
-                let map = bake_over(&ackee_bake::bvh::Bvh::new(occluders), &target, &settings);
+                // On the device the cook was asked for (Phase 57d): the GPU's map is the CPU's
+                // bytes, so the cache does not need to know which made it.
+                let (map, _) = ackee_bake::sky_exposure_gpu::bake_over_on(
+                    &ackee_bake::bvh::Bvh::new(occluders),
+                    &target,
+                    &settings,
+                    options.tool_device,
+                    options.verify_gpu,
+                )
+                .map_err(|e| format!("`{}`: {e}", placement.name))?;
                 let bytes = ackee_asset::cooked::encode_sky_exposure(&map);
                 if let Some(cache) = options.cache.as_deref()
                     && std::fs::create_dir_all(cache).is_ok()
@@ -1163,7 +1401,7 @@ fn sky_exposure_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Ve
         }
         out.push((placement.name, data));
     }
-    out
+    Ok(out)
 }
 
 /// The pack name of a scene's navigation: `main_street.ron` gives `main_street.nav`.
@@ -1181,7 +1419,10 @@ pub fn navigation_name(scene: &str) -> String {
 /// player will compute, and a loose run and a packaged one navigate the same mesh. Baked files
 /// are cached by that hash and, like the sky-exposure maps, also written beside the scene on
 /// disk. A scene that will not spawn is left to its own cook to report.
-fn navigation_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<u8>)> {
+fn navigation_maps(
+    options: &CookOptions,
+    names: &[String],
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     let root = &options.root;
     let scenes: Vec<(String, SceneFile)> = names
         .iter()
@@ -1223,7 +1464,18 @@ fn navigation_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<
         let bytes = match cached {
             Some(bytes) => bytes,
             None => {
-                let data = ackee_nav::bake(&input, &settings, &agents);
+                // On the device the cook was asked for (Phase 57e): the GPU's rasterization gives
+                // the CPU's bytes, and `auto` keeps the CPU.
+                let data = match ackee_nav::gpu::bake_on(
+                    &input,
+                    &settings,
+                    &agents,
+                    options.tool_device,
+                    options.verify_gpu,
+                ) {
+                    Ok((data, _)) => data,
+                    Err(error) => return Some(Err(format!("`{name}`: {error}"))),
+                };
                 let bytes = ackee_nav::format::write(&data);
                 if let Some(cache) = options.cache.as_deref()
                     && std::fs::create_dir_all(cache).is_ok()
@@ -1237,9 +1489,75 @@ fn navigation_maps(options: &CookOptions, names: &[String]) -> Vec<(String, Vec<
         if let Err(error) = std::fs::write(root.join(&file), &bytes) {
             ackee_core::log::warn!(%error, file, "cannot write a scene's navigation");
         }
-        Some((name, bytes))
+        Some(Ok((name, bytes)))
     });
     baked.into_iter().flatten().collect()
+}
+
+/// Builds the tiles of every terrain made from a layer stack whose tiles are not on disk yet
+/// (Phase 51j: a sample commits its generator graph, not its tiles), held to the hashes its
+/// manifest records. The size and height come from where the startup scene places it, or else
+/// from the stack's generator graph.
+fn build_stacked_terrains(options: &CookOptions) -> Result<(), String> {
+    let root = &options.root;
+    let placements: Vec<TerrainPlacement> = options
+        .scene
+        .as_deref()
+        .and_then(|scene| {
+            std::fs::read_to_string(scene)
+                .ok()
+                .map(|text| (scene, text))
+        })
+        .and_then(|(scene, text)| SceneFile::parse(&text, scene).ok())
+        .and_then(|scene| scene.resolve_prefabs(root).ok())
+        .map(|scene| terrain_placements(&scene.entities, root))
+        .unwrap_or_default();
+    let mut manifests = Vec::new();
+    let mut pending = vec![root.clone()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .to_string_lossy()
+                .ends_with(ackee_terrain::MANIFEST_SUFFIX)
+            {
+                manifests.push(path);
+            }
+        }
+    }
+    manifests.sort();
+    for path in manifests {
+        let Ok(manifest) = ackee_terrain::TerrainManifest::load(&path) else {
+            continue; // Reported where the manifest itself is cooked.
+        };
+        if manifest.stack.is_empty() {
+            continue;
+        }
+        let name = pack_name(root, &path)?;
+        let dimensions = placements
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| (p.world_size, p.height_scale))
+            .or_else(|| ackee_terragen::build::dimensions_from_stack(&path, &manifest))
+            .ok_or_else(|| {
+                format!(
+                    "`{name}` is built from a stack, but no scene places it and it has no generator graph to give its size"
+                )
+            })?;
+        ackee_terragen::build::build_tiles(
+            &path,
+            dimensions.0,
+            dimensions.1,
+            ackee_terragen::build::Hashes::Check,
+        )
+        .map_err(|e| format!("`{name}`: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Every terrain in a resolved scene, with its world position.
@@ -1546,10 +1864,26 @@ fn asset_references(entity: &EntityDesc) -> Vec<Cow<'_, str>> {
                 .collect()
         }
     });
+    // What an emitter names beyond its texture (Phase 41): its sub-emitters' files, its
+    // particles' mesh, and its trails' texture; and an entity trail's texture. A sub-emitter's
+    // own references are read from its file at run time.
+    let particles = entity.particles.as_ref().map_or(Vec::new(), |p| {
+        p.sub_emitters
+            .iter()
+            .map(|sub| Some(sub.particles.as_str()))
+            .chain([
+                p.mesh.as_ref().and_then(|m| m.mesh.model()),
+                p.trail.as_ref().and_then(|t| t.texture.as_deref()),
+            ])
+            .collect()
+    });
+    let trail = entity.trail.as_ref().and_then(|t| t.texture.as_deref());
     std::iter::once(mesh)
         .chain(std::iter::once(character))
         .chain(material)
         .chain(textures)
+        .chain(particles)
+        .chain(std::iter::once(trail))
         .flatten()
         .map(Cow::Borrowed)
         .chain(probes)
@@ -1587,11 +1921,15 @@ pub fn cook_to_file(options: &CookOptions, out: &Path) -> Result<CookReport, Str
     Ok(report)
 }
 
-/// File types that go into a pack; anything else is skipped.
+/// File types that go into a pack; anything else is skipped. `stream` is the empty side-car
+/// that marks a sound to stream (Phase 39b): without it a packaged game would decode the sound
+/// whole.
+// `wgsl` is a game post effect's shader (Phase 63c), which the `*.post.ron` names and the game
+// reads at run time, so it goes in as it is.
 const PACKED_EXTENSIONS: &[&str] = &[
     "gltf", "glb", "png", "jpg", "jpeg", "exr", "tga", "tif", "tiff", "webp", "dds", "hdr", "cube",
-    "probes", "tile", "wav", "ogg", "flac", "mp3", "ttf", "otf", "ron", "txt", "json", "toml",
-    "csv", "ies", "ackhair",
+    "probes", "tile", "wav", "ogg", "flac", "mp3", "stream", "ttf", "otf", "ron", "txt", "json",
+    "toml", "csv", "ies", "ackhair", "biome", "wgsl",
 ];
 
 fn collect(
@@ -1634,6 +1972,11 @@ fn collect(
                 skipped.push((name, "sky exposure is baked by the cook"));
             } else if extension == "nav" {
                 skipped.push((name, "navigation is baked by the cook"));
+            } else if extension == "delta" {
+                skipped.push((
+                    name,
+                    "terrain layer deltas are authoring files; the tiles hold what they make",
+                ));
             } else if extension == "bin" {
                 skipped.push((name, "glTF buffers are part of the cooked models"));
             } else {
@@ -1719,6 +2062,27 @@ fn pack_name(root: &Path, path: &Path) -> Result<String, String> {
 
 fn utf8<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, String> {
     std::str::from_utf8(bytes).map_err(|_| format!("`{name}` is not UTF-8 text"))
+}
+
+/// The asset paths a table's `Asset` columns name.
+fn table_assets(table: &ackee_gameplay::tables::DataTable) -> Vec<Cow<'_, str>> {
+    use ackee_gameplay::tables::{Cell, ColumnType};
+    let columns: Vec<usize> = table
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.ty == ColumnType::Asset)
+        .map(|(i, _)| i)
+        .collect();
+    table
+        .rows
+        .iter()
+        .flat_map(|(_, cells)| columns.iter().filter_map(move |&i| cells.get(i)))
+        .filter_map(|cell| match cell {
+            Cell::Text(path) if !path.is_empty() => Some(Cow::Borrowed(path.as_str())),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

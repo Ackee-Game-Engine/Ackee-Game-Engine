@@ -34,9 +34,14 @@
 //! - **Output** is an `Rgba16Float` texture at the output size created with
 //!   `STORAGE_BINDING | TEXTURE_BINDING`, still linear HDR: exposure, bloom and tonemapping come
 //!   after the upscaler.
-#![expect(
-    unsafe_code,
-    reason = "DLSS and FSR reach the GPU through wgpu-hal and NGX"
+// The unsafe code is DLSS's, which is Windows only; elsewhere the crate has none and the
+// workspace's `deny` holds.
+#![cfg_attr(
+    windows,
+    expect(
+        unsafe_code,
+        reason = "DLSS and FSR reach the GPU through wgpu-hal and NGX"
+    )
 )]
 
 pub mod bilinear;

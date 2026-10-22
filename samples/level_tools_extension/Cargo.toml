@@ -1,0 +1,18 @@
+[package]
+name = "level_tools_extension"
+description = "A sample editor extension (Phase 47e): a panel, an inspector, a gizmo and a menu item for the `tools.Spawner` component."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ackee_editor_api.workspace = true
+
+[lints]
+workspace = true

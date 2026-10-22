@@ -91,6 +91,23 @@ pub enum PadFamily {
     Xbox,
     PlayStation,
     Nintendo,
+    /// A Steam Controller or the Steam Deck's own controls, through Steam Input (ABI 1.41).
+    Steam,
+}
+
+impl PadFamily {
+    /// From the ABI's `ACKEE_PAD_FAMILY_*` code; `None` for no pad or a code this SDK does not
+    /// know.
+    pub fn from_code(code: u32) -> Option<Self> {
+        match code {
+            ACKEE_PAD_FAMILY_XBOX => Some(Self::Xbox),
+            ACKEE_PAD_FAMILY_PLAYSTATION => Some(Self::PlayStation),
+            ACKEE_PAD_FAMILY_NINTENDO => Some(Self::Nintendo),
+            ACKEE_PAD_FAMILY_GENERIC => Some(Self::Generic),
+            ACKEE_PAD_FAMILY_STEAM => Some(Self::Steam),
+            _ => None,
+        }
+    }
 }
 
 /// What the player last touched.
@@ -179,13 +196,7 @@ impl Context<'_> {
             return None;
         }
         // SAFETY: no pointers.
-        match unsafe { (self.api().pad_family)(self.raw.host, pad.0) } {
-            ACKEE_PAD_FAMILY_XBOX => Some(PadFamily::Xbox),
-            ACKEE_PAD_FAMILY_PLAYSTATION => Some(PadFamily::PlayStation),
-            ACKEE_PAD_FAMILY_NINTENDO => Some(PadFamily::Nintendo),
-            ACKEE_PAD_FAMILY_GENERIC => Some(PadFamily::Generic),
-            _ => None,
-        }
+        PadFamily::from_code(unsafe { (self.api().pad_family)(self.raw.host, pad.0) })
     }
 
     /// Rumbles the pad: the heavy, low-frequency motor and the light, high-frequency one from

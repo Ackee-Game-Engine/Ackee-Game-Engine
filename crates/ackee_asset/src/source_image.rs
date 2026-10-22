@@ -315,12 +315,20 @@ impl FloatLevel {
     }
 
     /// As half floats, colour in linear light. Negative colour is clamped to zero, which is
-    /// all BC6H's unsigned form can hold; alpha is clamped to 0 to 1.
+    /// all BC6H's unsigned form can hold, and colour past the largest half float (65,504) to
+    /// that, rather than becoming infinity, which neither BC6H nor a sampler can use; alpha
+    /// is clamped to 0 to 1.
     pub fn to_rgba16f(&self) -> Vec<f16> {
         self.texels
             .iter()
             .flat_map(|texel| {
-                let colour = |v: f32| f16::from_f32(if v.is_nan() { 0.0 } else { v.max(0.0) });
+                let colour = |v: f32| {
+                    f16::from_f32(if v.is_nan() {
+                        0.0
+                    } else {
+                        v.clamp(0.0, f16::MAX.to_f32())
+                    })
+                };
                 [
                     colour(texel[0]),
                     colour(texel[1]),

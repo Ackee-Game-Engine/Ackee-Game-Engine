@@ -23,7 +23,8 @@
 #                 or with --bless replaces it
 #   determinism  physics snapshot/restore and the deterministic world hash (debug and
 #                 release), and the player built with deterministic physics
-#   miri          Miri (strict provenance) on ackee_core, ackee_ecs and ackee_reflect
+#   miri          Miri (strict provenance) on ackee_core, ackee_ecs and ackee_reflect, then
+#                 Tree Borrows on ackee_core
 #   book          mdBook build
 #   doc           rustdoc for the workspace with warnings as errors (broken intra-doc links)
 #   cpp-sdk       the C++ SDK in C++20 and C++23 with modules (MSVC on Windows; the
@@ -111,7 +112,22 @@ step_notices() {
 }
 
 step_fmt() {
-    cargo fmt --all --check
+    local output status=0 package
+    output=$(cargo fmt --all --check 2>&1) && return 0
+    # On Windows `cargo fmt --all` hands rustfmt every crate's root files on one command line,
+    # which from a deep enough checkout passes the 32,767 characters Windows allows (os error
+    # 206). One workspace member at a time stays under it (jq writes CRLF on Windows).
+    if [[ $output != *"os error 206"* ]]; then
+        echo "$output"
+        return 1
+    fi
+    echo "cargo fmt --all: the command line is too long here; one package at a time"
+    local packages
+    packages=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | tr -d '\r')
+    for package in $packages; do
+        cargo fmt -p "$package" --check || status=1
+    done
+    return $status
 }
 
 step_clippy() {
@@ -471,6 +487,10 @@ step_dlss() {
 step_miri() {
     RUSTUP_TOOLCHAIN=nightly MIRIFLAGS=-Zmiri-strict-provenance \
         cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect
+    # The tracking allocator (Phase 47b, ADR 0085's amendment) under Miri's other model too:
+    # each model refused a different part of the header it used to keep.
+    RUSTUP_TOOLCHAIN=nightly MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-tree-borrows" \
+        cargo miri test -p ackee_core
 }
 
 step_book() {

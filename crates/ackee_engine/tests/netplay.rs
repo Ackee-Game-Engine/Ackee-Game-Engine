@@ -433,3 +433,351 @@ fn a_misbehaving_client_is_disconnected_and_the_rest_play_on() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An agent in the level and one a prefab spawns at run time, each with a blackboard whose
+/// flagged keys replicate and whose others do not.
+const AGENT_LEVEL: &str = r#"(entities: [
+    (id: Some(1), name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0))))),
+    (id: Some(2), name: Some("Hound"), transform: (translation: (2.0, 0.0, 0.0)), replicated: Some((interpolate: false)),
+     blackboard: Some((keys: [
+        (name: "alert", type: Bool, replicated: true),
+        (name: "target", type: Vector, replicated: true),
+        (name: "mood", type: Name, replicated: true),
+        (name: "pup", type: Entity, replicated: true),
+        (name: "secret", type: Int),
+     ]))),
+])"#;
+
+const PUP_PREFAB: &str = r#"(name: Some("Pup"), replicated: Some((interpolate: false)),
+    blackboard: Some((keys: [
+        (name: "alert", type: Bool, replicated: true),
+        (name: "count", type: Int, replicated: true),
+        (name: "secret", type: Int),
+    ])))"#;
+
+/// Phase 45b: blackboard keys flagged `replicated` reach a client over the loopback, for an
+/// agent of the level and for one spawned at run time, and a client that joins later gets the
+/// run-time agent with its values in the spawn; an entity key names the same agent on the
+/// client; keys without the flag stay the server's.
+#[test]
+fn flagged_blackboard_keys_reach_the_client() {
+    use ackee_engine::blackboard::{BlackboardValue, blackboard_get, blackboard_set};
+    let dir = std::env::temp_dir().join(format!("ackee_netplay_{}_agents", std::process::id()));
+    std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+    std::fs::write(dir.join("level.ron"), AGENT_LEVEL).unwrap();
+    std::fs::write(dir.join("prefabs/pup.ron"), PUP_PREFAB).unwrap();
+    let hub = LoopbackHub::new();
+    let mut server = game(&dir);
+    let mut client = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(client.world_mut(), hub.client()).unwrap();
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+
+    // The level's agent.
+    let world = server.world_mut();
+    let hound = find(world, "Hound");
+    assert!(blackboard_set(
+        world,
+        hound,
+        "alert",
+        BlackboardValue::Bool(true)
+    ));
+    assert!(blackboard_set(
+        world,
+        hound,
+        "target",
+        BlackboardValue::Vector([1.0, 2.0, 3.0])
+    ));
+    assert!(blackboard_set(
+        world,
+        hound,
+        "mood",
+        BlackboardValue::Name("hungry".into())
+    ));
+    assert!(blackboard_set(
+        world,
+        hound,
+        "secret",
+        BlackboardValue::Int(7)
+    ));
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let world = client.world();
+    let hound = find(world, "Hound");
+    assert_eq!(
+        blackboard_get(world, hound, "alert"),
+        Some(BlackboardValue::Bool(true))
+    );
+    assert_eq!(
+        blackboard_get(world, hound, "target"),
+        Some(BlackboardValue::Vector([1.0, 2.0, 3.0]))
+    );
+    assert_eq!(
+        blackboard_get(world, hound, "mood"),
+        Some(BlackboardValue::Name("hungry".into()))
+    );
+    assert_eq!(
+        blackboard_get(world, hound, "secret"),
+        Some(BlackboardValue::Int(0)),
+        "not flagged, not sent"
+    );
+
+    // An agent spawned at run time, its keys written the frame it spawns and later.
+    let world = server.world_mut();
+    let pup = world.spawn();
+    world
+        .resource_mut::<EngineRequests>()
+        .unwrap()
+        .prefabs
+        .push(PrefabRequest {
+            entity: pup,
+            path: "prefabs/pup.ron".into(),
+            transform: Transform::IDENTITY,
+        });
+    step_all(&mut [&mut server]);
+    let world = server.world_mut();
+    assert!(blackboard_set(world, pup, "count", BlackboardValue::Int(3)));
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let on_client = |client: &Simulation, key: &str| {
+        let world = client.world();
+        let pup = entity_by_id(world, BOX_ID).expect("the pup arrived");
+        blackboard_get(world, pup, key)
+    };
+    assert_eq!(
+        on_client(&client, "count"),
+        Some(BlackboardValue::Int(3)),
+        "written the frame after it spawned"
+    );
+    let world = server.world_mut();
+    assert!(blackboard_set(world, pup, "count", BlackboardValue::Int(5)));
+    assert!(blackboard_set(
+        world,
+        pup,
+        "alert",
+        BlackboardValue::Bool(true)
+    ));
+    assert!(blackboard_set(
+        world,
+        pup,
+        "secret",
+        BlackboardValue::Int(9)
+    ));
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    assert_eq!(on_client(&client, "count"), Some(BlackboardValue::Int(5)));
+    assert_eq!(
+        on_client(&client, "alert"),
+        Some(BlackboardValue::Bool(true))
+    );
+    assert_eq!(on_client(&client, "secret"), Some(BlackboardValue::Int(0)));
+
+    // The level's agent names the run-time one: the client's key names its own copy.
+    let world = server.world_mut();
+    let hound = find(world, "Hound");
+    assert!(blackboard_set(
+        world,
+        hound,
+        "pup",
+        BlackboardValue::Entity(pup.to_bits())
+    ));
+    // A client that joins now gets the pup with its values, and the hound's key.
+    let mut late = game(&dir);
+    start_client(late.world_mut(), hub.client()).unwrap();
+    for _ in 0..15 {
+        step_all(&mut [&mut server, &mut client, &mut late]);
+    }
+    for (name, joined) in [("first", &client), ("late", &late)] {
+        let world = joined.world();
+        let pup = entity_by_id(world, BOX_ID).expect("the pup");
+        let hound = find(world, "Hound");
+        assert_eq!(
+            blackboard_get(world, hound, "pup"),
+            Some(BlackboardValue::Entity(pup.to_bits())),
+            "{name}"
+        );
+        assert_eq!(
+            blackboard_get(world, pup, "count"),
+            Some(BlackboardValue::Int(5)),
+            "{name}"
+        );
+        assert_eq!(
+            blackboard_get(world, hound, "secret"),
+            Some(BlackboardValue::Int(0)),
+            "{name}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const TREE_PREFAB: &str = r#"(name: Some("Tree"), replicated: Some((interpolate: false)),
+    children: [(name: Some("Branch"), transform: (translation: (0.0, 1.0, 0.0)))])"#;
+
+/// A prefab's children get ids on the server that its clients cannot know. A client that spawned
+/// two such prefabs in one frame once gave their children the ids the server allocated next,
+/// and so took the next spawn for one it already had; the children now have ids of the
+/// client's own, and every later spawn arrives.
+#[test]
+fn a_prefabs_children_never_take_a_later_spawns_id() {
+    let dir = std::env::temp_dir().join(format!("ackee_netplay_{}_trees", std::process::id()));
+    std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+    std::fs::write(dir.join("level.ron"), LEVEL).unwrap();
+    std::fs::write(dir.join("prefabs/tree.ron"), TREE_PREFAB).unwrap();
+    let hub = LoopbackHub::new();
+    let mut server = game(&dir);
+    let mut client = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(client.world_mut(), hub.client()).unwrap();
+    for _ in 0..5 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let plant = |server: &mut Simulation, x: f32| {
+        let world = server.world_mut();
+        let entity = world.spawn();
+        world
+            .resource_mut::<EngineRequests>()
+            .unwrap()
+            .prefabs
+            .push(PrefabRequest {
+                entity,
+                path: "prefabs/tree.ron".into(),
+                transform: Transform::from_xyz(x, 0.0, 3.0),
+            });
+    };
+    // Two in one frame, then a third.
+    plant(&mut server, -4.0);
+    plant(&mut server, 0.0);
+    for _ in 0..5 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    plant(&mut server, 4.0);
+    for _ in 0..5 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let count = |world: &World, name: &str| {
+        world
+            .query_ref::<(Entity, &Name)>()
+            .filter(|(_, n)| n.0 == name)
+            .count()
+    };
+    assert_eq!(count(server.world(), "Tree"), 3);
+    assert_eq!(count(client.world(), "Tree"), 3, "every spawn arrived");
+    assert_eq!(count(client.world(), "Branch"), 3);
+    let session = client.world().resource::<ClientSession>().unwrap();
+    assert_eq!(session.stats.spawns, 3);
+    // The branches' ids are the client's own.
+    let world = client.world();
+    for (entity, name) in world.query_ref::<(Entity, &Name)>() {
+        if name.0 == "Branch" {
+            let id = world.get::<NetId>(entity).unwrap();
+            assert!(id.0 >= ackee_engine::net::LOCAL_IDS_START, "{id:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const EFFECTS_LEVEL: &str = r#"(entities: [
+    (id: Some(1), name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0))))),
+    (id: Some(2), name: Some("Target"), transform: (translation: (2.0, 0.0, 0.0)), replicated: Some((interpolate: false)),
+     attributes: Some({"health": (base: 100.0, min: 0.0, max: 100.0), "speed": (base: 5.0)})),
+])"#;
+
+/// Phase 54b: an effect a client predicts on an entity the server simulates is settled by the
+/// server's state, as movement is corrected: one the server never applies is gone with what it
+/// did once the server's state for its tick is in, one the server applies too is the server's
+/// (once, not twice), and a hit predicted after the server's latest tick stays shown until the
+/// server answers it. Nothing in gameplay calls `settle_effect`.
+#[test]
+fn predicted_effects_are_settled_by_the_servers_state() {
+    use ackee_engine::gameplay::{GameplayAttributes, apply_effect, attribute};
+    let dir = std::env::temp_dir().join(format!("ackee_netplay_{}_effects", std::process::id()));
+    std::fs::create_dir_all(dir.join("effects")).unwrap();
+    std::fs::write(dir.join("level.ron"), EFFECTS_LEVEL).unwrap();
+    std::fs::write(
+        dir.join("effects/hit.effect.ron"),
+        r#"(duration: Instant, modifiers: [(attribute: "health", value: -10.0)])"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("effects/slow.effect.ron"),
+        r#"(duration: Timed(30.0), modifiers: [(attribute: "speed", op: Multiply, value: 0.5)])"#,
+    )
+    .unwrap();
+    let hub = LoopbackHub::new();
+    let mut server = game(&dir);
+    let mut client = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(client.world_mut(), hub.client()).unwrap();
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let pending = |client: &Simulation| {
+        let target = find(client.world(), "Target");
+        client
+            .world()
+            .get::<GameplayAttributes>(target)
+            .unwrap()
+            .effects
+            .predictions()
+            .len()
+    };
+
+    // Predicted and never applied by the server: rolled back.
+    let target = find(client.world(), "Target");
+    apply_effect(client.world_mut(), target, "effects/hit.effect.ron", true).unwrap();
+    apply_effect(client.world_mut(), target, "effects/slow.effect.ron", true).unwrap();
+    assert_eq!(attribute(client.world(), target, "health"), Some(90.0));
+    assert_eq!(attribute(client.world(), target, "speed"), Some(2.5));
+    assert_eq!(pending(&client), 2, "made at the client's tick");
+    for _ in 0..20 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let target = find(client.world(), "Target");
+    assert_eq!(pending(&client), 0, "answered by the server's state");
+    assert_eq!(attribute(client.world(), target, "health"), Some(100.0));
+    assert_eq!(attribute(client.world(), target, "speed"), Some(5.0));
+
+    // Predicted, and applied by the server too: the server's, once.
+    apply_effect(client.world_mut(), target, "effects/hit.effect.ron", true).unwrap();
+    let on_server = find(server.world(), "Target");
+    apply_effect(
+        server.world_mut(),
+        on_server,
+        "effects/hit.effect.ron",
+        false,
+    )
+    .unwrap();
+    // Before the server's word, the prediction is shown over each snapshot that comes first.
+    step_all(&mut [&mut server, &mut client]);
+    assert_eq!(attribute(client.world(), target, "health"), Some(90.0));
+    for _ in 0..20 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    assert_eq!(pending(&client), 0);
+    assert_eq!(
+        attribute(client.world(), target, "health"),
+        Some(90.0),
+        "the server's 90, not 80"
+    );
+    assert_eq!(attribute(server.world(), on_server, "health"), Some(90.0));
+}

@@ -3,7 +3,13 @@
 //! Settings outlive any one game, so they are not part of a save. They are the engine's player
 //! settings (`Context::setting`): numbers it keeps beside the saves, reads before the first
 //! frame, and writes back at the end of any frame that changed one.
+//!
+//! The key bindings are the engine's own: the actions are in the input context `on_foot`
+//! (`input.ron`), gameplay asks the engine whether they are down, and the controls menu reads
+//! and sets each action's bindings with ABI 1.49's `input_bindings` calls. The engine keeps the
+//! player's bindings beside the settings (`bindings.ron`) and records them with a replay.
 
+use ackee::InputBinding;
 use ackee::prelude::*;
 
 /// Raised when what a stored number means changes; older ones are left unread.
@@ -31,6 +37,27 @@ pub enum Action {
 
 pub const ACTION_COUNT: usize = 14;
 
+/// The input context Breachline's actions are in (`input.ron`): on foot, active from the start.
+pub const CONTEXT: &str = "on_foot";
+
+/// The actions' names in the input map, in the order of [`Action`].
+pub const ACTION_IDS: [&str; ACTION_COUNT] = [
+    "forward",
+    "back",
+    "left",
+    "right",
+    "jump",
+    "sprint",
+    "fire",
+    "reload",
+    "interact",
+    "flashlight",
+    "weapon_1",
+    "weapon_2",
+    "weapon_3",
+    "next_weapon",
+];
+
 pub const ACTION_NAMES: [&str; ACTION_COUNT] = [
     "Move forward",
     "Move back",
@@ -48,8 +75,7 @@ pub const ACTION_NAMES: [&str; ACTION_COUNT] = [
     "Next weapon",
 ];
 
-/// Every key a binding can name, in an order that must never change: a binding is saved as
-/// its place in this list.
+/// Every key the controls menu can bind, in the order the menu numbers them.
 const KEYS: [(Key, &str); 51] = [
     (Key::A, "A"),
     (Key::B, "B"),
@@ -110,8 +136,8 @@ const MOUSE: [(MouseButton, &str); 3] = [
     (MouseButton::Middle, "Mouse 3"),
 ];
 
-/// One key or mouse button, or nothing. Saved as a number: 0 is unbound, 1 to 51 a key, 101
-/// to 103 a mouse button.
+/// One key or mouse button, or nothing, as the controls menu shows a cell: 0 is unbound, 1 to
+/// 51 a key, 101 to 103 a mouse button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Binding(pub u32);
 
@@ -133,10 +159,6 @@ impl Binding {
         Self(101 + index)
     }
 
-    fn valid(self) -> bool {
-        self.0 == 0 || (1..=KEYS.len() as u32).contains(&self.0) || (101..=103).contains(&self.0)
-    }
-
     pub fn name(self) -> &'static str {
         match self.0 {
             0 => "-",
@@ -146,19 +168,28 @@ impl Binding {
         }
     }
 
-    pub fn down(self, ctx: &Context<'_>) -> bool {
+    /// The engine's binding for this key or button; `None` for nothing.
+    pub fn to_input(self) -> Option<InputBinding> {
         match self.0 {
-            code @ 1..=51 => ctx.key_down(KEYS[code as usize - 1].0),
-            code @ 101..=103 => ctx.mouse_down(MOUSE[code as usize - 101].0),
-            _ => false,
+            code @ 1..=51 => Some(InputBinding::Key(KEYS[code as usize - 1].0)),
+            code @ 101..=103 => Some(InputBinding::Mouse(MOUSE[code as usize - 101].0)),
+            _ => None,
         }
     }
 
-    pub fn pressed(self, ctx: &Context<'_>) -> bool {
-        match self.0 {
-            code @ 1..=51 => ctx.key_pressed(KEYS[code as usize - 1].0),
-            code @ 101..=103 => ctx.mouse_pressed(MOUSE[code as usize - 101].0),
-            _ => false,
+    /// The cell an engine binding fills; `None` for one the controls menu does not show (a
+    /// pad's, the wheel's, a key it has no name for).
+    pub fn from_input(binding: &InputBinding) -> Option<Self> {
+        match binding {
+            InputBinding::Key(key) => KEYS
+                .iter()
+                .position(|(k, _)| k == key)
+                .map(|i| Self(i as u32 + 1)),
+            InputBinding::Mouse(button) => MOUSE
+                .iter()
+                .position(|(b, _)| b == button)
+                .map(|i| Self(101 + i as u32)),
+            _ => None,
         }
     }
 
@@ -176,6 +207,7 @@ impl Binding {
     }
 }
 
+/// What `input.ron` binds, as the controls menu shows it: what Reset puts back.
 const fn default_bindings() -> [[Binding; 2]; ACTION_COUNT] {
     [
         [Binding::key(Key::W), Binding::NONE],
@@ -336,14 +368,62 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Whether an action's keys or buttons are down, as the engine's input context says.
     pub fn down(&self, ctx: &Context<'_>, action: Action) -> bool {
-        self.bindings[action as usize].iter().any(|b| b.down(ctx))
+        ctx.action_down(ACTION_IDS[action as usize])
     }
 
+    /// Whether one of an action's keys or buttons went down this frame.
     pub fn pressed(&self, ctx: &Context<'_>, action: Action) -> bool {
-        self.bindings[action as usize]
-            .iter()
-            .any(|b| b.pressed(ctx))
+        ctx.action_pressed(ACTION_IDS[action as usize])
+    }
+
+    /// The first two keys or mouse buttons each action has in the engine's input context --
+    /// the player's own, or `input.ron`'s -- as the controls menu and the HUD's prompts show
+    /// them.
+    pub fn engine_bindings(ctx: &Context<'_>) -> [[Binding; 2]; ACTION_COUNT] {
+        if !ctx.has_input_bindings() {
+            return default_bindings();
+        }
+        let mut out = [[Binding::NONE; 2]; ACTION_COUNT];
+        for (action, id) in ACTION_IDS.iter().enumerate() {
+            let shown = ctx.input_bindings(CONTEXT, id);
+            for (column, cell) in shown
+                .iter()
+                .filter_map(Binding::from_input)
+                .take(2)
+                .enumerate()
+            {
+                out[action][column] = cell;
+            }
+        }
+        out
+    }
+
+    /// Gives the engine's input context the keys the menu shows, for each action whose keys
+    /// changed (the engine saves them for the next run); what the menu does not show, a pad's
+    /// buttons, stays bound.
+    pub fn apply_bindings(&self, ctx: &mut Context<'_>) {
+        for (action, id) in ACTION_IDS.iter().enumerate() {
+            let now = ctx.input_bindings(CONTEXT, id);
+            let shown: Vec<Binding> = now.iter().filter_map(Binding::from_input).take(2).collect();
+            let wanted: Vec<Binding> = self.bindings[action]
+                .iter()
+                .copied()
+                .filter(|b| *b != Binding::NONE)
+                .collect();
+            if shown == wanted {
+                continue;
+            }
+            let mut bindings: Vec<InputBinding> =
+                wanted.iter().filter_map(|b| b.to_input()).collect();
+            bindings.extend(
+                now.iter()
+                    .filter(|b| Binding::from_input(b).is_none())
+                    .copied(),
+            );
+            ctx.set_input_bindings(CONTEXT, id, &bindings);
+        }
     }
 
     /// The name of the first thing bound to an action, for prompts on the HUD.
@@ -409,6 +489,8 @@ impl Settings {
                 value if value > 0.0 => value,
                 _ => 1.0,
             },
+            // The bindings are the engine's, whatever the stored settings say.
+            bindings: Self::engine_bindings(ctx),
             ..Self::default()
         };
         if ctx.setting("opt_version").unwrap_or(0.0) < SETTINGS_VERSION {
@@ -418,14 +500,6 @@ impl Settings {
         let index = |ctx: &Context<'_>, name: &str, count: usize| {
             (number(ctx, name).max(0.0) as usize).min(count - 1)
         };
-        for action in 0..ACTION_COUNT {
-            for column in 0..2 {
-                let binding = Binding(number(ctx, &format!("opt_bind_{action}_{column}")) as u32);
-                if binding.valid() {
-                    settings.bindings[action][column] = binding;
-                }
-            }
-        }
         settings.sensitivity = (number(ctx, "opt_sensitivity") as f32).clamp(0.2, 3.0);
         settings.invert_y = number(ctx, "opt_invert_y") > 0.5;
         settings.preset = index(ctx, "opt_preset", PRESET_NAMES.len());
@@ -463,16 +537,11 @@ impl Settings {
         settings
     }
 
-    /// Stores the settings. The engine writes them out at the end of the frame, and only if
-    /// one of them is not what it already had.
+    /// Stores the settings, and gives the engine the bindings. The engine writes them out at
+    /// the end of the frame, and only if one of them is not what it already had.
     pub fn save(&self, ctx: &mut Context<'_>) {
         ctx.set_setting("opt_version", SETTINGS_VERSION);
-        for action in 0..ACTION_COUNT {
-            for column in 0..2 {
-                let code = f64::from(self.bindings[action][column].0);
-                ctx.set_setting(&format!("opt_bind_{action}_{column}"), code);
-            }
-        }
+        self.apply_bindings(ctx);
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         ctx.set_setting("opt_sensitivity", f64::from(self.sensitivity));
         ctx.set_setting("opt_invert_y", flag(self.invert_y));

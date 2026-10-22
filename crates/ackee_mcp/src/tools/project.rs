@@ -251,6 +251,7 @@ fn set_settings(shared: &Shared, args: &Args) -> Result<ToolOutput, ToolError> {
                         *none = Some(ackee_project::GameSection {
                             scene: scene.into(),
                             input: None,
+                            save_version: 0,
                         })
                     }
                 },

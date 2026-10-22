@@ -10,13 +10,22 @@ publish = false
 
 [dependencies]
 ackee_core.workspace = true
+# GPU paths for mips and the environment's SH (Phase 57), held to the CPU's.
+ackee_gpu_jobs.workspace = true
 ackee_geometry.workspace = true
 ackee_vfs.workspace = true
 bevy_mikktspace.workspace = true
-block_compression.workspace = true
+block_compression = { workspace = true, features = ["wgpu"] }
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
 glam.workspace = true
 gltf.workspace = true
 image.workspace = true
+# Cube-map skies from KTX2 (Phase 50a). Pure Rust, so the web build still links.
+ktx2 = "0.5"
+ron.workspace = true
+serde.workspace = true
 # The glTF exporter writes its JSON chunk with it.
 serde_json.workspace = true
 

@@ -29,7 +29,7 @@ pub(crate) type ContextFn = unsafe fn(
     args: &[PropertyValue],
 ) -> Result<Option<PropertyValue>, String>;
 
-fn context(
+pub(crate) fn context(
     name: &str,
     flags: FunctionFlags,
     params: &[(&str, TypeDesc)],
@@ -39,24 +39,28 @@ fn context(
     Native {
         desc: describe(name, flags, params, returns),
         call: NativeCall::Context(call),
+        category: "",
+        covers: &[],
+        latent: false,
+        hidden: false,
     }
 }
 
-fn text(value: &PropertyValue) -> &str {
+pub(crate) fn text(value: &PropertyValue) -> &str {
     match value {
         PropertyValue::String(s) | PropertyValue::Asset(s) => s,
         _ => "",
     }
 }
 
-fn float(value: &PropertyValue) -> f32 {
+pub(crate) fn float(value: &PropertyValue) -> f32 {
     match value {
         PropertyValue::F32(v) => *v,
         _ => 0.0,
     }
 }
 
-fn vec(value: &PropertyValue) -> [f32; 4] {
+pub(crate) fn vec(value: &PropertyValue) -> [f32; 4] {
     match value {
         PropertyValue::Vec2([x, y]) => [*x, *y, 0.0, 0.0],
         PropertyValue::Vec3([x, y, z]) => [*x, *y, *z, 0.0],
@@ -65,8 +69,43 @@ fn vec(value: &PropertyValue) -> [f32; 4] {
     }
 }
 
+/// A vector argument's first three parts.
+fn point3(value: &PropertyValue) -> crate::debug_shapes::V3 {
+    let [x, y, z, _] = vec(value);
+    [x, y, z]
+}
+
+/// Draws `lines` this frame through `debug_line`, in `color`, over the scene with `on_top`.
+///
+/// # Safety
+/// `host` must be a live callback context's host pointer.
+unsafe fn draw_lines(
+    host: *mut c_void,
+    lines: &[(crate::debug_shapes::V3, crate::debug_shapes::V3)],
+    color: &PropertyValue,
+    on_top: &PropertyValue,
+) {
+    let [r, g, b, a] = vec(color);
+    let color = AckeeColor { r, g, b, a };
+    let on_top = matches!(on_top, PropertyValue::Bool(true));
+    for &(from, to) in lines {
+        let from = AckeeVec3 {
+            x: from[0],
+            y: from[1],
+            z: from[2],
+        };
+        let to = AckeeVec3 {
+            x: to[0],
+            y: to[1],
+            z: to[2],
+        };
+        // SAFETY: caller contract; the three values are readable.
+        unsafe { (HOST_API.debug_line)(host, &from, &to, &color, on_top) };
+    }
+}
+
 /// The entity an argument names: 0 is the caller's.
-fn target(entity: Entity, value: &PropertyValue) -> AckeeEntity {
+pub(crate) fn target(entity: Entity, value: &PropertyValue) -> AckeeEntity {
     match value {
         PropertyValue::Entity(bits) if *bits != 0 => to_abi_entity(Entity::from_bits(*bits)),
         _ => to_abi_entity(entity),
@@ -253,6 +292,10 @@ fn parameter_node(suffix: &str, ty: TypeDesc) -> Native {
             let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
             Ok(Some(parameter_as(&value, &TypeDesc::Vec3)))
         },
+        TypeDesc::Vec2 => |host, me, args| {
+            let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
+            Ok(Some(parameter_as(&value, &TypeDesc::Vec2)))
+        },
         TypeDesc::String => |host, me, args| {
             let value = read_parameter(host, target(me, &args[0]), text(&args[1]))?;
             Ok(Some(parameter_as(&value, &TypeDesc::String)))
@@ -287,6 +330,10 @@ fn parameter_as(value: &AckeeValue, want: &TypeDesc) -> PropertyValue {
             TypeDesc::Vec3 => PropertyValue::Vec3(match value.type_ {
                 ACKEE_PROPERTY_VEC3 => [d.vec3.x, d.vec3.y, d.vec3.z],
                 _ => [0.0; 3],
+            }),
+            TypeDesc::Vec2 => PropertyValue::Vec2(match value.type_ {
+                ACKEE_PROPERTY_VEC2 => [d.vec2.x, d.vec2.y],
+                _ => [0.0; 2],
             }),
             TypeDesc::String => PropertyValue::String(match value.type_ {
                 ACKEE_PROPERTY_STRING if !d.string.data.is_null() => String::from_utf8_lossy(
@@ -385,22 +432,50 @@ unsafe fn animation_event(
     ))
 }
 
+/// Whether the entity's animation graph fired a clip event called `wanted` this tick.
+///
+/// # Safety
+/// As for [`ContextFn`].
+pub(crate) unsafe fn fired(host: *mut c_void, who: AckeeEntity, wanted: &str) -> bool {
+    // SAFETY: caller contract.
+    let count = unsafe { (HOST_API.animation_event_count)(host, who) };
+    (0..count).any(|index| {
+        // SAFETY: as above; the index is one the count offered.
+        unsafe { animation_event(host, who, &PropertyValue::I32(index as i32)) }
+            .is_some_and(|(_, name)| name == wanted)
+    })
+}
+
 /// The character nodes, in a stable order.
 fn character_natives() -> Vec<Native> {
     let pure = FunctionFlags::PURE;
     let impure = FunctionFlags::default();
     let entity = || ("entity", TypeDesc::Entity);
     let mut natives = vec![
-        set_parameter_node("f32", TypeDesc::F32),
-        set_parameter_node("bool", TypeDesc::Bool),
-        set_parameter_node("i32", TypeDesc::I32),
-        set_parameter_node("vec3", TypeDesc::Vec3),
-        set_parameter_node("text", TypeDesc::String),
-        parameter_node("f32", TypeDesc::F32),
-        parameter_node("bool", TypeDesc::Bool),
-        parameter_node("i32", TypeDesc::I32),
-        parameter_node("vec3", TypeDesc::Vec3),
-        parameter_node("text", TypeDesc::String),
+        set_parameter_node("f32", TypeDesc::F32)
+            .at("Animation|Parameters", &["animation_set_parameter"]),
+        set_parameter_node("bool", TypeDesc::Bool)
+            .at("Animation|Parameters", &["animation_set_parameter"]),
+        set_parameter_node("i32", TypeDesc::I32)
+            .at("Animation|Parameters", &["animation_set_parameter"]),
+        set_parameter_node("vec3", TypeDesc::Vec3)
+            .at("Animation|Parameters", &["animation_set_parameter"]),
+        set_parameter_node("text", TypeDesc::String)
+            .at("Animation|Parameters", &["animation_set_parameter"]),
+        set_parameter_node("vec2", TypeDesc::Vec2)
+            .at("Animation|Parameters", &["animation_set_parameter"]),
+        parameter_node("f32", TypeDesc::F32)
+            .at("Animation|Parameters", &["animation_get_parameter"]),
+        parameter_node("bool", TypeDesc::Bool)
+            .at("Animation|Parameters", &["animation_get_parameter"]),
+        parameter_node("i32", TypeDesc::I32)
+            .at("Animation|Parameters", &["animation_get_parameter"]),
+        parameter_node("vec3", TypeDesc::Vec3)
+            .at("Animation|Parameters", &["animation_get_parameter"]),
+        parameter_node("text", TypeDesc::String)
+            .at("Animation|Parameters", &["animation_get_parameter"]),
+        parameter_node("vec2", TypeDesc::Vec2)
+            .at("Animation|Parameters", &["animation_get_parameter"]),
     ];
     natives.extend([
         context(
@@ -425,7 +500,8 @@ fn character_natives() -> Vec<Native> {
                     Err(format!("the entity cannot play `{path}`"))
                 }
             },
-        ),
+        )
+        .at("Animation|Graphs", &["animation_play_graph"]),
         context(
             "animation_state",
             pure,
@@ -456,7 +532,8 @@ fn character_natives() -> Vec<Native> {
                     buffer.resize(length, 0);
                 }
             },
-        ),
+        )
+        .at("Animation|Graphs", &["animation_state"]),
         context(
             "animation_event_count",
             pure,
@@ -469,7 +546,8 @@ fn character_natives() -> Vec<Native> {
                     i32::try_from(count).unwrap_or(i32::MAX),
                 )))
             },
-        ),
+        )
+        .at("Animation|Events", &["animation_event_count"]),
         context(
             "animation_event_name",
             pure,
@@ -482,7 +560,8 @@ fn character_natives() -> Vec<Native> {
                     event.map(|(_, name)| name).unwrap_or_default(),
                 )))
             },
-        ),
+        )
+        .at("Animation|Events", &["animation_event"]),
         context(
             "animation_event_clip",
             pure,
@@ -495,24 +574,22 @@ fn character_natives() -> Vec<Native> {
                     event.map(|(clip, _)| clip).unwrap_or_default(),
                 )))
             },
-        ),
+        )
+        .at("Animation|Events", &["animation_event"]),
         context(
             "animation_event_fired",
             pure,
             &[entity(), ("name", TypeDesc::String)],
             Some(TypeDesc::Bool),
             |host, me, args| {
-                let who = target(me, &args[0]);
-                let wanted = text(&args[1]);
                 // SAFETY: context function contract.
-                let count = unsafe { (HOST_API.animation_event_count)(host, who) };
-                let fired = (0..count).any(|index| {
-                    // SAFETY: as above; the index is one the count offered.
-                    unsafe { animation_event(host, who, &PropertyValue::I32(index as i32)) }
-                        .is_some_and(|(_, name)| name == wanted)
-                });
+                let fired = unsafe { fired(host, target(me, &args[0]), text(&args[1])) };
                 Ok(Some(PropertyValue::Bool(fired)))
             },
+        )
+        .at(
+            "Animation|Events",
+            &["animation_event_count", "animation_event"],
         ),
         context(
             "set_ik_target",
@@ -546,7 +623,8 @@ fn character_natives() -> Vec<Native> {
                     Err(format!("the entity's rig has no chain `{chain}`"))
                 }
             },
-        ),
+        )
+        .at("Characters|IK", &["ik_set_target"]),
         context(
             "set_ik_target_rotated",
             impure,
@@ -585,7 +663,8 @@ fn character_natives() -> Vec<Native> {
                     Err(format!("the entity's rig has no chain `{chain}`"))
                 }
             },
-        ),
+        )
+        .at("Characters|IK", &["ik_set_target"]),
         context(
             "clear_ik_target",
             impure,
@@ -603,7 +682,8 @@ fn character_natives() -> Vec<Native> {
                     )
                 }
             },
-        ),
+        )
+        .at("Characters|IK", &["ik_clear_target"]),
         context(
             "set_ik_target_socket",
             impure,
@@ -643,7 +723,8 @@ fn character_natives() -> Vec<Native> {
                     Err(format!("the entity's rig has no chain `{chain}`"))
                 }
             },
-        ),
+        )
+        .at("Characters|IK", &["ik_set_target_socket"]),
         context(
             "look_at",
             impure,
@@ -674,7 +755,8 @@ fn character_natives() -> Vec<Native> {
                     Err(format!("the entity's rig has no look-at chain `{chain}`"))
                 }
             },
-        ),
+        )
+        .at("Characters|IK", &["look_at"]),
         context(
             "clear_look_at",
             impure,
@@ -692,7 +774,8 @@ fn character_natives() -> Vec<Native> {
                     )
                 }
             },
-        ),
+        )
+        .at("Characters|IK", &["look_at_clear"]),
         context(
             "set_foot_placement",
             impure,
@@ -709,7 +792,8 @@ fn character_natives() -> Vec<Native> {
                     Err("the entity has no rig".into())
                 }
             },
-        ),
+        )
+        .at("Characters|IK", &["foot_placement_set"]),
         context(
             "socket_position",
             pure,
@@ -722,7 +806,8 @@ fn character_natives() -> Vec<Native> {
                     position.x, position.y, position.z,
                 ])))
             },
-        ),
+        )
+        .at("Characters|Sockets", &["socket_transform"]),
         context(
             "socket_rotation",
             pure,
@@ -735,7 +820,8 @@ fn character_natives() -> Vec<Native> {
                     rotation.x, rotation.y, rotation.z, rotation.w,
                 ])))
             },
-        ),
+        )
+        .at("Characters|Sockets", &["socket_transform"]),
         context(
             "set_morph_weight",
             impure,
@@ -763,7 +849,8 @@ fn character_natives() -> Vec<Native> {
                     Err(format!("the entity's model has no blendshape `{name}`"))
                 }
             },
-        ),
+        )
+        .at("Characters|Faces", &["morph_set_weight"]),
         context(
             "morph_weight",
             pure,
@@ -782,7 +869,8 @@ fn character_natives() -> Vec<Native> {
                 };
                 Ok(Some(PropertyValue::F32(weight)))
             },
-        ),
+        )
+        .at("Characters|Faces", &["morph_get_weight"]),
         context(
             "set_face_weight",
             impure,
@@ -810,7 +898,8 @@ fn character_natives() -> Vec<Native> {
                     Err(format!("the entity's face has no ARKit shape `{name}`"))
                 }
             },
-        ),
+        )
+        .at("Characters|Faces", &["face_set_weight"]),
         context(
             "play_face_performance",
             impure,
@@ -839,7 +928,8 @@ fn character_natives() -> Vec<Native> {
                     Err(format!("the entity's face cannot play `{path}`"))
                 }
             },
-        ),
+        )
+        .at("Characters|Faces", &["face_play_performance"]),
         context("stop_face", impure, &[entity()], None, |host, me, args| {
             // SAFETY: context function contract.
             let status = unsafe { (HOST_API.face_stop)(host, target(me, &args[0])) };
@@ -848,7 +938,8 @@ fn character_natives() -> Vec<Native> {
             } else {
                 Err("the entity has no face".into())
             }
-        }),
+        })
+        .at("Characters|Faces", &["face_stop"]),
         context(
             "set_character_variant",
             impure,
@@ -866,7 +957,8 @@ fn character_natives() -> Vec<Native> {
                     )
                 }
             },
-        ),
+        )
+        .at("Characters", &["character_set_variant"]),
         // The weather. Neither of these takes an entity: there is one wind for the world, so a
         // `Target` pin would offer a choice that does not exist.
         context(
@@ -884,7 +976,8 @@ fn character_natives() -> Vec<Native> {
                     Err("the wind has to be a finite vector".into())
                 }
             },
-        ),
+        )
+        .at("Weather|Wind", &["wind_set"]),
         context(
             "wind",
             pure,
@@ -900,7 +993,8 @@ fn character_natives() -> Vec<Native> {
                 unsafe { (HOST_API.wind_get)(host, &mut out) };
                 Ok(Some(PropertyValue::Vec3([out.x, out.y, out.z])))
             },
-        ),
+        )
+        .at("Weather|Wind", &["wind_get"]),
     ]);
     natives
 }
@@ -974,7 +1068,8 @@ fn weather_natives() -> Vec<Native> {
                 let value = *weather_fields(&mut weather)[index];
                 Ok(Some(PropertyValue::F32(value)))
             },
-        ),
+        )
+        .at("Weather", &["weather_get"]),
         context(
             "weather_set_field",
             impure,
@@ -1001,7 +1096,8 @@ fn weather_natives() -> Vec<Native> {
                     Err("only the server or a standalone game sets the weather".into())
                 }
             },
-        ),
+        )
+        .at("Weather", &["weather_get", "weather_set"]),
         context(
             "weather_set_preset",
             impure,
@@ -1026,7 +1122,8 @@ fn weather_natives() -> Vec<Native> {
                     ))
                 }
             },
-        ),
+        )
+        .at("Weather", &["weather_set_preset"]),
         context(
             "time_of_day",
             pure,
@@ -1037,7 +1134,8 @@ fn weather_natives() -> Vec<Native> {
                 let hours = unsafe { (HOST_API.time_of_day_get)(host) };
                 Ok(Some(PropertyValue::F32(hours)))
             },
-        ),
+        )
+        .at("Weather|Time of Day", &["time_of_day_get"]),
         context(
             "set_time_of_day",
             impure,
@@ -1052,7 +1150,8 @@ fn weather_natives() -> Vec<Native> {
                     Err("only the server or a standalone game moves the clock".into())
                 }
             },
-        ),
+        )
+        .at("Weather|Time of Day", &["time_of_day_set"]),
         context(
             "sun_direction",
             pure,
@@ -1068,7 +1167,8 @@ fn weather_natives() -> Vec<Native> {
                 unsafe { (HOST_API.sun_direction)(host, &mut out) };
                 Ok(Some(PropertyValue::Vec3([out.x, out.y, out.z])))
             },
-        ),
+        )
+        .at("Weather|Time of Day", &["sun_direction"]),
         context(
             "sound_play_loop",
             impure,
@@ -1089,7 +1189,8 @@ fn weather_natives() -> Vec<Native> {
                 // hands out handles from one, so it would take two billion loops to notice.
                 Ok(Some(PropertyValue::I32(handle as i32)))
             },
-        ),
+        )
+        .at("Audio|Loops", &["sound_play_loop"]),
         context(
             "sound_set_volume",
             impure,
@@ -1100,7 +1201,8 @@ fn weather_natives() -> Vec<Native> {
                 unsafe { (HOST_API.sound_set_volume)(host, handle(&args[0]), float(&args[1])) };
                 Ok(None)
             },
-        ),
+        )
+        .at("Audio|Loops", &["sound_set_volume"]),
         context(
             "sound_stop",
             impure,
@@ -1111,7 +1213,8 @@ fn weather_natives() -> Vec<Native> {
                 unsafe { (HOST_API.sound_stop)(host, handle(&args[0]), float(&args[1])) };
                 Ok(None)
             },
-        ),
+        )
+        .at("Audio|Loops", &["sound_stop"]),
         // ABI 1.19: reverb on a bus. The bus is its `ACKEE_BUS_*` number (0 master, 1
         // ambience, 2 effects, 3 music); a number that names none answers false.
         context(
@@ -1141,7 +1244,8 @@ fn weather_natives() -> Vec<Native> {
                 };
                 Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
             },
-        ),
+        )
+        .at("Audio|Reverb", &["sound_set_reverb"]),
         context(
             "sound_clear_reverb",
             impure,
@@ -1154,7 +1258,8 @@ fn weather_natives() -> Vec<Native> {
                 };
                 Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
             },
-        ),
+        )
+        .at("Audio|Reverb", &["sound_clear_reverb"]),
     ]
 }
 
@@ -1217,7 +1322,8 @@ pub(crate) fn natives() -> Vec<Native> {
                 let value = unsafe { with_name(host, text(&args[0]), HOST_API.axis_value) };
                 Ok(Some(PropertyValue::F32(value)))
             },
-        ),
+        )
+        .at("Input|Actions", &["axis_value"]),
         context(
             "action_pressed",
             pure,
@@ -1228,7 +1334,8 @@ pub(crate) fn natives() -> Vec<Native> {
                 let value = unsafe { with_name(host, text(&args[0]), HOST_API.action_pressed) };
                 Ok(Some(PropertyValue::Bool(value)))
             },
-        ),
+        )
+        .at("Input|Actions", &["action_pressed"]),
         context(
             "action_down",
             pure,
@@ -1239,7 +1346,8 @@ pub(crate) fn natives() -> Vec<Native> {
                 let value = unsafe { with_name(host, text(&args[0]), HOST_API.action_down) };
                 Ok(Some(PropertyValue::Bool(value)))
             },
-        ),
+        )
+        .at("Input|Actions", &["action_down"]),
         // A debug line this frame (ABI 1.22): the graph's way to `debug_line`.
         context(
             "debug_line",
@@ -1264,17 +1372,126 @@ pub(crate) fn natives() -> Vec<Native> {
                 unsafe { (HOST_API.debug_line)(host, &from, &to, &color, on_top) };
                 Ok(None)
             },
-        ),
+        )
+        .at("Debug", &["debug_line"]),
+        // The SDKs' debug shapes (Phase 36d), drawn here as the SDKs draw them: out of
+        // `debug_line` calls, with the same arithmetic (`crate::debug_shapes`).
+        context(
+            "debug_box",
+            impure,
+            &[
+                ("center", TypeDesc::Vec3),
+                ("half_extents", TypeDesc::Vec3),
+                ("rotation", TypeDesc::Quat),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let lines =
+                    crate::debug_shapes::boxed(point3(&args[0]), point3(&args[1]), vec(&args[2]));
+                // SAFETY: context function contract.
+                unsafe { draw_lines(host, &lines, &args[3], &args[4]) };
+                Ok(None)
+            },
+        )
+        .at("Debug", &["debug_line"]),
+        context(
+            "debug_sphere",
+            impure,
+            &[
+                ("center", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let lines = crate::debug_shapes::sphere(point3(&args[0]), float(&args[1]));
+                // SAFETY: context function contract.
+                unsafe { draw_lines(host, &lines, &args[2], &args[3]) };
+                Ok(None)
+            },
+        )
+        .at("Debug", &["debug_line"]),
+        context(
+            "debug_capsule",
+            impure,
+            &[
+                ("a", TypeDesc::Vec3),
+                ("b", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let lines = crate::debug_shapes::capsule(
+                    point3(&args[0]),
+                    point3(&args[1]),
+                    float(&args[2]),
+                );
+                // SAFETY: context function contract.
+                unsafe { draw_lines(host, &lines, &args[3], &args[4]) };
+                Ok(None)
+            },
+        )
+        .at("Debug", &["debug_line"]),
+        context(
+            "debug_circle",
+            impure,
+            &[
+                ("center", TypeDesc::Vec3),
+                ("u", TypeDesc::Vec3),
+                ("v", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let lines = crate::debug_shapes::circle(
+                    point3(&args[0]),
+                    point3(&args[1]),
+                    point3(&args[2]),
+                    float(&args[3]),
+                );
+                // SAFETY: context function contract.
+                unsafe { draw_lines(host, &lines, &args[4], &args[5]) };
+                Ok(None)
+            },
+        )
+        .at("Debug", &["debug_line"]),
+        context(
+            "debug_arrow",
+            impure,
+            &[
+                ("from", TypeDesc::Vec3),
+                ("to", TypeDesc::Vec3),
+                ("color", TypeDesc::Color),
+                ("on_top", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let lines = crate::debug_shapes::arrow(point3(&args[0]), point3(&args[1]));
+                // SAFETY: context function contract.
+                unsafe { draw_lines(host, &lines, &args[2], &args[3]) };
+                Ok(None)
+            },
+        )
+        .at("Debug", &["debug_line"]),
         context("elapsed", pure, &[], Some(TypeDesc::F64), |host, _, _| {
             // SAFETY: context function contract.
             let value = unsafe { (HOST_API.time_elapsed)(host) };
             Ok(Some(PropertyValue::F64(value)))
-        }),
+        })
+        .at("Time", &["time_elapsed"]),
         context("random", impure, &[], Some(TypeDesc::F64), |host, _, _| {
             // SAFETY: context function contract.
             let value = unsafe { (HOST_API.random)(host) };
             Ok(Some(PropertyValue::F64(value)))
-        }),
+        })
+        .at("Math|Random", &["random"]),
         context(
             "entity_name",
             pure,
@@ -1297,7 +1514,8 @@ pub(crate) fn natives() -> Vec<Native> {
                     buffer.resize(length, 0);
                 }
             },
-        ),
+        )
+        .at("Entities", &["entity_name"]),
         context(
             "overlaps",
             pure,
@@ -1319,7 +1537,8 @@ pub(crate) fn natives() -> Vec<Native> {
                         .collect(),
                 )))
             },
-        ),
+        )
+        .at("Physics|Queries", &["overlaps"]),
         context("despawn", impure, &[entity()], None, |host, me, args| {
             // SAFETY: context function contract.
             let status = unsafe { (HOST_API.despawn)(host, target(me, &args[0])) };
@@ -1328,7 +1547,8 @@ pub(crate) fn natives() -> Vec<Native> {
             } else {
                 Err("the entity isn't alive".into())
             }
-        }),
+        })
+        .at("Entities", &["despawn"]),
         context(
             "location",
             pure,
@@ -1339,7 +1559,8 @@ pub(crate) fn natives() -> Vec<Native> {
                 let t = unsafe { transform(host, target(me, &args[0])) }?.translation;
                 Ok(Some(PropertyValue::Vec3([t.x, t.y, t.z])))
             },
-        ),
+        )
+        .at("Transform", &["get_transform"]),
         context(
             "rotation",
             pure,
@@ -1350,7 +1571,8 @@ pub(crate) fn natives() -> Vec<Native> {
                 let r = unsafe { transform(host, target(me, &args[0])) }?.rotation;
                 Ok(Some(PropertyValue::Quat([r.x, r.y, r.z, r.w])))
             },
-        ),
+        )
+        .at("Transform", &["get_transform"]),
         context(
             "set_location",
             impure,
@@ -1365,7 +1587,8 @@ pub(crate) fn natives() -> Vec<Native> {
                     })
                 }
             },
-        ),
+        )
+        .at("Transform", &["get_transform", "set_transform"]),
         context(
             "set_rotation",
             impure,
@@ -1380,7 +1603,8 @@ pub(crate) fn natives() -> Vec<Native> {
                     })
                 }
             },
-        ),
+        )
+        .at("Transform", &["get_transform", "set_transform"]),
         context(
             "move_character",
             impure,
@@ -1409,7 +1633,8 @@ pub(crate) fn natives() -> Vec<Native> {
                     Err("the entity has no character controller".into())
                 }
             },
-        ),
+        )
+        .at("Physics|Characters", &["move_character"]),
         context(
             "play_animation",
             impure,
@@ -1440,7 +1665,8 @@ pub(crate) fn natives() -> Vec<Native> {
                     Err(format!("the entity can't play `{clip}`"))
                 }
             },
-        ),
+        )
+        .at("Animation", &["animation_play"]),
         context(
             "ui_screen_size",
             pure,
@@ -1452,7 +1678,8 @@ pub(crate) fn natives() -> Vec<Native> {
                 unsafe { (HOST_API.ui_screen_size)(host, &mut out) };
                 Ok(Some(PropertyValue::Vec2([out.x, out.y])))
             },
-        ),
+        )
+        .at("UI", &["ui_screen_size"]),
         context(
             "ui_rect",
             impure,
@@ -1476,7 +1703,8 @@ pub(crate) fn natives() -> Vec<Native> {
                 }
                 Ok(None)
             },
-        ),
+        )
+        .at("UI", &["ui_rect"]),
         context(
             "ui_text",
             impure,
@@ -1511,7 +1739,8 @@ pub(crate) fn natives() -> Vec<Native> {
                 }
                 Ok(None)
             },
-        ),
+        )
+        .at("UI", &["ui_text"]),
         context(
             "save_game",
             impure,
@@ -1526,7 +1755,8 @@ pub(crate) fn natives() -> Vec<Native> {
                     Err("the game can't be saved".into())
                 }
             },
-        ),
+        )
+        .at("Game|Saves", &["request_save"]),
         context(
             "load_game",
             impure,
@@ -1541,7 +1771,8 @@ pub(crate) fn natives() -> Vec<Native> {
                     Err("the game can't be loaded".into())
                 }
             },
-        ),
+        )
+        .at("Game|Saves", &["request_load"]),
     ];
     natives.extend(character_natives());
     natives.extend(weather_natives());

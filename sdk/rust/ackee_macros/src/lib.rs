@@ -26,7 +26,7 @@ mod edition;
 ///     cache: Vec<u8>, // not reflected
 /// }
 /// ```
-#[proc_macro_derive(Component, attributes(property, event, component))]
+#[proc_macro_derive(Component, attributes(property, event, component, require))]
 pub fn derive_component(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand_component(&input)
@@ -64,6 +64,115 @@ pub fn derive_struct(input: TokenStream) -> TokenStream {
 ///     fn open(&mut self, ctx: &mut Context<'_>, speed: f32) -> bool { ... }
 /// }
 /// ```
+/// Makes a component a test (ABI 1.30, Phase 44d): `ackee test` loads `scene` headless, spawns
+/// an entity with the component, and plays at most `frames` frames (replaying `replay`, an input
+/// recording, if given) while the component checks the world and reports with
+/// `ctx.test_fail(..)` or `ctx.test_pass()`. The test is named after the component in snake
+/// case unless `name` says otherwise. List the component in `ackee::module!` as any other.
+///
+/// ```ignore
+/// #[ackee::test(scene = "level.ron", frames = 600, replay = "replays/door.ron")]
+/// #[derive(Component, Default)]
+/// struct OpensTheDoor { ... }
+/// ```
+#[proc_macro_attribute]
+pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(
+        attr with syn::punctuated::Punctuated::<syn::MetaNameValue, syn::Token![,]>::parse_terminated
+    );
+    let item = parse_macro_input!(item as syn::ItemStruct);
+    expand_test(&args, &item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+fn expand_test(
+    args: &syn::punctuated::Punctuated<syn::MetaNameValue, syn::Token![,]>,
+    item: &syn::ItemStruct,
+) -> syn::Result<proc_macro2::TokenStream> {
+    let (mut scene, mut replay, mut frames, mut name) = (None, None, None, None);
+    for arg in args {
+        let key = arg
+            .path
+            .get_ident()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let syn::Expr::Lit(syn::ExprLit { lit, .. }) = &arg.value else {
+            return Err(syn::Error::new_spanned(&arg.value, "expected a literal"));
+        };
+        match (key.as_str(), lit) {
+            ("scene", syn::Lit::Str(s)) => scene = Some(s.value()),
+            ("replay", syn::Lit::Str(s)) => replay = Some(s.value()),
+            ("name", syn::Lit::Str(s)) => name = Some(s.value()),
+            ("frames", syn::Lit::Int(i)) => frames = Some(i.base10_parse::<u32>()?),
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    arg,
+                    "expected `scene = \"..\"`, `frames = N`, `replay = \"..\"` or `name = \"..\"`",
+                ));
+            }
+        }
+    }
+    let ident = &item.ident;
+    let scene =
+        scene.ok_or_else(|| syn::Error::new_spanned(ident, "a test needs `scene = \"..\"`"))?;
+    let frames =
+        frames.ok_or_else(|| syn::Error::new_spanned(ident, "a test needs `frames = N`"))?;
+    if frames == 0 {
+        return Err(syn::Error::new_spanned(
+            ident,
+            "a test runs at least one frame",
+        ));
+    }
+    let name = name.unwrap_or_else(|| snake_case(&ident.to_string()));
+    let with_nul = |text: &str| format!("{text}\0");
+    let (name, component, scene) = (
+        with_nul(&name),
+        with_nul(&ident.to_string()),
+        with_nul(&scene),
+    );
+    let replay = match replay {
+        Some(replay) => {
+            let replay = with_nul(&replay);
+            quote!(::core::option::Option::Some(#replay))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+    let (impl_generics, type_generics, where_clause) = item.generics.split_for_impl();
+    Ok(quote! {
+        #item
+
+        impl #impl_generics #ident #type_generics #where_clause {
+            #[doc(hidden)]
+            pub fn __ackee_test() -> ::core::option::Option<::ackee::__private::TestDecl> {
+                ::core::option::Option::Some(::ackee::__private::TestDecl {
+                    name: #name,
+                    component: #component,
+                    scene: #scene,
+                    replay: #replay,
+                    frames: #frames,
+                })
+            }
+        }
+    })
+}
+
+/// `OpensTheDoor` -> `opens_the_door`.
+fn snake_case(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[proc_macro_attribute]
 pub fn functions(attr: TokenStream, item: TokenStream) -> TokenStream {
     if !attr.is_empty() {
@@ -328,6 +437,38 @@ fn expand_component(input: &DeriveInput) -> syn::Result<TokenStream2> {
         })?;
     }
 
+    // `#[require(Other, "Transform")]` on the type (ABI 1.49): the components it requires, a
+    // type by its name (its last path segment) or any component by a string.
+    let mut requires = Vec::new();
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("require")) {
+        let names = attr.parse_args_with(Punctuated::<Expr, Token![,]>::parse_terminated)?;
+        for name in names {
+            let text = match &name {
+                Expr::Lit(ExprLit {
+                    lit: Lit::Str(text),
+                    ..
+                }) => text.value(),
+                Expr::Path(path) => match path.path.segments.last() {
+                    Some(segment) => segment.ident.to_string(),
+                    None => return Err(syn::Error::new_spanned(&name, "expected a type's name")),
+                },
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        &name,
+                        "expected a component type or a component's name as a string",
+                    ));
+                }
+            };
+            if text.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    &name,
+                    "a required component needs a name",
+                ));
+            }
+            requires.push(text);
+        }
+    }
+
     Ok(quote! {
         impl ::ackee::Component for #name {
             const NAME: &'static ::core::ffi::CStr = #type_name;
@@ -335,6 +476,7 @@ fn expand_component(input: &DeriveInput) -> syn::Result<TokenStream2> {
             const FIELD_EXTS: &'static [::ackee::__private::FieldExt] = &[#(#exts),*];
             const EVENTS: &'static [::ackee::__private::EventEntry] = &[#(#events),*];
             const PARALLEL: bool = #parallel;
+            const REQUIRES: &'static [&'static str] = &[#(#requires),*];
             fn register_types(types: &mut ::ackee::__private::TypeRegistry) {
                 #(<#field_types as ::ackee::Property>::register_types(types);)*
                 #(<#event_types as ::ackee::FunctionArg<'static>>::register_types(types);)*
@@ -843,7 +985,7 @@ mod tests {
         error_of(expand_functions(item))
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn a_component_and_a_struct_are_named_field_structs() {
         assert_eq!(
             component(parse_quote! { struct Door<T> { a: T } }),
@@ -868,7 +1010,7 @@ mod tests {
         assert!(expand_component(&parse_quote! { struct Marker; }).is_ok());
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn property_options_are_checked() {
         assert_eq!(
             property(quote!(#[property(notify = 3)] health: f32)),
@@ -911,7 +1053,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn events_are_declared_with_named_parameters() {
         assert!(
             expand_component(&parse_quote! {
@@ -938,7 +1080,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn an_enum_is_a_plain_repr_i32_enum() {
         assert_eq!(
             enumeration(parse_quote! { #[repr(i32)] struct State; }),
@@ -979,7 +1121,7 @@ mod tests {
         assert!(expand_enum(&parse_quote! { #[repr(i32)] enum State { A = -1, B } }).is_ok());
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn functions_go_on_inherent_impls_with_a_receiver_and_named_parameters() {
         assert_eq!(
             functions(parse_quote! { impl Clone for Door { fn clone(&self) -> Self { todo!() } } }),

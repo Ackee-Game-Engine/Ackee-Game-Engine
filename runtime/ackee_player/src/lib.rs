@@ -63,7 +63,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
                      [--connect host:port | --listen addr:port]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -81,6 +81,12 @@ struct Args {
     /// `--game-asks-consent`: the game asks for consent in its own screens, so the engine's
     /// first-launch prompt stays away (Phase 29e).
     game_asks_consent: bool,
+    /// `[game] save_version`, written into every save slot.
+    save_version: u32,
+    /// `[audio] stream_over_kb`.
+    stream_over_kb: Option<u32>,
+    /// `[audio]`'s buses, ducking, snapshots and master dynamics (Phase 40a).
+    audio_mix: ackee_project::AudioSection,
     /// `--crash-test panic|native|stack-overflow`: crash on purpose once the crash reporter is
     /// set up, to check that a game's reports arrive.
     crash_test: Option<String>,
@@ -98,9 +104,13 @@ struct Args {
     scene: Option<PathBuf>,
     input: Option<PathBuf>,
     replay: Option<PathBuf>,
+    /// A sequence started on the first tick, as `ackee render --sequence` plays one.
+    sequence: Option<String>,
     record: Option<PathBuf>,
     report: Option<PathBuf>,
     save_dir: Option<PathBuf>,
+    /// `game.toml`'s `[platform] steam_app_id` (Phase 44b).
+    steam_app_id: Option<u32>,
     simulate: bool,
     mute: bool,
     title: Option<String>,
@@ -136,7 +146,13 @@ struct Args {
     monitor: Option<u32>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
+    /// Serve the profiler's stream on this localhost port (Phase 47d).
+    profile_port: Option<u16>,
+    /// Wait for the profiler to attach before the first frame.
+    profile_wait: bool,
     pack: Option<PathBuf>,
+    /// Packs mounted over `pack`, in order (Phase 44a).
+    layers: Vec<PathBuf>,
     game: Option<PathBuf>,
     require_deterministic: bool,
     /// Start with physics debug drawing on (F3 toggles it either way).
@@ -164,6 +180,10 @@ struct Args {
     /// The project's `[debug]` (from `--project`, or `game.toml`'s): gameplay's debug lines and
     /// the performance overlay's key.
     debug: Option<ackee_project::DebugSection>,
+    /// A shipped game's own `[debug]`, from the `game.toml` it started from or the one beside
+    /// the player. `--project` can't change it, so its `profile_stream` switch is the only one
+    /// a shipped build obeys (Phase 47d).
+    shipped_debug: Option<ackee_project::DebugSection>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -206,6 +226,7 @@ fn parse_args() -> Result<Args, String> {
             "--scene" => args.scene = Some(value("--scene")?.into()),
             "--input" => args.input = Some(value("--input")?.into()),
             "--replay" => args.replay = Some(value("--replay")?.into()),
+            "--sequence" => args.sequence = Some(value("--sequence")?),
             "--record" => args.record = Some(value("--record")?.into()),
             "--report" => args.report = Some(value("--report")?.into()),
             "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),
@@ -292,6 +313,14 @@ fn parse_args() -> Result<Args, String> {
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
             "--profile" => args.profile = Some(value("--profile")?.into()),
+            "--profile-wait" => args.profile_wait = true,
+            "--profile-port" => {
+                let port = value("--profile-port")?;
+                args.profile_port = Some(
+                    port.parse()
+                        .map_err(|_| format!("--profile-port: `{port}` is not a port"))?,
+                );
+            }
             "--pack" => args.pack = Some(value("--pack")?.into()),
             "--game" => args.game = Some(value("--game")?.into()),
             "--project" => {
@@ -309,6 +338,9 @@ fn parse_args() -> Result<Args, String> {
                 }
                 args.ui = Some(manifest.ui);
                 args.debug = Some(manifest.debug);
+                args.save_version = manifest.game.as_ref().map_or(0, |g| g.save_version);
+                args.stream_over_kb = manifest.audio.stream_over_kb;
+                args.audio_mix = manifest.audio.clone();
             }
             "--connect" => args.connect = Some(value("--connect")?),
             "--listen" => {
@@ -333,6 +365,9 @@ fn net_config(section: &ackee_project::NetSection) -> ackee_engine::net::NetConf
         snapshot_rate: section.snapshot_rate,
         port: section.port,
         max_clients: section.max_clients,
+        rejoin_grace: std::time::Duration::from_secs(u64::from(section.rejoin_grace)),
+        voice_chat: section.voice_chat,
+        host_migration: section.host_migration,
     }
 }
 
@@ -357,6 +392,20 @@ fn launcher_path(args: &Args) -> Option<PathBuf> {
     beside.is_file().then_some(beside)
 }
 
+/// The `[debug]` of a `game.toml` beside the player, read even when `--module` or `--graph`
+/// skipped it: a player with one beside it is a shipped game's, however it was started, and must
+/// not serve its profiler on the command line's say-so (Phase 47d).
+fn shipped_beside() -> Result<Option<ackee_project::DebugSection>, String> {
+    let Some(beside) = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name(LAUNCHER_FILE))
+        .filter(|path| path.is_file())
+    else {
+        return Ok(None);
+    };
+    LauncherConfig::load(&beside).map(|config| Some(config.debug))
+}
+
 /// Fills in everything the command line didn't set from a packaged game's `game.toml`.
 fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     let config = LauncherConfig::load(path)?;
@@ -371,12 +420,16 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
             .clone_from(&config.game.telemetry_endpoint);
     }
     args.game_asks_consent |= config.game.game_asks_consent;
+    args.save_version = config.game.save_version;
+    args.stream_over_kb = config.game.stream_over_kb;
+    args.audio_mix = config.game.audio.clone();
     if args.ui.is_none() {
         args.ui = Some(config.ui.clone());
     }
     if args.debug.is_none() {
         args.debug = Some(config.debug.clone());
     }
+    args.shipped_debug = Some(config.debug.clone());
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
@@ -393,7 +446,15 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
         args.graphs = graph_modules(&config, base);
     }
     if args.pack.is_none() {
-        args.pack = config.game.pack.as_ref().map(|pack| base.join(pack));
+        // In layers (Phase 44a): the game's packs, its DLC and the player's mods.
+        let mods = ackee_project::layers::user_mods_dir(&config.game.name);
+        let layers = ackee_project::layers::content_layers(base, &config.game, mods.as_deref())?;
+        for warning in &layers.warnings {
+            eprintln!("warning: {warning}");
+        }
+        let mut packs = layers.layers.into_iter().map(|layer| layer.path);
+        args.pack = packs.next();
+        args.layers = packs.collect();
     }
     // Inside a pack, scene and input are pack names; otherwise files beside `game.toml`.
     let resolve = |name: &str| match args.pack {
@@ -433,6 +494,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
             max: dynamic.max,
         }));
     args.close_on_escape &= config.window.close_on_escape;
+    args.steam_app_id = config.platform.steam_app_id;
     if args.save_dir.is_none() {
         args.save_dir =
             Some(user_save_dir(&config.game.name).unwrap_or_else(|| base.join("saves")));
@@ -450,6 +512,17 @@ fn graph_modules(config: &LauncherConfig, base: &Path) -> Vec<(String, PathBuf)>
         .iter()
         .map(|graph| (graph.name.clone(), base.join(&graph.dir)))
         .collect()
+}
+
+/// Mounts a pack over the content already at `root` (Phase 44a): its files replace theirs and
+/// its removals hide them.
+fn mount_layer(root: &Path, path: &Path) -> Result<(), String> {
+    let path = normalize(path)?;
+    let pack = vfs::Pack::open(&path)
+        .map_err(|e| format!("cannot open pack `{}`: {e}", path.display()))?;
+    vfs::mount(root, pack);
+    println!("mounted {} over {}", path.display(), root.display());
+    Ok(())
 }
 
 /// Mounts a content pack at a directory named after it (which need not exist) and returns
@@ -859,11 +932,14 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         return Ok(());
     }
     if args.require_deterministic && !ackee_engine::physics::DETERMINISTIC {
-        return Err("this game needs deterministic physics, but this player was built without                     it (build with `--features deterministic`)"
+        return Err("this game needs deterministic physics, but this player was built without it (build with `--features deterministic`)"
             .into());
     }
     if let Some(path) = launcher_path(&args) {
         apply_launcher(&mut args, &path)?;
+    }
+    if args.shipped_debug.is_none() {
+        args.shipped_debug = shipped_beside()?;
     }
     start_reporting(&args);
     if let Some(kind) = args.crash_test.as_deref() {
@@ -949,6 +1025,11 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
 
     let headless = args.screenshot.is_some() || args.simulate || args.capture.is_some();
     let content = args.pack.as_deref().map(mount_pack).transpose()?;
+    if let Some(root) = &content {
+        for layer in &args.layers {
+            mount_layer(root, layer)?;
+        }
+    }
     match &args.scene {
         Some(scene) => {
             use ackee_engine::game::{GameAssets, GamePlugin, GameReport, InputReplay};
@@ -968,6 +1049,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             });
             let root = scene.parent().map(PathBuf::from).unwrap_or_default();
             let save_dir = args.save_dir.clone().unwrap_or_else(|| root.join("saves"));
+            let services_save_dir = save_dir.clone();
             let layers = &args.physics_layers;
             let physics_layers =
                 ackee_engine::physics::CollisionLayers::new(&layers.names, &layers.ignore)
@@ -990,6 +1072,39 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     physics_layers,
                     net: args.net.clone(),
                 });
+            app.world_mut()
+                .insert_resource(ackee_engine::game::SaveSettings {
+                    version: args.save_version,
+                });
+            // The store's services (Phase 44b): Steam for a game with an app id, where the shim
+            // and Steam are there, and never in a headless run, whose report must not depend on
+            // whose machine it ran on.
+            let services = match (headless, args.steam_app_id) {
+                (false, Some(app_id)) => ackee_engine::platform_services::load_backend(
+                    &ackee_engine::platform_services::ServicesConfig {
+                        steam_app_id: Some(app_id),
+                        shim_dir: std::env::current_exe()
+                            .ok()
+                            .and_then(|exe| exe.parent().map(Path::to_path_buf)),
+                    },
+                ),
+                _ => Box::new(ackee_engine::platform_services::NullServices {
+                    reason: Some(match headless {
+                        true => "a headless run".into(),
+                        false => "the game has no Steam app id".into(),
+                    }),
+                }),
+            };
+            ackee_engine::platform_services::install(
+                app.world_mut(),
+                services,
+                Some(&services_save_dir),
+            );
+            ackee_engine::audio::set_stream_over_kb(app.world_mut(), args.stream_over_kb);
+            if let Err(error) = ackee_engine::audio::configure_mix(app.world_mut(), &args.audio_mix)
+            {
+                ackee_engine::core::log::error!(%error, "the project's [audio] mix is not used");
+            }
             // The project's fallback fonts, relative to the asset directory (or names in the
             // pack), and whether gameplay's debug lines are drawn (Phase 31).
             let ui = args.ui.clone().unwrap_or_default();
@@ -1026,6 +1141,13 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 // (windowed or headless, any display refresh rate) plays out the same.
                 app.set_fixed_delta(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
             }
+            if let Some(path) = &args.sequence {
+                app.world_mut()
+                    .insert_resource(ackee_engine::sequences::StartSequence(path.clone()));
+                // A sequence keys seconds of fixed ticks: at 60 Hz, as a replay is, every run
+                // draws the same frames.
+                app.set_fixed_delta(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+            }
             if let Some(path) = args.record.clone() {
                 app.world_mut().insert_resource(InputRecording::default());
                 app.add_system(|world| {
@@ -1037,6 +1159,11 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                         if let Some(input) = world.resource::<Input>() {
                             recording.record(frame, input);
                         }
+                        // The bindings the player pressed with, so the replay does too.
+                        recording.bindings = world
+                            .resource::<ackee_engine::platform::InputMap>()
+                            .map(|map| map.overrides().clone())
+                            .filter(|o| !o.is_empty());
                     });
                 });
                 app.add_shutdown_system(move |world| {
@@ -1120,14 +1247,46 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     ackee_engine::render::set_pipeline_cache_directory(
         user_cache_dir("ackee").map(|dir| dir.join("pipelines").join(cache_name)),
     );
+    // Serves until the run ends, when dropping it sends the frames still held back.
+    let _profile_server = match args.profile_port {
+        Some(_)
+            if args
+                .shipped_debug
+                .as_ref()
+                .is_some_and(|d| !d.profile_stream) =>
+        {
+            eprintln!(
+                "warning: this packaged game does not serve its profiler; \
+                 [debug] profile_stream turns it on for a test build"
+            );
+            None
+        }
+        Some(port) => {
+            let server = ackee_engine::profile_stream::ProfileServer::start(port)?;
+            println!("serving the profiler on {}", server.address());
+            if args.profile_wait && !server.wait_for_client(std::time::Duration::from_secs(60)) {
+                eprintln!("warning: no profiler attached within a minute; running anyway");
+            }
+            Some(server)
+        }
+        None => None,
+    };
     if let Some(path) = args.profile.clone() {
         // Keep up to ten minutes of frames at 60 Hz for the trace.
         ackee_engine::core::profile::set_capacity(36_000);
         ackee_engine::core::profile::set_enabled(true);
-        app.add_shutdown_system(move |_| {
+        ackee_engine::core::memory::set_enabled(true);
+        app.add_shutdown_system(move |world| {
             match ackee_engine::core::profile::write_chrome_trace(&path) {
                 Ok(()) => println!("wrote profile {}", path.display()),
                 Err(e) => eprintln!("error: cannot write {}: {e}", path.display()),
+            }
+            // The memory at the end of the run beside it (Phase 47b).
+            let memory = path.with_extension("memory.json");
+            let snapshot = ackee_engine::memory_report::capture(world);
+            match std::fs::write(&memory, snapshot.to_json()) {
+                Ok(()) => println!("wrote memory report {}", memory.display()),
+                Err(e) => eprintln!("error: cannot write {}: {e}", memory.display()),
             }
         });
     }
@@ -1246,6 +1405,12 @@ fn normalize(path: &std::path::Path) -> Result<PathBuf, String> {
         },
     )
 }
+
+/// Counts allocations by tag while `--profile` is on (Phase 47b). In the library, so a
+/// statically linked game's player has it too.
+#[global_allocator]
+static ALLOCATOR: ackee_engine::core::memory::TrackingAllocator =
+    ackee_engine::core::memory::TrackingAllocator;
 
 /// Runs the player with the given linked modules (none for the stock player) and the process's
 /// command line.

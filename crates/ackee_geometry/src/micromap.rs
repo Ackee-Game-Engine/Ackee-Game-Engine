@@ -592,63 +592,77 @@ impl Triangle<'_> {
     /// The range of texels a sample anywhere on the micro-triangle with these corners can
     /// blend, or `None` where the bake cannot say.
     fn alpha_range(&self, plane: &AlphaPlane, corners: [Fixed; 3]) -> Option<(u8, u8)> {
-        let min_x = corners.iter().map(|c| c[0]).min()? - MARGIN;
-        let max_x = corners.iter().map(|c| c[0]).max()? + MARGIN;
-        let min_y = corners.iter().map(|c| c[1]).min()? - MARGIN;
-        let max_y = corners.iter().map(|c| c[1]).max()? + MARGIN;
-        let (x0, x1) = (min_x.div_euclid(FIXED), max_x.div_euclid(FIXED));
-        let (y0, y1) = (min_y.div_euclid(FIXED), max_y.div_euclid(FIXED));
-        let (columns, rows) = (x1 - x0 + 1, y1 - y0 + 1);
-        // Past a whole period in both directions, every texel is in reach.
-        if (columns > i64::from(plane.width) && rows > i64::from(plane.height))
-            || columns * rows > MAX_CELLS
-        {
-            return Some(self.range);
-        }
-        // Edges as half-planes facing the inside: a cell is apart from the triangle where all
-        // four of its corners are outside one of them.
-        let area = cross(corners[0], corners[1], corners[2]);
-        let edges: Vec<(Fixed, Fixed)> = match area.signum() {
-            0 => Vec::new(),
-            sign => (0..3)
-                .map(|i| {
-                    let (a, b) = (corners[i], corners[(i + 1) % 3]);
-                    match sign {
-                        1 => (a, b),
-                        _ => (b, a),
-                    }
-                })
-                .collect(),
-        };
-        let mut low = u8::MAX;
-        let mut high = u8::MIN;
-        let mut touched = false;
-        for cy in y0..=y1 {
-            for cx in x0..=x1 {
-                let lo = [cx * FIXED - MARGIN, cy * FIXED - MARGIN];
-                let hi = [(cx + 1) * FIXED + MARGIN, (cy + 1) * FIXED + MARGIN];
-                let cell = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
-                let apart = edges.iter().any(|&(a, b)| {
-                    // `cross(a, b, p) < 0` is outside for an edge of a counter-clockwise
-                    // triangle.
-                    cell.iter().all(|&p| cross(a, b, p) < 0)
-                });
-                if apart {
-                    continue;
+        micro_alpha_range(plane, self.range, corners)
+    }
+}
+
+/// The range of texels a sample anywhere on the micro-triangle with these corners (16.16
+/// fixed point, the half-texel offset taken off) can blend, or `None` where no cell touches
+/// it; `whole` (the plane's own range) for one too large to look at cell by cell. What a GPU
+/// computes for [`bake_with_ranges`] is held to this.
+pub fn micro_alpha_range(
+    plane: &AlphaPlane,
+    whole: (u8, u8),
+    corners: [[i64; 2]; 3],
+) -> Option<(u8, u8)> {
+    let min_x = corners.iter().map(|c| c[0]).min()? - MARGIN;
+    let max_x = corners.iter().map(|c| c[0]).max()? + MARGIN;
+    let min_y = corners.iter().map(|c| c[1]).min()? - MARGIN;
+    let max_y = corners.iter().map(|c| c[1]).max()? + MARGIN;
+    let (x0, x1) = (min_x.div_euclid(FIXED), max_x.div_euclid(FIXED));
+    let (y0, y1) = (min_y.div_euclid(FIXED), max_y.div_euclid(FIXED));
+    let (columns, rows) = (x1 - x0 + 1, y1 - y0 + 1);
+    // Past a whole period in both directions, every texel is in reach.
+    if (columns > i64::from(plane.width) && rows > i64::from(plane.height))
+        || columns * rows > MAX_CELLS
+    {
+        return Some(whole);
+    }
+    // Edges as half-planes facing the inside: a cell is apart from the triangle where all
+    // four of its corners are outside one of them.
+    let area = cross(corners[0], corners[1], corners[2]);
+    let edges: Vec<(Fixed, Fixed)> = match area.signum() {
+        0 => Vec::new(),
+        sign => (0..3)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 3]);
+                match sign {
+                    1 => (a, b),
+                    _ => (b, a),
                 }
-                touched = true;
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let alpha = plane.texel(cx + dx, cy + dy);
-                    low = low.min(alpha);
-                    high = high.max(alpha);
-                }
+            })
+            .collect(),
+    };
+    let mut low = u8::MAX;
+    let mut high = u8::MIN;
+    let mut touched = false;
+    for cy in y0..=y1 {
+        for cx in x0..=x1 {
+            let lo = [cx * FIXED - MARGIN, cy * FIXED - MARGIN];
+            let hi = [(cx + 1) * FIXED + MARGIN, (cy + 1) * FIXED + MARGIN];
+            let cell = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+            let apart = edges.iter().any(|&(a, b)| {
+                // `cross(a, b, p) < 0` is outside for an edge of a counter-clockwise
+                // triangle.
+                cell.iter().all(|&p| cross(a, b, p) < 0)
+            });
+            if apart {
+                continue;
+            }
+            touched = true;
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let alpha = plane.texel(cx + dx, cy + dy);
+                low = low.min(alpha);
+                high = high.max(alpha);
             }
         }
-        // The micro-triangle is inside the box, so some cell always touches it; were rounding
-        // ever to say otherwise, the shader decides.
-        touched.then_some((low, high))
     }
+    // The micro-triangle is inside the box, so some cell always touches it; were rounding
+    // ever to say otherwise, the shader decides.
+    touched.then_some((low, high))
+}
 
+impl Triangle<'_> {
     /// The micro-triangle's state from the range of alpha it can sample, and its centroid's
     /// sample for which way an unknown one leans.
     fn classify(&self, range: Option<(u8, u8)>, centroid: [f64; 2]) -> MicroState {
@@ -678,15 +692,35 @@ impl Triangle<'_> {
     /// Every micro-triangle's state at `level`, in bird-curve order.
     fn states(&self, level: u32) -> Vec<MicroState> {
         let count = 1u32 << (2 * level);
+        let Some(plane) = self.plane else {
+            return vec![self.plain_state(); count as usize];
+        };
+        self.states_with(level, |_, fixed| match fixed {
+            [Some(a), Some(b), Some(c)] => self.alpha_range(plane, [a, b, c]),
+            _ => None,
+        })
+    }
+
+    /// With no map, the shader's alpha is exactly one, and it compares `1.0 · a ≥ cutoff` in
+    /// single precision; so does this.
+    fn plain_state(&self) -> MicroState {
+        match self.base_alpha as f32 >= self.cutoff as f32 {
+            true => MicroState::Opaque,
+            false => MicroState::Transparent,
+        }
+    }
+
+    /// Every micro-triangle's state at `level`, its alpha range from `range` (given its index
+    /// and its corners in fixed point): the CPU's [`Self::alpha_range`], or another device's.
+    fn states_with(
+        &self,
+        level: u32,
+        mut range: impl FnMut(u32, [Option<Fixed>; 3]) -> Option<(u8, u8)>,
+    ) -> Vec<MicroState> {
+        let count = 1u32 << (2 * level);
         let n = f64::from(1u32 << level);
         let Some(plane) = self.plane else {
-            // No map: the shader's alpha is exactly one, and it compares `1.0 · a ≥ cutoff` in
-            // single precision; so does this.
-            let state = match self.base_alpha as f32 >= self.cutoff as f32 {
-                true => MicroState::Opaque,
-                false => MicroState::Transparent,
-            };
-            return vec![state; count as usize];
+            return vec![self.plain_state(); count as usize];
         };
         (0..count)
             .map(|index| {
@@ -698,10 +732,7 @@ impl Triangle<'_> {
                     self.fixed(plane, uvs[1]),
                     self.fixed(plane, uvs[2]),
                 ];
-                let range = match fixed {
-                    [Some(a), Some(b), Some(c)] => self.alpha_range(plane, [a, b, c]),
-                    _ => None,
-                };
+                let range = range(index, fixed);
                 let centroid = [
                     (uvs[0][0] + uvs[1][0] + uvs[2][0]) / 3.0,
                     (uvs[0][1] + uvs[1][1] + uvs[2][1]) / 3.0,
@@ -709,6 +740,20 @@ impl Triangle<'_> {
                 self.classify(range, centroid)
             })
             .collect()
+    }
+
+    /// The fixed-point position of every lattice point of `level` (`(a, b)` with `a + b <= n`,
+    /// row by row in `b`), or `None` where one cannot be placed.
+    fn lattice(&self, level: u32) -> Option<Vec<[i64; 2]>> {
+        let plane = self.plane?;
+        let n = 1u32 << level;
+        let mut points = Vec::with_capacity(((n + 1) * (n + 2) / 2) as usize);
+        for b in 0..=n {
+            for a in 0..=n - b {
+                points.push(self.fixed(plane, self.uv_at(a, b, f64::from(n)))?);
+            }
+        }
+        Some(points)
     }
 
     /// The UV of the triangle's centroid.
@@ -751,12 +796,7 @@ fn pack(states: &[MicroState]) -> Vec<u8> {
     data
 }
 
-fn bake_triangle(
-    input: &BakeInput<'_>,
-    triangle: usize,
-    settings: &BakeSettings,
-    cap: u32,
-) -> Baked {
+fn triangle<'a>(input: &BakeInput<'a>, triangle: usize) -> Triangle<'a> {
     let corner = |k: usize| -> [f64; 2] {
         let index = input.indices[triangle * 3 + k] as usize;
         input
@@ -764,37 +804,179 @@ fn bake_triangle(
             .get(index)
             .map_or([f64::NAN; 2], |uv| [f64::from(uv[0]), f64::from(uv[1])])
     };
-    let tri = Triangle {
+    Triangle {
         uv: [corner(0), corner(1), corner(2)],
         plane: input.alpha,
         base_alpha: f64::from(input.base_alpha),
         cutoff: f64::from(input.cutoff),
         range: input.alpha.map_or((255, 255), AlphaPlane::range),
-    };
+    }
+}
+
+fn bake_triangle(
+    input: &BakeInput<'_>,
+    triangle: usize,
+    settings: &BakeSettings,
+    cap: u32,
+) -> Baked {
+    let tri = self::triangle(input, triangle);
+    decide(&tri, settings, cap, |level| tri.states(level))
+}
+
+/// A triangle's bake from its micro-triangles' states level by level, coarsest first, as
+/// `states` gives them.
+fn decide(
+    tri: &Triangle<'_>,
+    settings: &BakeSettings,
+    cap: u32,
+    mut states: impl FnMut(u32) -> Vec<MicroState>,
+) -> Baked {
     let top = level_cap(tri.texels(), settings.max_level.min(MAX_LEVEL)).min(cap);
     let mut level = 0;
     loop {
-        let states = tri.states(level);
-        let unknown = states.iter().filter(|state| state.is_unknown()).count();
-        let first = states[0];
-        if states.iter().all(|&state| state == first) && (!first.is_unknown() || level == top) {
-            return Baked::Uniform(first);
-        }
-        // Undecided everywhere at the finest level it may take: one special index rather than
-        // a micromap that tells the traversal nothing.
-        if unknown == states.len() && level >= top {
-            return Baked::Uniform(tri.classify(None, tri.centroid()));
-        }
-        let share = unknown as f64 / states.len() as f64;
-        if share <= f64::from(settings.unknown_share) || level >= top {
-            // Uniform but unknown below the cap is subdivided further, in the hope of
-            // deciding some of it; at the cap it is a special index above.
-            return Baked::Map {
-                level,
-                data: pack(&states),
-            };
+        if let Some(baked) = decide_at(tri, settings, top, level, &states(level)) {
+            return baked;
         }
         level += 1;
+    }
+}
+
+/// A triangle's bake at `level` from its states there, or `None` to look a level finer.
+fn decide_at(
+    tri: &Triangle<'_>,
+    settings: &BakeSettings,
+    top: u32,
+    level: u32,
+    states: &[MicroState],
+) -> Option<Baked> {
+    let unknown = states.iter().filter(|state| state.is_unknown()).count();
+    let first = states[0];
+    if states.iter().all(|&state| state == first) && (!first.is_unknown() || level == top) {
+        return Some(Baked::Uniform(first));
+    }
+    // Undecided everywhere at the finest level it may take: one special index rather than a
+    // micromap that tells the traversal nothing.
+    if unknown == states.len() && level >= top {
+        return Some(Baked::Uniform(tri.classify(None, tri.centroid())));
+    }
+    let share = unknown as f64 / states.len() as f64;
+    if share <= f64::from(settings.unknown_share) || level >= top {
+        // Uniform but unknown below the cap is subdivided further, in the hope of deciding
+        // some of it; at the cap it is a special index above.
+        return Some(Baked::Map {
+            level,
+            data: pack(states),
+        });
+    }
+    None
+}
+
+/// One triangle at one level whose micro-triangles' alpha ranges another device is asked
+/// for ([`bake_with_ranges`]): the fixed-point position (16.16 texels, the half-texel offset
+/// taken off) of every lattice point of the level, `(a, b)` with `a + b <= 2^level`, row by
+/// row in `b`. A micro-triangle's corners are lattice points ([`micro_triangle`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangeRequest {
+    pub triangle: usize,
+    pub level: u32,
+    pub lattice: Vec<[i64; 2]>,
+}
+
+/// Each micro-triangle's alpha range in bird-curve order, `None` where no cell touches it.
+pub type MicroRanges = Vec<Option<(u8, u8)>>;
+
+/// What [`bake_with_ranges`] reads its alpha ranges from: for each request, each
+/// micro-triangle's range in bird-curve order (`None` where no cell touches it), or `None` for
+/// the whole request, which the CPU then computes.
+pub type RangeSource<'s> = dyn FnMut(&AlphaPlane, &[RangeRequest]) -> Vec<Option<MicroRanges>> + 's;
+
+/// The fixed-point constants the alpha range is computed with: a texel's size, the margin
+/// a sample may blend past a cell and the most cells one micro-triangle is looked at by.
+pub const FIXED_ONE: i64 = FIXED;
+pub const FIXED_MARGIN: i64 = MARGIN;
+pub const RANGE_MAX_CELLS: i64 = MAX_CELLS;
+
+/// [`bake`] with each micro-triangle's alpha range -- the part of the bake that looks at
+/// texels -- from `ranges` (Phase 57g: a GPU), level by level for every triangle still
+/// undecided at once. Everything else, the lattice's fixed-point positions, each
+/// micro-triangle's state from its range and which way an unknown one leans, is the CPU's,
+/// so given the CPU's ranges the result is [`bake`]'s to the byte. A request `ranges` cannot
+/// answer is computed on the CPU.
+pub fn bake_with_ranges(
+    input: &BakeInput<'_>,
+    settings: &BakeSettings,
+    ranges: &mut RangeSource<'_>,
+) -> OpacityMicromap {
+    let count = input.indices.len() / 3;
+    let triangles: Vec<Triangle<'_>> = (0..count).map(|t| triangle(input, t)).collect();
+    let cap = settings.max_level.min(MAX_LEVEL);
+    // Every level's states each triangle reached, coarsest first.
+    let mut states: Vec<Vec<Vec<MicroState>>> = vec![Vec::new(); count];
+    let mut pending: Vec<usize> = (0..count).collect();
+    let mut level = 0;
+    while !pending.is_empty() {
+        // The lattices on the worker pool; a triangle with none is the CPU's at once.
+        let lattices =
+            ackee_core::tasks::par_map(pending.clone(), |t| (t, triangles[t].lattice(level)));
+        let mut requests = Vec::new();
+        let mut on_cpu = Vec::new();
+        for (t, lattice) in lattices {
+            match lattice {
+                Some(lattice) => requests.push(RangeRequest {
+                    triangle: t,
+                    level,
+                    lattice,
+                }),
+                None => on_cpu.push(t),
+            }
+        }
+        let answers = match (input.alpha, requests.is_empty()) {
+            (Some(plane), false) => ranges(plane, &requests),
+            _ => Vec::new(),
+        };
+        let mut work: Vec<(usize, Option<MicroRanges>)> = requests
+            .into_iter()
+            .map(|request| request.triangle)
+            .zip(answers)
+            .collect();
+        work.extend(on_cpu.into_iter().map(|t| (t, None)));
+        let made = ackee_core::tasks::par_map(work, |(t, answer)| {
+            let tri = &triangles[t];
+            let level_states = match answer {
+                Some(micro) => tri.states_with(level, |index, _| micro[index as usize]),
+                None => tri.states(level),
+            };
+            (t, level_states)
+        });
+        for (t, level_states) in made {
+            states[t].push(level_states);
+        }
+        pending.retain(|&t| {
+            let top = level_cap(triangles[t].texels(), cap);
+            decide_at(
+                &triangles[t],
+                settings,
+                top,
+                level,
+                &states[t][level as usize],
+            )
+            .is_none()
+        });
+        level += 1;
+    }
+    let mut cap = cap;
+    loop {
+        let baked = ackee_core::tasks::par_map((0..count).collect(), |t| {
+            decide(&triangles[t], settings, cap, |l| {
+                states[t][l as usize].clone()
+            })
+        });
+        let micromap = assemble(baked);
+        // Over budget: everything a level coarser, until it fits or is all level 0.
+        if micromap.data.len() <= settings.budget || micromap.max_level() == 0 {
+            return micromap;
+        }
+        cap = micromap.max_level() - 1;
     }
 }
 
@@ -1205,6 +1387,109 @@ pub fn micromap_name(model: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lattice index of `(a, b)` at a level of `n` steps: rows in `b`, each `n + 1 - b`
+    /// long.
+    pub(crate) fn lattice_index(a: u32, b: u32, n: u32) -> usize {
+        (b * (n + 1) - b * b.saturating_sub(1) / 2 + a) as usize
+    }
+
+    /// The alpha ranges [`bake_with_ranges`] asks for, computed as the CPU computes them.
+    pub(crate) fn cpu_ranges(
+        plane: &AlphaPlane,
+        requests: &[RangeRequest],
+    ) -> Vec<Option<MicroRanges>> {
+        let whole = plane.range();
+        requests
+            .iter()
+            .map(|request| {
+                let n = 1u32 << request.level;
+                Some(
+                    (0..1u32 << (2 * request.level))
+                        .map(|index| {
+                            let corners = micro_triangle(index, request.level)
+                                .corners()
+                                .map(|[a, b]| request.lattice[lattice_index(a, b, n)]);
+                            micro_alpha_range(plane, whole, corners)
+                        })
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// Leaves on a small atlas: a disc of alpha, and triangles all over it and past it.
+    pub(crate) fn leaves(count: usize) -> (AlphaPlane, Vec<[f32; 2]>, Vec<u32>) {
+        let size = 16u32;
+        let alpha = (0..size * size)
+            .map(|i| {
+                let (x, y) = ((i % size) as f32 - 7.5, (i / size) as f32 - 7.5);
+                (255.0 * (1.0 - ((x * x + y * y).sqrt() / 7.0)).clamp(0.0, 1.0)) as u8
+            })
+            .collect();
+        let plane = AlphaPlane {
+            width: size,
+            height: size,
+            alpha,
+        };
+        let mut state = 0x2545_f491u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as f32 / u32::MAX as f32
+        };
+        let mut uvs = Vec::new();
+        for _ in 0..count {
+            let (cu, cv) = (next() * 2.0 - 0.5, next() * 2.0 - 0.5);
+            let scale = 0.02 + next() * next() * 1.5;
+            for _ in 0..3 {
+                uvs.push([cu + (next() - 0.5) * scale, cv + (next() - 0.5) * scale]);
+            }
+        }
+        let indices = (0..uvs.len() as u32).collect();
+        (plane, uvs, indices)
+    }
+
+    #[test]
+    fn a_bake_with_the_cpus_ranges_is_the_bake() {
+        let (plane, uvs, indices) = leaves(600);
+        let input = BakeInput {
+            uvs: &uvs,
+            indices: &indices,
+            alpha: Some(&plane),
+            base_alpha: 0.9,
+            cutoff: 0.5,
+        };
+        for settings in [
+            BakeSettings::default(),
+            // A budget that forces the levels down: the decisions replayed at a coarser cap.
+            BakeSettings {
+                budget: 2000,
+                ..BakeSettings::default()
+            },
+        ] {
+            let reference = bake(&input, &settings);
+            let mut source =
+                |plane: &AlphaPlane, requests: &[RangeRequest]| cpu_ranges(plane, requests);
+            assert_eq!(bake_with_ranges(&input, &settings, &mut source), reference);
+            // And a source that answers nothing: the CPU computes every request.
+            let mut nothing =
+                |_: &AlphaPlane, requests: &[RangeRequest]| vec![None; requests.len()];
+            assert_eq!(bake_with_ranges(&input, &settings, &mut nothing), reference);
+        }
+        // No map at all.
+        let plain = BakeInput {
+            alpha: None,
+            ..input
+        };
+        let mut source =
+            |plane: &AlphaPlane, requests: &[RangeRequest]| cpu_ranges(plane, requests);
+        assert_eq!(
+            bake_with_ranges(&plain, &BakeSettings::default(), &mut source),
+            bake(&plain, &BakeSettings::default())
+        );
+    }
 
     #[test]
     fn the_bird_curve_tiles_the_triangle_and_inverts() {

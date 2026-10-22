@@ -18,6 +18,9 @@ if(ACKEE_USE_MODULES)
         BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/modules
         FILES ${CMAKE_CURRENT_SOURCE_DIR}/modules/ackee.cppm)
     target_link_libraries(ackee_module PUBLIC ackee::sdk)
+    # In place of ease.hpp's and mathf.hpp's GCC optimize pragmas, which GCC 14 cannot write
+    # into a module: no fused multiply-adds, so the maths keeps the Rust SDK's bits.
+    target_compile_options(ackee_module PUBLIC $<$<CXX_COMPILER_ID:GNU>:-ffp-contract=off>)
 endif()
 
 if(ACKEE_BUILD_TESTS)

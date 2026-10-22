@@ -276,7 +276,7 @@ impl Editor {
         let mut sky = false;
         if asset.kind == LibraryKind::Hdri && options.set_sky {
             match self.use_as_sky(&primary) {
-                Ok(()) => sky = true,
+                Ok(_) => sky = true,
                 Err(error) => ackee_engine::core::log::warn!(%error, "cannot set the sky"),
             }
         }
@@ -296,13 +296,12 @@ impl Editor {
         })
     }
 
-    /// Makes an `.hdr` in the asset directory the scene's sky, as an undo step.
-    pub fn use_as_sky(&mut self, hdr: &Path) -> Result<(), String> {
-        self.require_editing()?;
-        let relative = ackee_project::relative_to(hdr, self.asset_root())
-            .ok_or_else(|| format!("`{}` is outside the asset directory", hdr.display()))?;
-        let mut environment = self.document().environment.clone();
-        environment.skybox = Some(relative);
-        self.set_environment(environment, None)
+    /// Makes an `.hdr` in the asset directory the scene's sky in one step (Phase 50g): a
+    /// `*.sky.ron` beside it calibrated to [`crate::sky_tools::DEFAULT_SKY_LUX`] with its sun
+    /// extracted, the scene's sky, and the scene's sun light matched to the image's sun. One
+    /// undo step. The sky asset it wrote.
+    pub fn use_as_sky(&mut self, hdr: &Path) -> Result<std::path::PathBuf, String> {
+        self.use_image_as_sky(hdr, crate::sky_tools::DEFAULT_SKY_LUX)
+            .map(|(path, _)| path)
     }
 }

@@ -72,7 +72,7 @@ pub struct SurfaceStateFrame<'a> {
     /// show. Only [`DebugView::SkyExposure`](crate::DebugView::SkyExposure) reads it.
     pub exposure: &'a [u8],
     /// What this image is of, so the renderer can tell a new one from the one it holds without
-    /// comparing a quarter of a megabyte. `SurfaceGrid::hash` is what the engine passes.
+    /// comparing a quarter of a megabyte. `SurfaceGrid::version` is what the engine passes.
     pub version: u64,
 }
 

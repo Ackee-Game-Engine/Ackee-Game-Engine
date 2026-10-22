@@ -227,12 +227,46 @@
         ),
         (
             name: Some("Sea"),
-            // The water the beaches meet, five metres above the terrain's base.
-            // Far larger than the camera's far plane, so the frame never finds the edge of it:
-            // at 900 m across, the far side of the water was a hard dark line across the sky.
-            transform: (translation: (0.0, 5.0, 0.0), scale: (8000.0, 1.0, 8000.0)),
-            mesh: Some(Plane(uv_repeat: 1.0)),
-            material: Some((template: Transparent, base_color: (0.05, 0.25, 0.38, 0.82), roughness: 0.07, metallic: 0.1)),
+            // The water the beaches meet, five metres above the terrain's base: an ocean, so it
+            // reaches the horizon, and its waves follow the weather (Phase 52).
+            transform: (translation: (0.0, 5.0, 0.0)),
+            water_body: Some((asset: "water/sea.water.ron")),
+        ),
+
+        // ----- The weather over the island (Phase 53) ------------------------------------------
+        (
+            // The high ground: eighteen metres up and more (the hill tops out a little over
+            // twenty), below freezing and snowing whatever the shore does, from the same
+            // clouds. The surface grid samples the weather at each cell's own ground, so snow
+            // gathers on the hill while the beach under the camera is rained on; the camera
+            // itself, eleven metres up on the shore, is never in it.
+            name: Some("Hilltop"),
+            transform: (translation: (0.0, 78.0, 0.0)),
+            weather_volume: Some((
+                shape: Box(half_extents: (2400.0, 60.0, 2400.0)),
+                falloff: 2.0,
+                priority: 1,
+                weather: (temperature: Some(-3.0), kind: Some(Auto)),
+            )),
+        ),
+        (
+            // A cell out to sea to the north-east that the storm's wind carries across the
+            // island and off it to the south-west: rain, wind and bolts strongest at its heart.
+            // It builds in two seconds and is gone in eighteen, which in this day of twenty-four
+            // seconds is a squall that crosses in an afternoon.
+            name: Some("SquallLine"),
+            transform: (translation: (300.0, 0.0, -430.0)),
+            storm_cell: Some((
+                radius: 200.0,
+                precipitation: 0.7,
+                lightning_rate: 2.0,
+                wind: 6.0,
+                grow: 2.0,
+                hold: 12.0,
+                decay: 4.0,
+                drift: 3.0,
+                chill: 3.0,
+            )),
         ),
 
         // ----- The hut, its banner and the lee behind it ------------------------------------------
@@ -243,6 +277,15 @@
             // --survey).
             transform: (translation: (0.0, 7.0, 158.0)),
             mesh: Some(Gltf("models/hut.gltf")),
+        ),
+        (
+            name: Some("HutWalls"),
+            // The hut's walls as a box on the default layer, the layer `[audio.occlusion]`
+            // names: a footstep on the far side of the hut from the camera is muffled (Phase
+            // 40b). Nothing in the scene is simulated against it; it is only in the way of the
+            // rays. 4.4 by 3.6 m and 2.4 m to the eaves, standing on the hut's floor.
+            transform: (translation: (0.0, 8.2, 158.0)),
+            collider: Some((shape: Cuboid(half_extents: (2.2, 1.2, 1.8)))),
         ),
         (
             name: Some("Banner"),

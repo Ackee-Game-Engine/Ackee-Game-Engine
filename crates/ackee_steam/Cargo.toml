@@ -1,0 +1,18 @@
+[package]
+name = "ackee_steam"
+description = "A C shim over Valve's Steamworks, built as ackee_steam.dll when the Steamworks SDK is present and loaded by ackee_platform_services at run time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

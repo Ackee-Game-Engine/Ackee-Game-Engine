@@ -127,6 +127,8 @@ pub struct World {
     /// The exclusive system running now and what it declared of the guarded resources
     /// ([`ResourceGuard`]); checked in debug builds only.
     guard: Option<ResourceGuard>,
+    /// Required components and observers (Phase 66).
+    pub(crate) reactivity: crate::reactive::Reactivity,
 }
 
 /// Resources an exclusive system may only touch if it said so (Phase 23).
@@ -199,6 +201,7 @@ impl World {
             last_change_tick: 0,
             commands: CommandQueue::default(),
             guard: None,
+            reactivity: Default::default(),
         };
         let empty = world.archetype_for(&[]);
         debug_assert_eq!(empty, ArchetypeId::EMPTY);
@@ -256,10 +259,26 @@ impl World {
 
     /// The ticks of an entity's component, if it has it.
     pub fn component_ticks<T: Component>(&self, entity: Entity) -> Option<ComponentTicks> {
-        let id = self.components.id_of::<T>()?;
+        self.ticks_by_id(entity, self.components.id_of::<T>()?)
+    }
+
+    /// [`World::component_ticks`] by component id.
+    pub fn ticks_by_id(&self, entity: Entity, id: ComponentId) -> Option<ComponentTicks> {
         let location = self.entities.location(entity)?;
         let column = self.archetypes[location.archetype.index()].column(id)?;
         Some(column.ticks(location.row))
+    }
+
+    /// The components an entity has, in id order.
+    pub fn components_of(&self, entity: Entity) -> Vec<ComponentId> {
+        self.entities
+            .location(entity)
+            .map(|location| {
+                self.archetypes[location.archetype.index()]
+                    .components
+                    .to_vec()
+            })
+            .unwrap_or_default()
     }
 
     // ----- Deferred commands --------------------------------------------------------
@@ -270,12 +289,14 @@ impl World {
         &mut self.commands
     }
 
-    /// Applies the world's queued commands, including any they queue in turn.
+    /// Applies the world's queued commands, including any they queue in turn, then runs the
+    /// observers of what they did ([`World::flush_observers`]).
     pub fn apply_commands(&mut self) {
         while !self.commands.is_empty() {
             let mut queue = std::mem::take(&mut self.commands);
             queue.apply(self);
         }
+        self.flush_observers();
     }
 
     // ----- Component registration -------------------------------------------------
@@ -334,6 +355,7 @@ impl World {
     pub fn spawn_bundle<B: Bundle>(&mut self, bundle: B) -> Entity {
         let mut ids = Vec::new();
         B::register_components(self, &mut ids);
+        let added = self.reactive().then(|| ids.clone());
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         assert!(
@@ -367,11 +389,21 @@ impl World {
                 row,
             },
         );
+        // Requirements and observers, in the bundle's own order.
+        for id in added.into_iter().flatten() {
+            self.on_added(entity, id);
+        }
         entity
     }
 
     /// Despawns an entity and drops its components. Returns `false` if it was not alive.
     pub fn despawn(&mut self, entity: Entity) -> bool {
+        if !self.is_alive(entity) {
+            return false;
+        }
+        if self.reactive() {
+            self.on_despawning(entity);
+        }
         let Some(location) = self.entities.location(entity) else {
             return false;
         };
@@ -434,12 +466,22 @@ impl World {
         let target = self.add_edge(location.archetype, id);
         // SAFETY: `target` = source components + `id`, and `value` is a valid `id` value.
         unsafe { self.move_entity(entity, location, target, Some((id, value.as_ptr())), None) };
+        if self.reactive() {
+            self.on_added(entity, id);
+        }
         Ok(())
     }
 
     /// Removes a component and returns it, or `None` if the entity doesn't have it.
     pub fn remove<T: Component>(&mut self, entity: Entity) -> Option<T> {
         let id = self.components.id_of::<T>()?;
+        if !self.has_by_id(entity, id) {
+            return None;
+        }
+        if self.reactive() {
+            self.on_removing(entity, id);
+        }
+        // An observer may have removed it, or despawned the entity, itself.
         let location = self.entities.location(entity)?;
         if !self.archetypes[location.archetype.index()].has(id) {
             return None;
@@ -461,6 +503,9 @@ impl World {
 
     /// Removes and drops a component by id. Returns `false` if it wasn't present.
     pub fn remove_by_id(&mut self, entity: Entity, id: ComponentId) -> bool {
+        if self.reactive() && self.has_by_id(entity, id) {
+            self.on_removing(entity, id);
+        }
         let Some(location) = self.entities.location(entity) else {
             return false;
         };
@@ -526,6 +571,26 @@ impl World {
             .filter(|archetype| archetype.has(id))
             .flat_map(|archetype| archetype.entities.iter().copied())
             .collect()
+    }
+
+    /// The entities whose component `id` changed after `seen` and was not added after it, in
+    /// entity order. Reads only the change ticks, archetype by archetype, so a Changed
+    /// observer's look costs one pass over the ticks and a sort of only what changed.
+    pub(crate) fn changed_since(&self, id: ComponentId, seen: u64) -> Vec<Entity> {
+        let mut out = Vec::new();
+        for archetype in &self.archetypes {
+            let Some(column) = archetype.column(id) else {
+                continue;
+            };
+            for (row, &entity) in archetype.entities.iter().enumerate() {
+                let ticks = column.ticks(row);
+                if ticks.changed > seen && ticks.added <= seen {
+                    out.push(entity);
+                }
+            }
+        }
+        out.sort_unstable_by_key(|e| e.to_bits());
+        out
     }
 
     // ----- Queries -----------------------------------------------------------------------

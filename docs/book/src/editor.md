@@ -609,6 +609,55 @@ while playing. Pause, Step and Stop apply to every world; Stop closes the client
 
 See [Networking](networking.md) for what the worlds exchange.
 
+## Checking lighting against ground truth
+
+**Show ▸ Path Traced Reference** replaces the view with the light baker's path tracer, seen from
+the editor's camera. The image sharpens as samples accumulate while nothing moves (the count
+is in the corner). Moving the camera or editing the scene starts it again. It traces what the
+baker sees: geometry, base colours, emission, the lights and the sky. That is the indirect and
+direct diffuse light that the probes, shadows and ambient terms should reproduce, so a corner
+that is darker in the rendered view than here is light the renderer is missing. The view needs a
+GPU of the Full tier.
+
+It is exposed as the viewport is: by the scene's exposure multiplier, by the physical camera's
+settings, or, where the scene meters, by metering the traced image as the auto-exposure would
+once settled (the value is in the corner). Changing only the exposure re-exposes the samples
+already taken instead of starting over.
+
+## Prefabs
+
+Right-click a prefab in the Content panel for two commands:
+
+- **Edit Prefab** opens the prefab on its own, as a scene with just its entity and children.
+  **Save** writes the prefab file, and **Back to Scene** returns to the scene you were in,
+  with every instance showing the change.
+- **Make Variant** writes `<name>_variant.ron` beside the prefab. A variant is a prefab based
+  on another one: it has whatever the base has, plus whatever the variant overrides. Variants
+  can be based on variants, and are resolved base first.
+
+When an instance is selected, the Inspector's **Overrides** list shows each section and
+script component the instance overrides. **Apply** writes the override into the prefab, so
+every instance gets it. **Revert** takes it off this instance, so the prefab's value shows
+through again. Each is one undo step, and undoing an apply restores the prefab file too.
+Overrides work per component, as scenes always have: an instance replaces a component whole,
+never a single field of it.
+
+## Debugging native code
+
+`ackee new` writes launch configurations into the project, and `ackee edit` writes any that
+are missing:
+
+- `.vscode/launch.json` and `.vscode/tasks.json`
+- `.vs/launch.vs.json`, for Visual Studio's Open Folder
+
+There are two configurations. **Edit** starts the editor on the project with its module
+loaded: press Play and your components run under the debugger. **Play** starts the player on
+the startup scene. Both use the debug build that `ackee build` makes (VS Code builds it first),
+so breakpoints in your code bind. The module's path is where Cargo puts it: the workspace's
+target directory, or `CARGO_TARGET_DIR` when it is set, and the library's own name from the
+manifest. The debugger is Visual Studio's on Windows, and on Linux it
+is CodeLLDB for Rust or GDB for C++. Files you have changed are never overwritten.
+
 ## Undo, saving and building
 
 - **Ctrl+Z / Ctrl+Y** undo and redo every edit; drags merge into a single step.

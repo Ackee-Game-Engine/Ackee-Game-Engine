@@ -142,3 +142,37 @@ fn scene_environments_turn_on_screen_space_effects() {
     assert_eq!(settings.ambient_occlusion, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ABI 1.49's sky calls in the engine: the image's weight goes into the scene's environment
+/// and the render volumes push it again; the night's Milky Way and lit moon go into the scene's
+/// atmosphere, which the night is drawn from every frame; a scene without a computed sky keeps
+/// none.
+#[test]
+fn gameplay_sets_the_sky_images_weight_and_the_night() {
+    use ackee_engine::game::SceneEnvironment;
+    use ackee_engine::sky::{SceneAtmosphere, sky_image_weight, sky_night};
+    let mut world = ackee_engine::prelude::World::new();
+    world.insert_resource(SceneEnvironment::default());
+    world.insert_resource(ackee_engine::render_volumes::ActiveRenderSettings::default());
+    sky_image_weight(&mut world, 0.25);
+    assert_eq!(
+        world
+            .resource::<SceneEnvironment>()
+            .unwrap()
+            .0
+            .image_sky_weight,
+        0.25
+    );
+    assert!(
+        world
+            .resource::<ackee_engine::render_volumes::ActiveRenderSettings>()
+            .is_none(),
+        "the volumes push the settings again"
+    );
+    sky_night(&mut world, 2.0, true);
+    assert!(world.resource::<SceneAtmosphere>().is_none());
+    world.insert_resource(SceneAtmosphere(Default::default()));
+    sky_night(&mut world, 2.0, true);
+    let atmosphere = world.resource::<SceneAtmosphere>().unwrap().0;
+    assert_eq!((atmosphere.milky_way, atmosphere.moon_phase), (2.0, true));
+}

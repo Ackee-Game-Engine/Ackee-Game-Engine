@@ -20,11 +20,11 @@ mod typing;
 
 use std::collections::BTreeMap;
 
-use ackee_reflect::FunctionFlags;
+use ackee_reflect::{FunctionFlags, PropertyValue};
 
 pub use bytecode::{
     AnimNode, Body, BodyKind, CompiledGraph, ConstId, EventEntry, Instr, Label, LocalCall, NameId,
-    Operand, Origin, PinSlot, Reg, SlotType, VariableSlot,
+    Operand, Origin, PinSlot, Reg, SlotType, VariableSlot, landings,
 };
 pub use expand::{MAX_EXPANSION, MAX_MACRO_DEPTH};
 pub use typing::implicit_conversion;
@@ -86,6 +86,26 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
         return CompileOutput::failed(diagnostics);
     }
     let mut graph = CompiledGraph::default();
+    if asset.kind == GraphKind::Types {
+        // What its declarations need from elsewhere must resolve; the registry already holds
+        // its own types, but a struct may use only enums and the structs before it.
+        let (_, errors) = crate::registry::declared_types(asset, &|n| {
+            registry
+                .named_type(n)
+                .filter(|_| !asset.structs.iter().any(|s| s.name == n))
+        });
+        for (name, message) in errors {
+            diagnostics.push(Diagnostic::error(
+                Location::asset(),
+                format!("`{name}`: {message}"),
+            ));
+        }
+        let failed = has_errors(&diagnostics);
+        return CompileOutput {
+            graph: (!failed).then_some(graph),
+            diagnostics,
+        };
+    }
     if asset.kind == GraphKind::MacroLibrary {
         return CompileOutput {
             graph: Some(graph),
@@ -121,6 +141,28 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
             notify: variable.notify.clone(),
         });
     }
+    // A graph with timers keeps them in a hidden variable of its own, after the asset's.
+    if let Some(variable) = asset
+        .variables
+        .iter()
+        .find(|v| v.name == crate::registry::TIMERS_VARIABLE)
+    {
+        diagnostics.push(Diagnostic::error(
+            Location::section(Section::Variable(variable.name.clone())),
+            "the name is reserved for the graph's timers",
+        ));
+    } else if crate::registry::uses_timers(asset) {
+        pools.variables.insert(
+            crate::registry::TIMERS_VARIABLE.to_owned(),
+            graph.variables.len() as u16,
+        );
+        graph.variables.push(VariableSlot {
+            name: crate::registry::TIMERS_VARIABLE.to_owned(),
+            ty: crate::registry::timer_table_type(),
+            default: PropertyValue::Array(Vec::new()),
+            notify: None,
+        });
+    }
     for (index, function) in asset.functions.iter().enumerate() {
         pools.functions.insert(function.name.clone(), index as u16);
     }
@@ -154,6 +196,14 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
     }
     if has_errors(&diagnostics) {
         return CompileOutput::failed(diagnostics);
+    }
+    // A synth graph is checked like any other (its nodes resolve, its wires join signals and
+    // have no loops) and then left to `ackee_synth`, which builds it for the audio thread.
+    if asset.kind == GraphKind::Synth {
+        return CompileOutput {
+            graph: Some(graph),
+            diagnostics,
+        };
     }
     let event_graphs = asset.event_graphs.len();
     let mut event_nodes: Vec<(usize, NodeId, EventOp)> = Vec::new();
@@ -259,6 +309,8 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
             origins: std::mem::take(&mut codegen.origins),
             stops,
             pins,
+            initial: std::mem::take(&mut codegen.initial).into_iter().collect(),
+            scratch: std::mem::take(&mut codegen.scratch).into_iter().collect(),
         });
     }
     if has_errors(&diagnostics) {

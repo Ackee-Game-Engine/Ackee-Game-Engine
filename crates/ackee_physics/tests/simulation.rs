@@ -498,3 +498,236 @@ fn fixed_colliders_follow_their_group_whatever_the_change_tick() {
         assert!((x - 19.5).abs() < 1e-3, "{x}");
     }
 }
+
+/// A kinematic platform: a flat box moved by its `Transform`, as gameplay moves a lift.
+fn platform(world: &mut World, at: Vec3) -> Entity {
+    world.spawn_bundle((
+        Transform::from_translation(at),
+        RigidBody(RigidBodyDesc {
+            kind: BodyKind::Kinematic,
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [2.0, 0.25, 2.0],
+            },
+            ..Default::default()
+        }),
+    ))
+}
+
+fn at(world: &World, e: Entity) -> Vec3 {
+    world.get::<Transform>(e).unwrap().translation
+}
+
+/// Phase 39d: a character standing on a lift arrives with it, and doesn't slide off a moving
+/// platform; on fixed ground nothing changes.
+#[test]
+fn a_character_rides_a_lift_and_a_moving_platform() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    let lift = platform(&mut world, Vec3::new(0.0, 0.25, 0.0));
+    let player = character(&mut world, Vec3::new(0.0, 1.45, 0.0));
+    let dt = FRAME.as_secs_f32();
+    let fall = Vec3::new(0.0, -2.0 * dt, 0.0);
+    // Settle onto the lift.
+    for _ in 0..10 {
+        physics.move_character(&mut world, player, fall, dt);
+        physics.step(&mut world, FRAME);
+    }
+    let rest = at(&world, player).y - at(&world, lift).y;
+    assert!(world.get::<CharacterController>(player).unwrap().grounded);
+
+    // The lift rises 3 m over two seconds; the character only presses down.
+    for _ in 0..120 {
+        world.get_mut::<Transform>(lift).unwrap().translation.y += 3.0 / 120.0;
+        physics.move_character(&mut world, player, fall, dt);
+        physics.step(&mut world, FRAME);
+    }
+    let gap = at(&world, player).y - at(&world, lift).y;
+    assert!(
+        (gap - rest).abs() < 0.02,
+        "it stays on the lift: {rest} then {gap}"
+    );
+    assert!(at(&world, player).x.abs() < 1e-3, "and doesn't slide");
+
+    // The lift becomes a train: 2 m sideways, carrying the character along.
+    let start = at(&world, player).x;
+    for _ in 0..60 {
+        world.get_mut::<Transform>(lift).unwrap().translation.x += 2.0 / 60.0;
+        physics.move_character(&mut world, player, fall, dt);
+        physics.step(&mut world, FRAME);
+    }
+    let moved = at(&world, player).x - start;
+    assert!((moved - 2.0).abs() < 0.02, "carried {moved} m");
+    let gap = at(&world, player).y - at(&world, lift).y;
+    assert!((gap - rest).abs() < 0.02, "{gap}");
+}
+
+/// Phase 39d: a crouch keeps the feet where they are, and standing up under a low ceiling is
+/// refused until the character is clear of it.
+#[test]
+fn standing_up_under_a_low_ceiling_is_refused() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    ground(&mut world);
+    // A ceiling 1.6 m up over x < 2.
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 1.85, 0.0),
+        RigidBody(RigidBodyDesc {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        }),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Cuboid {
+                half_extents: [2.0, 0.25, 2.0],
+            },
+            ..Default::default()
+        }),
+    ));
+    // Crouched (half height 0.2: 1.2 m tall) under it.
+    let player = character(&mut world, Vec3::new(0.0, 0.9, 0.0));
+    physics.step(&mut world, FRAME);
+    let feet = |world: &World| {
+        let half = match world.get::<Collider>(player).unwrap().0.shape {
+            ShapeDesc::Capsule {
+                half_height,
+                radius,
+            } => half_height + radius,
+            _ => unreachable!(),
+        };
+        at(world, player).y - half
+    };
+    let before = feet(&world);
+    assert!(
+        physics.resize_character(&mut world, player, 0.2),
+        "crouching is always allowed"
+    );
+    assert!((feet(&world) - before).abs() < 1e-5, "the feet stay put");
+    physics.step(&mut world, FRAME);
+    assert!(
+        !physics.resize_character(&mut world, player, 0.5),
+        "standing would put the head in the ceiling"
+    );
+    assert!(matches!(
+        world.get::<Collider>(player).unwrap().0.shape,
+        ShapeDesc::Capsule { half_height, .. } if half_height == 0.2
+    ));
+    // Out from under it, standing up works.
+    let dt = FRAME.as_secs_f32();
+    for _ in 0..60 {
+        physics.move_character(&mut world, player, Vec3::new(4.0 * dt, -dt, 0.0), dt);
+        physics.step(&mut world, FRAME);
+    }
+    assert!(at(&world, player).x > 2.5);
+    let before = feet(&world);
+    assert!(physics.resize_character(&mut world, player, 0.5));
+    assert!((feet(&world) - before).abs() < 1e-5);
+}
+
+/// Phase 39d: rewinding to a snapshot taken on a moving lift puts back what the character was
+/// riding and where the lift was then, so running the same steps again lands the character
+/// exactly where it went the first time. A restore that kept the later platform record would
+/// carry it by the lift's movement since the snapshot, backwards.
+#[test]
+fn a_restore_on_a_lift_resimulates_the_same_ride() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    let lift = platform(&mut world, Vec3::new(0.0, 0.25, 0.0));
+    let player = character(&mut world, Vec3::new(0.0, 1.45, 0.0));
+    let dt = FRAME.as_secs_f32();
+    let fall = Vec3::new(0.0, -2.0 * dt, 0.0);
+    let ride = |world: &mut World, physics: &mut Physics, steps: usize| {
+        let mut path = Vec::new();
+        for _ in 0..steps {
+            world.get_mut::<Transform>(lift).unwrap().translation.y += 0.05;
+            physics.move_character(world, player, fall, dt);
+            physics.step(world, FRAME);
+            path.push(at(world, player));
+        }
+        path
+    };
+    // Settle onto the lift and start it moving: the character is riding it.
+    for _ in 0..10 {
+        physics.move_character(&mut world, player, fall, dt);
+        physics.step(&mut world, FRAME);
+    }
+    ride(&mut world, &mut physics, 10);
+    let snapshot = physics.snapshot(&world);
+    let lift_then = at(&world, lift);
+    let first = ride(&mut world, &mut physics, 30);
+    let rest = first[29].y - at(&world, lift).y;
+
+    physics.restore(&mut world, &snapshot);
+    assert_eq!(
+        at(&world, lift),
+        lift_then,
+        "the lift is rewound with the rest"
+    );
+    let again = ride(&mut world, &mut physics, 30);
+    assert_eq!(first, again, "the same ride, step for step");
+    let gap = again[29].y - at(&world, lift).y;
+    assert!((gap - rest).abs() < 1e-5, "still on the lift: {gap}");
+
+    // A snapshot from before the character stood on anything clears the riding on restore.
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    let lift = platform(&mut world, Vec3::new(0.0, 0.25, 0.0));
+    let player = character(&mut world, Vec3::new(0.0, 3.0, 0.0));
+    physics.step(&mut world, FRAME);
+    let airborne = physics.snapshot(&world);
+    for _ in 0..60 {
+        physics.move_character(&mut world, player, fall, dt);
+        physics.step(&mut world, FRAME);
+    }
+    assert!(world.get::<CharacterController>(player).unwrap().grounded);
+    physics.restore(&mut world, &airborne);
+    // The lift moves while the character is in the air at the snapshot: it must not be carried.
+    world.get_mut::<Transform>(lift).unwrap().translation.x += 1.0;
+    let before = at(&world, player);
+    physics.move_character(&mut world, player, Vec3::ZERO, dt);
+    let after = at(&world, player);
+    assert!(
+        (after.x - before.x).abs() < 1e-4,
+        "not carried by a lift it wasn't on: {before} then {after}"
+    );
+}
+
+/// Phase 39d: a turning platform (a turntable, a rotating bridge) carries a character standing
+/// off its centre round with it, and turns the character by the same angle.
+#[test]
+fn a_character_rides_a_turning_platform() {
+    let mut world = World::new();
+    let mut physics = Physics::default();
+    let table = platform(&mut world, Vec3::new(0.0, 0.25, 0.0));
+    let player = character(&mut world, Vec3::new(1.2, 1.45, 0.0));
+    let dt = FRAME.as_secs_f32();
+    let fall = Vec3::new(0.0, -2.0 * dt, 0.0);
+    for _ in 0..10 {
+        physics.move_character(&mut world, player, fall, dt);
+        physics.step(&mut world, FRAME);
+    }
+    let start = at(&world, player);
+    assert!(world.get::<CharacterController>(player).unwrap().grounded);
+    // A quarter turn about the vertical axis over a second.
+    let steps = 60;
+    for i in 1..=steps {
+        let angle = std::f32::consts::FRAC_PI_2 * i as f32 / steps as f32;
+        world.get_mut::<Transform>(table).unwrap().rotation =
+            ackee_core::math::Quat::from_rotation_y(angle);
+        physics.move_character(&mut world, player, fall, dt);
+        physics.step(&mut world, FRAME);
+    }
+    let end = at(&world, player);
+    // (1.2, 0, 0) turned a quarter about +Y is (0, 0, -1.2).
+    assert!(
+        end.x.abs() < 0.02 && (end.z + start.x).abs() < 0.02,
+        "carried round: {start} to {end}"
+    );
+    assert!((end.y - start.y).abs() < 0.02, "at the same height: {end}");
+    let facing = world.get::<Transform>(player).unwrap().rotation * Vec3::X;
+    assert!(
+        facing.x.abs() < 0.02 && (facing.z + 1.0).abs() < 0.02,
+        "and turned with it: {facing}"
+    );
+}

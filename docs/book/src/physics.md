@@ -321,6 +321,18 @@ if (const auto result = move_character(desired_offset, dt)) {
 
 `desired_offset` is how far you want to move this frame, including gravity you apply yourself.
 
+**Riding.** A character that ends a move standing on a kinematic body -- a lift, a train, a
+turning platform moved by its transform -- is carried by it: the next move first takes it
+wherever the body took the point it stood on (turning it with the body too), then applies
+`desired_offset`. It arrives with a lift and doesn't slide on a train. Walking off the edge
+ends the ride. Fixed ground and dynamic bodies don't carry anyone.
+
+**Crouching.** `Physics::resize_character(world, entity, half_height)` changes the capsule's
+height and keeps its feet where they are. Shrinking always works; growing is refused (it
+answers `false` and nothing changes) when the taller capsule would overlap something solid the
+character's layer collides with, so standing up under a low ceiling waits until the character
+is out from under it.
+
 ## Queries
 
 - `raycast(origin, direction, max_distance, exclude)` returns the closest solid hit (entity,
@@ -328,6 +340,12 @@ if (const auto result = move_character(desired_offset, dt)) {
   layer mask.
 - `overlaps()` lists the entities touching this entity's sensor collider (`overlaps_layers`
   with a mask, `overlaps_of` for another entity's sensor). Pickups and the Blaster ship use it.
+- `overlap_sphere(center, radius, mask)`, `overlap_box(center, half_extents, rotation, mask)`
+  and `overlap_capsule(center, half_height, radius, rotation, mask)` answer the same question
+  for a shape placed anywhere, at once: no sensor collider and no step. They list the entities
+  with solid colliders on the mask's layers that the shape overlaps, each once, in the same
+  order a sensor of that shape would report after a step (sensors themselves are left out).
+  An explosion's radius or a "is anything in the doorway" check is one call.
 - `shape_cast(shape, position, rotation, direction, max_distance, exclude, mask)` sweeps a
   primitive shape (ball, box, capsule, cylinder, cone, rounded box) and returns the first solid
   collider it touches: the entity, how far it travelled, the point and the surface normal, and

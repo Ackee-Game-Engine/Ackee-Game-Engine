@@ -1,0 +1,6 @@
+# tier Downlevel, ray query false, mesh shaders false, mega geometry false, gpu driven false
+shadow cascades [record shadows] reads () writes (cascade shadow maps)
+forward pass [record forward] reads (cascade shadow maps, spot and point shadow maps, light clusters) writes (hdr scene, ackee depth)
+water [record forward] reads (hdr scene, ackee depth) writes (hdr scene)
+post-processing [record output] reads (hdr scene) writes (output)
+ui [record ui] reads () writes (output)

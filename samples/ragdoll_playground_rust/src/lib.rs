@@ -7,7 +7,10 @@
 //! into ragdoll for a moment, a knockdown drops the whole body, and they get up by
 //! themselves after a while. A rope bridge of revolute joints carries a crate, a prismatic
 //! elevator rides up and down on a motor, and a cannon fires small fast balls at a thin screen
-//! that continuous collision detection keeps them from passing.
+//! that continuous collision detection keeps them from passing. In the far corner a wall is
+//! struck once and breaks (Phase 62), and a soft crate drops, squashes and is tossed. Across
+//! the floor a crowd of robots drawn from vertex animation textures starts waving, and the
+//! dusk post effect deepens (Phase 63).
 //!
 //! The aim uses sines and cosines rather than quaternion rotation so the C++ and Rust versions
 //! compute the same bits.
@@ -268,9 +271,141 @@ impl Behaviour for Cannon {
     }
 }
 
+/// Strikes the destructible it is on once, `at` seconds in, at `offset` from its centre, and
+/// counts what breaks.
+#[derive(Component, Debug)]
+pub struct Wrecker {
+    #[property]
+    at: f32,
+    #[property]
+    offset: Vec3,
+    #[property]
+    radius: f32,
+    #[property]
+    amount: f32,
+    #[property]
+    elapsed: f32,
+    #[property]
+    struck: bool,
+}
+
+impl Default for Wrecker {
+    fn default() -> Self {
+        Self {
+            at: 2.0,
+            offset: Vec3::new(0.4, 0.6, 0.5),
+            radius: 1.4,
+            amount: 500.0,
+            elapsed: 0.0,
+            struck: false,
+        }
+    }
+}
+
+impl Behaviour for Wrecker {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        self.elapsed += dt;
+        let me = ctx.entity();
+        if !self.struck && self.elapsed >= self.at {
+            self.struck = true;
+            let point = ctx.transform().translation + self.offset;
+            let broke = ctx.destructible_damage(me, point, self.radius, self.amount);
+            ctx.set_global("wall_broken", f64::from(broke));
+        }
+        if let Some(state) = ctx.destructible_state(me) {
+            ctx.set_global("pieces_off", f64::from(state.pieces_off));
+        }
+    }
+}
+
+/// Tosses the soft body it is on once, `at` seconds in, and reports its volume, in thousandths
+/// of its rest volume.
+#[derive(Component, Debug)]
+pub struct Jelly {
+    #[property]
+    at: f32,
+    #[property]
+    toss: f32,
+    #[property]
+    elapsed: f32,
+    #[property]
+    tossed: bool,
+}
+
+impl Default for Jelly {
+    fn default() -> Self {
+        Self {
+            at: 3.0,
+            toss: 40.0,
+            elapsed: 0.0,
+            tossed: false,
+        }
+    }
+}
+
+impl Behaviour for Jelly {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        self.elapsed += dt;
+        let me = ctx.entity();
+        if !self.tossed && self.elapsed >= self.at {
+            self.tossed = true;
+            let centre = ctx.transform().translation;
+            ctx.soft_body_impulse(me, centre, 1.0, Vec3::new(0.0, self.toss, 0.0));
+        }
+        if let Some(volume) = ctx.soft_body_volume(me) {
+            ctx.set_global("jelly_volume", f64::from((volume * 1000.0).round()));
+        }
+    }
+}
+
+/// A crowd of robots drawn from vertex animation textures (Phase 63): `at` seconds in, every
+/// member starts waving, a tenth of a second after the one before, and the dusk post effect
+/// deepens. Reports the crowd's size and the effect's strength as read back.
+#[derive(Component, Debug)]
+pub struct Spectators {
+    #[property]
+    at: f32,
+    #[property]
+    dusk: f32,
+    #[property]
+    elapsed: f32,
+    #[property]
+    cheered: bool,
+}
+
+impl Default for Spectators {
+    fn default() -> Self {
+        Self {
+            at: 3.0,
+            dusk: 0.6,
+            elapsed: 0.0,
+            cheered: false,
+        }
+    }
+}
+
+impl Behaviour for Spectators {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        self.elapsed += dt;
+        let me = ctx.entity();
+        let members = ctx.crowd_member_count(me);
+        ctx.set_global("crowd_members", f64::from(members));
+        if !self.cheered && self.elapsed >= self.at {
+            self.cheered = true;
+            for member in 0..members {
+                ctx.play_crowd_clip(me, member, "Wave", member as f32 * 0.1, 1.0);
+            }
+            ctx.set_post_effect_parameter("dusk", "strength", [self.dusk, 0.0, 0.0, 0.0]);
+        }
+        if let Some(strength) = ctx.post_effect_parameter("dusk", "strength") {
+            ctx.set_global("dusk", f64::from((strength[0] * 100.0).round()));
+        }
+    }
+}
+
 ackee::module!(
     "ragdoll_playground_rust",
-    [Shooter, Dummy, Elevator, Cannon]
+    [Shooter, Dummy, Elevator, Cannon, Wrecker, Jelly, Spectators]
 );
 
 #[cfg(test)]

@@ -1,0 +1,18 @@
+// Scripted input for the platformer's parity run (frames at 60 Hz): run right, jump onto
+// the ledges for their coins, over the pit and the wall.
+(
+    events: [
+        (frame: 30, key: KeyD, down: true),
+        (frame: 85, key: Space, down: true),
+        (frame: 95, key: Space, down: false),
+        (frame: 145, key: Space, down: true),
+        (frame: 155, key: Space, down: false),
+        (frame: 225, key: Space, down: true),
+        (frame: 235, key: Space, down: false),
+        (frame: 375, key: Space, down: true),
+        (frame: 385, key: Space, down: false),
+        (frame: 520, key: KeyD, down: false),
+        (frame: 530, key: KeyA, down: true),
+        (frame: 570, key: KeyA, down: false),
+    ],
+)

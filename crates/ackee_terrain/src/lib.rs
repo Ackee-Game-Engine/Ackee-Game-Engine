@@ -13,10 +13,12 @@
 //! heights agree with physics.
 
 pub mod asset;
+pub mod biome;
 pub mod foliage;
 pub mod lod;
 pub mod manifest;
 pub mod material;
+pub mod stack;
 pub mod streaming;
 pub mod tile;
 
@@ -26,11 +28,13 @@ use std::path::PathBuf;
 use ackee_core::math::Vec3;
 
 pub use asset::{SaveReport, TerrainAsset, decode_tile, load_tile};
+pub use biome::{BiomeMap, biome_path};
 pub use foliage::{FOLIAGE_SUFFIX, FoliageInstance, FoliageLayer, GrassLayer};
 pub use manifest::{
     MANIFEST_SUFFIX, MANIFEST_VERSION, MAX_TILES, TILE_EXTENSION, TerrainLayer, TerrainManifest,
     TextureKind, tile_dir, tile_path,
 };
+pub use stack::{Delta, PaintedTile, StackBlend, StackLayer, StackSource};
 pub use streaming::{
     StreamingRequest, StreamingSettings, StreamingUpdate, TILE_MEMORY, TerrainStream,
     TerrainStreamer,
@@ -298,6 +302,26 @@ impl<'a, S: TileSource + ?Sized> TerrainQuery<'a, S> {
         let cell = f64::from(self.layout.cell_size());
         let normal = Vec3::new((-dx / cell) as f32, 1.0, (-dz / cell) as f32);
         Some(normal.normalize())
+    }
+
+    /// [`TerrainQuery::height_at`] and [`TerrainQuery::normal_at`] at once, from one lookup of
+    /// the cell: each is exactly what the call of its own would answer, for half the lookups.
+    pub fn height_and_normal_at(&self, x: f32, z: f32) -> Option<(f32, Vec3)> {
+        let (Location { u, v, .. }, _, [h00, h10, h01, h11]) = self.cell(x, z)?;
+        let lower = u + v <= 1.0;
+        let height = if lower {
+            h00 + u * (h01 - h00) + v * (h10 - h00)
+        } else {
+            h11 + (1.0 - u) * (h10 - h11) + (1.0 - v) * (h01 - h11)
+        };
+        let (dx, dz) = if lower {
+            (h01 - h00, h10 - h00)
+        } else {
+            (h11 - h10, h11 - h01)
+        };
+        let cell = f64::from(self.layout.cell_size());
+        let normal = Vec3::new((-dx / cell) as f32, 1.0, (-dz / cell) as f32);
+        Some((height as f32, normal.normalize()))
     }
 
     /// The layer weights under a point, blended from the cell's corners and scaled to add up

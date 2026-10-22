@@ -106,6 +106,142 @@ ctx.ui_set_clip(None);
 On an engine older than 1.22, `ui_text_box` draws in Hack without wrapping, `ui_measure_text`
 answers the monospace width and nothing is clipped.
 
+## More shapes
+
+From ABI 1.40 (Phase 59) the UI has rounded rectangles, borders, linear and radial gradients,
+nine-slice images and turned quads. They are clipped like everything else.
+
+```rust
+// Rust
+let card = Rect::new(40.0, 40.0, 320.0, 120.0);
+ctx.ui_linear_gradient(card, std::f32::consts::FRAC_PI_2, Color::rgb(0.1, 0.2, 0.3), Color::BLACK);
+ctx.ui_border(card, 2.0, 12.0, Color::WHITE);
+ctx.ui_nine_slice(
+    Rect::new(40.0, 180.0, 320.0, 80.0),
+    "ui/panel.png",
+    Rect::new(0.25, 0.25, 0.25, 0.25), // the image's borders, as fractions of it
+    Rect::new(12.0, 12.0, 12.0, 12.0), // drawn this wide, in UI units
+    Color::WHITE,
+);
+ctx.ui_quad(Vec2::new(600.0, 100.0), Vec2::new(48.0, 48.0), spin, Color::WHITE, Some(("ui/star.png", Rect::new(0.0, 0.0, 1.0, 1.0))));
+```
+
+```cpp
+// C++
+const ackee::Rect card{40.0f, 40.0f, 320.0f, 120.0f};
+ui_linear_gradient(card, std::numbers::pi_v<float> / 2.0f, ackee::Color::rgb(0.1f, 0.2f, 0.3f), ackee::Color::black());
+ui_border(card, 2.0f, 12.0f, ackee::Color::white());
+ui_nine_slice({40.0f, 180.0f, 320.0f, 80.0f}, "ui/panel.png", {0.25f, 0.25f, 0.25f, 0.25f}, {12.0f, 12.0f, 12.0f, 12.0f});
+ui_quad({600.0f, 100.0f}, {48.0f, 48.0f}, spin, ackee::Color::white(), "ui/star.png");
+```
+
+A gradient's angle is in radians, 0 running left to right and a quarter turn top to bottom; a
+radial gradient fills the ellipse inside its rectangle. A quad turns clockwise about its
+centre. On an engine older than 1.40 the rounded rectangle and the gradients draw as plain
+rectangles and the rest draw nothing.
+
+## Rich text
+
+`ui_rich_text` draws a line with inline spans:
+
+| Markup | Span |
+| --- | --- |
+| `[color=#ff8800]…[/color]` (`#rrggbb` or `#rrggbbaa`) | its colour |
+| `[b]…[/b]` | bold, through the draw's bold font |
+| `[size=40]…[/size]` | its size in UI units |
+| `[img=ui/coin.png]` | an image as tall as the text |
+| `[icon=Jump]` | the button the action is bound to on the device the player last touched |
+| `[[` | a literal `[` |
+
+`[icon=Jump]` shows `ui/glyphs/<binding>.png` (`PadSouth.png`, `Space.png`) where the game has
+it and the binding's name in brackets where it does not, so "Press [icon=Jump] to jump" follows
+the player from keyboard to pad. A string without markup lays out exactly as `ui_text` does.
+
+## Canvases in the world
+
+An entity with a `world_canvas` section is a panel in the scene: a nameplate, a health bar, a
+terminal's screen. `size` is its size in metres and `units` its size in UI units; with
+`billboard` it turns to face the camera.
+
+```ron
+(name: Some("terminal"), transform: (translation: (0.0, 1.5, 0.0)),
+ world_canvas: Some((size: (1.2, 0.8), units: (480.0, 320.0), billboard: false)))
+```
+
+Draws go to it between `ui_world_target(Some(entity))` and `ui_world_target(None)` (Rust's
+`ui_on_world` and C++'s `ui_on_world` do both around a closure). Every callback starts on the
+screen. `ui_world_hit(entity)` is where the mouse's ray from the active camera meets the canvas,
+in its units, which is what a button on it needs.
+
+A world canvas is drawn over the scene unless it says `depth_test: true`, when the scene hides
+it where something stands in front of it: a terminal's screen behind a pillar, a nameplate
+behind a wall. A health bar meant to be seen through walls leaves it off.
+
+```ron
+world_canvas: Some((size: (1.2, 0.8), units: (480.0, 320.0), billboard: false, depth_test: true))
+```
+
+`set_world_canvas_depth_test(canvas, on)` (ABI 1.49) switches a canvas's depth test at run
+time: a nameplate drawn over walls while its owner is targeted, hidden behind them otherwise.
+
+## The UI scale
+
+The player's `accessibility.ui_scale` setting (0.5 to 2) makes a UI unit that many times
+larger. `ui_screen_size()` shrinks to match and `mouse_position()` follows it, so a layout
+made against the screen size grows with the setting without any code of its own. See
+[Strings, captions and accessibility](accessibility.md).
+
+## Widgets
+
+Both SDKs carry Breachline's menu widgets: buttons, toggles, cyclers, sliders, lists, tabs,
+text fields and rebinding rows (Rust's `ackee::widgets`, C++'s `ackee/widgets.hpp`). They are
+immediate mode like the rest of the UI: begin a frame, then call one method per widget in
+order. Each widget draws itself and says whether it was used.
+
+```rust
+// Rust
+use ackee::widgets::Widgets;
+
+let back = self.ui.begin(ctx, self.rebinding.is_some());
+if self.ui.button(ctx, Rect::new(40.0, 100.0, 320.0, 36.0), "Continue", true) {
+    self.resume(ctx);
+}
+if let Some(on) = self.ui.toggle(ctx, Rect::new(40.0, 140.0, 320.0, 36.0), "Captions", self.captions) {
+    self.captions = on;
+}
+let volume = format!("{}%", (self.volume * 100.0).round());
+if let Some(v) = self.ui.slider(ctx, Rect::new(40.0, 180.0, 320.0, 36.0), "Volume", self.volume, &volume) {
+    self.volume = v;
+}
+```
+
+```cpp
+// C++
+#include <ackee/widgets.hpp>
+
+const bool back = ui.begin(*this, rebinding);
+if (ui.button(*this, {40.0f, 100.0f, 320.0f, 36.0f}, "Continue", true)) {
+    resume();
+}
+if (const auto on = ui.toggle(*this, {40.0f, 140.0f, 320.0f, 36.0f}, "Captions", captions)) {
+    captions = *on;
+}
+```
+
+Every focusable widget takes the next index. Up and Down (W and S, Tab, the d-pad) move the
+focus, skipping disabled widgets. Enter, Space or the pad's south button uses the focused
+widget; Left and Right step a cycler, a slider or a toggle; Q and E or the bumpers switch tabs;
+Escape or the pad's east button is what `begin` returns. Moving the mouse over a widget focuses
+it. While a text field has the focus, `begin` turns the IME on and letters are text. A
+rebinding row says "Press a key..." while the game passes `capturing` to `begin` and calls
+`rebind_action` each frame until it takes.
+
+`clicked` and `hovered` say a widget was used or the focus moved onto one, for the game to play
+its own sounds. `Widgets::theme` holds the colours and sizes. `begin_with` takes a
+`WidgetInput` from the caller, for a replay or a scripted test. The two kits draw the same
+commands from the same input: a test runs every widget through the same script in both
+languages and compares the draws.
+
 ## Order
 
 Shapes draw in the order they are submitted, after the 3D or 2D scene and its post-processing.

@@ -4,8 +4,11 @@
 pub mod ease;
 pub mod handle;
 pub mod log;
+pub mod mathf;
+pub mod memory;
 pub mod profile;
 pub mod spatial;
+pub mod strings;
 pub mod tasks;
 pub mod time;
 

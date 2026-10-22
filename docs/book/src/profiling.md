@@ -24,6 +24,90 @@ The player records every frame (up to ten minutes at 60 Hz) and writes a Chrome 
 game exits. GPU passes appear on their own track, next to the CPU scopes of the frame they
 belong to.
 
+## Memory
+
+The Profiler's **Memory** section shows where memory goes, as the game runs:
+
+- **CPU, by tag.** While the Profiler records, every allocation is counted under the tag the
+  code that made it had entered: `assets` while a scene loads, `physics`, `scripts`, `ai`,
+  `animation`, `audio`, `network`, `ui`, `render`, `tasks` for task-pool work given without a
+  tag, and `untagged` for the rest. Each scheduled system's allocations count under its
+  subsystem's tag, and work a system hands to the task pool counts under the system's tag on
+  the worker that runs it. A block is taken off its tag wherever it is freed. `overflow` counts
+  blocks past what the ledger can remember; when it is not empty the live figures are short by
+  that many blocks, and the table says so. To count from the moment the project opens, tick
+  **Count CPU allocations from launch** in the Memory section (it is kept with the editor's
+  preferences), or start the editor with `--count-memory` to count its loading too; it costs
+  about 17 ns an allocation, so it is off by default.
+- **Video memory, by kind**: every allocation the GPU allocator holds, filed by what it is
+  for -- textures, geometry, render targets, shadows, global illumination, reflection probes,
+  ray tracing, virtual geometry, terrain, water, foliage, sky and weather, effects,
+  post-processing, scene data -- each with its largest allocations by name; then the textures
+  and meshes **by asset**, largest first. On OpenGL the allocator keeps no report and only the
+  renderer's own counts show.
+- **The device**: what the driver says the process uses of the GPU's memory and its budget,
+  from DXGI's `QueryVideoMemoryInfo` on Windows (named as the source). It includes everything
+  in the process, the editor's thumbnails and the driver's own allocations among it. Other
+  platforms have no such query, and the section says so.
+- **The texture budget**: what streaming has committed against `texture_budget_mb`, what is
+  resident, and how many evictions it took. Over budget shows in red.
+
+A run with `--profile trace.json` writes the same at its end beside the trace, as
+`trace.memory.json`, so a packaged build's memory can be read after a play session.
+
+Your own code can tag its allocations:
+
+```rust
+use ackee_engine::core::memory::Tag;
+
+static LEVEL_GEN: Tag = Tag::new("level gen");
+
+fn generate() {
+    let _tag = LEVEL_GEN.enter();
+    // every allocation until `_tag` is dropped counts under "level gen"
+}
+```
+
+With the Profiler off, entering a tag is one load and the allocator counts nothing: the tags
+cost nothing measurable, and can stay in a shipping build (`docs/perf.md`).
+
+## The frame debugger
+
+**Window ▸ Frame Debugger** lists the last frame's render passes in the order the render graph
+ran them, grouped as they were recorded, with each pass's GPU time while the Profiler records.
+Beside each pass are the textures and buffers it reads and writes (`→` for written). Click a
+texture -- one the graph made, an imported one such as a shadow map or the depth buffer, or a
+depth texture -- and it is shown as that pass left it: colour formats as they are, depth and
+single-channel formats stretched from their smallest value to their largest. Click a buffer
+(the light clusters, for one) and its first bytes are shown as hex and as 32-bit numbers. The
+copy is made after the pass and nothing reads it, so the frame is drawn exactly as without it.
+A texture that can't be copied (a format with stencil, or an imported texture not made to
+allow copies) is listed with the reason.
+
+Start the editor from [RenderDoc](https://renderdoc.org) (**Launch Application**) and
+**Capture in RenderDoc** captures the next frame.
+
+## Profiling a running game
+
+The player can serve its profiler on localhost while it runs:
+
+```bash
+target/debug/ackee run samples/demo_rust --profile-port 7878
+```
+
+In the editor's Profiler, type the port and press **Attach**: the graph and tables show the
+game's frames as they arrive, a few frames late so each carries its GPU times. Add
+`--profile-wait` to hold the game's first frame until something attaches.
+
+The stream listens on `127.0.0.1` only. A packaged game ignores `--profile-port` unless the
+project turns it on for a test build, however it is started (with `--module` or `--graph`
+too):
+
+```toml
+[debug]
+profile_stream = true
+```
+
 ## The performance overlay
 
 In a game's window, **F10** opens the performance overlay over the game, and F10 again closes

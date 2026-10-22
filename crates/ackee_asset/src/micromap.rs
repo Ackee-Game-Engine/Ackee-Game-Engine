@@ -155,6 +155,47 @@ pub fn bake_primitive(
     })
 }
 
+/// [`bake_model`] on the device asked for (Phase 57g): each masked primitive's micromap
+/// with the GPU looking at its texels ([`crate::gpu_micromap::bake_on`]), the same bytes as the
+/// CPU's.
+pub fn bake_model_on(
+    model: &ModelData,
+    settings: &BakeSettings,
+    device: ackee_gpu_jobs::ToolDevice,
+    verify: bool,
+) -> Result<(Option<MicromapFile>, ackee_gpu_jobs::Ran), String> {
+    let mut file = MicromapFile::new(*settings);
+    let mut ran = ackee_gpu_jobs::Ran::Cpu { reason: None };
+    for index in 0..model.primitives.len() {
+        let Some((material, geometry, plane)) = primitive_keys(model, index) else {
+            continue;
+        };
+        let primitive = &model.primitives[index];
+        let (micromap, on) = crate::gpu_micromap::bake_on(
+            &BakeInput {
+                uvs: uvs(&primitive.mesh, material.uv_set),
+                indices: &primitive.mesh.indices,
+                alpha: plane.as_ref(),
+                base_alpha: material.base_alpha,
+                cutoff: material.cutoff,
+            },
+            settings,
+            device,
+            verify,
+        )?;
+        if on.on_gpu() {
+            ran = on;
+        }
+        file.primitives.push(PrimitiveMicromap {
+            primitive: index as u32,
+            material,
+            geometry,
+            micromap,
+        });
+    }
+    Ok(((!file.primitives.is_empty()).then_some(file), ran))
+}
+
 /// Bakes every masked static primitive of `model`; `None` where it has none.
 pub fn bake_model(model: &ModelData, settings: &BakeSettings) -> Option<MicromapFile> {
     let mut file = MicromapFile::new(*settings);

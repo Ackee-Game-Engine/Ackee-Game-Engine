@@ -103,6 +103,8 @@ enum class PadFamily : std::uint32_t {
     Xbox = ACKEE_PAD_FAMILY_XBOX,
     PlayStation = ACKEE_PAD_FAMILY_PLAYSTATION,
     Nintendo = ACKEE_PAD_FAMILY_NINTENDO,
+    /// A Steam Controller or the Steam Deck's own controls, through Steam Input (ABI 1.41).
+    Steam = ACKEE_PAD_FAMILY_STEAM,
 };
 
 /// What the player last touched.

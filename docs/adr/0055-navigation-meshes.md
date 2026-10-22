@@ -4,7 +4,7 @@
 - **Date:** 2026-09-28
 
 ## Context
-Phase 27 ([ROADMAP](../ROADMAP.md#phase-27-navigation-milestone-wayfinding)). The engine has no
+Phase 27 ([ROADMAP](../ROADMAP.md), *Phase 27: Navigation*). The engine has no
 navigation. Fogbound, the one game that needed it, wrote a 2.5D grid: 0.8 m cells probed by rays
 from above, one surface chosen per column by a flood from the player, searched by Dijkstra
 (`samples/fogbound_rust/src/nav.rs`). The three maps it has been approved to build next are a

@@ -23,6 +23,7 @@
 pub mod conditioned;
 mod endpoint;
 pub mod loopback;
+pub mod relay;
 #[cfg(feature = "udp")]
 pub mod udp;
 
@@ -269,6 +270,15 @@ pub trait Transport: fmt::Debug + Send + Sync {
 
     /// Measurements on the connection with `peer`, or `None` when it is not connected.
     fn stats(&self, peer: PeerId) -> Option<PeerStats>;
+
+    /// Where this server reaches `peer` outside the connection, as a number another machine
+    /// could connect to it by: its relay id over a relay. `None` for transports without such
+    /// an address (the loopback, UDP's socket addresses) and for unknown peers. A listen
+    /// server's host migration plan carries it, so the clients can find the one that takes
+    /// over (Phase 61b).
+    fn peer_address(&self, _peer: PeerId) -> Option<u64> {
+        None
+    }
 }
 
 impl<T: Transport + ?Sized> Transport for Box<T> {
@@ -301,6 +311,9 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
     }
     fn stats(&self, peer: PeerId) -> Option<PeerStats> {
         (**self).stats(peer)
+    }
+    fn peer_address(&self, peer: PeerId) -> Option<u64> {
+        (**self).peer_address(peer)
     }
 }
 

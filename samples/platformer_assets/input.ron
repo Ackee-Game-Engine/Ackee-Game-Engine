@@ -1,0 +1,9 @@
+// The platformer's input map, shared by platformer_rust and platformer_cpp.
+(
+    actions: {
+        "Jump": [Key(Space), Key(KeyW), Key(ArrowUp)],
+    },
+    axes: {
+        "MoveRight": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)]),
+    },
+)

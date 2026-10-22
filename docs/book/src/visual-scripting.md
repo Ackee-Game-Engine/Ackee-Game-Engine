@@ -19,6 +19,7 @@ A graph lives in a `*.graph.ron` file in the asset directory. Each file is one o
 | `Component` | A gameplay component: variables, event graphs, functions and macros |
 | `FunctionLibrary` | Functions any graph can call (no variables or event graphs) |
 | `MacroLibrary` | Macros any graph can use, and nothing else |
+| `Types` | Structs and enums the module's graphs, and other modules' code, use as they use a C++ or Rust module's |
 
 The editor writes these files, but they are plain text and meant to be reviewed and merged
 like code:
@@ -167,6 +168,22 @@ with `native.animation_event_fired` and the three nodes beside it — see
 through the same engine API C++ and Rust code uses, so they behave exactly like the SDKs'
 functions; an `entity` pin left empty means the graph's own entity.
 
+Every call of the scripting API is a node, or is reached another way and listed with the reason
+(`get.*` and `set.*` for fields, `call.*` for functions, the `net.*` nodes, events): the
+[Engine nodes](reference/graph-engine-nodes.md) reference is generated from the engine's own
+table, so it lists every one of them with its pins. The table below is the original set and
+the ones most graphs reach for first.
+
+Since Phase 36 a node can have **several outputs**: `native.raycast_hit` gives `hit`, `entity`,
+`position`, `normal` and `distance` on pins of their own, where `native.raycast` gives only the
+entity, and `native.transform` gives location, rotation and scale together. And some nodes are
+**latent**, like `latent.Delay`: `native.preload`, `native.move_to` and
+`native.wait_for_animation_event` start, wait a tick or more, and leave by `Completed` or
+`Failed`. They belong in event graphs, as every latent node does; a run that reaches one while it
+is still waiting ends there and starts nothing. A latent node waiting when its graph goes -- the
+entity despawned, the component removed, the module reloaded -- ends without running either
+output, and what it started stops with it: a `move_to` stops walking.
+
 | Function | Does |
 |---|---|
 | `log`, `set_status` | Writes to the log; sets the player's status line |
@@ -181,6 +198,8 @@ functions; an `entity` pin left empty means the graph's own entity.
 | `ui_screen_size`, `ui_rect`, `ui_text` | Draws the HUD this frame, in UI units (the screen is 720 tall); `align` is 0 left, 1 center, 2 right |
 | `save_game`, `load_game` | Saves or loads a slot at the end of the frame |
 | `elapsed`, `random` | Seconds since the game started; the game's seeded random numbers |
+| `debug_line` | A line drawn this frame, in a colour, through the scene or on top of it |
+| `debug_box`, `debug_sphere`, `debug_capsule`, `debug_circle`, `debug_arrow` | The SDKs' debug shapes, made of the same lines as `debug_box` and the rest in Rust and C++, to the bit |
 | `set_animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | One parameter of the entity's animation graph; a pin has one type, so there is one node per type |
 | `animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | Reads one back; a parameter the graph holds as another type reads as that type's zero |
 | `play_animation_graph`, `animation_state` | Swaps the graph; the state a machine is in |
@@ -243,6 +262,41 @@ Graphs follow the same networking rules as C++ and Rust components (see
 - **Authority.** `net.HasAuthority` splits execution between the machine that decides an
   entity's state and the others; `net.IsLocallyControlled` tells whether this machine's player
   controls it.
+
+Every built-in node is in the [Graph nodes](reference/graph-nodes.md) list, which is generated
+from the registry, so it can't leave one out. Phase 37 added what a designer reaches for first:
+
+- **Arrays** (`array.*`): Make, Get, Set, Length, Add, Insert, Remove, Find, Contains, a
+  seeded Shuffle and a stable Sort, and loops that break (`flow.ForEachWithBreak`,
+  `flow.ForLoopWithBreak`) or run backwards (`flow.ReverseForEach`). An array is a value: a node
+  that changes one answers a new one, so writing it back is a `self.set` after it.
+- **Structs and enums**: `struct.Make`, `struct.Break` and `struct.SetMembers` for any
+  reflected struct, a struct output split where it is linked from (`Value.Health`),
+  `enum.ToString`, `enum.FromString` and `flow.ForEachEnum`. A `Types` asset declares structs and
+  enums of the module's own.
+- **Maths**: Sign, Frac, Wrap, MapRange, InRange, NearlyEqual, SmoothStep, Step, logarithms,
+  bitwise operations and shifts, frame-rate-independent `math.InterpTo` for floats, vectors and
+  rotations, Reflect, Project, ClampLength, RotateAround, Euler angles, forward, right and up.
+  They are the SDKs' `mathf` functions, so a graph computes the same bits as C++ and Rust.
+  `random.*` nodes draw from a stream the graph owns: a `u64` variable named by the `stream`
+  setting, so one graph's draws never shift another's.
+- **Text**: Substring, Split, Join, Replace, Find, Upper and Lower (ASCII), Trim, StartsWith,
+  EndsWith, Compare, ParseInt and ParseFloat (with `Success`), and `string.Format` with `{0}`
+  placeholders: the SDKs' `strings` helpers, byte for byte.
+- **Flow**: `flow.MultiGate`, `latent.RetriggerableDelay`, `latent.WaitUntil` (asked once per
+  fixed tick), and timers: `timer.Set` runs a custom event after a time, once or looping, and
+  answers a handle for `timer.Clear`, `Pause`, `Unpause`, `IsActive` and `Remaining`. Timers are
+  kept in a hidden saved variable, so a save or a hot reload carries them.
+- **Events across entities**: a component graph declares `events` in its asset and raises them
+  with `event.Emit.<name>`; C++, Rust and other graphs hear them. `event.Bind.<Component>.<event>`
+  binds one of the graph's custom events (its `handler` setting) to the event of a component
+  on another entity, and handlers run in the order they were bound; C++ and Rust bind with
+  `bind_event`. `event.Destroyed` runs as the entity is despawned, and a server's graphs hear
+  `event.ClientConnected` and `event.ClientDisconnected`. `native.has_component`,
+  `add_component`, `remove_component` and `find_all_with_component` reach components by type.
+- **Maps and sets**: `map<K, V>` and `set<T>` (keys are integers, strings, entities or enums)
+  with `map.*` and `set.*` nodes, kept in key order. They live in the graph only: in locals,
+  and in variables that are transient and neither replicated nor saved.
 
 When a graph is checked, a node nobody knows (a module that isn't loaded) is a warning. Wrong
 settings, pin values of the wrong type, links between pins that can't connect, events inside
@@ -415,14 +469,36 @@ values and settings, and compile problems; the canvas shows the nodes.
 - **Selecting:** click, Shift+click to add, or drag a rectangle on empty canvas. Drag selected
   nodes to move them; a comment box moves the nodes inside it, and its corner resizes it.
 - **Editing:** **Delete** removes the selection, **Ctrl+C / Ctrl+X / Ctrl+V** copy, cut and
-  paste (as RON text, so graphs can be shared as text), **C** puts a comment box around it,
-  and **Collapse to Function** in the right-click menu turns it into a function of the graph
-  with a call in its place.
-- **Pin values and settings:** select a node and type values in the panel, written like scene
-  properties: `2.5`, `true`, `"text"`, `[0.0, 1.0, 0.0]`.
-- **Variables and functions:** add them in the panel. Renaming a variable or function updates
-  every node that uses it; **References** lists those nodes, and clicking one jumps to it.
-  Double-click a call to one of the graph's functions to open it.
+  paste (as RON text, so graphs can be shared as text), **Ctrl+D** duplicates it, **C** puts a
+  comment box around it, and **Collapse to Function** or **Collapse to Macro** in the
+  right-click menu turns it into a function or macro of the graph with a call in its place.
+- **Arranging:** **Arrange** in the right-click menu aligns the selection on an edge or a centre
+  line, or straightens its wires (each node moves so its first wired input lines up with the
+  pin it comes from). **Auto Arrange** lays the whole graph out in columns along its wires; the
+  same graph always lands in the same place, and it undoes in one step. A minimap in the
+  canvas's corner shows the whole graph and moves the view when clicked.
+- **Pin values and settings:** select a node and set its unwired inputs in the panel, each with
+  an editor of its type: a checkbox, number fields (a variable's Set takes the variable's
+  `range` and `step`, and a number outside the range is refused, not clamped), vector fields,
+  a rotation as pitch, yaw and roll in degrees, a colour picker, an enum's names, and a list of
+  the project's files of the right kind for an asset (sounds for a sound, models for a model).
+  What they write is what you would type: `2.5`, `true`, `"text"`, `[0.0, 1.0, 0.0]`. An entity
+  pin can only be `none` in a graph, which belongs to no scene; wire one in.
+- **Pins:** right-click a node to **Promote to Variable** one of its value pins (an input reads
+  the new variable, which takes the pin's value as its default; an output is stored in it) or
+  to **Split** a struct output into a pin per field (and **Recombine** it).
+- **Variables, functions and macros:** add them in the panel. A function's card edits its
+  inputs and outputs (`name: type`, comma-separated), its flags (pure, RPC kind, reliable)
+  and its locals (`name: type = default`); a macro's takes execution (`exec`) and wildcard
+  pins as well. Renaming a variable or function updates every node that uses it;
+  **References** lists those nodes, and clicking one jumps to it. Double-click a call to one
+  of the graph's functions to open it.
+- **Finding:** **Window > Find in Graphs** searches every graph of the project, open or not, for
+  nodes (by title or key), notes, comment boxes, variables, functions, macros and types; a hit
+  opens its graph there. **Add Bookmark** in the canvas's menu keeps the view, listed in the
+  same panel. In the node search, the star beside a node makes it a favourite, listed first.
+  Bookmarks, favourites and the graph tabs that were open (reopened when the project opens
+  again) are kept in `.ackee/user.ron`.
 - **Compiling and saving:** **Compile** lists errors and warnings (click one to go to its
   node). **Ctrl+S** saves; a game running in the editor reloads the graph. Undo and redo
   (**Ctrl+Z**, **Ctrl+Y**) work on the graph while its tab has focus.
@@ -457,5 +533,25 @@ component's **variables** with what they hold at that moment, every **breakpoint
 button to remove it), and the nodes that **ran before** the stop, newest first. Clicking a row
 opens its graph with that node selected and centered, whether or not the graph was open.
 
-A graph can't stop inside a function that another component or the engine called (they wait
-for its outputs); a breakpoint there is counted as missed, and the function runs through.
+Breakpoints can be narrowed. In the panel, each breakpoint takes a **condition**, an
+expression over pins and variables written like the graph's maths (`Index == 3`, `health <
+max_health * 0.25`, `#7.Value > 0` for node 7's `Value` output): it stops only while the
+condition holds, computed exactly as the nodes would compute it. A **hit count** stops only on
+the nth hit, from the nth on, or every nth (hits are counted while the condition holds, and the
+panel shows how many there have been). A condition that can't be computed stops the run and
+says why.
+
+**Break on write**, beside a variable in the graph's panel, is a data breakpoint: play stops
+right after the graph writes the variable (reading it doesn't stop), and the panel shows the
+old and new values. **Watches** in the Debugger panel are expressions of the same kind,
+computed in the stopped run.
+
+A function another component or the engine called (from C++ or Rust) can't wait while you look:
+its caller needs the outputs now. A breakpoint there still stops it, for an instant: the
+Debugger panel lists it under **Stops in calls from code**, with where it was and what the
+graph's variables held, and the run goes on. Tools driving the VM directly can step through
+such a call (`Debugger::set_break_handler`).
+
+The **Profiler** tab's **Graph nodes** section times each node while you play: how often it
+ran and how long it took, from its start to the next node's (so its pure inputs count as its
+own), slowest first. A row opens the node.

@@ -39,12 +39,28 @@ pub(crate) enum AssetChange {
     /// The environment was uploaded again, or taken away: the sky and the frame bind group
     /// bind the new cube maps.
     Environment(crate::environment::EnvironmentTextures),
+    /// A sky blend began (Phase 50d): the sky it is going to, uploaded once, beside the one
+    /// drawn now.
+    EnvironmentIncoming(crate::environment::EnvironmentTextures),
+    /// A sky blend ended: whether the sky it was going to stays.
+    EnvironmentBlendEnd(bool),
+    /// The night sky's map was uploaded, or taken away (Phase 50e): the sky's background
+    /// binds it, and whether it is a map rather than the black cube.
+    NightSky(wgpu::TextureView, bool),
+    /// A reflection probe's captured cube was uploaded, or taken away (Phase 50f).
+    CapturedProbe(
+        ackee_ecs::Entity,
+        Option<crate::environment::EnvironmentTextures>,
+    ),
     /// The baked light probe volume was uploaded again, or taken away: the frame bind group
     /// binds the new texture.
     LightProbes(crate::probes::LightProbesGpu),
     /// A material named a diffusion profile the scene had not used, and it took the next
     /// index: the subsurface pass's table gains it at the same index.
     DiffusionProfile(crate::subsurface::DiffusionProfile),
+    /// An impostor was asked for ([`crate::Renderer::bake_impostor`]): the frame draws its
+    /// meshes into its atlas before anything draws it.
+    ImpostorBake(crate::impostor::ImpostorBake),
     /// A virtual mesh was uploaded ([`crate::Renderer::upload_virtual_mesh`]): the streamer
     /// takes its descriptors into the resident arrays, where the assets half already said they
     /// would go, and loads its root pages.

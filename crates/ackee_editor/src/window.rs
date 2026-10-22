@@ -42,6 +42,8 @@ struct Shell {
     error: Option<String>,
     /// What the command line asked for beside the window.
     launch: Launch,
+    /// Where a screen reader's requests come back into the loop (Phase 59e).
+    proxy: winit::event_loop::EventLoopProxy<egui_winit::accesskit_winit::Event>,
 }
 
 /// What the command line can ask of the editor beyond the scene: the sockets it serves.
@@ -85,8 +87,11 @@ pub fn run_with_launch(
     frame_limit: Option<u64>,
     launch: Launch,
 ) -> Result<(), String> {
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let event_loop = EventLoop::<egui_winit::accesskit_winit::Event>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
     let mut shell = Shell {
+        proxy: event_loop.create_proxy(),
         options: Some(options),
         frame_limit,
         frames: 0,
@@ -104,7 +109,9 @@ impl Shell {
         let attributes = Window::default_attributes()
             .with_title("Ackee Editor")
             .with_window_icon(window_icon())
-            .with_inner_size(LogicalSize::new(1600, 960));
+            .with_inner_size(LogicalSize::new(1600, 960))
+            // Shown once a screen reader's adapter is on it, as AccessKit asks.
+            .with_visible(false);
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -151,7 +158,7 @@ impl Shell {
 
         let context = egui::Context::default();
         crate::style(&context);
-        let egui = egui_winit::State::new(
+        let mut egui = egui_winit::State::new(
             context,
             egui::ViewportId::ROOT,
             &window,
@@ -159,6 +166,9 @@ impl Shell {
             window.theme(),
             Some(max_texture_side),
         );
+        // The panels for a screen reader: egui builds the tree while one listens.
+        egui.init_accesskit(event_loop, &window, self.proxy.clone());
+        window.set_visible(true);
         Ok(Running {
             window,
             surface,
@@ -201,7 +211,25 @@ fn window_icon() -> Option<Icon> {
     Icon::from_rgba(image.into_raw(), width, height).ok()
 }
 
-impl ApplicationHandler for Shell {
+impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
+    /// A screen reader started listening, asked for something, or stopped (Phase 59e).
+    fn user_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        event: egui_winit::accesskit_winit::Event,
+    ) {
+        use egui_winit::accesskit_winit::WindowEvent as Reader;
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        match event.window_event {
+            Reader::InitialTreeRequested => running.egui.egui_ctx().enable_accesskit(),
+            Reader::ActionRequested(request) => running.egui.on_accesskit_action_request(request),
+            Reader::AccessibilityDeactivated => running.egui.egui_ctx().disable_accesskit(),
+        }
+        running.window.request_redraw();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() || self.options.is_none() {
             return;

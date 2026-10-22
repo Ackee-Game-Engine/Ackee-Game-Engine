@@ -29,6 +29,16 @@ pub struct NavWorld {
 }
 
 impl NavWorld {
+    /// Moves the navigation by `-delta` with the rest of the world (a floating origin's rebase,
+    /// Phase 55c), and the regions waiting to be rebuilt with it.
+    pub fn shift_origin(&mut self, delta: Vec3) {
+        self.data.shift_origin(delta);
+        for (min, max) in &mut self.requests {
+            *min -= delta;
+            *max -= delta;
+        }
+    }
+
     /// Navigation over `data`, whose meshes are already connected.
     pub fn new(data: NavData, filters: Vec<QueryFilter>, area_names: Vec<String>) -> Self {
         let mut filters = filters;

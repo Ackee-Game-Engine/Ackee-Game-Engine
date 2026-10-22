@@ -1,0 +1,10 @@
+// Input map shared by buggy_rust and buggy_cpp.
+(
+    actions: {
+        "Handbrake": [Key(Space), PadButton(South)],
+    },
+    axes: {
+        "Throttle": (negative: [Key(KeyS), Key(ArrowDown)], positive: [Key(KeyW), Key(ArrowUp)], analog: [(axis: LeftStickY)]),
+        "Steer": (negative: [Key(KeyA), Key(ArrowLeft)], positive: [Key(KeyD), Key(ArrowRight)], analog: [(axis: LeftStickX)]),
+    },
+)

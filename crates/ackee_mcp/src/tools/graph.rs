@@ -13,7 +13,7 @@ use ackee_editor_core::graph_editor::GraphDocument;
 use ackee_engine::graph::asset::{GraphKind, NodeId, PinRef};
 use ackee_engine::graph::diagnostic::Section;
 use ackee_engine::graph::registry::PinDir;
-use ackee_engine::graph::{GraphAsset, NodeRegistry, types::TypeExpr};
+use ackee_engine::graph::{NodeRegistry, types::TypeExpr};
 use ackee_engine::scene::format::PropertyLiteral;
 use serde_json::{Value, json};
 
@@ -28,7 +28,9 @@ const KINDS: &[&str] = &[
     "component",
     "function_library",
     "macro_library",
+    "types",
     "animation",
+    "behaviour",
 ];
 const POS: ParamType = ParamType::Array(&ParamType::Number);
 const IDS: ParamType = ParamType::Array(&ParamType::COUNT);
@@ -56,15 +58,16 @@ pub const TOOLS: &[ToolDesc] = &[
         name: "graph.list",
         title: "Graphs",
         summary: "Lists the project's graph files and which one is open.",
-        details: "Two kinds of file live in a project. A component graph (`*.graph.ron`) is \
-                  in a graph module and defines a component type; an animation graph \
-                  (`*.animgraph.ron`) is one of a character's assets and lives under the \
-                  asset root, so it has no module. Both are listed by default.",
+        details: "Three kinds of file live in a project. A component graph (`*.graph.ron`) \
+                  is in a graph module and defines a component type; an animation graph \
+                  (`*.animgraph.ron`) is one of a character's assets and a behaviour graph \
+                  (`*.behaviour.ron`) one of an agent's, and both live under the asset root, \
+                  so they have no module. All are listed by default.",
         permission: Permission::Read,
         params: &[Param::optional(
             "kind",
-            ParamType::Enum(&["component", "animation"]),
-            "List only graphs of this kind; both otherwise",
+            ParamType::Enum(&["component", "animation", "behaviour"]),
+            "List only graphs of this kind; all of them otherwise",
         )],
         result: "one entry per graph with its path, its kind, its graph module (component \
                  graphs only) and whether it is open and unsaved.",
@@ -135,6 +138,26 @@ pub const TOOLS: &[ToolDesc] = &[
             Param::optional("limit", ParamType::COUNT, "Return at most this many"),
         ],
         result: "one entry per node with its key, title and category.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.coverage",
+        title: "How graphs reach the engine",
+        summary: "Every call of the scripting API with the engine nodes that make it, or why \
+                  graphs make it another way or not at all.",
+        details: "Generated from the same table that gives graphs their `native.*` nodes, so a \
+                  call missing a node is never silent: it is listed here with its reason \
+                  (fields through `get.*` and `set.*`, functions through `call.*`, the ABI's \
+                  own memory, consent).",
+        permission: Permission::Read,
+        params: &[
+            Param::optional("call", ParamType::Text, "Only calls containing this text"),
+            Param::optional("offset", ParamType::COUNT, "Skip this many"),
+            Param::optional("limit", ParamType::COUNT, "Return at most this many"),
+        ],
+        result: "one entry per ABI call, in the ABI's order, with its `nodes` (catalog keys) \
+                 or the `excluded` reason, and how many calls have nodes.",
         read_only: true,
         long_running: false,
     },
@@ -500,6 +523,247 @@ pub const TOOLS: &[ToolDesc] = &[
         long_running: false,
     },
     ToolDesc {
+        name: "graph.collapse_to_macro",
+        title: "Collapse into a macro",
+        summary: "Moves nodes into a new macro and uses it in their place.",
+        details: "As `graph.collapse_to_function`, except that the nodes may wait and the \
+                  execution wires become the macro's `exec` and `then` pins.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            SECTION,
+            Param::required("nodes", IDS, "The ids to move into the macro"),
+            Param::required("name", ParamType::Text, "The new macro's name"),
+        ],
+        result: "the macro node's id and the new macro's section name.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.arrange",
+        title: "Arrange nodes",
+        summary: "Lays a section out along its wires, or aligns or straightens some nodes.",
+        details: "`auto` arranges the whole section in columns (the same graph always lands in \
+                  the same place); `left`, `right`, `top`, `bottom`, `centre` and `middle` \
+                  line `nodes` up; `straighten` moves each of `nodes` level with the pin \
+                  wired into it. One undo step.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            SECTION,
+            Param::required(
+                "how",
+                ParamType::Text,
+                "`auto`, `left`, `right`, `top`, `bottom`, `centre`, `middle` or `straighten`",
+            ),
+            Param::optional("nodes", IDS, "The nodes to align or straighten"),
+        ],
+        result: "every node's position afterwards.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.find",
+        title: "Find in graphs",
+        summary: "Searches every graph of the project, open or not.",
+        details: "Matches node titles and keys, notes, comment boxes, variables, functions, \
+                  macros, event graphs and declared types, ignoring case; whole and leading \
+                  matches first.",
+        permission: Permission::Read,
+        params: &[
+            Param::required("query", ParamType::Text, "What to look for"),
+            Param::optional("limit", ParamType::COUNT, "At most this many hits (50)"),
+        ],
+        result: "hits with the graph's path, the section, the node and what matched.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.add_macro",
+        title: "Add a macro",
+        summary: "Adds a macro that passes execution through, `exec` in and `then` out.",
+        details: "Its pins can then be changed with `graph.set_macro_signature`.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The macro's name"),
+        ],
+        result: "the new macro's section name.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.set_macro_signature",
+        title: "Change a macro's pins",
+        summary: "Replaces a macro's inputs and outputs; its body stays.",
+        details: "A pin's `type` is `exec`, `wildcard` or a value type. Wires inside the macro \
+                  to a pin that is gone go too.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The macro"),
+            Param::optional("inputs", PARAMS, "Its input pins"),
+            Param::optional("outputs", PARAMS, "Its output pins"),
+        ],
+        result: "the macro's pins as they now stand.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.set_locals",
+        title: "Set a function's locals",
+        summary: "Replaces a function's local variables.",
+        details: "Each local has a `name`, a `type` and an optional `default` written as a \
+                  scene property is.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The function"),
+            Param::required("locals", LOCALS, "The whole list of locals"),
+        ],
+        result: "the function's locals as they now stand.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.declare_event",
+        title: "Declare an event",
+        summary: "Declares an event a component graph raises, or replaces its parameters.",
+        details: "An `event.Emit.<name>` node raises it; other graphs bind to it with \
+                  `event.Bind.<Type>.<name>`, and C++ and Rust hear it as they hear a module \
+                  component's (Phase 37f). A parameter's type is a value type; maps and sets \
+                  are refused, since other languages can't take them.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The event's name"),
+            Param::optional(
+                "params",
+                PARAMS,
+                "Its parameters, in order (none if left out)",
+            ),
+        ],
+        result: "the graph's events with their parameters.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.rename_event",
+        title: "Rename an event",
+        summary: "Renames a declared event and the graph's Emit nodes raising it.",
+        details: "Graphs that bind to it elsewhere name it too, and say so when compiled.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The event"),
+            Param::required("to", ParamType::Text, "Its new name"),
+        ],
+        result: "the graph's events with their parameters.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.remove_event",
+        title: "Remove an event",
+        summary: "Removes a declared event that no Emit node raises.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[GRAPH, Param::required("name", ParamType::Text, "The event")],
+        result: "the graph's events with their parameters.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.declare_struct",
+        title: "Declare a struct",
+        summary: "Declares a struct in a `types` graph, or replaces its fields.",
+        details: "Fields are laid out in order, as C lays them out; a field's type is a value \
+                  type, or another struct or enum (Phase 37g).",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The struct's name"),
+            Param::required("fields", PARAMS, "Its fields, in order"),
+        ],
+        result: "the asset's structs and enums.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.declare_enum",
+        title: "Declare an enum",
+        summary: "Declares an enum in a `types` graph, or replaces its values.",
+        details: "Each value has a `name` and the `number` saves and the network keep; a value \
+                  without one takes the number after the value before it.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The enum's name"),
+            Param::required("values", ENUM_VALUES, "Its values, in order"),
+        ],
+        result: "the asset's structs and enums.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.rename_type",
+        title: "Rename a struct or enum",
+        summary: "Renames a struct or enum of a `types` graph and its fields that use it.",
+        details: "Graphs that use it elsewhere name it too, and say so when compiled.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The struct or enum"),
+            Param::required("to", ParamType::Text, "Its new name"),
+        ],
+        result: "the asset's structs and enums.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.remove_type",
+        title: "Remove a struct or enum",
+        summary: "Removes a struct or enum no field of the asset uses.",
+        details: "",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("name", ParamType::Text, "The struct or enum"),
+        ],
+        result: "the asset's structs and enums.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "graph.split_pin",
+        title: "Split or recombine a struct pin",
+        summary: "Shows a struct pin as a pin per field (`Pin.field`), or as one pin again.",
+        details: "A split output is only drawn so: a wire from `Pin.field` takes the field \
+                  either way. A split input takes a wire or a value for each field, and the \
+                  struct is made from them (Phase 38c). A pin with a wire of its own can't \
+                  split, and one with wires to its fields can't recombine.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            SECTION,
+            Param::required("node", ParamType::COUNT, "The node"),
+            Param::required("pin", ParamType::Text, "The struct pin"),
+            Param::required(
+                "direction",
+                ParamType::Text,
+                "`in` for an input, `out` for an output",
+            ),
+            Param::optional(
+                "split",
+                ParamType::Bool,
+                "Split (the default), or `false` to recombine",
+            ),
+        ],
+        result: "the node as it now stands.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
         name: "graph.compile",
         title: "Compile the graph",
         summary: "Checks the graph and returns its diagnostics.",
@@ -558,6 +822,35 @@ const PARAM: &[Param] = &[
 ];
 
 const PARAMS: ParamType = ParamType::Array(&ParamType::Object(PARAM));
+
+/// A function's local variable: a parameter with a starting value.
+const LOCAL: &[Param] = &[
+    Param::required("name", ParamType::Text, "The local's name"),
+    Param::required(
+        "type",
+        ParamType::Text,
+        "Its type, as a graph file writes one",
+    ),
+    Param::optional(
+        "default",
+        ParamType::Any,
+        "Its starting value, written as a scene property is",
+    ),
+];
+
+const LOCALS: ParamType = ParamType::Array(&ParamType::Object(LOCAL));
+
+/// An enum's value, for a declaration.
+const ENUM_VALUE: &[Param] = &[
+    Param::required("name", ParamType::Text, "The value's name"),
+    Param::optional(
+        "number",
+        ParamType::INT,
+        "What it is saved and sent as (one more than the value before, if left out)",
+    ),
+];
+
+const ENUM_VALUES: ParamType = ParamType::Array(&ParamType::Object(ENUM_VALUE));
 
 /// The `graph.*` tools. The open documents live here, not in the session: nothing else
 /// works on them.
@@ -749,11 +1042,16 @@ impl ToolSet for GraphTools {
             }
             "graph.create" => return self.create(args),
             "graph.catalog" => return self.catalog(args),
+            "graph.coverage" => return coverage(args),
             "graph.search" => return self.search(args),
             "graph.compile" => return self.compile(args),
             "graph.add_connected_node" => return self.add_connected_node(args),
             "graph.connect" => return self.connect(args),
-            "graph.collapse_to_function" => return self.collapse(args),
+            "graph.collapse_to_function" => return self.collapse(args, false),
+            "graph.collapse_to_macro" => return self.collapse(args, true),
+            "graph.arrange" => return self.arrange(args),
+            "graph.split_pin" => return self.split_pin(args),
+            "graph.find" => return self.find(args),
             _ => {}
         }
         // The rest need only the document.
@@ -953,6 +1251,128 @@ impl ToolSet for GraphTools {
                 document.end_interaction();
                 Ok(ToolOutput::json(function_json(document, &function)?))
             }
+            "graph.add_macro" => {
+                let section = failed(document.add_macro(args.text("name")?))?;
+                document.end_interaction();
+                Ok(ToolOutput::json(
+                    json!({ "section": section_name(&section) }),
+                ))
+            }
+            "graph.set_macro_signature" => {
+                let name = args.text("name")?.to_string();
+                let inputs = pin_params_of(args, "inputs")?;
+                let outputs = pin_params_of(args, "outputs")?;
+                failed(document.set_macro_signature(&name, |m| {
+                    if let Some(inputs) = inputs {
+                        m.inputs = inputs;
+                    }
+                    if let Some(outputs) = outputs {
+                        m.outputs = outputs;
+                    }
+                }))?;
+                document.end_interaction();
+                let def = document
+                    .asset()
+                    .macro_def(&name)
+                    .ok_or_else(|| ToolError::new(format!("no macro `{name}`")))?;
+                let pins = |list: &[ackee_engine::graph::asset::Param]| {
+                    list.iter()
+                        .map(|p| json!({ "name": p.name, "type": p.ty.to_string() }))
+                        .collect::<Vec<_>>()
+                };
+                Ok(ToolOutput::json(json!({
+                    "name": name,
+                    "inputs": pins(&def.inputs),
+                    "outputs": pins(&def.outputs),
+                })))
+            }
+            "graph.set_locals" => {
+                let function = args.text("name")?.to_string();
+                let locals = locals_of(args)?;
+                failed(document.set_locals(&function, locals))?;
+                document.end_interaction();
+                let def = document
+                    .asset()
+                    .function(&function)
+                    .ok_or_else(|| ToolError::new(format!("no function `{function}`")))?;
+                Ok(ToolOutput::json(json!({
+                    "name": function,
+                    "locals": def
+                        .locals
+                        .iter()
+                        .map(|l| json!({ "name": l.name, "type": l.ty.to_string() }))
+                        .collect::<Vec<_>>(),
+                })))
+            }
+            "graph.declare_event" => {
+                let event = args.text("name")?.to_string();
+                let params = fields_of(args, "params")?.unwrap_or_default();
+                // A new event whose parameters are refused is not left declared without them.
+                let added = !document.asset().events.iter().any(|e| e.name == event);
+                if added {
+                    failed(document.add_event(&event))?;
+                }
+                if let Err(error) = document.set_event_params(&event, params) {
+                    if added {
+                        document.undo();
+                    }
+                    return failed(Err(error));
+                }
+                document.end_interaction();
+                Ok(ToolOutput::json(events_json(document)))
+            }
+            "graph.rename_event" => {
+                failed(document.rename_event(args.text("name")?, args.text("to")?))?;
+                document.end_interaction();
+                Ok(ToolOutput::json(events_json(document)))
+            }
+            "graph.remove_event" => {
+                failed(document.remove_event(args.text("name")?))?;
+                document.end_interaction();
+                Ok(ToolOutput::json(events_json(document)))
+            }
+            "graph.declare_struct" => {
+                let name = args.text("name")?.to_string();
+                let fields = fields_of(args, "fields")?.unwrap_or_default();
+                let added = !document.asset().structs.iter().any(|s| s.name == name);
+                if added {
+                    failed(document.add_struct(&name))?;
+                }
+                if let Err(error) = document.set_struct_fields(&name, fields) {
+                    if added {
+                        document.undo();
+                    }
+                    return failed(Err(error));
+                }
+                document.end_interaction();
+                Ok(ToolOutput::json(types_json(document)))
+            }
+            "graph.declare_enum" => {
+                let name = args.text("name")?.to_string();
+                let values = enum_values_of(args)?;
+                let added = !document.asset().enums.iter().any(|e| e.name == name);
+                if added {
+                    failed(document.add_enum(&name))?;
+                }
+                if let Err(error) = document.set_enum_values(&name, values) {
+                    if added {
+                        document.undo();
+                    }
+                    return failed(Err(error));
+                }
+                document.end_interaction();
+                Ok(ToolOutput::json(types_json(document)))
+            }
+            "graph.rename_type" => {
+                failed(document.rename_type(args.text("name")?, args.text("to")?))?;
+                document.end_interaction();
+                Ok(ToolOutput::json(types_json(document)))
+            }
+            "graph.remove_type" => {
+                failed(document.remove_type(args.text("name")?))?;
+                document.end_interaction();
+                Ok(ToolOutput::json(types_json(document)))
+            }
             "graph.add_event_graph" => {
                 let section = failed(document.add_event_graph(args.text("name")?))?;
                 document.end_interaction();
@@ -1021,7 +1441,7 @@ impl GraphTools {
             ])
         };
         let mut graphs: Vec<Value> = Vec::new();
-        if kind != Some("animation") {
+        if kind.is_none() || kind == Some("component") {
             graphs.extend(
                 session
                     .editor()
@@ -1030,13 +1450,22 @@ impl GraphTools {
                     .map(|(module, path)| entry("component", Some(module), path)),
             );
         }
-        if kind != Some("component") {
+        if kind.is_none() || kind == Some("animation") {
             graphs.extend(
                 session
                     .editor()
                     .animation_graph_files()
                     .iter()
                     .map(|path| entry("animation", None, path)),
+            );
+        }
+        if kind.is_none() || kind == Some("behaviour") {
+            graphs.extend(
+                session
+                    .editor()
+                    .behaviour_graph_files()
+                    .iter()
+                    .map(|path| entry("behaviour", None, path)),
             );
         }
         Ok(ToolOutput::json(compact([
@@ -1052,6 +1481,8 @@ impl GraphTools {
             Some("function_library") => GraphKind::FunctionLibrary,
             Some("macro_library") => GraphKind::MacroLibrary,
             Some("animation") => GraphKind::Animation,
+            Some("behaviour") => GraphKind::Behaviour,
+            Some("types") => GraphKind::Types,
             Some(other) => return Err(ToolError::new(format!("`{other}` is not a kind"))),
         };
         let path = self.session.borrow().project_path(&relative)?;
@@ -1062,6 +1493,7 @@ impl GraphTools {
                 "a {} file's name ends with `{}`",
                 match kind {
                     GraphKind::Animation => "animation graph",
+                    GraphKind::Behaviour => "behaviour graph",
                     _ => "graph",
                 },
                 kind.extension()
@@ -1070,15 +1502,8 @@ impl GraphTools {
         if path.exists() {
             return Err(ToolError::new(format!("`{relative}` already exists")));
         }
-        let mut asset = GraphAsset::new(kind);
-        if matches!(kind, GraphKind::Component | GraphKind::Animation) {
-            asset
-                .event_graphs
-                .push(ackee_engine::graph::asset::EventGraph {
-                    name: "EventGraph".into(),
-                    ..Default::default()
-                });
-        }
+        // What the editor's New Graph menu starts from too.
+        let asset = ackee_editor_core::graph_editor::starting_asset(kind);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| ToolError::new(format!("cannot create `{relative}`: {error}")))?;
@@ -1218,18 +1643,113 @@ impl GraphTools {
         })))
     }
 
-    fn collapse(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+    fn collapse(&mut self, args: &Args, into_macro: bool) -> Result<ToolOutput, ToolError> {
         let registry = self.registry();
         let ids = ids_of(args, "nodes")?;
         let name = args.text("name")?.to_string();
         let document = self.document(args)?;
         let section = section_of(document, args.opt_text("section")?)?;
-        let call = failed(document.collapse_to_function(&registry, &section, &ids, &name))?;
+        let call = failed(if into_macro {
+            document.collapse_to_macro(&registry, &section, &ids, &name)
+        } else {
+            document.collapse_to_function(&registry, &section, &ids, &name)
+        })?;
         document.end_interaction();
+        let kind = if into_macro { "macro" } else { "function" };
         Ok(ToolOutput::json(json!({
             "call": call.0,
-            "section": format!("function:{name}"),
+            "section": format!("{kind}:{name}"),
         })))
+    }
+
+    fn arrange(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+        use ackee_editor_core::graph_arrange::Alignment;
+        let registry = self.registry();
+        let how = args.text("how")?.to_string();
+        let ids = match args.opt_array("nodes")? {
+            Some(_) => ids_of(args, "nodes")?,
+            None => Vec::new(),
+        };
+        let document = self.document(args)?;
+        let section = section_of(document, args.opt_text("section")?)?;
+        let alignment = match how.as_str() {
+            "auto" | "straighten" => None,
+            "left" => Some(Alignment::Left),
+            "right" => Some(Alignment::Right),
+            "top" => Some(Alignment::Top),
+            "bottom" => Some(Alignment::Bottom),
+            "centre" | "center" => Some(Alignment::Centre),
+            "middle" => Some(Alignment::Middle),
+            other => return Err(ToolError::new(format!("`{other}` is not a way to arrange"))),
+        };
+        failed(match alignment {
+            Some(alignment) => document.align(&registry, &section, &ids, alignment),
+            None if how == "auto" => document.auto_arrange(&registry, &section),
+            None => document.straighten(&registry, &section, &ids),
+        })?;
+        document.end_interaction();
+        let positions: Vec<Value> = document
+            .asset()
+            .bodies()
+            .into_iter()
+            .find(|(s, _)| *s == section)
+            .map(|(_, body)| {
+                body.nodes()
+                    .iter()
+                    .map(|n| json!({ "node": n.id.0, "pos": n.pos }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(ToolOutput::json(json!({ "positions": positions })))
+    }
+
+    fn split_pin(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+        let registry = self.registry();
+        let node = NodeId(args.int("node")?.max(0) as u32);
+        let pin = args.text("pin")?.to_string();
+        let input = match args.text("direction")? {
+            "in" => true,
+            "out" => false,
+            other => {
+                return Err(ToolError::new(format!(
+                    "`{other}` is not a direction: write `in` or `out`"
+                )));
+            }
+        };
+        let split = args.bool("split", true)?;
+        let document = self.document(args)?;
+        let section = section_of(document, args.opt_text("section")?)?;
+        failed(match (input, split) {
+            (true, true) => document.split_input(&registry, &section, node, &pin),
+            (true, false) => document.recombine_input(&section, node, &pin),
+            (false, true) => document.split_pin(&registry, &section, node, &pin),
+            (false, false) => document.recombine_pin(&section, node, &pin),
+        })?;
+        document.end_interaction();
+        Ok(ToolOutput::json(node_json(document, &section, node)?))
+    }
+
+    fn find(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+        let registry = self.registry();
+        let query = args.text("query")?.to_string();
+        let limit = args.opt_int("limit")?.unwrap_or(50).clamp(1, 500) as usize;
+        let root = self.session.borrow().root().to_path_buf();
+        let hits = ackee_editor_core::graph_search::search_project(&root, Some(&registry), &query);
+        let total = hits.len();
+        let hits: Vec<Value> = hits
+            .into_iter()
+            .take(limit)
+            .map(|hit| {
+                compact([
+                    ("graph", json!(crate::paths::relative(&root, &hit.path))),
+                    ("section", json!(section_name(&hit.section))),
+                    ("node", maybe(hit.node.map(|n| n.0))),
+                    ("kind", json!(format!("{:?}", hit.kind).to_lowercase())),
+                    ("text", json!(hit.text)),
+                ])
+            })
+            .collect();
+        Ok(ToolOutput::json(json!({ "total": total, "hits": hits })))
     }
 
     fn compile(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
@@ -1291,10 +1811,38 @@ fn describe(
                 GraphKind::FunctionLibrary => "function_library",
                 GraphKind::MacroLibrary => "macro_library",
                 GraphKind::Animation => "animation",
+                GraphKind::Behaviour => "behaviour",
+                GraphKind::Synth => "synth",
+                GraphKind::Types => "types",
             }),
         ),
         ("dirty", json!(document.is_dirty())),
         ("variables", json!(variables)),
+        // Only a component that declares events, and only a types asset, say anything.
+        ("events", {
+            let events = events_json(document)["events"].clone();
+            if events.as_array().is_some_and(Vec::is_empty) {
+                Value::Null
+            } else {
+                events
+            }
+        }),
+        ("structs", {
+            let types = types_json(document);
+            if asset.structs.is_empty() {
+                Value::Null
+            } else {
+                types["structs"].clone()
+            }
+        }),
+        ("enums", {
+            let types = types_json(document);
+            if asset.enums.is_empty() {
+                Value::Null
+            } else {
+                types["enums"].clone()
+            }
+        }),
         (
             "eventGraphs",
             json!(
@@ -1539,6 +2087,179 @@ fn function_flag_of(name: &str) -> Result<ackee_engine::graph::asset::FunctionFl
     })
 }
 
+/// Macro pins: like [`params_of`], with `exec` and `wildcard` too.
+fn pin_params_of(
+    args: &Args,
+    name: &str,
+) -> Result<Option<Vec<ackee_engine::graph::asset::Param>>, ToolError> {
+    let Some(values) = args.opt_array(name)? else {
+        return Ok(None);
+    };
+    values
+        .iter()
+        .map(|value| {
+            let object = value
+                .as_object()
+                .ok_or_else(|| ToolError::new(format!("`{name}` holds objects")))?;
+            let pin = object
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::new(format!("a `{name}` entry needs a `name`")))?;
+            let text = object
+                .get("type")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::new(format!("`{pin}` needs a `type`")))?;
+            let ty = ackee_engine::graph::PinType::parse(text)
+                .map_err(|error| ToolError::new(format!("`{text}`: {error}")))?;
+            Ok(ackee_engine::graph::asset::Param::new(pin, ty))
+        })
+        .collect::<Result<Vec<_>, ToolError>>()
+        .map(Some)
+}
+
+/// Declared fields or event parameters: `name` and `type` each.
+fn fields_of(
+    args: &Args,
+    name: &str,
+) -> Result<Option<Vec<ackee_engine::graph::FieldDecl>>, ToolError> {
+    let Some(values) = args.opt_array(name)? else {
+        return Ok(None);
+    };
+    values
+        .iter()
+        .map(|value| {
+            let object = value
+                .as_object()
+                .ok_or_else(|| ToolError::new(format!("`{name}` holds objects")))?;
+            let field = object
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::new(format!("a `{name}` entry needs a `name`")))?;
+            let ty = type_of(
+                object
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolError::new(format!("`{field}` needs a `type`")))?,
+            )?;
+            Ok(ackee_engine::graph::FieldDecl::new(field, ty))
+        })
+        .collect::<Result<Vec<_>, ToolError>>()
+        .map(Some)
+}
+
+/// An enum's values: a `name` each and an optional `number`.
+fn enum_values_of(args: &Args) -> Result<Vec<(String, i32)>, ToolError> {
+    let values = args
+        .opt_array("values")?
+        .ok_or_else(|| ToolError::new("`values` is required"))?;
+    let mut next = 0i32;
+    values
+        .iter()
+        .map(|value| {
+            let object = value
+                .as_object()
+                .ok_or_else(|| ToolError::new("`values` holds objects"))?;
+            let name = object
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::new("a value needs a `name`"))?;
+            let number = match object.get("number") {
+                None | Some(Value::Null) => next,
+                Some(number) => number
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(|| ToolError::new(format!("`{name}`'s number is not an i32")))?,
+            };
+            next = number.wrapping_add(1);
+            Ok((name.to_owned(), number))
+        })
+        .collect()
+}
+
+/// A graph's declared events.
+fn events_json(document: &GraphDocument) -> Value {
+    json!({
+        "events": document
+            .asset()
+            .events
+            .iter()
+            .map(|event| json!({
+                "name": event.name,
+                "params": event
+                    .params
+                    .iter()
+                    .map(|p| json!({ "name": p.name, "type": p.ty.to_string() }))
+                    .collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// A `types` graph's structs and enums.
+fn types_json(document: &GraphDocument) -> Value {
+    let asset = document.asset();
+    json!({
+        "structs": asset
+            .structs
+            .iter()
+            .map(|decl| json!({
+                "name": decl.name,
+                "fields": decl
+                    .fields
+                    .iter()
+                    .map(|f| json!({ "name": f.name, "type": f.ty.to_string() }))
+                    .collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>(),
+        "enums": asset
+            .enums
+            .iter()
+            .map(|decl| json!({
+                "name": decl.name,
+                "values": decl
+                    .values
+                    .iter()
+                    .map(|(name, number)| json!({ "name": name, "number": number }))
+                    .collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// A function's locals: `name`, `type` and an optional `default` as a scene writes it.
+fn locals_of(args: &Args) -> Result<Vec<ackee_engine::graph::Local>, ToolError> {
+    let values = args
+        .opt_array("locals")?
+        .ok_or_else(|| ToolError::new("`locals` is required"))?;
+    values
+        .iter()
+        .map(|value| {
+            let object = value
+                .as_object()
+                .ok_or_else(|| ToolError::new("`locals` holds objects"))?;
+            let name = object
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::new("a local needs a `name`"))?;
+            let ty = type_of(
+                object
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolError::new(format!("`{name}` needs a `type`")))?,
+            )?;
+            let default = object
+                .get("default")
+                .map(crate::value::literal_from_json)
+                .transpose()?;
+            Ok(ackee_engine::graph::Local {
+                name: name.to_owned(),
+                ty,
+                default,
+            })
+        })
+        .collect()
+}
+
 fn params_of(
     args: &Args,
     name: &str,
@@ -1566,4 +2287,29 @@ fn params_of(
         })
         .collect::<Result<Vec<_>, ToolError>>()
         .map(Some)
+}
+
+/// `graph.coverage`: every ABI call with the engine nodes that make it, or why there are none.
+fn coverage(args: &Args) -> Result<ToolOutput, ToolError> {
+    let wanted = args.opt_text("call")?.map(str::to_ascii_lowercase);
+    let offset = args.opt_int("offset")?.unwrap_or(0);
+    let limit = args.opt_int("limit")?;
+    let all = ackee_engine::script_host::graph_coverage();
+    let with_nodes = all.iter().filter(|c| !c.nodes.is_empty()).count();
+    let entries: Vec<Value> = all
+        .iter()
+        .filter(|c| wanted.as_ref().is_none_or(|w| c.call.contains(w.as_str())))
+        .map(|c| match c.excluded {
+            Some(why) => json!({ "call": c.call, "excluded": why }),
+            None => json!({ "call": c.call, "nodes": c.nodes }),
+        })
+        .collect();
+    let total = entries.len();
+    let (shown, next) = page(&entries, offset, limit);
+    Ok(ToolOutput::json(compact([
+        ("calls", json!(shown)),
+        ("total", json!(total)),
+        ("withNodes", json!(with_nodes)),
+        ("nextOffset", next),
+    ])))
 }

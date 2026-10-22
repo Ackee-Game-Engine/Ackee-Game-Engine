@@ -380,6 +380,18 @@ impl RoomGrid {
     }
 }
 
+/// How a sound reaches a listener through the rooms: [`RoomGraph::sound_route`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SoundRoute {
+    /// Listener and source are in the same room, or both outside.
+    Direct,
+    /// Through open portals: heard from the first portal's centre, `length` metres away all
+    /// told.
+    Through { portal: Vec3, length: f32 },
+    /// Every way between them is shut.
+    Shut,
+}
+
 /// The rooms and portals of a scene, placed, with which regions each portal joins.
 #[derive(Debug, Clone, Default)]
 pub struct RoomGraph {
@@ -439,6 +451,13 @@ impl RoomGraph {
         let alpha = world
             .resource::<ackee_core::FixedTime>()
             .map_or(1.0, ackee_core::FixedTime::alpha);
+        Self::from_world_at(world, alpha)
+    }
+
+    /// [`RoomGraph::from_world`] with the entities where they are `alpha` of the way from the
+    /// last tick to this one: 1 for where the simulation has them, which is what a fixed tick
+    /// asks for (Phase 40b's sound paths), so its answer does not depend on the frame rate.
+    pub fn from_world_at(world: &World, alpha: f32) -> Option<Self> {
         let rooms: Vec<RoomBox> = world
             .query_ref::<(
                 Entity,
@@ -604,6 +623,72 @@ impl RoomGraph {
             half: [x.length() * 0.5, y.length() * 0.5],
             axes: [x.normalize_or_zero(), y.normalize_or_zero()],
         })
+    }
+
+    /// How a sound at `to` reaches a listener at `from` through the rooms (Phase 40b): at once
+    /// when both are in the same region, through the open portals by the shortest way when
+    /// they are not, or not at all when every way is shut.
+    ///
+    /// The way is the shortest chain of open portals, measured centre to centre from the
+    /// listener to the source; the sound is heard from the first portal on it, as far away as
+    /// the whole way is long. Ties go to the portal listed first, so the answer is the same on
+    /// every run.
+    pub fn sound_route(&self, from: Vec3, to: Vec3) -> SoundRoute {
+        let (start, goal) = (self.region_at(from), self.region_at(to));
+        if start == goal {
+            return SoundRoute::Direct;
+        }
+        let n = self.portals.len();
+        // Dijkstra over portals: the best length to each, and the portal before it.
+        let mut best = vec![f32::INFINITY; n];
+        let mut first = vec![usize::MAX; n];
+        let mut done = vec![false; n];
+        for &index in &self.adjacency[self.slot(start)] {
+            let index = index as usize;
+            let link = &self.portals[index];
+            if link.quad.open {
+                best[index] = from.distance(link.center);
+                first[index] = index;
+            }
+        }
+        let mut result: Option<(f32, usize)> = None;
+        while let Some(at) = (0..n)
+            .filter(|&i| !done[i] && best[i].is_finite())
+            .min_by(|&a, &b| best[a].total_cmp(&best[b]).then(a.cmp(&b)))
+        {
+            done[at] = true;
+            let link = self.portals[at];
+            if result.is_some_and(|(length, _)| best[at] >= length) {
+                break;
+            }
+            for region in [link.front, link.back] {
+                if region == goal {
+                    let length = best[at] + link.center.distance(to);
+                    if result.is_none_or(|(l, _)| length < l) {
+                        result = Some((length, first[at]));
+                    }
+                }
+                for &next in &self.adjacency[self.slot(region)] {
+                    let next = next as usize;
+                    let other = &self.portals[next];
+                    if done[next] || !other.quad.open {
+                        continue;
+                    }
+                    let length = best[at] + link.center.distance(other.center);
+                    if length < best[next] {
+                        best[next] = length;
+                        first[next] = first[at];
+                    }
+                }
+            }
+        }
+        match result {
+            Some((length, portal)) => SoundRoute::Through {
+                portal: self.portals[portal].center,
+                length,
+            },
+            None => SoundRoute::Shut,
+        }
     }
 
     /// Where the walk starts from an eye: the room it is in, or -- in no room -- both sides of
@@ -1328,6 +1413,52 @@ mod tests {
 
     fn bounds_at(center: Vec3, half: f32) -> Aabb {
         sphere_bounds(center, half)
+    }
+
+    #[test]
+    fn a_sound_in_another_room_is_heard_through_the_nearest_open_portal() {
+        let graph = corridor(3, &[]);
+        let listener = Vec3::new(0.0, 1.0, 1.0);
+        assert_eq!(
+            graph.sound_route(listener, Vec3::new(-1.0, 1.0, 0.0)),
+            SoundRoute::Direct
+        );
+        let source = Vec3::new(8.4, 1.0, 0.0);
+        let SoundRoute::Through { portal, length } = graph.sound_route(listener, source) else {
+            panic!("the doors are open");
+        };
+        assert_eq!(
+            portal,
+            Vec3::new(2.1, 1.0, 0.0),
+            "heard from the first door"
+        );
+        let expected = listener.distance(Vec3::new(2.1, 1.0, 0.0))
+            + Vec3::new(2.1, 1.0, 0.0).distance(Vec3::new(6.3, 1.0, 0.0))
+            + Vec3::new(6.3, 1.0, 0.0).distance(source);
+        assert!(
+            (length - expected).abs() < 1e-4,
+            "{length} against {expected}"
+        );
+        // Shut the second door and the way is shut; the outside is the only other way, and the
+        // third room's door to it is beyond the shut one.
+        let shut = corridor(3, &[true, false, true]);
+        assert_eq!(shut.sound_route(listener, source), SoundRoute::Shut);
+    }
+
+    #[test]
+    fn of_two_ways_the_shorter_one_carries_the_sound() {
+        // Two rooms side by side along X, joined by a near door and a far one.
+        let rooms = vec![
+            RoomBox::aligned(None, Vec3::new(0.0, 1.5, 0.0), Vec3::new(2.0, 1.5, 6.0)),
+            RoomBox::aligned(None, Vec3::new(4.2, 1.5, 0.0), Vec3::new(2.0, 1.5, 6.0)),
+        ];
+        let portals = vec![door(2.1, 5.0, true), door(2.1, -5.0, true)];
+        let graph = RoomGraph::new(rooms, portals);
+        let route = graph.sound_route(Vec3::new(0.0, 1.0, -4.0), Vec3::new(4.0, 1.0, -4.0));
+        assert!(
+            matches!(route, SoundRoute::Through { portal, .. } if portal.z == -5.0),
+            "{route:?}"
+        );
     }
 
     #[test]
